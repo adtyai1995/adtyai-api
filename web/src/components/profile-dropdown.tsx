@@ -35,7 +35,7 @@ import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
-import { ROLE } from '@/lib/roles'
+import { isPureSiteOwnerAccount, ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 const avatarFallbackClassName = 'font-semibold text-white'
@@ -47,9 +47,7 @@ export function ProfileDropdown() {
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
   const isSiteStaff = (user?.staff_site_id ?? 0) > 0
-  const isPureSiteOwner = Boolean(
-    user?.adty_site_owner && user.role < ROLE.ADMIN
-  )
+  const isPureSiteOwner = isPureSiteOwnerAccount(user)
   const isTeamEmployee = user?.is_team_employee === true
   const hideCustomerAccountLinks = isSiteStaff || isPureSiteOwner
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN && !isSiteStaff

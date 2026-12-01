@@ -97,7 +97,7 @@
 
 refresh/logout 的 Origin 防护与 Refresh Cookie 的 Secure 模式绑定：
 
-- 未配置 `SESSION_COOKIE_SECURE` 或显式设为 `false` 时，Refresh Cookie 可用于本地 HTTP，refresh/logout 的 OriginGuard 关闭，并且不得配置 `SESSION_COOKIE_TRUSTED_URL`。这使 `http://localhost` 上不同端口的 Rsbuild/Vite 开发代理可以正常转发请求。该模式仅用于可信的本地开发环境，不应暴露到公网。
+- 未配置 `SESSION_COOKIE_SECURE` 或显式设为 `false` 时，必须同时开启 `DEBUG=true` 或显式设置 `DEV_INSECURE_COOKIES=true` 才允许启动；此时 Refresh Cookie 可用于本地 HTTP，refresh/logout 的 OriginGuard 关闭，并且不得配置 `SESSION_COOKIE_TRUSTED_URL`。这使 `http://localhost` 上不同端口的 Rsbuild/Vite 开发代理可以正常转发请求。该模式仅用于可信的本地开发环境，不应暴露到公网。
 - `SESSION_COOKIE_SECURE=true` 时，Refresh Cookie 仅通过 HTTPS 发送，同时启用严格 OriginGuard。`POST /api/user/auth/refresh` 和 `POST /api/user/auth/logout` 会校验浏览器的 `Origin`；缺少 `Origin` 时只接受合法的单一 `Referer` 作为回退。允许来源包括请求自身的精确 Origin，以及 `SESSION_COOKIE_TRUSTED_URL` 中配置的精确 Origin。
 
 Secure 模式的 Origin 校验不信任客户端直接发送的 `X-Forwarded-Proto`。TLS 在反向代理终止时，应将面板的公开 HTTPS Origin 明确写入 `SESSION_COOKIE_TRUSTED_URL`。
@@ -109,11 +109,12 @@ Secure 模式的 Origin 校验不信任客户端直接发送的 `X-Forwarded-Pro
 - 不接受通配符、路径、查询参数、用户信息或域名后缀匹配。
 - 不会修改 relay、旧 billing dashboard、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。浏览器使用 `sk-` key 直连 relay 的场景保持不变。
 
-本地 HTTP 开发示例（OriginGuard 关闭）：
+本地 HTTP 开发示例（OriginGuard 关闭，须同时开启 `DEBUG=true` 或 `DEV_INSECURE_COOKIES=true`）：
 
 ```env
 SESSION_SECRET=<local-random-value>
 SESSION_COOKIE_SECURE=false
+DEV_INSECURE_COOKIES=true
 # SESSION_COOKIE_TRUSTED_URL 不得设置
 ```
 

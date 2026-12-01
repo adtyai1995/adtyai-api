@@ -25,7 +25,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { getSelf } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatUsd } from '@/lib/money-bigint'
-import { ROLE } from '@/lib/roles'
+import { isPureSiteOwnerAccount } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -43,9 +43,7 @@ export function BalanceChip() {
   const user = useAuthStore((state) => state.auth.user)
   const userId = user?.id
   const isSiteStaff = (user?.staff_site_id ?? 0) > 0
-  const isPureSiteOwner = Boolean(
-    user?.adty_site_owner && user.role < ROLE.ADMIN
-  )
+  const isPureSiteOwner = isPureSiteOwnerAccount(user)
   const isTeamEmployee = user?.is_team_employee === true
   const hideBalanceChip = isSiteStaff || isPureSiteOwner || isTeamEmployee
   const sessionQuota = user?.quota

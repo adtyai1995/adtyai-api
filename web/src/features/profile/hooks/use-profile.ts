@@ -58,7 +58,40 @@ export function useProfile() {
         if (requestIdRef.current !== requestId) return
 
         if (response.success && response.data) {
-          setProfile(response.data)
+          const nextProfile = response.data
+          setProfile(nextProfile)
+          const { user: currentUser, setUser } = useAuthStore.getState().auth
+          if (currentUser && currentUser.id === nextProfile.id) {
+            const nextMustChange =
+              nextProfile.must_change_password ??
+              currentUser.must_change_password
+            const nextRebind =
+              nextProfile.twofa_rebind_required ??
+              currentUser.twofa_rebind_required
+            const nextHasPassword =
+              nextProfile.has_password ?? currentUser.has_password
+            const nextSiteOwner =
+              nextProfile.adty_site_owner ?? currentUser.adty_site_owner
+            const nextArchivedOwner =
+              nextProfile.adty_archived_site_owner ??
+              currentUser.adty_archived_site_owner
+            if (
+              nextMustChange !== currentUser.must_change_password ||
+              nextRebind !== currentUser.twofa_rebind_required ||
+              nextHasPassword !== currentUser.has_password ||
+              nextSiteOwner !== currentUser.adty_site_owner ||
+              nextArchivedOwner !== currentUser.adty_archived_site_owner
+            ) {
+              setUser({
+                ...currentUser,
+                must_change_password: nextMustChange,
+                twofa_rebind_required: nextRebind,
+                has_password: nextHasPassword,
+                adty_site_owner: nextSiteOwner,
+                adty_archived_site_owner: nextArchivedOwner,
+              })
+            }
+          }
         } else if (!silent) {
           handleServerError(response, i18next.t('Failed to load profile'))
         }

@@ -176,16 +176,26 @@ export function SettingsPanel(props: {
     onError: (error) => handleServerError(error),
   })
   const runSettlement = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (
         !props.canWriteSecrets ||
         useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return runHourlySettlementNow()
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: 0, action: 'hourly_settlement_run' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Triggering an immediate hourly settlement run requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return runHourlySettlementNow(proof.proof_token)
     },
     onSuccess: (result) => {
+      if (!result) return
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       toast.success(
         t(

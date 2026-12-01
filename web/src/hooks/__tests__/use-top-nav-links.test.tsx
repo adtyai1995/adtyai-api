@@ -162,4 +162,24 @@ describe('useTopNavLinks', () => {
     mockStatus = { HeaderNavModules: JSON.stringify({ partner: false }) }
     expect(collectLinks().find((link) => link.id === 'partner')).toBeUndefined()
   })
+
+  it('routes archived-only pure site owners to /site-owner/history and hides customer links', () => {
+    useAuthStore.getState().auth.setUser({
+      id: 12,
+      username: 'archived_owner',
+      role: ROLE.USER,
+      adty_site_owner: false,
+      adty_archived_site_owner: true,
+      adty_referral_enabled: true,
+    })
+
+    const links = collectLinks()
+    expect(links.find((link) => link.id === 'console')).toEqual({
+      id: 'console',
+      title: 'Console',
+      href: '/site-owner/history',
+    })
+    expect(links.find((link) => link.id === 'model-status')).toBeUndefined()
+    expect(links.find((link) => link.id === 'affiliate')).toBeUndefined()
+  })
 })

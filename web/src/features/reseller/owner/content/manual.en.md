@@ -106,7 +106,7 @@ Includes summary KPIs, a **Cover Pending Commissions** button, and 5 tabs (`With
 ### 3.9 Earnings Withdrawals
 
 - **USDT Only (4 Networks)**: `TRC20` (starts with `T`) and `BEP20 / POLYGON / XLAYER` (starts with `0x`). Alipay and WeChat Pay are not supported for owner withdrawals.
-- **Thresholds, Fees & Locked Exchange Rate**: Live minimum amount, fixed fee, and exchange-rate snapshot are shown on the form; **the owner USDT withdrawal rate defaults to `1.0000` and is strictly bounded to `[0.95, 1.05]`**. Submission requires **digest-bound step-up verification (live browser session only; PAT prohibited)**.
+- **Thresholds, Fees & Locked Exchange Rate**: Live minimum amount, fixed fee, and exchange-rate snapshot are shown on the form; **the owner USDT withdrawal rate must be explicitly configured by Root within `[0.95, 1.05]` (submissions are rejected until configured)**. Submission requires **digest-bound step-up verification (live browser session only; PAT prohibited)**.
 - **Hourly Batch Settlement & Immediate Availability (0 Freeze Period)**: Finalized spread earnings and 5% partner referral rewards batch-settle into your earnings wallet at the top of each hour (with live current-hour estimates shown in the console) and **become immediately available for USDT earnings withdrawals (reviewed and paid offline by Root), `site_customer` voucher issuance, subsite bonus/referral coverage, and earnings-to-margin transfers**. If an operating-wallet shortfall triggers a `SettleHoldReason` hold, positive earnings credits, withdrawals, voucher issuance, and earnings-to-margin transfers pause until resolved with platform support.
 - Pending requests can be self-canceled until platform admins mark them `paying`.
 

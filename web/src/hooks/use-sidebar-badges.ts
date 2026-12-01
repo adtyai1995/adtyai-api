@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { type QueryClient, useQuery } from '@tanstack/react-query'
 
 import { api } from '@/lib/api'
+import { isPureSiteOwnerAccount } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -285,11 +286,14 @@ export function useSidebarBadges(): {
     _failedLabel?: string
   ) => string | undefined
 } {
-  const userID = useAuthStore((state) => state.auth.user?.id ?? 0)
+  const user = useAuthStore((state) => state.auth.user)
+  const userID = user?.id ?? 0
+  const isArchivedOnlyPureOwner =
+    isPureSiteOwnerAccount(user) && !user?.adty_site_owner
   const query = useQuery({
     queryKey: [...sidebarBadgeKeys.all, userID],
     queryFn: getSidebarBadges,
-    enabled: userID > 0,
+    enabled: userID > 0 && !isArchivedOnlyPureOwner,
     staleTime: SIDEBAR_BADGE_STALE_TIME_MS,
     // Keep the existing referral sidebar cadence so that badge does not go
     // staler. The interval itself is not a newly signed official rule.

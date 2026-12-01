@@ -23,7 +23,7 @@ import type { TopNavLink } from '@/components/layout/types'
 import { resolveDocsLink } from '@/hooks/use-docs-link'
 import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
-import { ROLE } from '@/lib/roles'
+import { isPureSiteOwnerAccount, ROLE } from '@/lib/roles'
 import { readReferralEnabledFromStatus } from '@/lib/status-query'
 import { subsiteDocument } from '@/lib/subsite-document'
 import { useAuthStore } from '@/stores/auth-store'
@@ -61,8 +61,9 @@ export function useTopNavLinks(): TopNavLink[] {
 
   const isAuthed = !!user
   const isAdmin = Boolean(user && user.role >= ROLE.ADMIN)
-  const isSiteOwner = user?.adty_site_owner === true
-  const isPureSiteOwner = isSiteOwner && !isAdmin
+  const isSiteOwner =
+    user?.adty_site_owner === true || user?.adty_archived_site_owner === true
+  const isPureSiteOwner = isPureSiteOwnerAccount(user)
   const isStaff = (user?.staff_site_id ?? 0) > 0
   const isTeamEmployee = user?.is_team_employee === true
 
@@ -73,12 +74,18 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ id: 'home', title: t('Home'), href: '/' })
   }
 
-  // Console -> /dashboard (or /site-owner/overview for pure site owners)
+  // Console -> /dashboard (or /site-owner/overview for active pure site owners, /site-owner/history for archived-only pure site owners)
   if (modules?.console !== false) {
+    let consoleHref = '/dashboard'
+    if (isPureSiteOwner) {
+      consoleHref = user?.adty_site_owner
+        ? '/site-owner/overview'
+        : '/site-owner/history'
+    }
     links.push({
       id: 'console',
       title: t('Console'),
-      href: isPureSiteOwner ? '/site-owner/overview' : '/dashboard',
+      href: consoleHref,
     })
   }
 

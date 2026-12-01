@@ -16,8 +16,8 @@ export interface ProtocolHelpers {
   parseResponsesInput(body: DecodedBody, options?: Record<string, unknown>): Record<string, unknown>;
   responsesVideoText(input: unknown): string;
   renderProgressEvents(ctx: unknown, task: TaskView, previousState: unknown, options?: Record<string, unknown>): unknown;
-  renderResponsesFinal(ctx: unknown, task: TaskView): unknown;
-  renderVideoFinal(ctx: unknown, task: TaskView): unknown;
+  renderResponsesFinal(text: string, meta?: string | Record<string, unknown>): unknown;
+  renderVideoFinal(task: TaskView, options?: Record<string, unknown>): unknown;
   extractArtifactData(task: unknown): unknown;
   filePlaceholder(file: FileReference | Record<string, unknown>): FilePlaceholder;
   headerGet(headers: Readonly<Record<string, string>> | null | undefined, name: string): string;

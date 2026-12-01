@@ -73,9 +73,46 @@ async function fetchHomePageContent(): Promise<string> {
   return res.data.data.trim()
 }
 
+function extractNormalizedHost(rawUrl?: string): string {
+  const trimmed = (rawUrl ?? '').trim()
+  if (!trimmed) return ''
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`
+    return new URL(withScheme).hostname.trim().toLowerCase().replace(/\.+$/, '')
+  } catch {
+    return ''
+  }
+}
+
+function isBlockedHomeIframeHost(
+  targetHost: string,
+  blockedHosts: readonly string[]
+): boolean {
+  const host = targetHost.trim().toLowerCase().replace(/\.+$/, '')
+  if (!host) return true
+  for (const rawBlocked of blockedHosts) {
+    const blocked = rawBlocked.trim().toLowerCase().replace(/\.+$/, '')
+    if (!blocked) continue
+    if (host === blocked || host.endsWith(`.${blocked}`)) {
+      return true
+    }
+    const labels = blocked.split('.')
+    if (labels.length >= 3) {
+      const parentDomain = labels.slice(1).join('.')
+      if (host === parentDomain || host.endsWith(`.${parentDomain}`)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function classifyCustomHomePageContent(
   raw: string,
-  currentHostname: string
+  currentHostname: string,
+  extraBlockedHosts: readonly string[] = []
 ): CustomHomePageTarget {
   const trimmed = raw.trim()
   if (!trimmed) {
@@ -105,7 +142,10 @@ function classifyCustomHomePageContent(
         parsed.protocol === 'https:' &&
         targetHost !== '' &&
         currentHost !== '' &&
-        targetHost !== currentHost
+        !isBlockedHomeIframeHost(targetHost, [
+          currentHost,
+          ...extraBlockedHosts,
+        ])
       ) {
         return { kind: 'iframe', url: parsed.href }
       }
@@ -185,10 +225,17 @@ export function AdtyLanding() {
   })
 
   const currentHostname = isClient ? window.location.hostname : ''
+  const extraBlockedHosts = [
+    extractNormalizedHost(baseUrl),
+    extractNormalizedHost(
+      typeof status?.server_address === 'string' ? status.server_address : ''
+    ),
+  ].filter(Boolean)
   const resolvedHome = isClient
     ? classifyCustomHomePageContent(
         homeContentQuery.data ?? '',
-        currentHostname
+        currentHostname,
+        extraBlockedHosts
       )
     : { kind: 'default' as const }
 

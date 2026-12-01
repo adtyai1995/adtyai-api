@@ -70,6 +70,14 @@ export interface UserProfile {
   sidebar_modules?: string | Record<string, unknown>
   /** Bound Telegram chat ID (notification-only) */
   telegram_id?: string
+  /** Forced password rotation flag from /api/user/self */
+  must_change_password?: boolean
+  /** Forced 2FA rebind flag from /api/user/self */
+  twofa_rebind_required?: boolean
+  /** Active or closing subsite owner flag */
+  adty_site_owner?: boolean
+  /** Archived subsite owner flag */
+  adty_archived_site_owner?: boolean
 }
 
 /**

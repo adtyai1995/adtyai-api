@@ -70,7 +70,7 @@ function dateInputToUnixSeconds(
 ): number | undefined {
   const trimmed = value.trim()
   if (!trimmed) return undefined
-  const suffix = endOfDay ? 'T23:59:59' : 'T00:00:00'
+  const suffix = endOfDay ? 'T23:59:59+08:00' : 'T00:00:00+08:00'
   const parsed = new Date(`${trimmed}${suffix}`)
   const ms = parsed.getTime()
   if (!Number.isFinite(ms)) return undefined

@@ -392,7 +392,7 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
                 id: 'actions',
                 header: t('Actions'),
                 cell: (row) =>
-                  row.status === 'pending' ? (
+                  row.status === 'pending' && !row.attempt_open ? (
                     <Button
                       type='button'
                       size='sm'

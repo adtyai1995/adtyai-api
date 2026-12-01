@@ -152,7 +152,20 @@ function redirectToSignIn(): void {
 api.interceptors.response.use(
   (response) => {
     if (response.config.acceptAuthRotation && response.data?.success === true) {
-      applyAuthRotation(response.data.data)
+      const payload = response.data.data
+      const isReloginOrPlainBackupCodes =
+        typeof payload === 'object' &&
+        payload !== null &&
+        ((payload as { relogin_required?: unknown }).relogin_required ===
+          true ||
+          (Array.isArray(
+            (payload as { backup_codes?: unknown }).backup_codes
+          ) &&
+            typeof (payload as { access_token?: unknown }).access_token !==
+              'string'))
+      if (!isReloginOrPlainBackupCodes) {
+        applyAuthRotation(payload)
+      }
     }
 
     return response

@@ -30,6 +30,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { financialDisplayText } from '@/lib/finance-display'
 import { formatTimestampToDate } from '@/lib/format'
@@ -62,6 +66,7 @@ const ACTIVE_CLOSE_MAIL_STATUSES = new Set([
 
 export function CloseMailCard(props: { siteId: number }) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const [page, setPage] = useState(1)
   const [batch, setBatch] = useState(0)
   const [reason, setReason] = useState('')
@@ -89,14 +94,33 @@ export function CloseMailCard(props: { siteId: number }) {
     },
   })
   const resolve = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       row,
       decision,
     }: {
       row: CloseMailRecipient
       decision: string
-    }) => resolveCloseMail(props.siteId, row, decision, reason),
-    onSuccess: () => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: props.siteId, action: 'close_mail_resolve' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Resolving a closure notification record requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await resolveCloseMail(
+        props.siteId,
+        row,
+        decision,
+        reason,
+        proof.proof_token
+      )
+      return true
+    },
+    onSuccess: (resolved) => {
+      if (!resolved) return
       setReason('')
       void query.refetch()
     },
@@ -221,6 +245,7 @@ export function CloseMailCard(props: { siteId: number }) {
           />
         </>
       )}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

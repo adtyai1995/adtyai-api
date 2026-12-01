@@ -50,6 +50,7 @@ const CLOUDFLARE_KEYS = [
   'aliyun_domain',
   'domain_mainland_target',
   'edge_acme_alias_suffix',
+  'edge_acme_email',
   'edge_main_site_host',
   'edge_main_site_origin_sni',
 ] as const

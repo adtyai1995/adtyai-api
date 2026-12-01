@@ -168,7 +168,7 @@ export function enable2FA(
   code: string,
   flowToken: string,
   signal: AbortSignal
-): Promise<unknown> {
+): Promise<{ committed?: boolean; relogin_required?: boolean } | undefined> {
   return authResult(
     api.post(
       '/api/user/2fa/enable',

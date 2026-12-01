@@ -27,24 +27,71 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
+
+const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function toShanghaiParts(date: Date) {
+  const shifted = new Date(date.getTime() + SHANGHAI_OFFSET_MS)
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    weekday: shifted.getUTCDay(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+    second: shifted.getUTCSeconds(),
+  }
+}
+
+function shanghaiWallDate(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ms = 0
+): Date {
+  return new Date(
+    Date.UTC(year, month - 1, day, hour, minute, second, ms) -
+      SHANGHAI_OFFSET_MS
+  )
+}
+
+function formatShanghaiDateTime(date: Date): string {
+  const p = toShanghaiParts(date)
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+}
+
+function toInputValue(date?: Date): string {
+  if (!date) return ''
+  const p = toShanghaiParts(date)
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`
+}
+
+function fromInputValue(value: string): Date | undefined {
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed}:00`
+    : trimmed
+  const withOffset = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized)
+    ? normalized
+    : `${normalized}+08:00`
+  const date = new Date(withOffset)
+  return Number.isNaN(date.getTime()) ? undefined : date
+}
 
 interface CompactDateTimeRangePickerProps {
   start?: Date
   end?: Date
   onChange: (range: { start?: Date; end?: Date }) => void
   className?: string
-}
-
-function toInputValue(date?: Date): string {
-  return date ? dayjs(date).format('YYYY-MM-DDTHH:mm:ss') : ''
-}
-
-function fromInputValue(value: string): Date | undefined {
-  if (!value) return undefined
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? undefined : date
 }
 
 export function CompactDateTimeRangePicker({
@@ -61,15 +108,17 @@ export function CompactDateTimeRangePicker({
 
   const label = useMemo(() => {
     if (!start && !end) return t('Date Range')
-    const startText = start ? dayjs(start).format('YYYY-MM-DD HH:mm:ss') : '-'
-    const endText = end ? dayjs(end).format('YYYY-MM-DD HH:mm:ss') : '-'
+    const startText = start ? formatShanghaiDateTime(start) : '-'
+    const endText = end ? formatShanghaiDateTime(end) : '-'
     return `${startText} ~ ${endText}`
   }, [end, start, t])
 
   const mobileLabel = useMemo(() => {
     if (!start || !end) return label
-    if (dayjs(start).isSame(end, 'day')) {
-      return `${dayjs(start).format('MM/DD HH:mm:ss')}–${dayjs(end).format('HH:mm:ss')}`
+    const sp = toShanghaiParts(start)
+    const ep = toShanghaiParts(end)
+    if (sp.year === ep.year && sp.month === ep.month && sp.day === ep.day) {
+      return `${pad2(sp.month)}/${pad2(sp.day)} ${pad2(sp.hour)}:${pad2(sp.minute)}:${pad2(sp.second)}–${pad2(ep.hour)}:${pad2(ep.minute)}:${pad2(ep.second)}`
     }
     return label
   }, [start, end, label])
@@ -103,27 +152,36 @@ export function CompactDateTimeRangePicker({
   }
 
   const applyPreset = (kind: 'today' | '7d' | 'week' | '30d' | 'month') => {
-    const now = dayjs()
+    const p = toShanghaiParts(new Date())
+    const todayEnd = shanghaiWallDate(p.year, p.month, p.day, 23, 59, 59, 999)
     const presets = {
       today: {
-        start: now.startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
+        start: shanghaiWallDate(p.year, p.month, p.day, 0, 0, 0, 0),
+        end: todayEnd,
       },
       '7d': {
-        start: now.subtract(6, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
+        start: shanghaiWallDate(p.year, p.month, p.day - 6, 0, 0, 0, 0),
+        end: todayEnd,
       },
       week: {
-        start: now.startOf('week').toDate(),
-        end: now.endOf('week').toDate(),
+        start: shanghaiWallDate(p.year, p.month, p.day - p.weekday, 0, 0, 0, 0),
+        end: shanghaiWallDate(
+          p.year,
+          p.month,
+          p.day + (6 - p.weekday),
+          23,
+          59,
+          59,
+          999
+        ),
       },
       '30d': {
-        start: now.subtract(29, 'day').startOf('day').toDate(),
-        end: now.endOf('day').toDate(),
+        start: shanghaiWallDate(p.year, p.month, p.day - 29, 0, 0, 0, 0),
+        end: todayEnd,
       },
       month: {
-        start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
+        start: shanghaiWallDate(p.year, p.month, 1, 0, 0, 0, 0),
+        end: shanghaiWallDate(p.year, p.month + 1, 0, 23, 59, 59, 999),
       },
     }
     const range = presets[kind]

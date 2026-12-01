@@ -122,6 +122,23 @@ describe('ProfileDropdown', () => {
     expect(screen.queryByText('·')).toBeNull()
   })
 
+  it('hides Profile and Wallet for archived-only pure site owners while keeping Security & Access', () => {
+    setAuthUser({
+      role: ROLE.USER,
+      adty_site_owner: false,
+      adty_archived_site_owner: true,
+      group: 'default',
+    })
+
+    render(<ProfileDropdown />)
+
+    expect(screen.queryByRole('menuitem', { name: 'Profile' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Wallet' })).toBeNull()
+    expect(
+      screen.getByRole('menuitem', { name: 'Security & Access' })
+    ).toBeTruthy()
+  })
+
   it('keeps Profile and Wallet visible for admins who also own a site', () => {
     setAuthUser({
       role: ROLE.ADMIN,

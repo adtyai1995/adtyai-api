@@ -24,6 +24,7 @@ import { StaticDataTable } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
 import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { DEFAULT_BILLING_TIMEZONE } from '@/lib/billing-engine/types'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -228,7 +229,7 @@ function describeCondition(
 ): string {
   if (cond.source === SOURCE_TIME) {
     const fn = t(TIME_FUNC_LABELS[cond.timeFunc] || cond.timeFunc)
-    const tz = cond.timezone || 'UTC'
+    const tz = cond.timezone || DEFAULT_BILLING_TIMEZONE
     if (cond.mode === MATCH_RANGE) {
       return `${fn} ${cond.rangeStart}:00~${cond.rangeEnd}:00 (${tz})`
     }

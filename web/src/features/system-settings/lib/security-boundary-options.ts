@@ -55,6 +55,9 @@ const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'WorkerValidKey',
   'WorkerAllowHttpImageRequestEnabled',
   'TaskPluginEnabled',
+  'SelfUseModeEnabled',
+  'HomePageContent',
+  'tool_price_setting.prices',
   'adty_site_setting.api_base_url',
   'adty_site_setting.site_url',
   'global.pass_through_request_enabled',
@@ -64,9 +67,22 @@ const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'adty_bepusdt.trade_types',
 ])
 
+const SECURITY_BOUNDARY_OPTION_PREFIXES = [
+  'fetch_setting.',
+  'quota_setting.',
+  'adty_epay_setting.',
+  'adty_topup_setting.',
+  'adty_bepusdt.',
+  'adty_site_setting.',
+] as const
+
 export function isSecurityBoundaryOptionKey(key: string): boolean {
   const trimmed = key.trim()
-  if (trimmed.startsWith('fetch_setting.')) {
+  if (
+    SECURITY_BOUNDARY_OPTION_PREFIXES.some((prefix) =>
+      trimmed.startsWith(prefix)
+    )
+  ) {
     return true
   }
   return SECURITY_BOUNDARY_OPTION_KEYS.has(trimmed)

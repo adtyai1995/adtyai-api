@@ -208,30 +208,29 @@ export function UsersMutateDrawer({
       ) {
         delete payload.admin_permissions
       }
-      // Resetting a password, rewriting admin permissions, or creating an
-      // administrator changes who can sign in or what they may do.
+      // All admin user mutations require interactive step-up verification
+      // bound to the target user ID or created account role.
       let proofToken: string | undefined
       if (isUpdate && currentRow) {
-        if (payload.password || payload.admin_permissions) {
-          const proof = await requestVerification({
-            scope: 'admin.user.update',
-            context: { user_id: currentRow.id },
-            title: t('Verify to update user credentials'),
-            description: t(
-              'Confirm your identity before changing the account {{username}}.',
-              { username: currentRow.username }
-            ),
-          })
-          if (!proof) return
-          proofToken = proof.proof_token
-        }
-      } else if ((payload.role ?? 0) >= ROLE.ADMIN) {
+        const proof = await requestVerification({
+          scope: 'admin.user.update',
+          context: { user_id: currentRow.id },
+          title: t('Verify to update user credentials'),
+          description: t(
+            'Confirm your identity before changing the account {{username}}.',
+            { username: currentRow.username }
+          ),
+        })
+        if (!proof) return
+        proofToken = proof.proof_token
+      } else {
+        const targetRole = payload.role ?? ROLE.USER
         const proof = await requestVerification({
           scope: 'admin.user.create',
-          context: { role: payload.role ?? ROLE.ADMIN },
-          title: t('Verify to create administrator'),
+          context: { role: targetRole },
+          title: t('Verify to create user'),
           description: t(
-            'Confirm your identity before creating an administrator account.'
+            'Confirm your identity before creating a new user account.'
           ),
         })
         if (!proof) return

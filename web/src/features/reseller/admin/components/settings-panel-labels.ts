@@ -77,6 +77,8 @@ export function resellerFieldLabel(
       return t('Enable mainland China acceleration')
     case 'edge_acme_alias_suffix':
       return t('ACME verification alias suffix')
+    case 'edge_acme_email':
+      return t('ACME registration email')
     case 'edge_acme_staging':
       return t('ACME staging environment')
     case 'edge_node_ip':

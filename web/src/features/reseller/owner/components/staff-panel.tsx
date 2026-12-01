@@ -77,7 +77,6 @@ export function StaffPanel(props: { siteId: number; closing?: boolean }) {
     support: t('Customer support'),
     finance: t('Finance'),
     operations: t('Operations'),
-    manager: t('Management'),
   }
   let confirmLabel = t('Delete')
   if (confirming?.action === 'status') {

@@ -73,9 +73,6 @@ export function CapabilityBento() {
     t('Allowed models'),
     t('Group'),
     t('IP allowlist'),
-    'RPM',
-    'TPM',
-    t('Concurrency'),
   ]
   const payments = [
     t('Alipay'),

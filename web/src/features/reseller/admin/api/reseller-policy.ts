@@ -58,11 +58,13 @@ export async function getAdminSiteInviteBatchPolicy(): Promise<{
 
 export async function saveAdminSiteInviteBatchPolicy(
   threshold: string,
-  windowHours: string
+  windowHours: string,
+  proofToken: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<{ saved: boolean }>>(
     `${BASE}/site-referral/batch-policy`,
-    { threshold, window_hours: windowHours }
+    { threshold, window_hours: windowHours },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

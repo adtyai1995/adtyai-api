@@ -335,6 +335,13 @@ export function SettingsDomainsSection(props: {
             disabled={secretsDisabled}
             onChange={(value) => onSet('edge_acme_alias_suffix', value)}
           />
+          <TextField
+            label={t('ACME registration email')}
+            placeholder='ops@example.com'
+            value={drafts.edge_acme_email}
+            disabled={secretsDisabled}
+            onChange={(value) => onSet('edge_acme_email', value)}
+          />
           <div className='space-y-2 sm:col-span-2'>
             <Label htmlFor='reseller-edge-node-ips'>
               {t('Edge node IPv4 addresses (one per line)')}

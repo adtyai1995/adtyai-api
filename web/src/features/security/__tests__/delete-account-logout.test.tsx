@@ -232,4 +232,56 @@ describe('DeleteAccountDialog logout cleanup and email cooldown', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(navigateMock).toHaveBeenCalledWith({ to: '/sign-in', replace: true })
   })
+
+  it('fails closed with a Retry action when precheck fails and renders localized commission statuses and pending negative offset', async () => {
+    vi.useFakeTimers()
+    getAccountDeletionPrecheckMock
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        can_delete: true,
+        personal_balance_quota: 500000,
+        personal_balance_usd: '1.00',
+        commissions_by_status: { pending_coverage: '2.50', risk_held: '0.75' },
+        pending_negative_usd: '0.40',
+        has_forfeitable_assets: true,
+        waiver_required: true,
+        has_active_led_team: false,
+        team_locked_balance_quota: 0,
+        team_locked_balance_usd: '0',
+        verification_mode: 'email_code',
+        twofa_required: false,
+      })
+    const queryClient = new QueryClient()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DeleteAccountDialog open onOpenChange={vi.fn()} username='alice' />
+      </QueryClientProvider>
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      vi.advanceTimersByTime(5_000)
+    })
+
+    expect(
+      screen.getByText(
+        'Failed to check account deletion eligibility. Please retry.'
+      )
+    ).toBeTruthy()
+    expect(
+      screen
+        .getByRole('button', { name: 'Delete Account' })
+        .hasAttribute('disabled')
+    ).toBe(true)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText(/Pending coverage: \$2\.50/)).toBeTruthy()
+    expect(screen.getByText(/Under review: \$0\.75/)).toBeTruthy()
+    expect(screen.getByText(/Pending negative offset: 0\.40 USD/)).toBeTruthy()
+  })
 })

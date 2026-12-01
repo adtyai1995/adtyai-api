@@ -74,13 +74,25 @@ export function isPerCallBilling(other: {
   return (other.model_price ?? 0) > 0
 }
 
+const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000
+
 /**
- * Get default time range (today 00:00:00 to now + 1 hour)
+ * Get default time range (Asia/Shanghai today 00:00:00 to now + 1 hour)
  */
 export function getDefaultTimeRange(): { start: Date; end: Date } {
   const now = new Date()
-  const start = new Date(now)
-  start.setHours(0, 0, 0, 0)
+  const shanghai = new Date(now.getTime() + SHANGHAI_OFFSET_MS)
+  const start = new Date(
+    Date.UTC(
+      shanghai.getUTCFullYear(),
+      shanghai.getUTCMonth(),
+      shanghai.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    ) - SHANGHAI_OFFSET_MS
+  )
   const end = new Date(now.getTime() + 3600 * 1000) // +1 hour
 
   return { start, end }

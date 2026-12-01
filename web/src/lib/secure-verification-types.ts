@@ -291,6 +291,7 @@ export type VerificationOperation =
               | 'group_delete'
               | 'team_create'
               | 'team_registration_create'
+              | 'site_referral_batch_policy'
           }
         | {
             action:
@@ -341,6 +342,8 @@ export type VerificationOperation =
           | 'tier_principal'
           | 'tiers_update'
           | 'commission_margin'
+          | 'hourly_settlement_run'
+          | 'close_mail_resolve'
       }
     }
   | {
@@ -396,6 +399,7 @@ export type VerificationOperation =
         | 'adty.referral.admin.write'
         | 'adty.admin.data_retention'
         | 'adty.admin.pricing_policy'
+        | 'adty.admin.site.adjust'
         | 'adty.admin.voucher.issue'
         | 'adty.admin.site.lifecycle'
         | 'adty.admin.reseller.settings'

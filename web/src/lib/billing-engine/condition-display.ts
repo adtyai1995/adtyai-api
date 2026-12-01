@@ -71,7 +71,7 @@ function timeComparison(node: ExpressionNode): TimeComparison | null {
     if (arg.kind !== 'literal' || typeof arg.value !== 'string') {
       return null
     }
-    timezone = arg.value.trim() || 'UTC'
+    timezone = arg.value.trim() || DEFAULT_BILLING_TIMEZONE
   }
   return {
     name: node.left.name as TimeFunction,

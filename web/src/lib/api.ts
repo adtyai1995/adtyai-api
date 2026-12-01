@@ -210,7 +210,11 @@ export async function getNotice(): Promise<{
 export function disable2FA(
   proofToken: string,
   signal?: AbortSignal
-): Promise<{ notification_warning?: boolean }> {
+): Promise<{
+  committed?: boolean
+  relogin_required?: boolean
+  notification_warning?: boolean
+}> {
   return authResult(
     api.post(
       '/api/user/2fa/disable',
@@ -229,7 +233,11 @@ export function disable2FA(
 export function regenerate2FABackupCodes(
   proofToken: string,
   signal?: AbortSignal
-): Promise<{ backup_codes: string[]; notification_warning?: boolean }> {
+): Promise<{
+  backup_codes: string[]
+  relogin_required?: boolean
+  notification_warning?: boolean
+}> {
   return authResult(
     api.post(
       '/api/user/2fa/backup_codes',

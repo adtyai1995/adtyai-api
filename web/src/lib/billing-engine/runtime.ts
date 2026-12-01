@@ -114,6 +114,17 @@ function billingString(value: unknown, depth = 0): string {
   return String(value)
 }
 
+function shanghaiTimeValues(now: Date): Record<TimeFunction, number> {
+  const shanghai = new Date(now.getTime() + 8 * 3600 * 1000)
+  return {
+    hour: shanghai.getUTCHours(),
+    minute: shanghai.getUTCMinutes(),
+    weekday: shanghai.getUTCDay(),
+    month: shanghai.getUTCMonth() + 1,
+    day: shanghai.getUTCDate(),
+  }
+}
+
 function timeInBillingZone(
   now: Date,
   zone: string
@@ -124,7 +135,7 @@ function timeInBillingZone(
       detail: 'simulation time',
     })
   }
-  const timezone = zone.trim() || 'UTC'
+  const timezone = zone.trim() || DEFAULT_BILLING_TIMEZONE
   // Go's Local refers to the server's process zone, which the browser cannot know.
   if (timezone === 'Local') {
     throw new BillingExpressionError({
@@ -156,13 +167,7 @@ function timeInBillingZone(
       throw new RangeError('timezone')
     }
   } catch {
-    return {
-      hour: now.getUTCHours(),
-      minute: now.getUTCMinutes(),
-      weekday: now.getUTCDay(),
-      month: now.getUTCMonth() + 1,
-      day: now.getUTCDate(),
-    }
+    return shanghaiTimeValues(now)
   }
   const parts = Object.fromEntries(
     formatter.formatToParts(now).map((part) => [part.type, part.value])
@@ -514,9 +519,7 @@ class BillingRuntime {
     const zone =
       args.length === 0
         ? this.defaultTimezone
-        : this.string(args[0]).trim() ||
-          this.context.businessTimezone?.trim() ||
-          ''
+        : this.string(args[0]).trim() || this.defaultTimezone
     let values = this.timeValues.get(zone)
     if (!values) {
       values = timeInBillingZone(this.now, zone)

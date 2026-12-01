@@ -242,6 +242,7 @@ export type ResellerSettings = {
   fallback_origin: string
   edge_mainland_enabled?: boolean
   edge_acme_alias_suffix?: string
+  edge_acme_email?: string
   edge_acme_staging?: boolean
   edge_node_ip?: string
   edge_node_ips?: string[] | null

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { AlertTriangle } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,7 +28,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
-import { disable2FA } from '@/lib/api'
+import { clearAuthenticatedClientState, disable2FA } from '@/lib/api'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
 
@@ -38,6 +40,8 @@ interface TwoFADisableDialogProps {
 
 export function TwoFADisableDialog(props: TwoFADisableDialogProps) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const confirmId = useId()
   const [confirmed, setConfirmed] = useState(false)
   const security = useAccountSecurity()
@@ -64,6 +68,11 @@ export function TwoFADisableDialog(props: TwoFADisableDialogProps) {
     if (!result) return
     toast.success(t('Two-factor authentication disabled'))
     props.onOpenChange(false)
+    if (result.relogin_required) {
+      clearAuthenticatedClientState(queryClient)
+      void navigate({ to: '/sign-in', replace: true })
+      return
+    }
     props.onSuccess()
   }
 

@@ -316,9 +316,13 @@ export async function saveAdminSiteBonusMarginFill(
   requireServerSuccess(res.data)
 }
 
-export async function runHourlySettlementNow(): Promise<HourlySettlementRunResult> {
+export async function runHourlySettlementNow(
+  proofToken: string
+): Promise<HourlySettlementRunResult> {
   const res = await api.post<ApiResponse<HourlySettlementRunResult>>(
-    `${BASE}/hourly-settlement/run`
+    `${BASE}/hourly-settlement/run`,
+    undefined,
+    securityProofConfig(proofToken)
   )
   return requireServerSuccess(res.data).data
 }

@@ -75,12 +75,18 @@ export function Security() {
       </Empty>
     )
   } else {
-    const profileSiteOwner = (profile as { adty_site_owner?: boolean })
-      .adty_site_owner
-    const isSiteOwner = Boolean(profileSiteOwner ?? authUser?.adty_site_owner)
+    const profileSiteOwner = profile.adty_site_owner
+    const profileArchivedOwner = profile.adty_archived_site_owner
+    const isActiveSiteOwner = Boolean(
+      profileSiteOwner ?? authUser?.adty_site_owner
+    )
+    const isAnySiteOwner = Boolean(
+      isActiveSiteOwner ||
+      (profileArchivedOwner ?? authUser?.adty_archived_site_owner)
+    )
     const showAccountDeleteCard =
-      profile.role < ROLE.SUPER_ADMIN && !isSiteOwner
-    const showPrivacyCard = !(isSiteOwner && profile.role < ROLE.ADMIN)
+      profile.role < ROLE.SUPER_ADMIN && !isActiveSiteOwner
+    const showPrivacyCard = !(isAnySiteOwner && profile.role < ROLE.ADMIN)
 
     const mustChangePassword = Boolean(authUser?.must_change_password)
     const twofaRebindRequired = Boolean(authUser?.twofa_rebind_required)

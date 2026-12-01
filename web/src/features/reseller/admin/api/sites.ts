@@ -327,11 +327,13 @@ export async function resolveCloseMail(
   siteId: number,
   row: CloseMailRecipient,
   decision: string,
-  reason: string
+  reason: string,
+  proofToken: string
 ) {
   const res = await api.post<ApiResponse<null>>(
     `${BASE}/sites/${siteId}/close-mail`,
-    { recipient_id: row.id, attempt: row.attempt_count, decision, reason }
+    { recipient_id: row.id, attempt: row.attempt_count, decision, reason },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }

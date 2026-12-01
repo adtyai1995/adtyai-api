@@ -45,6 +45,7 @@ import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { changeAccountPassword } from '@/features/profile/api'
 import { clearAuthenticatedClientState } from '@/lib/api'
 import { accountPasswordSchema } from '@/lib/password-policy'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
 
@@ -160,6 +161,14 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
       clearAuthenticatedClientState(queryClient)
       void navigate({ to: '/sign-in', replace: true })
       return
+    }
+    const { user: currentUser, setUser } = useAuthStore.getState().auth
+    if (currentUser) {
+      setUser({
+        ...currentUser,
+        must_change_password: false,
+        has_password: result.has_password ?? true,
+      })
     }
     toast.success(
       t(

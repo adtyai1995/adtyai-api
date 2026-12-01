@@ -46,6 +46,26 @@ import { useAccountSecurity } from '../../hooks/use-account-security'
 const DELETE_CONFIRM_COUNTDOWN_SECONDS = 5
 const EMAIL_CODE_COOLDOWN_SECONDS = 60
 
+function commissionStatusLabel(
+  status: string,
+  t: (key: string) => string
+): string {
+  switch (status.trim().toLowerCase()) {
+    case 'pending':
+      return t('Pending')
+    case 'available':
+      return t('Available')
+    case 'covered':
+      return t('Covered')
+    case 'pending_coverage':
+      return t('Pending coverage')
+    case 'risk_held':
+      return t('Under review')
+    default:
+      return status
+  }
+}
+
 interface DeleteAccountDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -68,6 +88,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const [waiveAssets, setWaiveAssets] = useState(false)
   const [precheck, setPrecheck] = useState<AccountDeletionPrecheck | null>(null)
   const [precheckLoading, setPrecheckLoading] = useState(false)
+  const [precheckError, setPrecheckError] = useState(false)
   const [sendingCode, setSendingCode] = useState(false)
   const [countdown, setCountdown] = useState(DELETE_CONFIRM_COUNTDOWN_SECONDS)
   const {
@@ -77,6 +98,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     reset: resetEmailCooldown,
   } = useCountdown({ initialSeconds: EMAIL_CODE_COOLDOWN_SECONDS })
   const codeAbortRef = useRef<AbortController | null>(null)
+  const precheckAbortRef = useRef<AbortController | null>(null)
   const security = useAccountSecurity()
   const cancel = security.cancel
 
@@ -86,6 +108,32 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     setSendingCode(false)
   }, [])
 
+  const loadPrecheck = useCallback(() => {
+    precheckAbortRef.current?.abort()
+    const controller = new AbortController()
+    precheckAbortRef.current = controller
+    setPrecheckLoading(true)
+    setPrecheckError(false)
+    void getAccountDeletionPrecheck(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setPrecheck(data)
+          setPrecheckError(false)
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setPrecheck(null)
+          setPrecheckError(true)
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPrecheckLoading(false)
+        }
+      })
+  }, [])
+
   useEffect(() => {
     setConfirmation('')
     setCode('')
@@ -93,32 +141,18 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     setTwofaCode('')
     setWaiveAssets(false)
     setPrecheck(null)
+    setPrecheckError(false)
     resetEmailCooldown()
     if (!props.open) {
+      precheckAbortRef.current?.abort()
+      precheckAbortRef.current = null
       setPrecheckLoading(false)
       abortCodeRequest()
       cancel()
       setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
       return
     }
-    const precheckController = new AbortController()
-    setPrecheckLoading(true)
-    void getAccountDeletionPrecheck(precheckController.signal)
-      .then((data) => {
-        if (!precheckController.signal.aborted) {
-          setPrecheck(data)
-        }
-      })
-      .catch(() => {
-        if (!precheckController.signal.aborted) {
-          setPrecheck(null)
-        }
-      })
-      .finally(() => {
-        if (!precheckController.signal.aborted) {
-          setPrecheckLoading(false)
-        }
-      })
+    loadPrecheck()
     setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
     const timer = window.setInterval(() => {
       setCountdown((prev) => {
@@ -130,7 +164,8 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
       })
     }, 1000)
     return () => {
-      precheckController.abort()
+      precheckAbortRef.current?.abort()
+      precheckAbortRef.current = null
       window.clearInterval(timer)
     }
   }, [
@@ -140,10 +175,13 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     cancel,
     abortCodeRequest,
     resetEmailCooldown,
+    loadPrecheck,
   ])
 
   useEffect(
     () => () => {
+      precheckAbortRef.current?.abort()
+      precheckAbortRef.current = null
       abortCodeRequest()
       cancel()
     },
@@ -152,6 +190,8 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
 
   const handleOpenChange = (open: boolean) => {
     if (!open) {
+      precheckAbortRef.current?.abort()
+      precheckAbortRef.current = null
       abortCodeRequest()
       resetEmailCooldown()
       security.cancel()
@@ -161,6 +201,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
       setTwofaCode('')
       setWaiveAssets(false)
       setPrecheck(null)
+      setPrecheckError(false)
       setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
     }
     props.onOpenChange(open)
@@ -168,6 +209,9 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
 
   const isFallbackMode = precheck?.verification_mode === 'password_2fa_fallback'
   const isBlocked = precheck !== null && !precheck.can_delete
+  const isPrecheckUnavailable = precheck === null
+  const inputsDisabled =
+    security.pending || precheckLoading || isBlocked || isPrecheckUnavailable
   const waiverRequired = Boolean(precheck?.waiver_required)
   const twofaRequired = Boolean(isFallbackMode && precheck?.twofa_required)
   const verificationReady = isFallbackMode
@@ -175,6 +219,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     : code.trim() !== ''
   const canConfirm =
     !precheckLoading &&
+    precheck !== null &&
     !isBlocked &&
     countdown === 0 &&
     confirmation === props.username &&
@@ -246,6 +291,10 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const commissionEntries = Object.entries(
     precheck?.commissions_by_status ?? {}
   ).filter(([, amount]) => Number(amount) > 0)
+  const pendingNegativeAmount =
+    Number(precheck?.pending_negative_usd ?? 0) > 0
+      ? precheck?.pending_negative_usd
+      : undefined
 
   return (
     <>
@@ -270,6 +319,26 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             )}
           </AlertDescription>
         </Alert>
+        {precheckError && !precheckLoading && (
+          <Alert variant='destructive'>
+            <AlertTriangle className='size-4' />
+            <AlertDescription className='flex items-center justify-between gap-2'>
+              <span>
+                {t(
+                  'Failed to check account deletion eligibility. Please retry.'
+                )}
+              </span>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={loadPrecheck}
+              >
+                {t('Retry')}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
         {isBlocked && (
           <Alert variant='destructive'>
             <AlertTriangle className='size-4' />
@@ -301,8 +370,15 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
               })}
               {commissionEntries.length > 0 &&
                 ` · ${commissionEntries
-                  .map(([status, amt]) => `${status}: $${amt}`)
+                  .map(
+                    ([status, amt]) =>
+                      `${commissionStatusLabel(status, t)}: $${amt}`
+                  )
                   .join(', ')}`}
+              {pendingNegativeAmount &&
+                ` · ${t('Pending negative offset: {{amount}} USD', {
+                  amount: pendingNegativeAmount,
+                })}`}
             </p>
             <div className='flex items-start gap-2 pt-1'>
               <Checkbox
@@ -335,7 +411,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             type='text'
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
-            disabled={security.pending || isBlocked}
+            disabled={inputsDisabled}
             placeholder={props.username}
             autoComplete='off'
           />
@@ -353,7 +429,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
                 id={passwordId}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                disabled={security.pending || isBlocked}
+                disabled={inputsDisabled}
                 autoComplete='current-password'
               />
             </div>
@@ -364,7 +440,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
                   id={twofaId}
                   value={twofaCode}
                   onChange={(event) => setTwofaCode(event.target.value)}
-                  disabled={security.pending || isBlocked}
+                  disabled={inputsDisabled}
                   autoComplete='one-time-code'
                   maxLength={9}
                 />
@@ -379,7 +455,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
                 id={codeId}
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
-                disabled={security.pending || isBlocked}
+                disabled={inputsDisabled}
                 autoComplete='one-time-code'
                 className='min-w-0 flex-1'
               />
@@ -387,10 +463,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
                 type='button'
                 variant='outline'
                 disabled={
-                  sendingCode ||
-                  isEmailCooldownActive ||
-                  security.pending ||
-                  isBlocked
+                  sendingCode || isEmailCooldownActive || inputsDisabled
                 }
                 onClick={handleSendCode}
               >

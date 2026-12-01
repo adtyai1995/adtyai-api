@@ -16,11 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { useSecureVerification } from '@/features/auth/secure-verification'
+import { clearAuthenticatedClientState } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { useAuthStore } from '@/stores/auth-store'
@@ -40,6 +43,8 @@ interface SetupFlow {
 
 export function useTwoFASetup(refreshStatus: () => void | Promise<void>) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
   const verification = useSecureVerification()
@@ -122,10 +127,26 @@ export function useTwoFASetup(refreshStatus: () => void | Promise<void>) {
           await initialize(current)
           return
         }
-        await enable2FA(code, setup.flow_token, current.controller.signal)
+        const result = await enable2FA(
+          code,
+          setup.flow_token,
+          current.controller.signal
+        )
         if (currentFlow.current !== current) return
         cancel()
         toast.success(t('Two-factor authentication enabled successfully!'))
+        if (result?.relogin_required) {
+          clearAuthenticatedClientState(queryClient)
+          void navigate({ to: '/sign-in', replace: true })
+          return
+        }
+        const { user: currentUser, setUser } = useAuthStore.getState().auth
+        if (currentUser?.twofa_rebind_required) {
+          setUser({
+            ...currentUser,
+            twofa_rebind_required: false,
+          })
+        }
         await refreshStatus()
       } catch (error) {
         if (currentFlow.current !== current) return
@@ -151,7 +172,7 @@ export function useTwoFASetup(refreshStatus: () => void | Promise<void>) {
         current.submitting = false
       }
     },
-    [cancel, initialize, refreshStatus, state.phase, t]
+    [cancel, initialize, navigate, queryClient, refreshStatus, state.phase, t]
   )
 
   const setup = 'setup' in state ? (state.setup ?? null) : null

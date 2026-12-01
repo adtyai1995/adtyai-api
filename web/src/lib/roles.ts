@@ -43,3 +43,17 @@ function getRoleLabelKey(role?: number): string {
 export function getRoleLabel(role?: number): string {
   return t(getRoleLabelKey(role))
 }
+
+export function isPureSiteOwnerAccount(
+  user?: {
+    role: number
+    adty_site_owner?: boolean
+    adty_archived_site_owner?: boolean
+  } | null
+): boolean {
+  return Boolean(
+    user &&
+    (user.adty_site_owner === true || user.adty_archived_site_owner === true) &&
+    user.role < ROLE.ADMIN
+  )
+}

@@ -216,15 +216,13 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
   })
 
   const query = search.trim().toLowerCase()
-  const visibleRows = rows
-    .filter(
-      (row) =>
-        !query ||
-        row.id.toLowerCase().includes(query) ||
-        display.name(row.id).toLowerCase().includes(query) ||
-        row.description.toLowerCase().includes(query)
-    )
-    .sort((a, b) => display.compare(a.id, b.id))
+  const visibleRows = rows.filter(
+    (row) =>
+      !query ||
+      row.id.toLowerCase().includes(query) ||
+      display.name(row.id).toLowerCase().includes(query) ||
+      row.description.toLowerCase().includes(query)
+  )
 
   const refsText = (id: string) => {
     const refs = adminById.get(id)?.refs
