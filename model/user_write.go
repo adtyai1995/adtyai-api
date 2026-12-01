@@ -468,7 +468,7 @@ func ApplyManagedUserAccessForActorTx(tx *gorm.DB, user *User, actorRole int, de
 			if hasSiteTable {
 				var ownerCount int64
 				if err := tx.Model(&AdtySite{}).
-					Where("owner_user_id = ? AND status <> ?", current.Id, AdtySiteStatusClosed).
+					Where("owner_user_id = ?", current.Id).
 					Count(&ownerCount).Error; err != nil {
 					return false, err
 				}

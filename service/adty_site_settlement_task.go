@@ -249,11 +249,47 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 				// cutoff. Its rows, rather than its date or amount, identify it.
 				slices.Sort(ids)
 				batchKey := fmt.Sprintf("site-earnings:%d:%d:%x", site.Id, group.OwnerID, sha256.Sum256([]byte(fmt.Sprint(ids))))
-				if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, walletTotal, AdtySiteWalletChange{
-					Type: "site_earning_settlement", RefType: "site_earning", RefID: cutoff,
-					Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: true,
-				}); err != nil {
-					return err
+				ownerKey := fmt.Sprintf("site:%d", site.Id)
+				if walletTotal.IsPositive() {
+					effective, _, offErr := applySiteOwnerCrossBucketOffsetTx(tx, site.Id, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, walletTotal)
+					if offErr != nil {
+						return offErr
+					}
+					if effective.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+							Type: "site_earning_settlement", RefType: "site_earning", RefID: cutoff,
+							Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: false,
+						}); err != nil {
+							return err
+						}
+					}
+				} else {
+					deficit := walletTotal.Neg().Round(8)
+					var earnWallet model.AdtySiteWallet
+					if err := model.AdtyLockForUpdate(tx).
+						Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+						First(&earnWallet).Error; err != nil {
+						return err
+					}
+					avail := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
+					if avail.IsNegative() {
+						avail = decimal.Zero
+					}
+					deduct := decimal.Min(avail, deficit).Round(8)
+					if deduct.IsPositive() {
+						if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, deduct.Neg(), AdtySiteWalletChange{
+							Type: "site_earning_settlement", RefType: "site_earning", RefID: cutoff,
+							Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: false,
+						}); err != nil {
+							return err
+						}
+					}
+					carry := deficit.Sub(deduct).Round(8)
+					if carry.IsPositive() {
+						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
+							return err
+						}
+					}
 				}
 			}
 			if err := tx.Model(&model.AdtySiteEarningDaily{}).Where("id IN ?", ids).Updates(map[string]any{

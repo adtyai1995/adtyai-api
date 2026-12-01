@@ -524,6 +524,27 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		}
 		var user model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id").Where("id = ?", peek.UserId).First(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				var deletedUser model.User
+				if uErr := tx.Unscoped().Select("id", "deleted_at").Where("id = ?", peek.UserId).Limit(1).Find(&deletedUser).Error; uErr == nil &&
+					(deletedUser.Id == 0 || deletedUser.DeletedAt.Valid) {
+					if cErr := tx.Model(&model.AdtyGiftFulfillment{}).
+						Where("id = ? AND status = ?", peek.Id, model.AdtyGiftFulfillmentPending).
+						Updates(map[string]any{
+							"status":        model.AdtyGiftFulfillmentCanceled,
+							"review_reason": "canceled: customer account deleted",
+							"updated_at":    time.Now().Unix(),
+						}).Error; cErr != nil {
+						return cErr
+					}
+					if pErr := tx.Model(&model.PaymentOrder{}).
+						Where("trade_no = ? AND gift_fulfillment_status IN ?", tradeNo, []string{model.AdtyGiftFulfillmentPending, model.AdtyGiftFulfillmentPendingReview}).
+						Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; pErr != nil {
+						return pErr
+					}
+					return nil
+				}
+			}
 			return err
 		}
 		// Active H/U manual refunds hold the top-up under dispute, so pending

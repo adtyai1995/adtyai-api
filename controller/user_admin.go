@@ -37,9 +37,10 @@ type adminUserResponse struct {
 	SiteName            string                     `json:"site_name"`
 	InheritedFromSiteId int                        `json:"inherited_from_site_id"`
 	StaffSiteId         int                        `json:"staff_site_id"`
-	IsTeamEmployee      bool                       `json:"is_team_employee"`
-	AdtySiteOwner       bool                       `json:"adty_site_owner"`
-	AdminPermissions    map[string]map[string]bool `json:"admin_permissions,omitempty"`
+	IsTeamEmployee        bool                       `json:"is_team_employee"`
+	AdtySiteOwner         bool                       `json:"adty_site_owner"`
+	AdtyArchivedSiteOwner bool                       `json:"adty_archived_site_owner,omitempty"`
+	AdminPermissions      map[string]map[string]bool `json:"admin_permissions,omitempty"`
 }
 
 func sanitizeAdminUserSetting(raw string) string {
@@ -82,33 +83,38 @@ func buildAdminUserResponses(users []*model.User) ([]adminUserResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	archivedSiteOwners, err := service.AdtyArchivedSiteOwnerIDSet(userIDs)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]adminUserResponse, len(users))
 	for i, user := range users {
 		items[i] = adminUserResponse{
-			Id:                  user.Id,
-			Username:            user.Username,
-			DisplayName:         user.DisplayName,
-			Role:                user.Role,
-			Status:              user.Status,
-			Email:               user.Email,
-			TelegramId:          user.TelegramId,
-			Quota:               user.Quota,
-			LiveQuota:           user.ToBaseUser().Quota,
-			UsedQuota:           user.UsedQuota,
-			RequestCount:        user.RequestCount,
-			Group:               user.Group,
-			DeletedAt:           user.DeletedAt,
-			Setting:             sanitizeAdminUserSetting(user.Setting),
-			Remark:              user.Remark,
-			CreatedAt:           user.CreatedAt,
-			LastLoginAt:         user.LastLoginAt,
-			SiteId:              user.SiteId,
-			SiteName:            names[user.SiteId],
-			InheritedFromSiteId: user.InheritedFromSiteId,
-			StaffSiteId:         user.StaffSiteId,
-			IsTeamEmployee:      teamEmployees[user.Id],
-			AdtySiteOwner:       siteOwners[user.Id],
-			AdminPermissions:    user.AdminPermissions,
+			Id:                    user.Id,
+			Username:              user.Username,
+			DisplayName:           user.DisplayName,
+			Role:                  user.Role,
+			Status:                user.Status,
+			Email:                 user.Email,
+			TelegramId:            user.TelegramId,
+			Quota:                 user.Quota,
+			LiveQuota:             user.ToBaseUser().Quota,
+			UsedQuota:             user.UsedQuota,
+			RequestCount:          user.RequestCount,
+			Group:                 user.Group,
+			DeletedAt:             user.DeletedAt,
+			Setting:               sanitizeAdminUserSetting(user.Setting),
+			Remark:                user.Remark,
+			CreatedAt:             user.CreatedAt,
+			LastLoginAt:           user.LastLoginAt,
+			SiteId:                user.SiteId,
+			SiteName:              names[user.SiteId],
+			InheritedFromSiteId:   user.InheritedFromSiteId,
+			StaffSiteId:           user.StaffSiteId,
+			IsTeamEmployee:        teamEmployees[user.Id],
+			AdtySiteOwner:         siteOwners[user.Id],
+			AdtyArchivedSiteOwner: archivedSiteOwners[user.Id],
+			AdminPermissions:      user.AdminPermissions,
 		}
 	}
 	return items, nil

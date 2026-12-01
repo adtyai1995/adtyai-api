@@ -93,8 +93,15 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 	if err != nil {
 		return eventID, replayed, err
 	}
+	if clearedHold || len(keys) > 0 {
+		unlock, lockErr := acquireAdtyHourlySettlementLock()
+		if lockErr != nil {
+			return eventID, replayed, lockErr
+		}
+		defer unlock()
+	}
 	if clearedHold {
-		if _, recErr := reconcileDeferredPartnerHoursForReferrer(event.SiteId, nowUnix); recErr != nil {
+		if _, recErr := reconcileDeferredPartnerHoursForReferrerLocked(event.SiteId, nowUnix); recErr != nil {
 			common.SysError(common.LogText("earning review deferred partner reconciliation failed site=%d: %s", event.SiteId, recErr.Error()))
 		}
 	}

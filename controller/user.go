@@ -32,6 +32,9 @@ func CreateUser(c *gin.Context) {
 	if user.DisplayName == "" {
 		user.DisplayName = user.Username
 	}
+	if user.Role == common.RoleGuestUser {
+		user.Role = common.RoleCommonUser
+	}
 	myRole := c.GetInt("role")
 	if user.Role >= myRole {
 		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
@@ -331,7 +334,7 @@ func ManageUser(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusForbidden, model.ErrCannotPromoteScopedUser)
 			return
 		}
-		isSiteOwner, ownerErr := service.AdtyIsSiteOwnerStrict(user.Id)
+		isSiteOwner, ownerErr := service.AdtyIsAnySiteOwnerStrict(user.Id)
 		if ownerErr != nil {
 			common.ApiError(c, ownerErr)
 			return

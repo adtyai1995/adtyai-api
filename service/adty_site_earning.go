@@ -683,12 +683,13 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 		if err := tx.Select("user_id", "site_id").Where("user_id = ?", userId).First(&hint).Error; err != nil {
 			return err
 		}
-		if (actorRole > 0 || denyAdminTarget) && hint.SiteId > 0 {
-			var site model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id").First(&site, hint.SiteId).Error; err != nil {
+		var site model.AdtySite
+		holdPositive := false
+		if hint.SiteId > 0 {
+			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id", "status", "settle_hold_reason").First(&site, hint.SiteId).Error; err != nil {
 				return err
 			}
-			if site.OwnerUserId > 0 {
+			if (actorRole > 0 || denyAdminTarget) && site.OwnerUserId > 0 {
 				var owner model.User
 				if err := model.AdtyLockForUpdate(tx).Select("id", "role").First(&owner, site.OwnerUserId).Error; err != nil {
 					return err
@@ -702,6 +703,19 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 				if denyAdminTarget && owner.Role >= common.RoleAdminUser {
 					return model.ErrAdminTargetSessionRequired
 				}
+			}
+			if convertSkipped {
+				var unresolvedReview int64
+				if hasEarnEv, evErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); evErr != nil {
+					return evErr
+				} else if hasEarnEv {
+					if err := tx.Model(&model.AdtySiteEarningEvent{}).
+						Where("site_id = ? AND review_status = ?", hint.SiteId, model.AdtyEarningNeedsReview).
+						Count(&unresolvedReview).Error; err != nil {
+						return err
+					}
+				}
+				holdPositive = site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolvedReview > 0
 			}
 		}
 		// R7-004: Pre-lock site earnings wallet BEFORE AdtySiteCustomer when converting
@@ -794,7 +808,7 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 					SiteId: row.SiteId, SiteOwnerUserId: row.SiteOwnerUserId, UserId: row.UserId, Kind: kind,
 					OperationKey: fmt.Sprintf("customer-risk-review:%d", row.Id),
 					Reason:       row.Reason, Quota: quota, Revenue: revenue, Platform: platform, Earning: earning,
-					ImmediateCredit: true,
+					ImmediateCredit: !(holdPositive && earning.IsPositive()),
 				}); err != nil {
 					return err
 				}

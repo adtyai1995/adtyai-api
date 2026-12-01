@@ -424,8 +424,11 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		return nil, err
 	}
 	summary := &AdtyHourlySettlementSummary{HourSlot: latestSlot}
+	nowUnix := now.Unix()
 	if len(slots) == 0 {
-		return summary, nil
+		deferredPartners, defErr := reconcileAllDeferredPartnerHoursLocked(nowUnix)
+		summary.PartnerSettled += deferredPartners
+		return summary, defErr
 	}
 
 	hasTaskTable, err := model.AdtyTableExists(model.DB, &model.SystemTask{})
@@ -433,7 +436,6 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		return summary, err
 	}
 
-	nowUnix := now.Unix()
 	var firstErr error
 
 	for _, slot := range slots {
@@ -483,7 +485,7 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 			}
 		}
 		// Durable Step 2 crash-recovery reconciliation for any already-projected site in this slot.
-		reconciledPartners, recErr := reconcilePersistedPartnerHourForSlot(slot.HourSlot, 0, nowUnix)
+		reconciledPartners, recErr := reconcilePersistedPartnerHourForSlotLocked(slot.HourSlot, 0, nowUnix)
 		slotPartnerCount += reconciledPartners
 		if recErr != nil && slotErr == nil {
 			slotErr = recErr
@@ -529,6 +531,13 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		}
 	}
 
+	// Durable catch-up for any historical deferred partner slots whose referrer hold cleared.
+	deferredPartners, defErr := reconcileAllDeferredPartnerHoursLocked(nowUnix)
+	summary.PartnerSettled += deferredPartners
+	if defErr != nil && firstErr == nil {
+		firstErr = defErr
+	}
+
 	return summary, firstErr
 }
 
@@ -555,7 +564,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	// 1. Flush siteID itself (operating + earning spread + atomic partner commission paid to its referrer A).
 	if _, err := settleAdtySiteHourStep1(siteID, slot, windowEnd, now); err != nil {
 		firstErr = err
-	} else if _, pErr := reconcilePersistedPartnerHourForSlot(slot, siteID, now); pErr != nil && firstErr == nil {
+	} else if _, pErr := reconcilePersistedPartnerHourForSlotLocked(slot, siteID, now); pErr != nil && firstErr == nil {
 		firstErr = pErr
 	}
 
@@ -577,7 +586,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 				}
 				continue
 			}
-			if _, pErr := reconcilePersistedPartnerHourForSlot(slot, childID, now); pErr != nil {
+			if _, pErr := reconcilePersistedPartnerHourForSlotLocked(slot, childID, now); pErr != nil {
 				common.SysError(common.LogText("close flush partner payout referrer=%d child=%d failed: %s", siteID, childID, pErr.Error()))
 				if firstErr == nil {
 					firstErr = pErr
@@ -586,7 +595,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 		}
 	}
 	// 2b. Reconcile any previously deferred historical child partner hours for siteID before closing.
-	if _, pErr := reconcileDeferredPartnerHoursForReferrer(siteID, now); pErr != nil {
+	if _, pErr := reconcileDeferredPartnerHoursForReferrerLocked(siteID, now); pErr != nil {
 		common.SysError(common.LogText("close flush deferred partner reconciliation referrer=%d failed: %s", siteID, pErr.Error()))
 		if firstErr == nil {
 			firstErr = pErr
@@ -629,7 +638,7 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 
 	if _, err := settleAdtySiteHourStep1(siteID, slot, windowEnd, now); err != nil {
 		firstErr = err
-	} else if _, pErr := reconcilePersistedPartnerHourForSlot(slot, siteID, now); pErr != nil && firstErr == nil {
+	} else if _, pErr := reconcilePersistedPartnerHourForSlotLocked(slot, siteID, now); pErr != nil && firstErr == nil {
 		firstErr = pErr
 	}
 
@@ -644,7 +653,7 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 			}
 			continue
 		}
-		if _, pErr := reconcilePersistedPartnerHourForSlot(slot, childID, now); pErr != nil {
+		if _, pErr := reconcilePersistedPartnerHourForSlotLocked(slot, childID, now); pErr != nil {
 			common.SysError(common.LogText("post-close tail flush partner payout referrer=%d child=%d failed: %s", siteID, childID, pErr.Error()))
 			if firstErr == nil {
 				firstErr = pErr

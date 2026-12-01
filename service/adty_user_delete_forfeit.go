@@ -10,6 +10,32 @@ import (
 	"gorm.io/gorm"
 )
 
+// adtyBonusOriginSiteIDTx resolves the originating subsite ID for a bonus fund
+// batch. Migrated customers from closed subsites have adty_fund_batches.site_id=0
+// while the subsite's gift_reserve remains held under payment_orders.site_id.
+func adtyBonusOriginSiteIDTx(tx *gorm.DB, batch *model.AdtyFundBatch) (int, error) {
+	if tx == nil || batch == nil {
+		return 0, nil
+	}
+	if batch.Kind == model.AdtyFundBatchKindBonus && batch.Source != "" {
+		if hasOrders, err := model.AdtyTableExists(tx, &model.PaymentOrder{}); err != nil {
+			return 0, err
+		} else if hasOrders {
+			var orderSiteID int
+			res := tx.Model(&model.PaymentOrder{}).
+				Where("trade_no = ? AND site_id > 0", batch.Source).
+				Select("site_id").Limit(1).Find(&orderSiteID)
+			if res.Error != nil {
+				return 0, res.Error
+			}
+			if res.RowsAffected > 0 && orderSiteID > 0 {
+				return orderSiteID, nil
+			}
+		}
+	}
+	return adtyBatchSiteIDTx(tx, batch)
+}
+
 // preLockAdtyUserDeleteHook locks involved AdtySite rows (id ASC) BEFORE
 // AdtyTeam / AdtyTeamMember / User rows to satisfy canonical lock order
 // AdtySite -> AdtyTeam -> User -> ReferralAffiliate -> ReferralCommission -> AdtyFundBatch -> AdtySiteWallet/AdtyAccount.
@@ -32,16 +58,41 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 				siteSet[sid] = struct{}{}
 			}
 		}
+		// R3-P1-04: Also pre-lock originating subsites for migrated bonus lots (site_id = 0)
+		// and legacy NULL site_id lots via payment_orders.site_id so lock order never inverts.
+		var sources []string
+		if err := tx.Model(&model.AdtyFundBatch{}).
+			Where("user_id = ? AND remaining > 0 AND source <> '' AND (kind = ? OR site_id IS NULL)", userId, model.AdtyFundBatchKindBonus).
+			Distinct("source").Pluck("source", &sources).Error; err != nil {
+			return err
+		}
+		if len(sources) > 0 {
+			if hasOrders, oErr := model.AdtyTableExists(tx, &model.PaymentOrder{}); oErr != nil {
+				return oErr
+			} else if hasOrders {
+				var orderSites []int
+				if err := tx.Model(&model.PaymentOrder{}).
+					Where("trade_no IN ? AND site_id > 0", sources).
+					Distinct("site_id").Pluck("site_id", &orderSites).Error; err != nil {
+					return err
+				}
+				for _, sid := range orderSites {
+					if sid > 0 {
+						siteSet[sid] = struct{}{}
+					}
+				}
+			}
+		}
 	}
 	if hasComm, err := model.AdtyTableExists(tx, &model.ReferralCommission{}); err != nil {
 		return err
 	} else if hasComm {
 		var commSites []int
 		if err := tx.Model(&model.ReferralCommission{}).
-			Where("affiliate_user_id = ? AND program_kind = ? AND site_id > 0 AND (status IN ? OR (status = ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))",
+			Where("affiliate_user_id = ? AND program_kind = ? AND site_id > 0 AND (status IN ? OR (status IN ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))",
 				userId, model.ReferralProgramSiteInvite,
 				[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld},
-				model.AdtySiteCommissionCovered).
+				[]string{model.AdtySiteCommissionCovered, model.AdtySiteCommissionAvailable}).
 			Distinct("site_id").Pluck("site_id", &commSites).Error; err != nil {
 			return err
 		}
@@ -71,9 +122,12 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 
 // forfeitUserAssetsServiceTx executes full ledger-conserving forfeiture when a user
 // is deleted (self-delete with explicit waiver or admin delete):
-//  1. Releases site_invite commission holds (earnings/margin frozen_usd) before voiding;
-//  2. Deducts forfeited main_referral commissions from adty_accounts with an audit ledger;
-//  3. Depletes remaining AdtyFundBatch rows, releases subsite bonus gift_reserve holds,
+//  1. Releases site_invite commission holds (earnings/margin frozen_usd) across all
+//     non-terminal statuses (pending_coverage, risk_held, covered, available) before voiding;
+//  2. Deducts ALL remaining main_referral adty_accounts balance/pending (including admin_adjust)
+//     with an audit ledger, while preserving paid portions of partially-withdrawn commissions;
+//  3. Depletes remaining AdtyFundBatch rows, releases subsite bonus gift_reserve holds
+//     (including migrated batches whose site_id=0 via payment_orders.site_id),
 //     and debits active subsite operating wallets for forfeited non-legacy principal lots.
 func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 	if tx == nil || userId <= 0 {
@@ -96,7 +150,7 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			return err
 		}
 		for i := range batches {
-			sid, sErr := adtyBatchSiteIDTx(tx, &batches[i])
+			sid, sErr := adtyBonusOriginSiteIDTx(tx, &batches[i])
 			if sErr != nil {
 				return sErr
 			}
@@ -113,11 +167,11 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 	}
 	if hasComm {
 		if err := model.AdtyLockForUpdate(tx).
-			Where("affiliate_user_id = ? AND ((program_kind = ? AND (status IN ? OR (status = ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))) OR ((program_kind = '' OR program_kind = ?) AND status IN ?))",
+			Where("affiliate_user_id = ? AND ((program_kind = ? AND (status IN ? OR (status IN ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))) OR ((program_kind = '' OR program_kind = ?) AND status IN ?))",
 				userId,
 				model.ReferralProgramSiteInvite,
 				[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld},
-				model.AdtySiteCommissionCovered,
+				[]string{model.AdtySiteCommissionCovered, model.AdtySiteCommissionAvailable},
 				model.ReferralProgramMain,
 				[]string{model.ReferralCommissionStatusPending, model.ReferralCommissionStatusRiskHeld, model.ReferralCommissionStatusAvailable},
 			).
@@ -174,20 +228,21 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			Updates(map[string]any{"remaining": 0, "status": model.AdtyFundBatchStatusExhausted}).Error; err != nil {
 			return err
 		}
-		sid, sErr := adtyBatchSiteIDTx(tx, b)
-		if sErr != nil {
-			return sErr
-		}
-		if sid <= 0 {
-			continue
-		}
 		switch b.Kind {
 		case model.AdtyFundBatchKindPrincipal:
-			if b.Source != "legacy" && siteStatus[sid] != model.AdtySiteStatusClosed {
+			sid, sErr := adtyBatchSiteIDTx(tx, b)
+			if sErr != nil {
+				return sErr
+			}
+			if sid > 0 && b.Source != "legacy" && siteStatus[sid] != model.AdtySiteStatusClosed {
 				principalBySite[sid] += rem
 			}
 		case model.AdtyFundBatchKindBonus:
-			if b.Source != "" {
+			sid, sErr := adtyBonusOriginSiteIDTx(tx, b)
+			if sErr != nil {
+				return sErr
+			}
+			if sid > 0 && b.Source != "" {
 				bonusReleases = append(bonusReleases, model.AdtyBonusSpend{Source: b.Source, Quota: rem})
 			}
 		}
@@ -240,22 +295,87 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 		}
 	}
 
-	// 3. Forfeit unpaid referral commissions & release subsite holds / deduct main referral accounts.
-	mainPendingDeduct := map[int]decimal.Decimal{}
-	mainAvailDeduct := map[int]decimal.Decimal{}
+	// 3. Collect all main_referral affiliate IDs for this user and any already-withdrawn
+	// amounts on main commissions so partial payouts stay reconciled and refund-clawbackable.
+	affSet := map[int]struct{}{}
+	if hasAff, aErr := model.AdtyTableExists(tx, &model.ReferralAffiliate{}); aErr != nil {
+		return aErr
+	} else if hasAff {
+		var userAffIDs []int
+		if err := tx.Model(&model.ReferralAffiliate{}).Where("user_id = ?", userId).Pluck("id", &userAffIDs).Error; err != nil {
+			return err
+		}
+		for _, aid := range userAffIDs {
+			if aid > 0 {
+				affSet[aid] = struct{}{}
+			}
+		}
+	}
+	hasMainComm := false
+	for i := range comms {
+		if comms[i].ProgramKind != model.ReferralProgramSiteInvite {
+			hasMainComm = true
+			if comms[i].AffiliateId > 0 {
+				affSet[comms[i].AffiliateId] = struct{}{}
+			}
+		}
+	}
+	affIDs := make([]int, 0, len(affSet))
+	for aid := range affSet {
+		affIDs = append(affIDs, aid)
+	}
+	sort.Ints(affIDs)
+
+	withdrawnByCommID := map[int]decimal.Decimal{}
+	if hasMainComm {
+		if hasWd, wErr := model.AdtyTableExists(tx, &model.AdtyWithdrawal{}); wErr != nil {
+			return wErr
+		} else if hasWd {
+			for _, aid := range affIDs {
+				wds, wErr := listMainReferralWithdrawalsForAffiliateTx(tx, aid, userId)
+				if wErr != nil {
+					return wErr
+				}
+				for _, w := range wds {
+					for _, item := range w.Items {
+						if item.Status == model.ReferralWithdrawalItemStatusWithdrawn {
+							cid := int(item.CommissionId)
+							withdrawnByCommID[cid] = withdrawnByCommID[cid].Add(normalizeReferralMoney(item.AmountUSD))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Forfeit unpaid referral commissions & release subsite holds.
 	for i := range comms {
 		c := &comms[i]
 		if c.ProgramKind == model.ReferralProgramSiteInvite {
 			inv := c.ToAdtySiteInviteCommission()
 			remHold := inv.EarningsHoldUSD.Add(inv.MarginHoldUSD).Round(8)
-			if c.Status == model.AdtySiteCommissionCovered {
-				if !remHold.IsPositive() {
-					// Already paid out or converted; preserve historical status.
-					continue
-				}
+			if (c.Status == model.AdtySiteCommissionCovered || c.Status == model.AdtySiteCommissionAvailable) && !remHold.IsPositive() {
+				// Already paid out or converted; preserve historical status.
+				continue
+			}
+			// Release ANY active hold (including partially covered pending_coverage / risk_held / covered / available).
+			if remHold.IsPositive() {
 				if err := consumeSiteCommissionHoldTx(tx, &inv, remHold, true, fmt.Sprintf("del-forfeit:%d", userId)); err != nil {
 					return err
 				}
+			}
+			settledAmt := inv.WithdrawnUSD.Add(inv.ConvertedUSD).Round(8)
+			if settledAmt.IsPositive() {
+				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
+					Updates(map[string]any{
+						"status":            model.AdtySiteCommissionCovered,
+						"commission_amount": settledAmt,
+						"earnings_hold_usd": decimal.Zero,
+						"margin_hold_usd":   decimal.Zero,
+					}).Error; err != nil {
+					return err
+				}
+				continue
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
 				Updates(map[string]any{
@@ -268,14 +388,16 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			continue
 		}
 		// Main referral commission (pending / risk_held / available).
-		amt := normalizeReferralMoney(c.CommissionAmount)
-		if c.AffiliateId > 0 && amt.IsPositive() {
-			switch c.Status {
-			case model.ReferralCommissionStatusPending, model.ReferralCommissionStatusRiskHeld:
-				mainPendingDeduct[c.AffiliateId] = mainPendingDeduct[c.AffiliateId].Add(amt)
-			case model.ReferralCommissionStatusAvailable:
-				mainAvailDeduct[c.AffiliateId] = mainAvailDeduct[c.AffiliateId].Add(amt)
+		if withdrawn := normalizeReferralMoney(withdrawnByCommID[c.Id]); withdrawn.IsPositive() {
+			// Partially withdrawn: preserve paid portion for payout reconciliation & future refund clawbacks.
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
+				Updates(map[string]any{
+					"status":            model.ReferralCommissionStatusPaid,
+					"commission_amount": withdrawn,
+				}).Error; err != nil {
+				return err
 			}
+			continue
 		}
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
 			Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
@@ -283,19 +405,9 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 		}
 	}
 
-	if len(mainPendingDeduct) > 0 || len(mainAvailDeduct) > 0 {
-		affSet := map[int]struct{}{}
-		for aid := range mainPendingDeduct {
-			affSet[aid] = struct{}{}
-		}
-		for aid := range mainAvailDeduct {
-			affSet[aid] = struct{}{}
-		}
-		affIDs := make([]int, 0, len(affSet))
-		for aid := range affSet {
-			affIDs = append(affIDs, aid)
-		}
-		sort.Ints(affIDs)
+	// 5. Zero out ALL remaining main_referral adty_accounts balance/pending (including
+	// admin_adjust balances that have no ReferralCommission rows) with an audit ledger.
+	if len(affIDs) > 0 {
 		if hasAcc, aErr := model.AdtyTableExists(tx, &model.AdtyAccount{}); aErr != nil {
 			return aErr
 		} else if hasAcc {
@@ -311,13 +423,13 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 					continue
 				}
 				acc := accRow.ToReferralCommissionAccount()
-				pDed := normalizeReferralMoney(mainPendingDeduct[aid])
-				if pDed.GreaterThan(acc.PendingAmount) {
-					pDed = acc.PendingAmount
+				pDed := normalizeReferralMoney(acc.PendingAmount)
+				if !pDed.IsPositive() {
+					pDed = decimal.Zero
 				}
-				aDed := normalizeReferralMoney(mainAvailDeduct[aid])
-				if aDed.GreaterThan(acc.AvailableAmount) {
-					aDed = acc.AvailableAmount
+				aDed := normalizeReferralMoney(acc.AvailableAmount)
+				if !aDed.IsPositive() {
+					aDed = decimal.Zero
 				}
 				if !pDed.IsPositive() && !aDed.IsPositive() {
 					continue

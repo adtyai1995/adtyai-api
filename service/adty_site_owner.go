@@ -365,6 +365,30 @@ func AdtySiteOwnerIDSet(userIDs []int) (map[int]bool, error) {
 	return result, nil
 }
 
+// AdtyArchivedSiteOwnerIDSet returns the set of userIDs that own any archived (closed)
+// subsite so admin user listings prevent promoting archived owners to admin.
+func AdtyArchivedSiteOwnerIDSet(userIDs []int) (map[int]bool, error) {
+	result := map[int]bool{}
+	if len(userIDs) == 0 || model.DB == nil {
+		return result, nil
+	}
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil || !hasSiteTable {
+		return result, err
+	}
+	var ownerIDs []int
+	if err := model.DB.Model(&model.AdtySite{}).
+		Where("owner_user_id IN ? AND status = ?", userIDs, model.AdtySiteStatusClosed).
+		Distinct("owner_user_id").
+		Pluck("owner_user_id", &ownerIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, oid := range ownerIDs {
+		result[oid] = true
+	}
+	return result, nil
+}
+
 // AdtyIsActiveSiteOwnerStrict reports whether userId currently owns an active
 // or closing subsite eligible to grant owner management scopes/navigation.
 func AdtyIsActiveSiteOwnerStrict(userId int) (bool, error) {

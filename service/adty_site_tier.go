@@ -42,6 +42,41 @@ func ValidateAdtySiteTier(tier model.AdtySiteTier) error {
 	return nil
 }
 
+// downgradeMarginCycleTierTx atomically lowers cycle_tier_usd on margin wallets
+// whose current cycle_tier_usd exceeds newDeposit, while preserving legal pre-downgrade
+// cycle usage/holds in cycle_carry_frozen_usd so anomaly detection never flags
+// compliant historical usage as margin_anomaly (R3-P1-08). New draws remain capped
+// strictly at 0.9 * newDeposit via AdtyMarginNewDraw.
+func downgradeMarginCycleTierTx(tx *gorm.DB, siteIDs []int, newDeposit decimal.Decimal) error {
+	if tx == nil || len(siteIDs) == 0 {
+		return nil
+	}
+	var wallets []model.AdtySiteWallet
+	if err := model.AdtyLockForUpdate(tx).
+		Where("kind = ? AND site_id IN ? AND cycle_tier_usd > ?", model.AdtySiteWalletMargin, siteIDs, newDeposit).
+		Order("id ASC").
+		Find(&wallets).Error; err != nil {
+		return err
+	}
+	for _, w := range wallets {
+		legalBefore := decimal.Max(AdtyMarginCycleLimit(w.CycleTierUSD), w.CycleCarryFrozenUSD)
+		legalUsed := decimal.Min(w.CycleUsedUSD.Add(w.FrozenUSD), legalBefore)
+		nextCarry := decimal.Max(w.CycleCarryFrozenUSD, legalUsed).Round(8)
+		if nextCarry.IsNegative() {
+			nextCarry = decimal.Zero
+		}
+		if err := tx.Model(&model.AdtySiteWallet{}).
+			Where("id = ?", w.Id).
+			Updates(map[string]any{
+				"cycle_tier_usd":         newDeposit,
+				"cycle_carry_frozen_usd": nextCarry,
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // HasReadyAdtySiteTier reports whether at least one enabled site level with a
 // positive supply discount exists.
 func HasReadyAdtySiteTier(db *gorm.DB) (bool, error) {
@@ -207,11 +242,9 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 							Update("required_balance", input.DepositUSD).Error; err != nil {
 							return err
 						}
-						// GAP-P1-08: On tier deposit downgrade, immediately lower cycle_tier_usd
-						// without resetting cycle_used_usd.
-						if err := tx.Model(&model.AdtySiteWallet{}).
-							Where("kind = ? AND site_id IN ? AND cycle_tier_usd > ?", model.AdtySiteWalletMargin, batchIDs, input.DepositUSD).
-							Update("cycle_tier_usd", input.DepositUSD).Error; err != nil {
+						// GAP-P1-08 / R3-P1-08: On tier deposit downgrade, immediately lower cycle_tier_usd
+						// without resetting cycle_used_usd, preserving legal pre-downgrade occupancy in cycle_carry_frozen_usd.
+						if err := downgradeMarginCycleTierTx(tx, batchIDs, input.DepositUSD); err != nil {
 							return err
 						}
 					}
@@ -463,8 +496,7 @@ func applyAdtySiteTierAssignmentTx(tx *gorm.DB, siteID int, selected *model.Adty
 		Update("required_balance", required).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ? AND cycle_tier_usd > ?", siteID, model.AdtySiteWalletMargin, required).
-		Update("cycle_tier_usd", required).Error; err != nil {
+	if err := downgradeMarginCycleTierTx(tx, []int{siteID}, required); err != nil {
 		return err
 	}
 	return tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error
@@ -526,14 +558,10 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 	if siteHasTierEvalPeriod(peekSite, periodID) {
 		return &peekSite, nil
 	}
-	stats, err := loadAdtySiteTierStatsTx(model.DB, siteID)
-	if err != nil {
-		return nil, err
-	}
 	var site model.AdtySite
 	var warn bool
 	var costFactorChanged bool
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// Canonical lock order: AdtySiteTier(FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin).
 		var tiers []model.AdtySiteTier
 		if err := model.AdtyLockForShare(tx).
@@ -564,6 +592,12 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		// R3-026 / R3-22: Bail out without wiping existing site tier assignment if no ready enabled tiers exist.
 		if len(tiers) == 0 {
 			return nil
+		}
+		// R3-P2-06: Compute tier stats inside the transaction AFTER locking AdtySite so
+		// concurrent top-ups or Root tier-principal adjustments are never overwritten by stale snapshots.
+		stats, statErr := loadAdtySiteTierStatsTx(tx, siteID)
+		if statErr != nil {
+			return statErr
 		}
 		selected := SelectAdtySiteTier(tiers, stats)
 		warn = selected == nil && len(tiers) > 0
@@ -660,14 +694,6 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 	if mode == AdtySiteTierModeManual && code == "" {
 		return nil, ErrAdtySiteTierNotFound
 	}
-	var precomputedStats *AdtySiteTierStats
-	if code == "" && mode == AdtySiteTierModeAuto {
-		computed, statErr := loadAdtySiteTierStatsTx(model.DB, siteID)
-		if statErr != nil {
-			return nil, statErr
-		}
-		precomputedStats = &computed
-	}
 	var site model.AdtySite
 	costChanged := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -703,15 +729,10 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		}
 		oldFactor, oldHasFactor := AdtySiteCostFactor(&site)
 		if selected == nil && mode == AdtySiteTierModeAuto {
-			var stats AdtySiteTierStats
-			if precomputedStats != nil {
-				stats = *precomputedStats
-			} else {
-				var statErr error
-				stats, statErr = loadAdtySiteTierStatsTx(tx, siteID)
-				if statErr != nil {
-					return statErr
-				}
+			// R3-P2-06: Always read cumulative tier stats inside the AdtySite row lock.
+			stats, statErr := loadAdtySiteTierStatsTx(tx, siteID)
+			if statErr != nil {
+				return statErr
 			}
 			selected = SelectAdtySiteTier(lockedTiers, stats)
 			if selected == nil {
@@ -739,8 +760,7 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 			Update("required_balance", selected.DepositUSD).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ? AND cycle_tier_usd > ?", siteID, model.AdtySiteWalletMargin, selected.DepositUSD).
-			Update("cycle_tier_usd", selected.DepositUSD).Error; err != nil {
+		if err := downgradeMarginCycleTierTx(tx, []int{siteID}, selected.DepositUSD); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error; err != nil {

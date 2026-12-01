@@ -100,7 +100,11 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 
 			for _, id := range siteIDsToLock {
 				if id == siteID {
-					if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletOperating); err != nil {
+					if site.Status == model.AdtySiteStatusClosed {
+						if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
+							return err
+						}
+					} else if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletOperating); err != nil {
 						return err
 					}
 				} else if activeRefID > 0 && id == activeRefID && referrerSite != nil &&
@@ -480,6 +484,14 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
 							return err
 						}
+						// R3-P1-07: If an async task refunds after the subsite is already closed,
+						// immediately offset post-close residual negative from unencumbered margin
+						// so the archived owner's margin refund & account deletion never deadlock.
+						if site.Status == model.AdtySiteStatusClosed {
+							if err := settleAdtySiteCloseResidualNegativeTx(tx, site, "post-close-hour:"+hourSlot); err != nil {
+								return err
+							}
+						}
 					}
 				}
 			}
@@ -508,7 +520,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 		return res, err
 	}
 	if res.ClearedReviewHold {
-		if _, recErr := reconcileDeferredPartnerHoursForReferrer(siteID, nowUnix); recErr != nil {
+		if _, recErr := reconcileDeferredPartnerHoursForReferrerLocked(siteID, nowUnix); recErr != nil {
 			common.SysError(common.LogText("hourly settlement step1 deferred partner reconciliation failed site=%d: %s", siteID, recErr.Error()))
 		}
 	}
@@ -532,11 +544,10 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 	return res, nil
 }
 
-// reconcilePersistedPartnerHourForSlot is a durable crash-recovery safety net:
-// if an older or interrupted run committed Step 1 (projected=true, hour_slot=slot)
-// without writing AdtySitePartnerEarning, recompute PartnerSupplyUSD from persisted
-// adty_site_earning_events and settle Step 2 idempotently.
-func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUnix int64) (int, error) {
+// reconcilePersistedPartnerHourForSlotLocked is a durable crash-recovery safety net
+// (caller must hold acquireAdtyHourlySettlementLock): recomputes PartnerSupplyUSD
+// inside the locked two-site transaction and settles only the unsettled delta.
+func reconcilePersistedPartnerHourForSlotLocked(hourSlot string, onlySiteID int, nowUnix int64) (int, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	if hourSlot == "" || model.DB == nil {
 		return 0, nil
@@ -569,7 +580,7 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 	for start := 0; start < len(projectedSiteIDs); start += siteChunk {
 		end := min(start+siteChunk, len(projectedSiteIDs))
 		var sites []model.AdtySite
-		if err := model.DB.Select("id", "referrer_site_id", "referrer_stopped_at", "referrer_bound_at").
+		if err := model.DB.Select("id", "referrer_site_id").
 			Where("id IN ? AND referrer_site_id > 0", projectedSiteIDs[start:end]).
 			Order("id ASC").
 			Find(&sites).Error; err != nil {
@@ -579,91 +590,7 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 			if site.ReferrerSiteId <= 0 || site.ReferrerSiteId == site.Id {
 				continue
 			}
-			var referrerMeta model.AdtySite
-			if refErr := model.DB.Select("id", "status", "closed_at").Where("id = ?", site.ReferrerSiteId).Limit(1).Find(&referrerMeta).Error; refErr != nil {
-				if firstErr == nil {
-					firstErr = refErr
-				}
-				continue
-			}
-			if referrerMeta.Id == 0 || referrerMeta.Status == model.AdtySiteStatusDeleting {
-				continue
-			}
-			stopCutoff := site.ReferrerStoppedAt
-			if referrerMeta.ClosedAt > 0 && (stopCutoff == 0 || referrerMeta.ClosedAt < stopCutoff) {
-				stopCutoff = referrerMeta.ClosedAt
-			}
-			var existingRows []model.ReferralCommission
-			if err := model.DB.Select("id", "base_amount").
-				Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, site.ReferrerSiteId, site.Id).
-				Limit(1).
-				Find(&existingRows).Error; err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
-			existingBase := decimal.Zero
-			if len(existingRows) > 0 {
-				existingBase = existingRows[0].BaseAmount.Round(8)
-			}
-			supplyNet := decimal.Zero
-			lastOpKey := ""
-			const eventBatch = 1000
-			var recomputeErr error
-			for {
-				var events []model.AdtySiteEarningEvent
-				eq := model.DB.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
-					site.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
-				if site.ReferrerBoundAt > 0 {
-					eq = eq.Where("created_at >= ?", site.ReferrerBoundAt)
-				}
-				if stopCutoff > 0 {
-					eq = eq.Where("created_at <= ?", stopCutoff)
-				}
-				if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
-					recomputeErr = err
-					break
-				}
-				if len(events) == 0 {
-					break
-				}
-				lastOpKey = events[len(events)-1].OperationKey
-				opsByKey, loadErr := adtyBatchLoadBillingOpsTx(model.DB, events)
-				if loadErr != nil {
-					recomputeErr = loadErr
-					break
-				}
-				for i := range events {
-					var opPtr *model.BillingOperation
-					if op, found := opsByKey[events[i].OperationKey]; found {
-						opCopy := op
-						opPtr = &opCopy
-					}
-					_, platform, _, splitErr := adtyDurableEarningSplitWithOp(&events[i], opPtr)
-					if splitErr != nil {
-						recomputeErr = splitErr
-						break
-					}
-					supplyNet = supplyNet.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
-				}
-				if recomputeErr != nil || len(events) < eventBatch {
-					break
-				}
-			}
-			if recomputeErr != nil {
-				common.SysError(common.LogText("hourly settlement step2 durable recompute failed referrer=%d referred=%d slot=%s: %s",
-					site.ReferrerSiteId, site.Id, hourSlot, recomputeErr.Error()))
-				if firstErr == nil {
-					firstErr = recomputeErr
-				}
-				continue
-			}
-			supplyNet = supplyNet.Round(8)
-			if supplyNet.Sub(existingBase).Round(8).IsZero() {
-				continue
-			}
-			ok, pErr := reconcileSitePartnerHourForSiteWithCutoff(site.ReferrerSiteId, site.Id, hourSlot, supplyNet, nowUnix, true)
+			ok, pErr := reconcileSitePartnerHourForSiteLockedTx(site.ReferrerSiteId, site.Id, hourSlot, nowUnix)
 			if pErr != nil {
 				common.SysError(common.LogText("hourly settlement step2 durable recovery failed referrer=%d referred=%d slot=%s: %s",
 					site.ReferrerSiteId, site.Id, hourSlot, pErr.Error()))
@@ -685,10 +612,19 @@ func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUn
 	return settledCount, firstErr
 }
 
-// reconcileDeferredPartnerHoursForReferrer reconciles any historical projected
-// hour slots of child sites referred by referrerSiteID whose partner commission
-// payout was deferred while referrerSiteID was held (e.g. operating_shortfall).
-func reconcileDeferredPartnerHoursForReferrer(referrerSiteID int, nowUnix int64) (int, error) {
+// reconcilePersistedPartnerHourForSlot acquires the hourly settlement lock before reconciling.
+func reconcilePersistedPartnerHourForSlot(hourSlot string, onlySiteID int, nowUnix int64) (int, error) {
+	unlock, err := acquireAdtyHourlySettlementLock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return reconcilePersistedPartnerHourForSlotLocked(hourSlot, onlySiteID, nowUnix)
+}
+
+// reconcileDeferredPartnerHoursForReferrerLocked reconciles historical projected hour slots
+// of child sites referred by referrerSiteID (caller must hold acquireAdtyHourlySettlementLock).
+func reconcileDeferredPartnerHoursForReferrerLocked(referrerSiteID int, nowUnix int64) (int, error) {
 	if referrerSiteID <= 0 || model.DB == nil {
 		return 0, nil
 	}
@@ -728,10 +664,84 @@ func reconcileDeferredPartnerHoursForReferrer(referrerSiteID int, nowUnix int64)
 		if strings.TrimSpace(p.HourSlot) == "" || p.SiteId <= 0 {
 			continue
 		}
-		n, recErr := reconcilePersistedPartnerHourForSlot(p.HourSlot, p.SiteId, nowUnix)
+		n, recErr := reconcilePersistedPartnerHourForSlotLocked(p.HourSlot, p.SiteId, nowUnix)
 		settledCount += n
 		if recErr != nil && firstErr == nil {
 			firstErr = recErr
+		}
+	}
+	return settledCount, firstErr
+}
+
+// reconcileDeferredPartnerHoursForReferrer acquires the hourly settlement lock and reconciles
+// any deferred historical partner hours for referrerSiteID.
+func reconcileDeferredPartnerHoursForReferrer(referrerSiteID int, nowUnix int64) (int, error) {
+	if referrerSiteID <= 0 || model.DB == nil {
+		return 0, nil
+	}
+	unlock, err := acquireAdtyHourlySettlementLock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return reconcileDeferredPartnerHoursForReferrerLocked(referrerSiteID, nowUnix)
+}
+
+// reconcileAllDeferredPartnerHoursLocked is a durable hourly-run safety net that catches
+// any deferred partner slots whose referrer hold cleared (even if an earlier post-clear
+// reconciliation hit a transient DB error or process restart).
+func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
+	if model.DB == nil {
+		return 0, nil
+	}
+	hasEarnTable, err := model.AdtyTableExists(model.DB, &model.AdtySiteEarningEvent{})
+	if err != nil || !hasEarnTable {
+		return 0, err
+	}
+	hasPartnerTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
+	if err != nil || !hasPartnerTable {
+		return 0, err
+	}
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil || !hasSiteTable {
+		return 0, err
+	}
+	type deferredPair struct {
+		ReferrerSiteId int
+		SiteId         int
+		HourSlot       string
+	}
+	var pairs []deferredPair
+	if err := model.DB.Table("adty_site_earning_events e").
+		Select("DISTINCT s.referrer_site_id AS referrer_site_id, e.site_id AS site_id, e.hour_slot AS hour_slot").
+		Joins("JOIN adty_sites s ON s.id = e.site_id AND s.referrer_site_id > 0 AND s.referrer_site_id <> s.id").
+		Joins("JOIN adty_sites r ON r.id = s.referrer_site_id AND r.status NOT IN ? AND (r.settle_hold_reason IS NULL OR r.settle_hold_reason = '')",
+			[]string{model.AdtySiteStatusPending, model.AdtySiteStatusDeleting}).
+		Joins("LEFT JOIN referral_commissions rc ON rc.program_kind = ? AND rc.site_id = s.referrer_site_id AND rc.referred_site_id = e.site_id AND rc.hour_slot = e.hour_slot",
+			model.ReferralProgramSitePartner).
+		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND (rc.id IS NULL OR e.created_at > rc.settle_at)",
+			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped}).
+		Order("e.hour_slot ASC, e.site_id ASC").
+		Scan(&pairs).Error; err != nil {
+		return 0, err
+	}
+	settledCount := 0
+	var firstErr error
+	for _, p := range pairs {
+		if p.ReferrerSiteId <= 0 || p.SiteId <= 0 || strings.TrimSpace(p.HourSlot) == "" {
+			continue
+		}
+		ok, pErr := reconcileSitePartnerHourForSiteLockedTx(p.ReferrerSiteId, p.SiteId, p.HourSlot, nowUnix)
+		if pErr != nil {
+			common.SysError(common.LogText("hourly settlement deferred partner catch-up failed referrer=%d referred=%d slot=%s: %s",
+				p.ReferrerSiteId, p.SiteId, p.HourSlot, pErr.Error()))
+			if firstErr == nil {
+				firstErr = pErr
+			}
+			continue
+		}
+		if ok {
+			settledCount++
 		}
 	}
 	return settledCount, firstErr

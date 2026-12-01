@@ -961,10 +961,10 @@ func settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSite
 	return settled, err
 }
 
-// reconcileSitePartnerHourForSiteWithCutoff atomically compares the locked
-// persisted partner earning base_amount against totalSupplyNetUSD and settles
-// only the unsettled delta (even across multiple batches or mixed sign batches).
-func reconcileSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID int, hourSlot string, totalSupplyNetUSD decimal.Decimal, now int64, preStopCutoffVerified bool) (bool, error) {
+// reconcileSitePartnerHourForSiteLockedTx recomputes total eligible projected
+// supply inside the locked two-site transaction (eliminating dirty-read races)
+// and settles only the unsettled delta with a strictly monotonic reconciliation key.
+func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int, hourSlot string, now int64) (bool, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	if referrerSiteID <= 0 || referredSiteID <= 0 || referrerSiteID == referredSiteID || hourSlot == "" {
 		return false, nil
@@ -999,6 +999,9 @@ func reconcileSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID in
 		if referrerSite == nil || referredSite == nil {
 			return nil
 		}
+		if referrerSite.Status == model.AdtySiteStatusDeleting || referredSite.ReferrerSiteId != referrerSite.Id {
+			return nil
+		}
 		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
@@ -1009,17 +1012,78 @@ func reconcileSitePartnerHourForSiteWithCutoff(referrerSiteID, referredSiteID in
 		if res.Error != nil {
 			return res.Error
 		}
+		// Compute authoritative eligible projected supply INSIDE the locked transaction
+		// using the locked site cutoff timestamps so concurrent Step 1 batches can never cause stale negative deltas.
+		stopCutoff := referredSite.ReferrerStoppedAt
+		if referrerSite.ClosedAt > 0 && (stopCutoff == 0 || referrerSite.ClosedAt < stopCutoff) {
+			stopCutoff = referrerSite.ClosedAt
+		}
+		totalSupplyNetUSD := decimal.Zero
+		lastOpKey := ""
+		const eventBatch = 1000
+		for {
+			var events []model.AdtySiteEarningEvent
+			eq := tx.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
+				referredSite.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
+			if referredSite.ReferrerBoundAt > 0 {
+				eq = eq.Where("created_at >= ?", referredSite.ReferrerBoundAt)
+			}
+			if stopCutoff > 0 {
+				eq = eq.Where("created_at <= ?", stopCutoff)
+			}
+			if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
+				return err
+			}
+			if len(events) == 0 {
+				break
+			}
+			lastOpKey = events[len(events)-1].OperationKey
+			opsByKey, loadErr := adtyBatchLoadBillingOpsTx(tx, events)
+			if loadErr != nil {
+				return loadErr
+			}
+			for i := range events {
+				var opPtr *model.BillingOperation
+				if op, found := opsByKey[events[i].OperationKey]; found {
+					opCopy := op
+					opPtr = &opCopy
+				}
+				_, platform, _, splitErr := adtyDurableEarningSplitWithOp(&events[i], opPtr)
+				if splitErr != nil {
+					return splitErr
+				}
+				totalSupplyNetUSD = totalSupplyNetUSD.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
+			}
+			if len(events) < eventBatch {
+				break
+			}
+		}
+		totalSupplyNetUSD = totalSupplyNetUSD.Round(8)
+
 		existingBase := decimal.Zero
 		batchHash := ""
 		if res.RowsAffected > 0 {
 			existingBase = existingRaw.ToAdtySitePartnerEarning().SupplyNetUSD.Round(8)
-			batchHash = adtyHourlyStringBatchHash([]string{"reconcile", hourSlot, existingBase.StringFixed(8), totalSupplyNetUSD.Round(8).StringFixed(8)})
+			var priorLedgers int64
+			refID := fmt.Sprintf("%d:%s", referredSite.Id, hourSlot)
+			if err := tx.Model(&model.AdtySiteWalletLedger{}).
+				Where("site_id = ? AND ref_type = ? AND ref_id = ?", referrerSite.Id, "site_partner", refID).
+				Count(&priorLedgers).Error; err != nil {
+				return err
+			}
+			batchHash = adtyHourlyStringBatchHash([]string{
+				"reconcile",
+				hourSlot,
+				fmt.Sprintf("seq:%d", priorLedgers+1),
+				existingBase.StringFixed(8),
+				totalSupplyNetUSD.StringFixed(8),
+			})
 		}
-		deltaSupply := totalSupplyNetUSD.Round(8).Sub(existingBase).Round(8)
+		deltaSupply := totalSupplyNetUSD.Sub(existingBase).Round(8)
 		if deltaSupply.IsZero() {
 			return nil
 		}
-		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, preStopCutoffVerified)
+		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, true)
 		if err != nil {
 			return err
 		}
