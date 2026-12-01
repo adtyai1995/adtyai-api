@@ -91,137 +91,40 @@ dump_database() {
     local connection=$1 destination=$2
     # 兼容应用 pgx 的客户端/服务器参数，再由 libpq 验证连接并分离密码。
     # Python 输出带 shell 引号的脚本，只经 stdin 传入，不放进进程参数。
-    python3 - 3<<<"$connection" <<'PY' | docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T postgres sh -s >"$destination.partial"
-import ctypes
-import ctypes.util
-import os
-import re
-import shlex
-import sys
-from urllib.parse import parse_qsl
-
-class Option(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_char_p) for name in ("keyword", "envvar", "compiled", "val", "label", "dispchar")] + [("dispsize", ctypes.c_int)]
-
-def parse_libpq(raw):
-    error = ctypes.c_void_p()
-    options = pq.PQconninfoParse(raw.encode(), ctypes.byref(error))
-    if not options:
-        if error.value:
-            pq.PQfreemem(error)
-        raise ValueError()
-    fields = {}
-    try:
-        index = 0
-        while options[index].keyword:
-            option = options[index]
-            if option.val is not None:
-                fields[option.keyword.decode()] = option.val.decode()
-            index += 1
-    finally:
-        pq.PQconninfoFree(options)
-    return fields
-
-def keyword_dsn(fields):
-    if any("\x00" in value for value in fields.values()):
-        raise ValueError()
-    return " ".join(key + "='" + value.replace("\\", "\\\\").replace("'", "\\'") + "'" for key, value in fields.items())
-
-try:
-    library = ctypes.util.find_library("pq")
-    if not library:
-        raise ValueError()
-    pq = ctypes.CDLL(library)
-    pq.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-    pq.PQconninfoParse.restype = ctypes.POINTER(Option)
-    pq.PQconninfoFree.argtypes = [ctypes.POINTER(Option)]
-    pq.PQfreemem.argtypes = [ctypes.c_void_p]
-    pq.PQconndefaults.restype = ctypes.POINTER(Option)
-    raw = os.fdopen(3, "rb").read().decode().removesuffix("\n")
-    if not raw.strip() or "\x00" in raw:
-        raise ValueError()
-    if raw.startswith(("postgres://", "postgresql://")):
-        base, _, query = raw.partition("?")
-        fields = parse_libpq(base)
-        if re.search(r"%(?![0-9a-fA-F]{2})", query):
-            raise ValueError()
-        # pgx uses the first value of a repeated URL parameter.
-        for key, value in reversed(parse_qsl(query, keep_blank_values=True, errors="strict")):
-            fields["dbname" if key == "database" else key] = value
-    else:
-        fields = {}
-        # pgx only unescapes doubled backslashes and escaped apostrophes.
-        token = re.compile(r"""\s*([^\s=]+)\s*=\s*('(?:\\.|[^'\\])*'|(?!')(?:\\.|[^\s\\])*)""", re.ASCII | re.DOTALL)
-        remaining = raw
-        while remaining.strip():
-            match = token.match(remaining)
-            if not match:
-                raise ValueError()
-            key = match[1]
-            value = match[2]
-            if value.startswith("'"):
-                value = value[1:-1]
-            fields["dbname" if key == "database" else key] = value.replace("\\\\", "\\").replace("\\'", "'")
-            remaining = remaining[match.end():]
-
-    defaults = pq.PQconndefaults()
-    if not defaults:
-        raise ValueError()
-    connection_keys = set()
-    try:
-        index = 0
-        while defaults[index].keyword:
-            connection_keys.add(defaults[index].keyword.decode())
-            index += 1
-    finally:
-        pq.PQconninfoFree(defaults)
-    # PG18 clients support this even when Debian's host parser is libpq15/16.
-    connection_keys.add("sslnegotiation")
-    for key in ("statement_cache_capacity", "description_cache_capacity", "default_query_exec_mode"):
-        fields.pop(key, None)
-    servicefile = fields.pop("servicefile", None)
-    runtime_options = []
-    for key in list(fields):
-        if key in connection_keys:
-            continue
-        # These pgx connection options have no equivalent in libpq 18.
-        if key in ("min_protocol_version", "max_protocol_version", "krbspn") or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*", key):
-            raise ValueError()
-        value = fields.pop(key)
-        # PostgreSQL splits options on whitespace; backslashes protect literal characters.
-        escaped = re.sub(r"([\\\s])", r"\\\1", key + "=" + value, flags=re.ASCII)
-        runtime_options.append("-c " + escaped)
-    if runtime_options:
-        fields["options"] = " ".join(filter(None, (fields.get("options", ""), *runtime_options)))
-    negotiation = fields.pop("sslnegotiation", None)
-    if negotiation not in (None, "postgres", "direct"):
-        raise ValueError()
-    if negotiation == "direct" and fields.get("sslmode", "prefer") == "prefer":
-        fields["sslmode"] = "require"
-    fields = parse_libpq(keyword_dsn(fields))
-    if negotiation is not None:
-        fields["sslnegotiation"] = negotiation
-    password = fields.pop("password", "")
-    if fields.get("sslpassword"):
-        raise ValueError()
-    if servicefile is not None:
-        if "\x00" in servicefile:
-            raise ValueError()
-        print("export PGSERVICEFILE=" + shlex.quote(servicefile))
-    print("export PGPASSWORD=" + shlex.quote(password))
-    print("exec pg_dump --format=custom --dbname=" + shlex.quote(keyword_dsn(fields)))
-except Exception:
-    print("backup: PostgreSQL connection parsing failed; python3 and libpq are required", file=sys.stderr)
-    raise SystemExit(1)
-PY
+    python3 "$DEPLOY_DIR/backup_dsn.py" dump 3<<<"$connection" |
+        docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T postgres sh -s >"$destination.partial"
     docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T postgres pg_restore --list <"$destination.partial" >/dev/null
+}
+
+query_database_identity() {
+    local connection=$1
+    python3 "$DEPLOY_DIR/backup_dsn.py" identity 3<<<"$connection" |
+        docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T postgres sh -s
 }
 
 dump_database "$sql_dsn" "$dump"
 backup_files=("$dump" "$archive")
-if [ -n "$log_sql_dsn" ] && [ "$log_sql_dsn" != "$sql_dsn" ]; then
-    dump_database "$log_sql_dsn" "$log_dump"
-    backup_files+=("$log_dump")
+if [ -n "$log_sql_dsn" ]; then
+    set +e
+    python3 "$DEPLOY_DIR/backup_dsn.py" same 3<<<"$sql_dsn" 4<<<"$log_sql_dsn"
+    same_dsn_rc=$?
+    set -e
+    if [ "$same_dsn_rc" -eq 2 ]; then
+        echo "backup: failed to compare SQL_DSN and LOG_SQL_DSN" >&2
+        exit 1
+    fi
+    if [ "$same_dsn_rc" -ne 0 ]; then
+        primary_identity="$(query_database_identity "$sql_dsn")"
+        log_identity="$(query_database_identity "$log_sql_dsn")"
+        if [ "$primary_identity" != "$log_identity" ]; then
+            dump_database "$log_sql_dsn" "$log_dump"
+            backup_files+=("$log_dump")
+        else
+            echo "backup: LOG_SQL_DSN resolves to the same physical database as SQL_DSN ($primary_identity); skipping duplicate dump"
+        fi
+    else
+        echo "backup: LOG_SQL_DSN targets the same database as SQL_DSN; skipping duplicate dump"
+    fi
 fi
 
 data_base="$(basename "$DATA_DIR")"

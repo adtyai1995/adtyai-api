@@ -138,16 +138,19 @@ if [ "$run_backend" -eq 1 ]; then
   fi
 
   if [ "$run_tests" -eq 1 ]; then
-    step "根模块：全量 Go 单元测试"
+    step "根模块：全量 Go 单元测试（go test -json 包集校验）"
     root_go_test_packages_raw=$(bash scripts/adty/go-test-packages.sh)
     if [ -z "${root_go_test_packages_raw//[[:space:]]/}" ]; then
       echo "check.sh: go-test-packages.sh 返回空包列表" >&2
       exit 1
     fi
     mapfile -t root_go_test_packages <<< "$root_go_test_packages_raw"
-    go test -count=1 "${root_go_test_packages[@]}"
-    step "relaykit：Go 单元测试"
-    (cd relaykit && go test -count=1 ./...)
+    bash scripts/adty/run-go-tests.sh --timeout=20m -- "${root_go_test_packages[@]}"
+    step "relaykit：Go 单元测试（go test -json 包集校验）"
+    (cd relaykit && bash ../scripts/adty/run-go-tests.sh --timeout=10m -- ./...)
+    step "运维与门禁脚本纯逻辑单元测试"
+    node --test scripts/adty/adty_scripts_test.mjs
+    python3 -m unittest discover -s deploy/adty -p 'test_*.py' -v
   fi
 fi
 
@@ -160,6 +163,8 @@ if [ "$run_frontend" -eq 1 ]; then
     make check-plugins
     step "web：bun run lint"
     (cd web && bun run lint)
+    step "web：bun run format:check（只读临时目录校验）"
+    (cd web && bun run format:check)
     step "web：bun run copyright:check"
     (cd web && bun run copyright:check)
     step "web：bun run typecheck"
@@ -179,6 +184,12 @@ fi
 if [ "$run_docs" -eq 1 ]; then
   step "docs-site：安装依赖并构建"
   (cd docs-site && bun install --frozen-lockfile && VITEPRESS_BASE=/docs/ VITEPRESS_OUT=../dist bun run build)
+  if [ ! -e web/dist/index.html ]; then
+    mkdir -p web/dist
+    : > web/dist/index.html
+  fi
+  step "docs：同域白标文档零泄露回归检查"
+  GOWORK=off ADTY_REQUIRE_DOCS_DIST=1 go test -count=1 ./router -run '^TestAdtyDocsBuiltDistZeroWhiteLabelLeak$'
   step "docs：文档与代码引用严格检查（doc-refs.mjs --strict）"
   node scripts/adty/doc-refs.mjs --strict
 fi

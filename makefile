@@ -66,9 +66,9 @@ test-go:
 		echo "go-test-packages.sh returned an empty package list" >&2; \
 		exit 1; \
 	fi; \
-	GOWORK=off go test -timeout=$(GO_TEST_TIMEOUT) -count=1 $$pkgs
+	bash scripts/adty/run-go-tests.sh --timeout=$(GO_TEST_TIMEOUT) -- $$pkgs
 	@echo "Testing relaykit Go module..."
-	@cd relaykit && GOWORK=off go test -timeout=$(GO_TEST_TIMEOUT) -count=1 ./...
+	@cd relaykit && bash ../scripts/adty/run-go-tests.sh --timeout=$(GO_TEST_TIMEOUT) -- ./...
 
 test-web:
 	@echo "Testing web frontend (Vitest)..."

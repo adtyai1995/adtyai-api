@@ -129,3 +129,70 @@ func TestAdtyPgIndexesAllTablesAndColumnsExist(t *testing.T) {
 	sort.Strings(primaryTables)
 	assert.Equal(t, 64, len(primaryTables))
 }
+
+func TestAdtyPgIndexesValidateTableAndColumnOrder(t *testing.T) {
+	openMem := func(suffix string) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s_%s?mode=memory&cache=shared", t.Name(), suffix)), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		return db
+	}
+
+	// 1) Hot-path index on wrong table must fail explicitly.
+	t.Run("hotpath_wrong_table_fails", func(t *testing.T) {
+		db := openMem("hot_wrong_table")
+		require.NoError(t, db.Exec("CREATE TABLE users (id INTEGER PRIMARY KEY, quota_pending INTEGER)").Error)
+		require.NoError(t, db.Exec("CREATE TABLE other_tbl (id INTEGER PRIMARY KEY)").Error)
+		require.NoError(t, db.Exec("CREATE INDEX idx_users_quota_pending_nonzero ON other_tbl (id)").Error)
+		err := ensureAdtyHotPathIndexSpecs(db, []adtyHotPathIndexSpec{
+			{table: "users", indexName: "idx_users_quota_pending_nonzero", columns: []string{"id"}, whereClause: "quota_pending <> 0"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "belongs to table")
+	})
+
+	// 2) Hot-path index with wrong column order must fail explicitly.
+	t.Run("hotpath_wrong_column_order_fails", func(t *testing.T) {
+		db := openMem("hot_wrong_cols")
+		require.NoError(t, db.Exec("CREATE TABLE adty_fund_allocations (id INTEGER PRIMARY KEY, user_id INTEGER, batch_id INTEGER, held INTEGER, settled INTEGER)").Error)
+		require.NoError(t, db.Exec("CREATE INDEX idx_adty_fund_alloc_open_holds ON adty_fund_allocations (batch_id, user_id)").Error)
+		err := ensureAdtyHotPathIndexSpecs(db, []adtyHotPathIndexSpec{
+			{table: "adty_fund_allocations", indexName: "idx_adty_fund_alloc_open_holds", columns: []string{"user_id", "batch_id"}, whereClause: "held > settled"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "has columns")
+	})
+
+	// 3) Log composite index upgrades legacy 2-col prefix, rejects wrong table, and rejects swapped 3-col order.
+	t.Run("log_index_prefix_upgrade_and_conflict_rejection", func(t *testing.T) {
+		db := openMem("log_upgrade")
+		require.NoError(t, db.Exec("CREATE TABLE logs (id INTEGER PRIMARY KEY, model_name TEXT, channel_id INTEGER, username TEXT, user_id INTEGER, token_id INTEGER, created_at INTEGER)").Error)
+		require.NoError(t, db.Exec("CREATE INDEX idx_logs_user_time ON logs (user_id, created_at)").Error)
+		require.NoError(t, EnsureLogCompositeIndexes(db))
+		loaded, err := loadExistingSchemaIndexes(db)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"user_id", "created_at", "id"}, loaded["idx_logs_user_time"].Columns)
+
+		// Wrong 3-column order must halt migration instead of skipping or silently dropping.
+		require.NoError(t, db.Exec("DROP INDEX idx_logs_user_time").Error)
+		require.NoError(t, db.Exec("CREATE INDEX idx_logs_user_time ON logs (created_at, user_id, id)").Error)
+		err = EnsureLogCompositeIndexes(db)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexpected columns")
+
+		// Same index name on another table must halt migration and never drop the foreign index.
+		require.NoError(t, db.Exec("DROP INDEX idx_logs_user_time").Error)
+		require.NoError(t, db.Exec("CREATE TABLE other_logs (id INTEGER PRIMARY KEY, user_id INTEGER, created_at INTEGER)").Error)
+		require.NoError(t, db.Exec("CREATE INDEX idx_logs_user_time ON other_logs (user_id, created_at)").Error)
+		err = EnsureLogCompositeIndexes(db)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "belongs to table")
+		loadedAfter, err := loadExistingSchemaIndexes(db)
+		require.NoError(t, err)
+		assert.Equal(t, "other_logs", loadedAfter["idx_logs_user_time"].Table)
+	})
+}

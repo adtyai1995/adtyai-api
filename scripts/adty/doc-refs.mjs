@@ -20,6 +20,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const scriptDir = import.meta.dirname
 const repoRoot = path.resolve(scriptDir, '..', '..')
@@ -107,23 +108,50 @@ function collectDocFiles() {
   return [...files].sort()
 }
 
-function listRepoFiles() {
-  try {
-    const output = execFileSync(
-      'git',
-      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-      {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-      }
-    )
+const WALK_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage', '.tanstack'])
+
+function walkRepoFiles(rootDir, relDir = '', out = []) {
+  const absDir = relDir ? path.join(rootDir, relDir) : rootDir
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (WALK_SKIP_DIRS.has(entry.name)) continue
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name
+    if (entry.isDirectory()) {
+      walkRepoFiles(rootDir, rel, out)
+    } else if (entry.isFile()) {
+      out.push(rel)
+    }
+  }
+  return out
+}
+
+export function listRepoFiles(rootDir = repoRoot, options = {}) {
+  const { requireGit = false } = options
+  const hasGitDir = existsSync(path.join(rootDir, '.git'))
+  if (hasGitDir || requireGit) {
+    let output
+    try {
+      output = execFileSync(
+        'git',
+        ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        {
+          cwd: rootDir,
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024 * 1024,
+        }
+      )
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`git ls-files failed in ${rootDir}: ${detail}`)
+    }
     return output
       .split('\0')
-      .filter((rel) => rel !== '' && existsSync(path.join(repoRoot, rel)))
-  } catch {
-    return []
+      .filter((rel) => rel !== '' && existsSync(path.join(rootDir, rel)))
   }
+  const files = walkRepoFiles(rootDir)
+  if (files.length === 0) {
+    throw new Error(`repository file scan returned 0 files in ${rootDir}`)
+  }
+  return files
 }
 
 function addSuffixes(target, files) {
@@ -135,7 +163,7 @@ function addSuffixes(target, files) {
   }
 }
 
-function isPlaceholderPath(reference) {
+export function isPlaceholderPath(reference) {
   return PLACEHOLDER_PATH_PATTERNS.some((pattern) => pattern.test(reference))
 }
 
@@ -153,7 +181,7 @@ function referenceExists(reference, docFile, fileSuffixes) {
   return fileSuffixes.has(reference)
 }
 
-function slugifyHeading(rawHeading) {
+export function slugifyHeading(rawHeading) {
   let text = rawHeading.trim()
   // Strip trailing closing ATX hashes
   text = text.replace(/\s+#+\s*$/, '')
@@ -199,7 +227,7 @@ function getHeadingSlugs(absPath) {
   return slugs
 }
 
-function decodeAnchor(rawAnchor) {
+export function decodeAnchor(rawAnchor) {
   try {
     return decodeURIComponent(rawAnchor).toLowerCase()
   } catch {
@@ -347,27 +375,43 @@ function checkDocs(docFiles, repoFiles, verbose) {
   }
 }
 
-let verbose = false
-for (const arg of process.argv.slice(2)) {
-  if (arg === '--verbose') {
-    verbose = true
-  } else if (arg === '--strict') {
-    // 精简版始终采用严格模式，保留 --strict 兼容 CI 与脚本调用。
-  } else {
-    console.error(USAGE)
-    process.exit(2)
+function runCLI(argv) {
+  let verbose = false
+  let requireGit = false
+  for (const arg of argv) {
+    if (arg === '--verbose') {
+      verbose = true
+    } else if (arg === '--strict') {
+      // 精简版始终采用严格模式，保留 --strict 兼容 CI 与脚本调用。
+    } else if (arg === '--require-git') {
+      requireGit = true
+    } else {
+      console.error(USAGE)
+      process.exit(2)
+    }
   }
+
+  let repoFiles
+  try {
+    repoFiles = listRepoFiles(repoRoot, { requireGit })
+  } catch (error) {
+    console.error(`doc-refs: ${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+
+  const docFiles = collectDocFiles()
+  checkDocs(docFiles, repoFiles, verbose)
+
+  for (const item of problems) {
+    console.error(`${item.file}:${item.line} - ${item.message}`)
+  }
+  if (problems.length > 0) {
+    console.error(`doc-refs: ${problems.length} problem(s)`)
+    process.exit(1)
+  }
+  console.log(`doc-refs: 0 problem(s) (${docFiles.length} docs checked)`)
 }
 
-const docFiles = collectDocFiles()
-const repoFiles = listRepoFiles()
-checkDocs(docFiles, repoFiles, verbose)
-
-for (const item of problems) {
-  console.error(`${item.file}:${item.line} - ${item.message}`)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runCLI(process.argv.slice(2))
 }
-if (problems.length > 0) {
-  console.error(`doc-refs: ${problems.length} problem(s)`)
-  process.exit(1)
-}
-console.log(`doc-refs: 0 problem(s) (${docFiles.length} docs checked)`)

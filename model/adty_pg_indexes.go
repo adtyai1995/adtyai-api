@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -78,29 +80,112 @@ func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
 	}
 }
 
-func loadExistingSchemaIndexes(db *gorm.DB) (map[string]struct{}, error) {
-	existing := make(map[string]struct{})
+type existingSchemaIndex struct {
+	Name    string
+	Table   string
+	Columns []string
+	Valid   bool
+	Ready   bool
+}
+
+func splitIndexColumns(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func loadExistingSchemaIndexes(db *gorm.DB) (map[string]existingSchemaIndex, error) {
+	existing := make(map[string]existingSchemaIndex)
 	if db == nil {
 		return existing, nil
 	}
-	var names []string
 	dialector := ""
 	if db.Dialector != nil {
 		dialector = db.Dialector.Name()
 	}
-	var err error
 	switch dialector {
 	case "postgres":
-		err = db.Raw("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()").Scan(&names).Error
+		var rows []struct {
+			IndexName  string `gorm:"column:index_name"`
+			TableName  string `gorm:"column:table_name"`
+			IsValid    bool   `gorm:"column:is_valid"`
+			IsReady    bool   `gorm:"column:is_ready"`
+			KeyColumns string `gorm:"column:key_columns"`
+		}
+		err := db.Raw(`
+			SELECT
+				c.relname AS index_name,
+				tbl.relname AS table_name,
+				i.indisvalid AS is_valid,
+				i.indisready AS is_ready,
+				COALESCE(
+					(SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
+					 FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+					 LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+					 WHERE k.ord <= i.indnkeyatts),
+					''
+				) AS key_columns
+			FROM pg_index i
+			JOIN pg_class c ON c.oid = i.indexrelid
+			JOIN pg_class tbl ON tbl.oid = i.indrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()`).Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.IndexName == "" {
+				continue
+			}
+			existing[row.IndexName] = existingSchemaIndex{
+				Name:    row.IndexName,
+				Table:   row.TableName,
+				Columns: splitIndexColumns(row.KeyColumns),
+				Valid:   row.IsValid,
+				Ready:   row.IsReady,
+			}
+		}
 	default:
-		err = db.Raw("SELECT name FROM sqlite_master WHERE type = 'index'").Scan(&names).Error
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range names {
-		if name != "" {
-			existing[name] = struct{}{}
+		var rows []struct {
+			Name    string `gorm:"column:name"`
+			TblName string `gorm:"column:tbl_name"`
+		}
+		if err := db.Raw("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'").Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		statement := &gorm.Statement{DB: db}
+		for _, row := range rows {
+			if row.Name == "" {
+				continue
+			}
+			var cols []struct {
+				Seqno int    `gorm:"column:seqno"`
+				Name  string `gorm:"column:name"`
+			}
+			if err := db.Raw(fmt.Sprintf("PRAGMA index_info(%s)", statement.Quote(row.Name))).Scan(&cols).Error; err != nil {
+				return nil, err
+			}
+			colNames := make([]string, 0, len(cols))
+			for _, col := range cols {
+				if col.Name != "" {
+					colNames = append(colNames, col.Name)
+				}
+			}
+			existing[row.Name] = existingSchemaIndex{
+				Name:    row.Name,
+				Table:   row.TblName,
+				Columns: colNames,
+				Valid:   true,
+				Ready:   true,
+			}
 		}
 	}
 	return existing, nil
@@ -116,15 +201,24 @@ func ensureAdtyHotPathIndexSpecs(db *gorm.DB, specs []adtyHotPathIndexSpec) erro
 	if db == nil || len(specs) == 0 {
 		return nil
 	}
-	// Preload existing index names in one catalog query so restarts skip
-	// already-installed indexes without acquiring table ShareLocks.
+	// Preload existing index metadata (table, ordered columns, valid/ready state) in one catalog query
+	// so restarts skip matching indexes while halting migration on table/column/invalid drift.
 	existingIndexes, err := loadExistingSchemaIndexes(db)
 	if err != nil {
 		return err
 	}
 	statement := &gorm.Statement{DB: db}
 	for _, spec := range specs {
-		if _, ok := existingIndexes[spec.indexName]; ok {
+		if existing, ok := existingIndexes[spec.indexName]; ok {
+			if existing.Table != spec.table {
+				return fmt.Errorf("hot-path index %s belongs to table %q, expected %q", spec.indexName, existing.Table, spec.table)
+			}
+			if !existing.Valid || !existing.Ready {
+				return fmt.Errorf("hot-path index %s on %s is not ready/valid (valid=%v ready=%v)", spec.indexName, spec.table, existing.Valid, existing.Ready)
+			}
+			if !slices.Equal(existing.Columns, spec.columns) {
+				return fmt.Errorf("hot-path index %s on %s has columns %v, expected %v", spec.indexName, spec.table, existing.Columns, spec.columns)
+			}
 			continue
 		}
 		hasTable, err := AdtyTableExists(db, spec.table)
@@ -173,7 +267,13 @@ func ensureAdtyHotPathIndexSpecs(db *gorm.DB, specs []adtyHotPathIndexSpec) erro
 		if err := db.Exec(ddl).Error; err != nil {
 			return fmt.Errorf("create hot-path index %s on %s: %w", spec.indexName, spec.table, err)
 		}
-		existingIndexes[spec.indexName] = struct{}{}
+		existingIndexes[spec.indexName] = existingSchemaIndex{
+			Name:    spec.indexName,
+			Table:   spec.table,
+			Columns: slices.Clone(spec.columns),
+			Valid:   true,
+			Ready:   true,
+		}
 	}
 	return nil
 }
@@ -186,52 +286,18 @@ var logCompositeIndexSpecs = []adtyHotPathIndexSpec{
 	{table: "logs", indexName: "idx_logs_token_time", columns: []string{"token_id", "created_at", "id"}},
 }
 
-func indexColumnCount(db *gorm.DB, indexName string) (int, bool, error) {
-	if db == nil || indexName == "" {
-		return 0, false, nil
+func isStrictColumnPrefix(have, want []string) bool {
+	if len(have) == 0 || len(have) >= len(want) {
+		return false
 	}
-	dialector := ""
-	if db.Dialector != nil {
-		dialector = db.Dialector.Name()
-	}
-	switch dialector {
-	case "postgres":
-		var row struct {
-			ColCount int `gorm:"column:col_count"`
-		}
-		res := db.Raw(`
-			SELECT i.indnkeyatts AS col_count
-			FROM pg_index i
-			JOIN pg_class c ON c.oid = i.indexrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = current_schema() AND c.relname = ?
-			LIMIT 1`, indexName).Scan(&row)
-		if res.Error != nil {
-			return 0, false, res.Error
-		}
-		if res.RowsAffected == 0 {
-			return 0, false, nil
-		}
-		return row.ColCount, true, nil
-	default:
-		var cols []struct {
-			Seqno int `gorm:"column:seqno"`
-		}
-		statement := &gorm.Statement{DB: db}
-		if err := db.Raw(fmt.Sprintf("PRAGMA index_info(%s)", statement.Quote(indexName))).Scan(&cols).Error; err != nil {
-			return 0, false, err
-		}
-		if len(cols) == 0 {
-			return 0, false, nil
-		}
-		return len(cols), true, nil
-	}
+	return slices.Equal(have, want[:len(have)])
 }
 
 // EnsureLogCompositeIndexes verifies that the 5 keyset-pagination composite
-// indexes on logs include all 3 columns (<dim>, created_at, id). GORM's
-// AutoMigrate skips existing indexes by name alone, leaving upgraded 2-column
-// deployments with degraded keyset scans (R1-P1-22).
+// indexes on logs belong to table logs, are valid/ready, and match the exact
+// 3-column sequence (<dim>, created_at, id). Legacy 2-column prefixes and
+// invalid/unready indexes on logs are rebuilt safely; conflicting indexes on
+// other tables or with mismatched column order halt migration explicitly.
 func EnsureLogCompositeIndexes(db *gorm.DB) error {
 	if db == nil {
 		return nil
@@ -240,18 +306,28 @@ func EnsureLogCompositeIndexes(db *gorm.DB) error {
 	if err != nil || !hasLogs {
 		return err
 	}
+	existingIndexes, err := loadExistingSchemaIndexes(db)
+	if err != nil {
+		return fmt.Errorf("inspect log indexes: %w", err)
+	}
 	statement := &gorm.Statement{DB: db}
 	for _, spec := range logCompositeIndexSpecs {
-		colCount, exists, err := indexColumnCount(db, spec.indexName)
-		if err != nil {
-			return fmt.Errorf("inspect log index %s: %w", spec.indexName, err)
-		}
-		if exists && colCount >= len(spec.columns) {
-			continue
-		}
+		existing, exists := existingIndexes[spec.indexName]
 		if exists {
+			if existing.Table != spec.table {
+				return fmt.Errorf("log index %s belongs to table %q, expected %q", spec.indexName, existing.Table, spec.table)
+			}
+			if existing.Valid && existing.Ready && slices.Equal(existing.Columns, spec.columns) {
+				continue
+			}
+			// Safe automatic rebuild is allowed only for invalid/unready indexes on logs
+			// or legacy prefix indexes (e.g. 2-column (<dim>, created_at)).
+			canRebuild := !existing.Valid || !existing.Ready || isStrictColumnPrefix(existing.Columns, spec.columns)
+			if !canRebuild {
+				return fmt.Errorf("log index %s on %s has unexpected columns %v, expected %v", spec.indexName, spec.table, existing.Columns, spec.columns)
+			}
 			if err := db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", statement.Quote(spec.indexName))).Error; err != nil {
-				return fmt.Errorf("drop legacy 2-col log index %s: %w", spec.indexName, err)
+				return fmt.Errorf("drop legacy/invalid log index %s: %w", spec.indexName, err)
 			}
 		}
 		ddl := fmt.Sprintf(

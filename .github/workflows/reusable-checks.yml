@@ -74,11 +74,17 @@ jobs:
             exit 1
           fi
           mapfile -t root_pkgs <<< "$root_pkgs_raw"
-          go test -count=1 "${root_pkgs[@]}"
+          bash scripts/adty/run-go-tests.sh --timeout=20m -- "${root_pkgs[@]}"
 
       - name: Test relaykit independently
         working-directory: relaykit
-        run: go test -count=1 ./...
+        run: bash ../scripts/adty/run-go-tests.sh --timeout=10m -- ./...
+
+      - name: Test ADTY engineering and backup scripts
+        run: |
+          set -euo pipefail
+          node --test scripts/adty/adty_scripts_test.mjs
+          python3 -m unittest discover -s deploy/adty -p 'test_*.py' -v
 
   backend-postgres:
     name: Backend PostgreSQL 18.1 integration checks
@@ -87,9 +93,13 @@ jobs:
     timeout-minutes: 25
     env:
       GOWORK: 'off'
-      ADTY_TEST_PG_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
-      ADTY_TEST_PG18_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
-      TEST_POSTGRES_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_test?sslmode=disable&TimeZone=Asia/Shanghai
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: adty_test
+      PGPASSWORD: adty_test_password
+      ADTY_TEST_PG18_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_pg18_mig?sslmode=disable&TimeZone=Asia/Shanghai
+      ADTY_TEST_PG_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_pg18_auth?sslmode=disable&TimeZone=Asia/Shanghai
+      TEST_POSTGRES_DSN: postgresql://adty_test:adty_test_password@127.0.0.1:5432/adty_pg18_log?sslmode=disable&TimeZone=Asia/Shanghai
     services:
       postgres:
         image: postgres:18.1
@@ -127,8 +137,49 @@ jobs:
           mkdir -p web/dist
           touch web/dist/index.html
 
+      - name: Create isolated PostgreSQL 18.1 databases
+        run: |
+          set -euo pipefail
+          for db in adty_pg18_mig adty_pg18_auth adty_pg18_log; do
+            psql -v ON_ERROR_STOP=1 -d postgres -c "DROP DATABASE IF EXISTS ${db} WITH (FORCE);"
+            psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE ${db};"
+          done
+
       - name: Run PostgreSQL 18.1 migration and ledger tests
-        run: go test -count=1 -timeout=20m ./model/... ./controller/... ./service/...
+        run: |
+          set -euo pipefail
+          go test -json -count=1 -timeout=20m ./model/... ./controller/... ./service/... | python3 - <<'PY'
+          import json, sys
+          req = [
+              "TestAdtyEdgeMigrationPostgres18",
+              "TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance",
+              "TestQuotaDisplayTypeDatabaseMatrix/postgres",
+              "TestUsageLogPaginationDatabaseMatrix/postgres",
+              "TestUsageLogStatisticsTimeWindowsDatabaseMatrix/postgres",
+              "TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/primary",
+              "TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/separate",
+              "TestChannelSupplyCostMigration",
+          ]
+          seen, fails = {k: set() for k in req}, []
+          for line in sys.stdin:
+              if not line.startswith("{"):
+                  continue
+              ev = json.loads(line)
+              a, t, p = ev.get("Action"), ev.get("Test"), ev.get("Package")
+              if t in seen and a in ("run", "pass", "fail", "skip"):
+                  seen[t].add(a)
+              if a == "fail":
+                  fails.append(f"{p}::{t or '<pkg>'}")
+          ok = not fails
+          for k in req:
+              s = sorted(seen[k])
+              hit = {"run", "pass"} <= seen[k] and not ({"skip", "fail"} & seen[k])
+              print(f"[{'PASS' if hit else 'FAIL'}] {k} {s}")
+              ok = ok and hit
+          if fails:
+              print("FAILURES:", fails, file=sys.stderr)
+          sys.exit(0 if ok else 1)
+          PY
 
   frontend:
     name: Frontend lint, typecheck, build, i18n, plugins, and Vitest
@@ -164,6 +215,9 @@ jobs:
 
       - name: Lint frontend
         run: bun run lint
+
+      - name: Check frontend formatting (read-only)
+        run: bun run format:check
 
       - name: Check copyright headers
         run: bun run copyright:check

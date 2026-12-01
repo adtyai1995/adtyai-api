@@ -1,6 +1,8 @@
 package model
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +14,38 @@ import (
 	"gorm.io/gorm"
 )
 
+func openIsolatedPG18Schema(t *testing.T, baseDSN string) *gorm.DB {
+	t.Helper()
+	adminDB, err := gorm.Open(postgres.Open(baseDSN), &gorm.Config{})
+	require.NoError(t, err)
+	adminSQL, err := adminDB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = adminSQL.Close() })
+
+	schema := fmt.Sprintf("adty_edge_mig_%d", time.Now().UnixNano())
+	require.NoError(t, adminDB.Exec(fmt.Sprintf(`CREATE SCHEMA "%s"`, schema)).Error)
+	t.Cleanup(func() {
+		_ = adminDB.Exec(fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schema)).Error
+	})
+
+	scopedDSN := baseDSN
+	if parsed, parseErr := url.Parse(baseDSN); parseErr == nil && (parsed.Scheme == "postgres" || parsed.Scheme == "postgresql") {
+		q := parsed.Query()
+		q.Set("search_path", schema)
+		parsed.RawQuery = q.Encode()
+		scopedDSN = parsed.String()
+	} else {
+		scopedDSN = baseDSN + " search_path=" + schema
+	}
+
+	db, err := gorm.Open(postgres.Open(scopedDSN), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return db
+}
+
 // TestAdtyEdgeMigrationPostgres18 verifies fresh and repeated startup migration
 // on a real PostgreSQL 18 instance when ADTY_TEST_PG18_DSN is configured.
 func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
@@ -20,8 +54,7 @@ func TestAdtyEdgeMigrationPostgres18(t *testing.T) {
 		t.Skip("set ADTY_TEST_PG18_DSN to run PostgreSQL 18 schema/migration verification")
 	}
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
+	db := openIsolatedPG18Schema(t, dsn)
 
 	var versionNum int
 	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&versionNum).Error)

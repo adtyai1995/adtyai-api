@@ -17,8 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
 
 const mode = process.argv[2]
 
@@ -56,6 +67,16 @@ function extensionOf(path) {
   return index === -1 ? '' : path.slice(index)
 }
 
+function resolveOxfmtBin() {
+  const localBin = join(
+    root,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? 'oxfmt.cmd' : 'oxfmt'
+  )
+  return existsSync(localBin) ? localBin : 'oxfmt'
+}
+
 function walk(dir, files = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
@@ -71,20 +92,6 @@ function walk(dir, files = []) {
   }
 
   return files
-}
-
-function snapshotFiles(files) {
-  const snapshot = new Map()
-  for (const file of files) {
-    snapshot.set(file, readFileSync(file))
-  }
-  return snapshot
-}
-
-function restoreSnapshot(snapshot) {
-  for (const [file, content] of snapshot) {
-    writeFileSync(file, content)
-  }
 }
 
 function stripProtectedHeaders(files) {
@@ -117,31 +124,92 @@ function restoreProtectedHeaders(headers) {
   }
 }
 
-function listChangedFiles(before, files) {
-  const changed = []
-
-  for (const file of files) {
-    const previous = before.get(file)
-    const current = readFileSync(file)
-    if (!previous || !previous.equals(current)) {
-      changed.push(relative(root, file))
+function runReadOnlyCheck(files) {
+  const scratchDir = mkdtempSync(join(tmpdir(), 'adty-oxfmt-check-'))
+  try {
+    for (const cfgFile of ['.oxfmtrc.json', '.gitignore']) {
+      const src = join(root, cfgFile)
+      if (existsSync(src)) {
+        copyFileSync(src, join(scratchDir, cfgFile))
+      }
     }
-  }
 
-  return changed
+    const originals = new Map()
+    for (const file of files) {
+      const rel = relative(root, file)
+      const dest = join(scratchDir, rel)
+      mkdirSync(dirname(dest), { recursive: true })
+      const raw = readFileSync(file)
+      if (headerExtensions.has(extensionOf(file))) {
+        const text = raw.toString('utf8')
+        const match = text.match(protectedHeaderPattern)
+        if (match) {
+          const stripped = Buffer.from(text.slice(match[0].length), 'utf8')
+          writeFileSync(dest, stripped)
+          originals.set(rel, {
+            raw,
+            header: match[0],
+            dest,
+          })
+          continue
+        }
+      }
+      writeFileSync(dest, raw)
+      originals.set(rel, { raw, header: null, dest })
+    }
+
+    const result = spawnSync(
+      resolveOxfmtBin(),
+      ['-c', '.oxfmtrc.json', '--ignore-path', '.gitignore', '--write', '.'],
+      {
+        cwd: scratchDir,
+        stdio: 'inherit',
+      }
+    )
+    let exitCode = result.status ?? 1
+    if (exitCode !== 0) {
+      return exitCode
+    }
+
+    const changed = []
+    for (const [rel, entry] of originals) {
+      let current = readFileSync(entry.dest)
+      if (entry.header) {
+        const body = current.toString('utf8').replace(/^\n+/, '')
+        current = Buffer.from(entry.header + body, 'utf8')
+      }
+      if (!entry.raw.equals(current)) {
+        changed.push(rel)
+      }
+    }
+    if (changed.length > 0) {
+      console.error('Format issues found in protected-header-safe check:')
+      for (const file of changed) {
+        console.error(file)
+      }
+      exitCode = 1
+    }
+    return exitCode
+  } finally {
+    rmSync(scratchDir, { recursive: true, force: true })
+  }
 }
 
 const files = walk(root).filter(
   (file) => statSync(file).size < 10 * 1024 * 1024
 )
-const before = mode === '--check' ? snapshotFiles(files) : null
+
+if (mode === '--check') {
+  process.exit(runReadOnlyCheck(files))
+}
+
 let headers = new Map()
 let exitCode = 0
 
 try {
   headers = stripProtectedHeaders(files)
   const result = spawnSync(
-    'oxfmt',
+    resolveOxfmtBin(),
     ['-c', '.oxfmtrc.json', '--ignore-path', '.gitignore', '--write', '.'],
     {
       cwd: root,
@@ -150,23 +218,8 @@ try {
   )
   exitCode = result.status ?? 1
   restoreProtectedHeaders(headers)
-
-  if (mode === '--check' && exitCode === 0) {
-    const changed = listChangedFiles(before, files)
-    if (changed.length > 0) {
-      console.error('Format issues found in protected-header-safe check:')
-      for (const file of changed) {
-        console.error(file)
-      }
-      exitCode = 1
-    }
-  }
 } finally {
-  if (mode === '--check' && before) {
-    restoreSnapshot(before)
-  } else {
-    restoreProtectedHeaders(headers)
-  }
+  restoreProtectedHeaders(headers)
 }
 
 process.exit(exitCode)

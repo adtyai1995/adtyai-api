@@ -1,12 +1,22 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import type { ImportDeclaration } from '@babel/types'
 import { defineConfig, loadEnv, type RsbuildPlugin } from '@rsbuild/core'
 import { pluginReact } from '@rsbuild/plugin-react'
 import { pluginTailwindcss } from '@rsbuild/plugin-tailwindcss'
 import type { CodeSplitCompilerPlugin } from '@tanstack/router-plugin'
 import { tanstackRouter } from '@tanstack/router-plugin/rspack'
+
+interface BabelImportSpecifierLike {
+  type: string
+  local?: { name: string }
+  imported?: { type: string; name?: string }
+}
+
+interface BabelImportDeclarationLike {
+  specifiers: BabelImportSpecifierLike[]
+  source: { value: string; extra?: unknown }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -22,12 +32,13 @@ export const routeLazyRecoveryCompilerPlugin: CodeSplitCompilerPlugin = {
         continue
       }
 
-      const declaration = statement.node as ImportDeclaration
+      const declaration =
+        statement.node as unknown as BabelImportDeclarationLike
       const lazySpecifiers = declaration.specifiers.filter(
         (specifier) =>
           specifier.type === 'ImportSpecifier' &&
-          specifier.local.name === ctx.lazyRouteComponentIdent &&
-          specifier.imported.type === 'Identifier' &&
+          specifier.local?.name === ctx.lazyRouteComponentIdent &&
+          specifier.imported?.type === 'Identifier' &&
           specifier.imported.name === 'lazyRouteComponent'
       )
       if (lazySpecifiers.length === 0) continue
