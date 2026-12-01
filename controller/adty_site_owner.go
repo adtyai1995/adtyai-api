@@ -703,7 +703,7 @@ func adtyCSVField(value string) string {
 	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
-// PutAdtySitePricingWithProof、PutAdtySiteCustomerPricingWithProof、RemoveAdtySiteDomainWithProof
+// PutAdtySitePricingWithProof、RemoveAdtySiteDomainWithProof
 // 在 11.4、11.8 的接口前面加一层二次验证（router/adty-router.go 注册时用这几个）。
 
 // PutAdtySitePricingWithProof：全站定价，target = 0。
@@ -715,21 +715,6 @@ func PutAdtySitePricingWithProof(c *gin.Context) {
 		return
 	}
 	putAdtySitePricing(c)
-}
-
-// PutAdtySiteCustomerPricingWithProof：单个客户的定价，target = 客户 id。
-func PutAdtySiteCustomerPricingWithProof(c *gin.Context) {
-	if _, ok := adtyOwnerSiteOr403(c); !ok {
-		return
-	}
-	id, ok := adtyPathId(c)
-	if !ok {
-		return
-	}
-	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionPricing, id) {
-		return
-	}
-	putAdtySiteCustomerPricing(c)
 }
 
 // RemoveAdtySiteDomainWithProof：删除自定义域名，target = 域名 id。

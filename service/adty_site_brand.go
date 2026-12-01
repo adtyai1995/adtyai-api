@@ -10,8 +10,66 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
+
+func adtyStripBrandControlChars(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func adtyIsPlatformDomainHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+	checkHost := func(rawURLOrHost string) bool {
+		raw := strings.TrimSpace(rawURLOrHost)
+		if raw == "" {
+			return false
+		}
+		target := raw
+		if strings.Contains(raw, "://") {
+			if u, err := url.Parse(raw); err == nil {
+				target = u.Hostname()
+			}
+		}
+		target = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(target)), ".")
+		return target != "" && (h == target || strings.HasSuffix(h, "."+target))
+	}
+	if checkHost(system_setting.GetServerAddress()) || checkHost(adty_setting.GetSiteSetting().APIBaseURL) {
+		return true
+	}
+	res := adty_setting.GetResellerSetting()
+	if checkHost(res.EdgeMainSiteHost) || checkHost(res.FallbackOrigin) || checkHost(res.CnameTarget) || checkHost(res.DomainMainlandTarget) {
+		return true
+	}
+	for _, root := range res.RootDomains {
+		if checkHost(root) {
+			return true
+		}
+	}
+	for _, builtin := range []string{"adtyai.com", "adtyai-fz.top", "adtyaicf.top"} {
+		if checkHost(builtin) {
+			return true
+		}
+	}
+	if model.DB != nil {
+		if hasDomains, err := model.AdtyTableExists(model.DB, &model.AdtySiteDomain{}); err == nil && hasDomains {
+			var cnt int64
+			if err := model.DB.Model(&model.AdtySiteDomain{}).Where("LOWER(hostname) = ?", h).Count(&cnt).Error; err == nil && cnt > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // 站点品牌配置与校验（由 adty_site_mail.go 归位）。
 
@@ -124,9 +182,13 @@ func NormalizeAdtySiteBrand(input AdtySiteBrandInput) (AdtySiteBrandInput, error
 		}
 	}
 	if out.DocsURL != "" {
+		out.DocsURL = strings.TrimSpace(adtyStripBrandControlChars(out.DocsURL))
 		parsed, err := url.Parse(out.DocsURL)
-		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || len(out.DocsURL) > 500 {
-			return out, common.NewMessage("Documentation link must be a valid http:// or https:// URL")
+		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || parsed.Scheme != "https" || parsed.Hostname() == "" || len(out.DocsURL) > 500 {
+			return out, common.NewMessage("Documentation link must be a valid https:// URL")
+		}
+		if adtyIsPlatformDomainHost(parsed.Hostname()) {
+			return out, common.NewMessage("Documentation link cannot point to a platform domain")
 		}
 	}
 	if err := ValidateAdtyTawkID(out.TawkPropertyID); err != nil {
@@ -192,15 +254,16 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 	lower := strings.ToLower(compact)
 	for _, blocked := range []string{"javascript:", "vbscript:", "data:", "file:", "blob:"} {
 		if strings.HasPrefix(lower, blocked) {
-			return common.NewMessage("Home page URL must start with http:// or https://")
+			return common.NewMessage("Home page URL must start with https://")
 		}
 	}
 	if strings.HasPrefix(compact, "//") {
-		return common.NewMessage("Home page URL must start with http:// or https://")
+		return common.NewMessage("Home page URL must start with https://")
 	}
 	if !strings.HasPrefix(rawHome, "<") && !strings.ContainsAny(rawHome, " \t\r\n") {
-		if colon := strings.IndexByte(rawHome, ':'); colon > 0 {
-			scheme := rawHome[:colon]
+		cleanHome := strings.TrimSpace(adtyStripBrandControlChars(rawHome))
+		if colon := strings.IndexByte(cleanHome, ':'); colon > 0 {
+			scheme := cleanHome[:colon]
 			validScheme := true
 			for i := 0; i < len(scheme); i++ {
 				ch := scheme[i]
@@ -215,9 +278,12 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 				}
 			}
 			if validScheme {
-				parsed, err := url.Parse(rawHome)
-				if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
-					return common.NewMessage("Home page URL must start with http:// or https://")
+				parsed, err := url.Parse(cleanHome)
+				if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
+					return common.NewMessage("Home page URL must start with https://")
+				}
+				if adtyIsPlatformDomainHost(parsed.Hostname()) {
+					return common.NewMessage("Home page URL cannot point to a platform domain")
 				}
 			}
 		}

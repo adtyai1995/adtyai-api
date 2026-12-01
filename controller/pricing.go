@@ -402,8 +402,6 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
-	autoGroups := []string{}
-
 	c.JSON(200, gin.H{
 		"success":            true,
 		"data":               pricing,
@@ -412,7 +410,6 @@ func GetPricing(c *gin.Context) {
 		"usable_group":       usableGroup,
 		"adty_group_meta":    adtyGroupMeta,
 		"supported_endpoint": supportedEndpoints,
-		"auto_groups":        autoGroups,
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
 	})
 }

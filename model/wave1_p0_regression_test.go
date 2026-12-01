@@ -22,7 +22,7 @@ func setupWave1ModelTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 
-	require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &AdtyKeyLimits{}, &AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &AuditLog{}))
 
 	oldDB := DB
 	oldRedis := common.RedisEnabled
@@ -119,11 +119,11 @@ func TestApplyTokenMetadataUpdateNeverResurrectsDisabledToken(t *testing.T) {
 	assert.Equal(t, common.TokenStatusDisabled, disabled.Status)
 
 	// Now apply a metadata rename (even with stale RequestedStatus = Enabled).
-	updated, _, _, err := ApplyTokenMetadataUpdate(user.Id, tok.Id, TokenMetadataUpdate{
+	updated, err := ApplyTokenMetadataUpdate(user.Id, tok.Id, TokenMetadataUpdate{
 		Name:            "after-edit",
 		ExpiredTime:     -1,
 		RequestedStatus: common.TokenStatusEnabled,
-	}, AdtyKeyLimitPatch{})
+	})
 	require.NoError(t, err)
 	assert.Equal(t, "after-edit", updated.Name)
 	assert.Equal(t, common.TokenStatusDisabled, updated.Status, "metadata edit must never resurrect a concurrently disabled token")

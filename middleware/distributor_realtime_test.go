@@ -1,28 +1,20 @@
 package middleware
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func TestGetModelRequestRealtimeQueryBypassesJSONBody(t *testing.T) {
@@ -123,129 +115,6 @@ func TestGetModelRequestJSONValidation(t *testing.T) {
 			assert.Nil(t, modelReq)
 		})
 	}
-}
-
-func TestAdtyKeyTPMLogTokensSingleflight(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-
-	prevLogDB := model.LOG_DB
-	prevLogConsume := common.GetLogConsumeEnabled()
-	prevReadyDB := adtyKeyTPMLogsReadyDB.Load()
-	model.LOG_DB = db
-	common.OptionMapRWMutex.Lock()
-	common.LogConsumeEnabled = true
-	common.OptionMapRWMutex.Unlock()
-	adtyKeyTPMLogsReadyDB.Store(nil)
-	t.Cleanup(func() {
-		model.LOG_DB = prevLogDB
-		common.OptionMapRWMutex.Lock()
-		common.LogConsumeEnabled = prevLogConsume
-		common.OptionMapRWMutex.Unlock()
-		adtyKeyTPMLogsReadyDB.Store(prevReadyDB)
-		assert.NoError(t, sqlDB.Close())
-	})
-
-	require.NoError(t, db.Exec(`
-		CREATE TABLE logs (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			token_id INTEGER NOT NULL,
-			prompt_tokens INTEGER NOT NULL,
-			completion_tokens INTEGER NOT NULL,
-			created_at INTEGER NOT NULL
-		)
-	`).Error)
-
-	now := time.Unix(1700000120, 0) // aligned minute boundary
-	require.NoError(t, db.Exec(
-		`INSERT INTO logs (token_id, prompt_tokens, completion_tokens, created_at) VALUES (77, 120, 80, ?), (77, 100, 50, ?), (77, 999, 999, ?)`,
-		now.Unix()+5, now.Unix()+30, now.Unix()-60,
-	).Error)
-
-	// Mark logs table ready so the query counter measures only the SUM query.
-	adtyKeyTPMLogsReadyDB.Store(db)
-
-	var queryCount atomic.Int32
-	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:count_tpm_sum", func(tx *gorm.DB) {
-		if tx.Statement != nil && tx.Statement.Table == "logs" {
-			queryCount.Add(1)
-			time.Sleep(40 * time.Millisecond)
-		}
-	}))
-
-	const concurrency = 16
-	results := make([]int64, concurrency)
-	errs := make([]error, concurrency)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			<-start
-			results[idx], errs[idx] = adtyKeyTPMLogTokens(77, now.Add(10*time.Second))
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-
-	for i := 0; i < concurrency; i++ {
-		require.NoError(t, errs[i])
-		assert.Equal(t, int64(350), results[i])
-	}
-	assert.Equal(t, int32(1), queryCount.Load(), "concurrent TPM log backfills for the same token/minute should coalesce via singleflight")
-}
-
-func TestAdtyKeyLimitRespectsContextTimeoutAndCancellation(t *testing.T) {
-	mr := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-
-	prevRedisEnabled, prevRDB := common.RedisEnabled, common.RDB
-	common.RedisEnabled = true
-	common.RDB = client
-	t.Cleanup(func() {
-		common.RedisEnabled = prevRedisEnabled
-		common.RDB = prevRDB
-	})
-
-	now := time.Unix(1700000300, 0)
-
-	// Cancelled parent context must fail fast instead of hanging on Redis.
-	canceledCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	allowed, err := adtyKeyRateAllowWithContext(canceledCtx, 901, 5, now)
-	assert.False(t, allowed)
-	assert.ErrorIs(t, err, context.Canceled)
-
-	allowed, err = adtyKeyTPMAllowWithContext(canceledCtx, 901, 1000, now)
-	assert.False(t, allowed)
-	assert.ErrorIs(t, err, context.Canceled)
-
-	// Normal context enforces RPM limit accurately.
-	for i := 1; i <= 2; i++ {
-		ok, rateErr := adtyKeyRateAllowWithContext(context.Background(), 902, 2, now)
-		require.NoError(t, rateErr)
-		assert.True(t, ok, "request %d should be allowed", i)
-	}
-	ok, rateErr := adtyKeyRateAllowWithContext(context.Background(), 902, 2, now)
-	require.NoError(t, rateErr)
-	assert.False(t, ok, "3rd request should exceed per-minute limit of 2")
-
-	// Normal context enforces TPM limit using Redis bucket.
-	require.NoError(t, RecordAdtyKeyTPM(902, 600, now))
-	ok, tpmErr := adtyKeyTPMAllowWithContext(context.Background(), 902, 1000, now)
-	require.NoError(t, tpmErr)
-	assert.True(t, ok)
-
-	require.NoError(t, RecordAdtyKeyTPM(902, 400, now))
-	ok, tpmErr = adtyKeyTPMAllowWithContext(context.Background(), 902, 1000, now)
-	require.NoError(t, tpmErr)
-	assert.False(t, ok, "used=1000 should reach tpmLimit=1000")
 }
 
 func TestI18nRefreshLanguageUsesUserSetting(t *testing.T) {

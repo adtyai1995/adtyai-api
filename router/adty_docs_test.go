@@ -49,7 +49,7 @@ func setupAdtyDocsBrandDB(t *testing.T) *gorm.DB {
 func TestAdtySiteBrandDocsURLAndStatusOverride(t *testing.T) {
 	db := setupAdtyDocsBrandDB(t)
 
-	// 1. Validation: accepts empty and http(s) URLs; rejects unsafe schemes, whitespace, and >500 chars.
+	// 1. Validation: accepts empty and https URLs; rejects http, platform domains, unsafe schemes, whitespace, and >500 chars.
 	validCases := []struct {
 		in   string
 		want string
@@ -57,7 +57,6 @@ func TestAdtySiteBrandDocsURLAndStatusOverride(t *testing.T) {
 		{"", ""},
 		{"   ", ""},
 		{" https://docs.sub.example/guide?a=1 ", "https://docs.sub.example/guide?a=1"},
-		{"http://help.sub.example", "http://help.sub.example"},
 	}
 	for _, tc := range validCases {
 		got, err := service.NormalizeAdtySiteBrand(service.AdtySiteBrandInput{DocsURL: tc.in})
@@ -66,6 +65,8 @@ func TestAdtySiteBrandDocsURLAndStatusOverride(t *testing.T) {
 	}
 
 	invalidCases := []string{
+		"http://help.sub.example",
+		"https://s1.adtyai-fz.top/docs",
 		"javascript:alert(1)",
 		"ftp://docs.sub.example",
 		"https://",

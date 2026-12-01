@@ -293,6 +293,6 @@ func adtyIsRelayPath(path string) bool {
 	}
 	return strings.HasPrefix(path, "/v1/") || path == "/v1" ||
 		strings.HasPrefix(path, "/v1beta/") || path == "/v1beta" ||
-		strings.HasPrefix(path, "/mj/") || strings.HasPrefix(path, "/pg/") ||
+		strings.HasPrefix(path, "/mj/") ||
 		strings.HasPrefix(path, "/dashboard/billing/")
 }

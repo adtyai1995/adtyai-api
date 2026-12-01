@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"golang.org/x/crypto/acme"
@@ -815,7 +816,51 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
+	adtyEmitEdgeCertExpiryAlerts(ctx, env, now)
 	return errors.Join(failures...)
+}
+
+// adtyEmitEdgeCertExpiryAlerts notifies Root admins when ready edge certificates
+// cross the <15d, <7d, or <=24h expiry thresholds (GAP-P2-05).
+func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, now time.Time) {
+	if model.DB == nil {
+		return
+	}
+	var certs []model.AdtyEdgeCert
+	if err := model.DB.WithContext(ctx).
+		Where("status = ? AND environment = ? AND not_after > 0", model.AdtyEdgeCertStatusReady, env).
+		Find(&certs).Error; err != nil {
+		return
+	}
+	nowUnix := now.Unix()
+	dayKey := now.In(adtyFixedBusinessLocation()).Format("2006-01-02")
+	for _, cert := range certs {
+		remaining := cert.NotAfter - nowUnix
+		var tier, zhLevel, enLevel string
+		switch {
+		case remaining <= 24*3600:
+			tier, zhLevel, enLevel = "24h", "24 小时内过期（高危）", "expiring within 24 hours (CRITICAL)"
+		case remaining < 7*24*3600:
+			tier, zhLevel, enLevel = "7d", "7 天内过期（紧急）", "expiring within 7 days (URGENT)"
+		case remaining < 15*24*3600:
+			tier, zhLevel, enLevel = "15d", "15 天内过期（预警）", "expiring within 15 days (WARNING)"
+		default:
+			continue
+		}
+		eventID := fmt.Sprintf("edge_cert_expiry:%s:%s:%s:%s", env, cert.CertName, tier, dayKey)
+		certName := cert.CertName
+		expAt := time.Unix(cert.NotAfter, 0).In(adtyFixedBusinessLocation()).Format("2006-01-02 15:04:05 MST")
+		notifyAdminsWithEventID(eventID, dto.NotifyTypeChannelUpdate, func(_ int, role int, _ dto.UserSetting) bool {
+			return role == common.RoleRootUser
+		}, func(lang string) (string, string) {
+			if stringsHasZH(lang) {
+				return fmt.Sprintf("边缘证书到期告警：%s（%s）", certName, zhLevel),
+					fmt.Sprintf("大陆边缘证书 %s 将于 %s 到期，当前级别：%s。请检查自动续期状态与 DNS 解析。", certName, expAt, zhLevel)
+			}
+			return fmt.Sprintf("Edge certificate expiry alert: %s (%s)", certName, enLevel),
+				fmt.Sprintf("Edge certificate %s expires at %s (%s). Please check ACME renewal status and DNS records.", certName, expAt, enLevel)
+		})
+	}
 }
 
 // CheckAdtyCustomEdgeCertNow performs an immediate ACME CNAME check and certificate
@@ -938,11 +983,12 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	if !onlyIfCNAMEConfigured {
 		skipMargin = adtyEdgeRenewBefore
 	}
-	preserveReady := fresh.Status == model.AdtyEdgeCertStatusReady &&
+	keepReadyOnError := fresh.Status == model.AdtyEdgeCertStatusReady &&
 		fresh.Environment == env &&
 		fresh.CertPEM != "" &&
 		fresh.KeyEncrypted != "" &&
-		fresh.NotAfter > now.Add(skipMargin).Unix()
+		fresh.NotAfter > now.Add(adtyEdgePreserveReadyMargin).Unix()
+	preserveReady := keepReadyOnError && fresh.NotAfter > now.Add(skipMargin).Unix()
 	if preserveReady {
 		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer saveCancel()
@@ -984,21 +1030,29 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 		syncErr = ""
 		syncNotAfter = issued.NotAfter
 	} else if errors.Is(issueErr, errAdtyEdgeWaitingDNS) {
+		nextStatus := model.AdtyEdgeCertStatusWaitingDNS
+		if keepReadyOnError {
+			nextStatus = model.AdtyEdgeCertStatusReady
+		}
 		msg := adtyEdgeCertUserError(issueErr)
-		updates["status"] = model.AdtyEdgeCertStatusWaitingDNS
+		updates["status"] = nextStatus
 		updates["last_error"] = msg
 		updates["next_run_at"] = finished.Add(adtyEdgeCertWaitingRetry).Unix()
-		syncStatus = model.AdtyEdgeCertStatusWaitingDNS
+		syncStatus = nextStatus
 		syncErr = msg
 		syncNotAfter = fresh.NotAfter
 	} else {
+		nextStatus := model.AdtyEdgeCertStatusFailed
+		if keepReadyOnError {
+			nextStatus = model.AdtyEdgeCertStatusReady
+		}
 		msg := adtyEdgeCertUserError(issueErr)
 		backoff := adtyEdgeFailureBackoff(fresh.Attempts, issueErr)
-		updates["status"] = model.AdtyEdgeCertStatusFailed
+		updates["status"] = nextStatus
 		updates["last_error"] = msg
 		updates["attempts"] = fresh.Attempts + 1
 		updates["next_run_at"] = finished.Add(backoff).Unix()
-		syncStatus = model.AdtyEdgeCertStatusFailed
+		syncStatus = nextStatus
 		syncErr = msg
 		syncNotAfter = fresh.NotAfter
 	}

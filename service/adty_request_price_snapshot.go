@@ -366,9 +366,6 @@ func AdtyReuseFrozenPriceData(c *gin.Context, info *relaycommon.RelayInfo) bool 
 	if snap.ModelName != "" && name != "" && snap.ModelName != name && snap.ModelName != info.OriginModelName {
 		return false
 	}
-	if autoGroup := c.GetString("auto_group"); autoGroup != "" && snap.BillingGroup != "" && snap.BillingGroup != autoGroup {
-		return false
-	}
 	if info.UsingGroup != "" && snap.BillingGroup != "" && snap.BillingGroup != info.UsingGroup {
 		return false
 	}

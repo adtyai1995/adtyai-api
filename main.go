@@ -325,11 +325,11 @@ func InjectUmamiAnalytics() {
 		if umamiScriptURL == "" {
 			umamiScriptURL = "https://analytics.umami.is/script.js"
 		}
-		analyticsInjectBuilder.WriteString("<script defer src=\"")
+		analyticsInjectBuilder.WriteString("<!--adty-umami-start--><script defer src=\"")
 		analyticsInjectBuilder.WriteString(umamiScriptURL)
 		analyticsInjectBuilder.WriteString("\" data-website-id=\"")
 		analyticsInjectBuilder.WriteString(umamiSiteID)
-		analyticsInjectBuilder.WriteString("\"></script>")
+		analyticsInjectBuilder.WriteString("\"></script><!--adty-umami-end-->")
 	}
 	analyticsInjectBuilder.WriteString("<!--Umami-->\n")
 	analyticsInject := []byte(analyticsInjectBuilder.String())
@@ -342,7 +342,7 @@ func InjectGoogleAnalytics() {
 	if os.Getenv("GOOGLE_ANALYTICS_ID") != "" {
 		gaID := os.Getenv("GOOGLE_ANALYTICS_ID")
 		// Google Analytics 4 (gtag.js)
-		analyticsInjectBuilder.WriteString("<script async src=\"https://www.googletagmanager.com/gtag/js?id=")
+		analyticsInjectBuilder.WriteString("<!--adty-ga-start--><script async src=\"https://www.googletagmanager.com/gtag/js?id=")
 		analyticsInjectBuilder.WriteString(gaID)
 		analyticsInjectBuilder.WriteString("\"></script>")
 		analyticsInjectBuilder.WriteString("<script>")
@@ -352,7 +352,7 @@ func InjectGoogleAnalytics() {
 		analyticsInjectBuilder.WriteString("gtag('config', '")
 		analyticsInjectBuilder.WriteString(gaID)
 		analyticsInjectBuilder.WriteString("');")
-		analyticsInjectBuilder.WriteString("</script>")
+		analyticsInjectBuilder.WriteString("</script><!--adty-ga-end-->")
 	}
 	analyticsInjectBuilder.WriteString("<!--Google Analytics-->\n")
 	analyticsInject := []byte(analyticsInjectBuilder.String())

@@ -290,18 +290,15 @@ func TestPricingAndUptimeIgnoreLegacyGroupGroupRatioAndAutoGroup(t *testing.T) {
 	oldGroupRatio := ratio_setting.GroupRatio2JSONString()
 	oldGroupGroupRatio := ratio_setting.GroupGroupRatio2JSONString()
 	oldUsableGroups := setting.UserUsableGroups2JSONString()
-	oldAutoGroups := setting.AutoGroups2JsonString()
 	t.Cleanup(func() {
 		_ = ratio_setting.UpdateGroupRatioByJSONString(oldGroupRatio)
 		_ = ratio_setting.UpdateGroupGroupRatioByJSONString(oldGroupGroupRatio)
 		_ = setting.UpdateUserUsableGroupsByJSONString(oldUsableGroups)
-		_ = setting.UpdateAutoGroupsByJsonString(oldAutoGroups)
 	})
 
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1.0,"vip":2.0}`))
 	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"default":0.25,"vip":0.5}}`))
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto group","default":"Default","vip":"VIP"}`))
-	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["default","vip"]`))
 
 	vipUser := model.User{Username: "legacy_vip", Group: "vip", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&vipUser).Error)
@@ -636,6 +633,7 @@ func TestPutAdtyDataRetentionRejectsStatutoryReadOnlyCategories(t *testing.T) {
 	for _, cat := range []string{
 		model.DataRetentionCategoryOrdersPayments,
 		model.DataRetentionCategoryFinancialLedgers,
+		model.DataRetentionCategoryNotificationHistory,
 		model.DataRetentionCategoryTaskArtifacts,
 	} {
 		rec := httptest.NewRecorder()
@@ -645,8 +643,26 @@ func TestPutAdtyDataRetentionRejectsStatutoryReadOnlyCategories(t *testing.T) {
 		rootAuth.apply(c, rootAuth.issueProof(t, service.AdtyAdminDataRetentionOperation()))
 		PutAdtyDataRetention(c)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "category=%s body=%s", cat, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "Statutory permanent retention (read-only)")
+		assert.Contains(t, rec.Body.String(), service.ErrDataRetentionReadOnlyCategory.Error())
 	}
+
+	// NEW-P2-02: Owner settlement sheet sanitization strips cumulative topup/paid totals.
+	sanitized, err := sanitizeOwnerSettlementSheet(model.AdtySiteSettlementSheet{
+		Id:             1,
+		SiteId:         2,
+		BusinessDay:    "2026-12-01",
+		TopupFaceUSD:   decimal.RequireFromString("999"),
+		PaidUSD:        decimal.RequireFromString("888"),
+		PaidByCurrency: `{"USD":"888"}`,
+		SpreadUSD:      decimal.RequireFromString("12.34"),
+		BatchId:        "internal-batch",
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, sanitized, "topup_face_usd")
+	assert.NotContains(t, sanitized, "paid_usd")
+	assert.NotContains(t, sanitized, "paid_by_currency")
+	assert.NotContains(t, sanitized, "batch_id")
+	assert.Contains(t, sanitized, "spread_usd")
 }
 
 func TestRechargeBonusHighRateRequiresExplicitConfirmation(t *testing.T) {

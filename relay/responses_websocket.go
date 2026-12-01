@@ -423,9 +423,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				billingPrepared = true
 			} else {
 				prevGroup := info.UsingGroup
-				if autoGroup := common.GetContextKeyString(c, appconstant.ContextKeyAutoGroup); autoGroup != "" {
-					info.UsingGroup = autoGroup
-				}
 				info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
 				if service.AdtyTeamPriceBlocked(c) {
 					return types.NewErrorWithStatusCode(service.ErrAdtyTeamInvalid, types.ErrorCodeModelPriceError, http.StatusForbidden, types.ErrOptionWithSkipRetry())
@@ -752,11 +749,11 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	}
 	group := common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup)
 	if group == "auto" {
-		if !slices.Contains(service.GetRequestAutoGroups(c, common.GetContextKeyString(c, appconstant.ContextKeyUserGroup)), s.lockedGroup) {
-			return types.NewErrorWithStatusCode(errors.New("the connection group is no longer allowed"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
-		}
-		group = s.lockedGroup
-		common.SetContextKey(c, appconstant.ContextKeyAutoGroup, group)
+		return types.NewErrorWithStatusCode(errors.New("auto group has been retired; reconnect with a specific group"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	// GAP-P2-07: Reject mid-session group changes on a locked Responses WebSocket connection.
+	if s.lockedGroup != "" && group != s.lockedGroup {
+		return types.NewErrorWithStatusCode(errors.New("the connection group changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	if !service.SelectedBillingGroupAllowed(c, group, model) {
 		return types.NewErrorWithStatusCode(errors.New("the connection group is no longer allowed for this site and model"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())

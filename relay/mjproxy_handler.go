@@ -811,38 +811,16 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			actionModelName := service.CovertMjpActionToModelName(midjRequest.Action)
 			if actionModelName != "" && relayInfo != nil {
 				if relayInfo.TokenGroup == "auto" || relayInfo.UsingGroup == "auto" {
-					userGroup := relayInfo.UserGroup
-					if userGroup == "" {
-						userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-					}
-					resolvedGroup := ""
-					for _, g := range service.GetRequestAutoGroups(c, userGroup) {
-						if g == "" || g == "auto" {
-							continue
-						}
-						if !service.SelectedBillingGroupAllowed(c, g, actionModelName) {
-							continue
-						}
-						if model.IsChannelEnabledForGroupModel(g, actionModelName, channel.Id) {
-							resolvedGroup = g
-							break
-						}
-					}
-					if resolvedGroup == "" {
-						return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_channel_forbidden")
-					}
-					common.SetContextKey(c, constant.ContextKeyAutoGroup, resolvedGroup)
-					relayInfo.UsingGroup = resolvedGroup
-				} else {
-					effectiveGroup := relayInfo.UsingGroup
-					if effectiveGroup == "" {
-						effectiveGroup = relayInfo.TokenGroup
-					}
-					if effectiveGroup == "" ||
-						!service.SelectedBillingGroupAllowed(c, effectiveGroup, actionModelName) ||
-						!model.IsChannelEnabledForGroupModel(effectiveGroup, actionModelName, channel.Id) {
-						return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_channel_forbidden")
-					}
+					return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_channel_forbidden")
+				}
+				effectiveGroup := relayInfo.UsingGroup
+				if effectiveGroup == "" {
+					effectiveGroup = relayInfo.TokenGroup
+				}
+				if effectiveGroup == "" ||
+					!service.SelectedBillingGroupAllowed(c, effectiveGroup, actionModelName) ||
+					!model.IsChannelEnabledForGroupModel(effectiveGroup, actionModelName, channel.Id) {
+					return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_channel_forbidden")
 				}
 			}
 			key, _, keyErr := channel.GetNextEnabledKey()

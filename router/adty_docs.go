@@ -1659,7 +1659,7 @@ func AdtyStaticDocs() gin.HandlerFunc {
 		}
 
 		site := service.AdtySiteForRequest(c)
-		if site != nil && (reqPath == "/docs" || reqPath == "/docs/") {
+		if site != nil && (reqPath == "/docs" || reqPath == "/docs/" || reqPath == "/docs/zh-cn" || reqPath == "/docs/zh-cn/") {
 			if customDocs := service.AdtyBrandFor(site).DocsURL; customDocs != "" && !isSelfDocsRedirect(customDocs, c.Request.Host) {
 				c.Header("Vary", "Host")
 				c.Header("Cache-Control", "private, no-store")
@@ -1679,6 +1679,12 @@ func AdtyStaticDocs() gin.HandlerFunc {
 		if reqPath == "/docs" {
 			c.Header("Cache-Control", "public, max-age=0, must-revalidate")
 			c.Redirect(http.StatusMovedPermanently, appendRawQuery("/docs/", c.Request.URL.RawQuery))
+			c.Abort()
+			return
+		}
+		if reqPath == "/docs/zh-cn" {
+			c.Header("Cache-Control", "public, max-age=0, must-revalidate")
+			c.Redirect(http.StatusMovedPermanently, appendRawQuery("/docs/zh-cn/", c.Request.URL.RawQuery))
 			c.Abort()
 			return
 		}

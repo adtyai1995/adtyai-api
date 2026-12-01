@@ -447,6 +447,10 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 	if err != nil {
 		return nil, err
 	}
+	hasNoticeTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
+	if err != nil {
+		return nil, err
+	}
 	for _, team := range teams {
 		if err := tx.Model(&model.AdtyTeamInvite{}).Where("team_id = ? AND kind <> ? AND used_at = 0 AND revoked_at = 0", team.Id, model.AdtyTeamInviteKindRegistration).Update("revoked_at", now).Error; err != nil {
 			return nil, err
@@ -467,6 +471,30 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 		}
 		if err := tx.Model(&model.AdtyTeam{}).Where("id = ?", team.Id).Updates(updates).Error; err != nil {
 			return nil, err
+		}
+		if hasNoticeTable && team.LeaderUserId > 0 {
+			// NEW-P2-09: Inform migrated team leader that pricing is now reset to main-site 1.0x standard rate.
+			notice := model.AdtyNotificationPublication{
+				IssuerSiteId:   0,
+				PublisherId:    0,
+				PublisherName:  "system",
+				Title:          "团队已迁入主站并恢复标准定价（1.0x） / Team migrated to main site at standard 1.0x pricing",
+				Content:        "原分站已关闭，您的团队（" + team.Name + "）已自动迁入主站，团队计费倍率已重置为主站标准倍率 1.0x，原分站团队 API Key 已撤销，请登录主站重新创建团队 Key。\n\nThe previous site has closed. Your team (" + team.Name + ") has been migrated to the main site with its billing multiplier reset to the main-site standard 1.0x rate. Previous team API keys have been revoked; please create new keys on the main site.",
+				Kind:           "system",
+				Audience:       "user",
+				TargetSiteId:   0,
+				TargetSiteName: "user:" + strconv.Itoa(team.LeaderUserId),
+				Business:       "team_site_close_pricing_reset",
+				Status:         "published",
+				Revision:       1,
+				PublishedAt:    now,
+				UpdatedAt:      now,
+				UpdatedBy:      0,
+				ReadKey:        adtyNotificationVersion("team-close-pricing:" + strconv.FormatInt(team.Id, 10) + ":" + strconv.Itoa(sourceSiteID)),
+			}
+			if err := tx.Create(&notice).Error; err != nil {
+				return nil, err
+			}
 		}
 		if hasAuditLogTable {
 			zeroSite := 0

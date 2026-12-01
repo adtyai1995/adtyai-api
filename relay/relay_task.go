@@ -107,23 +107,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	// so callers cannot reuse a high-tier origin task channel under a cheaper or disallowed group.
 	if info.OriginModelName != "" {
 		if info.UsingGroup == "auto" {
-			userGroup := info.UserGroup
-			if userGroup == "" {
-				userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-			}
-			resolvedGroup := ""
-			for _, g := range service.GetRequestAutoGroups(c, userGroup) {
-				if service.SelectedBillingGroupAllowed(c, g, info.OriginModelName) && model.IsChannelEnabledForGroupModel(g, info.OriginModelName, ch.Id) {
-					resolvedGroup = g
-					break
-				}
-			}
-			if resolvedGroup == "" {
-				return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is not allowed for this group"), "task_channel_forbidden", http.StatusForbidden)
-			}
-			common.SetContextKey(c, constant.ContextKeyAutoGroup, resolvedGroup)
-			info.UsingGroup = resolvedGroup
-		} else if info.UsingGroup != "" {
+			return service.TaskErrorWrapperLocal(errors.New("auto group has been retired; select a specific group"), "task_channel_forbidden", http.StatusForbidden)
+		}
+		if info.UsingGroup != "" {
 			if !service.SelectedBillingGroupAllowed(c, info.UsingGroup, info.OriginModelName) || !model.IsChannelEnabledForGroupModel(info.UsingGroup, info.OriginModelName, ch.Id) {
 				return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is not allowed for this group"), "task_channel_forbidden", http.StatusForbidden)
 			}

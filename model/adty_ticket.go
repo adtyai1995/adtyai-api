@@ -246,8 +246,6 @@ type AdtyTicketPolicy struct {
 	UpdatedAt int64 `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
-func (AdtyTicketPolicy) TableName() string { return "adty_ticket_policies" }
-
 // NormalizeAdtyTicketStatus maps a stored status, including historical leftovers,
 // onto one official G.12.7 state. assigned → in_progress; unassigned open → new;
 // open with an assignee → in_progress. Official values are returned unchanged.

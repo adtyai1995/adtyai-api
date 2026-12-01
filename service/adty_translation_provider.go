@@ -30,7 +30,7 @@ const (
 	adtyTranslationDefaultTimeout  = 30 * time.Second
 	adtyTranslationAnthropicVer    = "2023-06-01"
 	adtyTranslationMaxBodyBytes    = 1 << 20
-	adtyTranslationMaxOutputTokens = 2048
+	adtyTranslationMaxOutputTokens = 4096
 	adtyTranslationSystemPrompt    = "Translate the user's Simplified Chinese product text into English. " +
 		"Keep every number, amount, currency code, order number, placeholder and URL exactly as written, " +
 		"and keep the original negation. Reply with the English translation only."
@@ -540,8 +540,9 @@ func adtyTranslationPayload(protocol, modelName, text string) (any, error) {
 		}, nil
 	case adtyTranslationProtocolOpenAI:
 		return map[string]any{
-			"model":  modelName,
-			"stream": false,
+			"model":      modelName,
+			"max_tokens": adtyTranslationMaxOutputTokens,
+			"stream":     false,
 			"messages": []map[string]string{
 				{"role": "system", "content": systemPrompt},
 				{"role": "user", "content": text},
@@ -555,13 +556,17 @@ func adtyTranslationReply(protocol string, raw []byte) (string, error) {
 	var english string
 	if protocol == adtyTranslationProtocolAnthropic {
 		var decoded struct {
-			Content []struct {
+			StopReason string `json:"stop_reason"`
+			Content    []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
 		}
 		if err := common.Unmarshal(raw, &decoded); err != nil {
 			return "", errAdtyTranslationNoReply
+		}
+		if strings.EqualFold(strings.TrimSpace(decoded.StopReason), "max_tokens") {
+			return "", common.NewMessage("Translation output was truncated")
 		}
 		for _, part := range decoded.Content {
 			if part.Type == "text" {
@@ -572,7 +577,8 @@ func adtyTranslationReply(protocol string, raw []byte) (string, error) {
 	} else {
 		var decoded struct {
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
@@ -581,6 +587,9 @@ func adtyTranslationReply(protocol string, raw []byte) (string, error) {
 			return "", errAdtyTranslationNoReply
 		}
 		if len(decoded.Choices) > 0 {
+			if strings.EqualFold(strings.TrimSpace(decoded.Choices[0].FinishReason), "length") {
+				return "", common.NewMessage("Translation output was truncated")
+			}
 			english = decoded.Choices[0].Message.Content
 		}
 	}

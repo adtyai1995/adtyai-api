@@ -16,11 +16,6 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// TransferAdtyTeamLeader is refused. Closing a team does not appoint a new leader.
-func TransferAdtyTeamLeader(int, int64, int) error {
-	return ErrAdtyTeamLeaderFixed
-}
-
 func DisableAdtyTeamMember(leaderId int, teamId int64, memberUserId int) error {
 	if memberUserId <= 0 || memberUserId == leaderId {
 		return ErrAdtyTeamLeaderFixed

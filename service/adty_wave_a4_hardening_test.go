@@ -268,7 +268,6 @@ func TestS04_P2_01_AccessTokenOwnerRouteScopeTable(t *testing.T) {
 		{"GET", "/api/adty/site/orders", "site_owner_order:read"},
 		{"GET", "/api/adty/site/staff/list", ""},
 		{"GET", "/api/adty/site", ""},
-		{"POST", "/api/adty/site/apply", ""},
 		{"GET", "/api/user/self", ""},
 	}
 	for _, tc := range cases {
@@ -479,16 +478,19 @@ func TestS05_P1_06_TranslationRetryCapAndPrivateNotificationNoSkipSpam(t *testin
 	)
 
 	_, err := SaveAdtyTranslationConfig(AdtyTranslationInput{
-		Mode:       model.AdtyTranslationModeOwn,
-		Protocol:   "openai",
-		BaseURL:    "https://api.example.com/v1",
-		ModelName:  "gpt-4o-mini",
-		Token:      "sk-test-translator-key",
-		RetryLimit: 6,
-		Enabled:    true,
+		Mode:        model.AdtyTranslationModeOwn,
+		Protocol:    "openai",
+		BaseURL:     "https://api.example.com/v1",
+		ModelName:   "gpt-4o-mini",
+		Token:       "sk-test-translator-key",
+		MaxChars:    2000,
+		Concurrency: 2,
+		DailyQuota:  100,
+		RetryLimit:  3,
+		Enabled:     true,
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "0 and 5")
+	assert.Contains(t, err.Error(), "0 and 2")
 
 	oldGetMe := AdtyTelegramGetMe
 	AdtyTelegramGetMe = func(string) (int64, string, error) { return 444555666, "notif_bot", nil }
@@ -763,6 +765,8 @@ func TestAdtyTranslationContractBeijingDayAndNoRetryOnUsageWriteFailure(t *testi
 		Mode:        model.AdtyTranslationModeSet,
 		ModelName:   "gpt-4o-mini",
 		BackupModel: "gpt-4o",
+		MaxChars:    2000,
+		Concurrency: 2,
 		RetryLimit:  2,
 		DailyQuota:  100,
 		Enabled:     true,
@@ -787,6 +791,8 @@ func TestAdtyTranslationContractBeijingDayAndNoRetryOnUsageWriteFailure(t *testi
 		Mode:                 model.AdtyTranslationModeSet,
 		ModelName:            "gpt-4o-mini",
 		BackupModel:          "gpt-4o",
+		MaxChars:             2000,
+		Concurrency:          2,
 		RetryLimit:           2,
 		DailyQuota:           100,
 		AutoTranslateTickets: true,
@@ -1082,13 +1088,19 @@ func TestAdtyDataRetentionStatutoryReadOnlyGuard(t *testing.T) {
 	for _, roCat := range []string{
 		model.DataRetentionCategoryOrdersPayments,
 		model.DataRetentionCategoryFinancialLedgers,
+		model.DataRetentionCategoryNotificationHistory,
 		model.DataRetentionCategoryTaskArtifacts,
 	} {
 		v, exists := byCat[roCat]
 		require.True(t, exists, "category %s should exist", roCat)
 		assert.False(t, v.AutoCleanable, "%s must not be auto-cleanable", roCat)
 		assert.Equal(t, []string{model.DataRetentionActionExclude}, v.AllowedActions)
-		assert.Equal(t, "permanent_retention", v.DefaultBehavior)
+		if roCat == model.DataRetentionCategoryTaskArtifacts {
+			assert.Equal(t, "platform_default_retained", v.DefaultBehavior)
+			assert.NotContains(t, v.Notes, "Statutory")
+		} else {
+			assert.Equal(t, "permanent_retention", v.DefaultBehavior)
+		}
 
 		days := 180
 		_, err := SaveDataRetentionPolicies(nil, 1, "root", []DataRetentionPolicyInput{

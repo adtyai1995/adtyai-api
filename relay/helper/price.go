@@ -42,23 +42,16 @@ func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) 
 	return errors.New(i18n.T(c, key, map[string]any{"Model": modelName}))
 }
 
-// HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
+// HandleGroupRatio resolves the group ratio for relayInfo.UsingGroup using the
+// frozen accept-time price snapshot when present.
 func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hosttypes.GroupRatioInfo {
 	groupRatioInfo := hosttypes.GroupRatioInfo{
 		GroupRatio:        1.0, // default ratio
 		GroupSpecialRatio: -1,
 	}
 
-	// check auto group
-	autoGroup, exists := ctx.Get("auto_group")
-	if exists {
-		logger.LogDebug(ctx, "final group: %s", autoGroup)
-		relayInfo.UsingGroup = autoGroup.(string)
-	}
 	// Retry/resume on the same billing group must reuse the accept-time
-	// snapshot and must not re-read live prices. When auto_group switches to a
-	// different group, recompute the new group's ratio/site/team price while
-	// preserving accept-time semantics (G.2 / R1-002).
+	// snapshot and must not re-read live prices.
 	if snap := service.AdtyFrozenPriceSnapshot(ctx); snap != nil && (snap.BillingGroup == "" || snap.BillingGroup == relayInfo.UsingGroup) {
 		return service.GroupRatioInfoFromSnapshot(snap)
 	}

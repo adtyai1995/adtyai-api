@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -101,7 +99,6 @@ func TestResolveIncomingBillingExprRequestInputReadsBodyFlag(t *testing.T) {
 		c2, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c2.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(dalleBody))
 		c2.Request.Header.Set("Content-Type", "application/json")
-		common.SetContextKey(c2, constant.ContextKeyAutoGroup, "default")
 
 		info2 := &relaycommon.RelayInfo{
 			OriginModelName: "dall-e-3",

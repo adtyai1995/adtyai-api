@@ -142,7 +142,7 @@ func AccessTokenOwnerRouteScope(method, fullPath string) string {
 	// Customer-side and site-application endpoints under /api/adty/site remain on
 	// their explicit personal scopes (or public/session-only declarations).
 	switch fullPath {
-	case "/api/adty/site", "/api/adty/site/apply", "/api/adty/site/terms/accept":
+	case "/api/adty/site", "/api/adty/site/terms/accept":
 		return ""
 	}
 	if strings.HasPrefix(fullPath, "/api/adty/site/staff") {

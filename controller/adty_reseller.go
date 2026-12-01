@@ -16,12 +16,6 @@ import (
 // 站长侧的分站接口（P11）。站长中心的其余接口在 11.6。
 // 方案里写的 controller/adty_site.go 已经是主站站点配置接口，分站的站长侧接口放这个文件。
 
-// ApplyAdtySite rejects the retired self-service application endpoint.
-// Root creates sites by selecting an existing main-site user in the admin API.
-func ApplyAdtySite(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
-}
-
 // RequestAdtySiteClose 站长申请关站：POST /api/adty/site/close {reason}。客户去向由管理员定。
 func RequestAdtySiteClose(c *gin.Context) {
 	site, ok := adtyOwnerSiteOr403(c)

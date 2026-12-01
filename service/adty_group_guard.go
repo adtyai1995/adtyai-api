@@ -16,7 +16,7 @@ const adtyGroupSpecialUsableKey = "group_ratio_setting.group_special_usable_grou
 func IsAdtyGroupOption(key string) bool {
 	switch key {
 	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups", "GroupGroupRatio",
-		"AutoGroups", "ModelRequestRateLimitGroup", adtyGroupSpecialUsableKey:
+		adtyGroupSpecialUsableKey:
 		return true
 	}
 	return false
@@ -70,6 +70,62 @@ func validateAdtyGroupOption(tx *gorm.DB, key, value string, lock bool) error {
 			return common.NewMessage("Unknown group ID {{id}} in {{key}}", map[string]any{"id": ref.id, "key": key})
 		}
 	}
+	if key == "UserUsableGroups" {
+		// GAP-P2-07: Prevent UserUsableGroups updates from leaving any active,
+		// closing, or pending reseller site with zero usable groups.
+		usableSet := make(map[string]struct{}, len(ids))
+		for _, ref := range ids {
+			if ref.id != "" && ref.id != "auto" {
+				usableSet[ref.id] = struct{}{}
+			}
+		}
+		db := tx
+		if db == nil {
+			db = model.DB
+		}
+		if db != nil {
+			hasSiteTable, tblErr := model.AdtyTableExists(db, &model.AdtySite{})
+			if tblErr != nil {
+				return tblErr
+			}
+			if hasSiteTable {
+				var sites []model.AdtySite
+				q := db
+				if tx != nil && lock {
+					q = model.AdtyLockForUpdate(q)
+				}
+				if err := q.Select("id", "status", "allowed_groups").
+					Where("status NOT IN ?", []string{model.AdtySiteStatusClosed, model.AdtySiteStatusDeleting}).
+					Order("id ASC").Find(&sites).Error; err != nil {
+					return err
+				}
+				for _, site := range sites {
+					allowedRaw := strings.TrimSpace(site.AllowedGroups)
+					if allowedRaw == "" {
+						if len(usableSet) == 0 {
+							return common.NewMessage("At least one usable group must remain for active reseller sites")
+						}
+						continue
+					}
+					var allowed []string
+					if err := common.UnmarshalJsonStr(allowedRaw, &allowed); err != nil {
+						continue
+					}
+					hasAny := false
+					for _, g := range allowed {
+						if _, ok := usableSet[strings.TrimSpace(g)]; ok {
+							hasAny = true
+							break
+						}
+					}
+					if !hasAny {
+						return common.NewMessage("Cannot remove the last usable group of an active reseller site. Update the site's allowed groups first")
+					}
+				}
+			}
+		}
+		return nil
+	}
 	if key != "GroupRatio" {
 		return nil
 	}
@@ -104,7 +160,7 @@ func groupIDsInOption(key, value string) ([]adtyGroupRef, error) {
 		return nil, nil
 	}
 	switch key {
-	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups", "ModelRequestRateLimitGroup":
+	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups":
 		object := map[string]any{}
 		if err := common.UnmarshalJsonStr(value, &object); err != nil {
 			return nil, err
@@ -122,14 +178,6 @@ func groupIDsInOption(key, value string) ([]adtyGroupRef, error) {
 			for id := range inner {
 				add(id, false)
 			}
-		}
-	case "AutoGroups":
-		var list []string
-		if err := common.UnmarshalJsonStr(value, &list); err != nil {
-			return nil, err
-		}
-		for _, id := range list {
-			add(id, false)
 		}
 	case adtyGroupSpecialUsableKey:
 		nested := map[string]map[string]any{}

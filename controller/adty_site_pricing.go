@@ -97,11 +97,3 @@ func putAdtySitePricing(c *gin.Context) {
 	}
 	saveAdtySitePricing(c, site)
 }
-
-// putAdtySiteCustomerPricing 已退役（R-32）：必须经由 PutAdtySiteCustomerPricingWithProof 调用；分站定价仅支持单一全站倍率（1x–10x），不再支持按客户单独加价。
-func putAdtySiteCustomerPricing(c *gin.Context) {
-	if _, ok := adtyOwnedSite(c); !ok {
-		return
-	}
-	common.ApiError(c, service.ErrAdtySiteSingleMultiplierOnly)
-}

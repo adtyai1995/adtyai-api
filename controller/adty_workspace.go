@@ -116,22 +116,6 @@ func PostAdtyTeamRevokeKey(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"revoked": true})
 }
 
-func PostAdtyTeamTransfer(c *gin.Context) {
-	id, ok := adtyInt64Param(c, "id")
-	if !ok {
-		return
-	}
-	var body struct {
-		UserId int `json:"user_id"`
-	}
-	_ = common.DecodeJson(c.Request.Body, &body)
-	if err := service.TransferAdtyTeamLeader(c.GetInt("id"), id, body.UserId); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, gin.H{"transferred": false})
-}
-
 // adtyRequireTelegramAdminAccess enforces admin/site-owner eligibility and
 // prevents personal profile:read/write PATs from accessing or mutating the
 // Admin Operations Telegram Bot via purpose=admin on /api/adty/telegram/* (R10-005).

@@ -1,0 +1,325 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func isPGDeadlockErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "deadlock detected")
+}
+
+func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("ADTY_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("ADTY_TEST_PG_DSN not set")
+	}
+	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+
+	baseDB, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlBase, err := baseDB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlBase.Close() })
+
+	var versionNum int
+	require.NoError(t, baseDB.Raw("SHOW server_version_num").Scan(&versionNum).Error)
+	require.GreaterOrEqual(t, versionNum, 180000, "PostgreSQL 18+ required")
+
+	schema := fmt.Sprintf("adty_test_svc_conc_%d", time.Now().UnixNano())
+	require.NoError(t, baseDB.Exec("CREATE SCHEMA "+schema).Error)
+	t.Cleanup(func() {
+		_ = baseDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+	})
+
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	pgDB, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{})
+	require.NoError(t, err)
+	sqlPG, err := pgDB.DB()
+	require.NoError(t, err)
+	sqlPG.SetMaxOpenConns(16)
+	sqlPG.SetMaxIdleConns(8)
+	t.Cleanup(func() { _ = sqlPG.Close() })
+
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis := common.RedisEnabled
+	oldMemCache := common.MemoryCacheEnabled
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	common.OptionMapRWMutex.Unlock()
+	model.DB = pgDB
+	model.LOG_DB = pgDB
+	common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+	common.RedisEnabled = false
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		model.DB = oldDB
+		model.LOG_DB = oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+		common.RedisEnabled = oldRedis
+		common.MemoryCacheEnabled = oldMemCache
+		InvalidateAdtySiteCache()
+	})
+
+	require.NoError(t, pgDB.AutoMigrate(
+		&model.Option{},
+		&model.User{},
+		&model.Token{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+		&model.SystemTask{},
+		&model.PaymentOrder{},
+		&model.PaymentOrphanEvent{},
+		&model.AdtyAnomalyDisposition{},
+		&model.AdtyFundBatch{},
+		&model.AdtyFundAllocation{},
+		&model.AdtyGiftFulfillment{},
+		&model.AdtyBalanceLedger{},
+		&model.AdtyNotificationPublication{},
+		&model.AdtyOutboxDelivery{},
+		&model.AdtyVoucher{},
+		&model.AdtyTeam{},
+		&model.AdtyTeamMember{},
+		&model.AdtyTeamInvite{},
+		&model.AdtyTicket{},
+		&model.AdtyTicketMessage{},
+		&model.AdtyTicketImage{},
+		&model.AdtyTelegramBinding{},
+	))
+	require.NoError(t, pgDB.AutoMigrate(model.AdtySiteTables()...))
+	require.NoError(t, pgDB.AutoMigrate(model.ReferralTables()...))
+	return pgDB
+}
+
+func TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+
+	root := model.User{Username: "pg18_conc_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	owner := model.User{Username: "pg18_conc_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&owner).Error)
+
+	// Seed site withdrawal rules so CreateAdtySiteWithdrawal exercises options -> sites -> wallets lock order.
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+		MinUSD:      "10",
+		FeeUSD:      "1",
+		USDTUSDRate: "1",
+	}, root.Id)
+	require.NoError(t, err)
+
+	cf := decimal.RequireFromString("0.5")
+	tier := model.AdtySiteTier{
+		Code:       "pg18_tier",
+		Name:       "PG18 Tier",
+		CostFactor: &cf,
+		DepositUSD: decimal.RequireFromString("100"),
+		Enabled:    true,
+	}
+	require.NoError(t, db.Create(&tier).Error)
+
+	site := model.AdtySite{
+		OwnerUserId:                owner.Id,
+		Subdomain:                  "pg18-conc-site",
+		Status:                     model.AdtySiteStatusClosing,
+		CloseExecuteAt:             time.Now().Unix() - 1,
+		TierCode:                   tier.Code,
+		CostFactor:                 &cf,
+		AllowedGroups:              `["default"]`,
+		MarketingPolicyInitialized: true,
+	}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{SiteId: site.Id, Kind: model.AdtySiteWalletEarnings, Balance: decimal.RequireFromString("100")}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{SiteId: site.Id, Kind: model.AdtySiteWalletMargin, Balance: decimal.RequireFromString("100"), RequiredBalance: decimal.RequireFromString("100"), CycleTierUSD: decimal.RequireFromString("100")}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{SiteId: site.Id, Kind: model.AdtySiteWalletOperating, Balance: decimal.Zero}).Error)
+
+	const workers = 8
+	start := make(chan struct{})
+	errCh := make(chan error, workers+2)
+	var wg sync.WaitGroup
+
+	// Concurrent earning-to-margin transfers.
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			err := TransferAdtyEarningToMargin(site.Id, owner.Id, decimal.RequireFromString("10"), fmt.Sprintf("e2m-%d", idx))
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("earning-to-margin worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+
+	// Concurrent site withdrawals.
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
+				SiteID:         site.Id,
+				OwnerID:        owner.Id,
+				AmountUSD:      decimal.RequireFromString("15"),
+				Method:         "usdt",
+				Network:        "TRC20",
+				AccountNo:      "TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL",
+				IdempotencyKey: fmt.Sprintf("sw-%d", idx),
+			})
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("site-withdraw worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+
+	// Concurrent site close racing all wallet mutations.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		err := ExecuteAdtySiteClose(site.Id, time.Now().Unix())
+		if isPGDeadlockErr(err) {
+			errCh <- fmt.Errorf("site-close hit PG deadlock 40P01: %w", err)
+		} else if err != nil {
+			errCh <- fmt.Errorf("site-close failed unexpectedly: %w", err)
+		}
+	}()
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for e := range errCh {
+		require.NoError(t, e)
+	}
+
+	var finalSite model.AdtySite
+	require.NoError(t, db.First(&finalSite, site.Id).Error)
+	assert.Equal(t, model.AdtySiteStatusClosed, finalSite.Status)
+
+	var earnW, marginW model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&earnW).Error)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&marginW).Error)
+	assert.False(t, earnW.Balance.IsNegative(), "earnings balance must never go negative")
+	assert.False(t, earnW.FrozenUSD.IsNegative(), "earnings frozen must never go negative")
+	assert.True(t, earnW.Balance.GreaterThanOrEqual(earnW.FrozenUSD), "earnings available must never go negative")
+	assert.False(t, marginW.Balance.IsNegative(), "margin balance must never go negative")
+	// Conservation: total balance across earnings + margin remains 200 (withdrawals only freeze earnings, transfers move earnings->margin).
+	assert.True(t, earnW.Balance.Add(marginW.Balance).Equal(decimal.RequireFromString("200")),
+		"expected earnings(%s)+margin(%s)=200", earnW.Balance.String(), marginW.Balance.String())
+}
+
+func TestAdtyPG18ConcurrencyReferralWithdrawVsOptionUpdates(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+
+	root := model.User{Username: "pg18_ref_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	affUser := model.User{Username: "pg18_ref_user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&affUser).Error)
+
+	require.NoError(t, db.Create(&model.Option{Key: adty_setting.ReferralKeyWithdrawCNYRate, Value: "7.20"}).Error)
+	require.NoError(t, db.Create(&model.Option{Key: adty_setting.ReferralKeyWithdrawCNYRateUpdatedAt, Value: fmt.Sprintf("%d", time.Now().Unix())}).Error)
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+		MinUSD:      "10",
+		FeeUSD:      "1",
+		USDTUSDRate: "1",
+	}, root.Id)
+	require.NoError(t, err)
+
+	aff := model.ReferralAffiliate{
+		UserId:            affUser.Id,
+		InviteCode:        "PG18CONCREF",
+		Status:            "active",
+		WithdrawalEnabled: true,
+	}
+	require.NoError(t, db.Create(&aff).Error)
+	acct := model.AdtyAccount{
+		Domain:    model.AdtyAccountDomainMainReferral,
+		OwnerId:   int64(aff.Id),
+		Kind:      model.AdtyAccountKindCommission,
+		UserId:    affUser.Id,
+		Currency:  "USD",
+		Balance:   decimal.RequireFromString("100.000000"),
+		FrozenUSD: decimal.Zero,
+	}
+	require.NoError(t, db.Create(&acct).Error)
+
+	svc := &ReferralService{}
+	start := make(chan struct{})
+	errCh := make(chan error, 12)
+	var wg sync.WaitGroup
+
+	// 6 concurrent Alipay withdrawals racing 4 concurrent options updates.
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, err := svc.CreateWithdrawal(ReferralWithdrawalCreateInput{
+				UserId:         affUser.Id,
+				Amount:         decimal.RequireFromString("25.00"),
+				AccountType:    model.ReferralWithdrawToAlipay,
+				AccountNo:      "alice@example.com",
+				AccountName:    "Alice",
+				IdempotencyKey: fmt.Sprintf("pg18-rw-%d", idx),
+			})
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("referral-withdraw worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			err := model.UpdateOption(adty_setting.ReferralKeyWithdrawCNYRate, fmt.Sprintf("7.2%d", idx))
+			if isPGDeadlockErr(err) {
+				errCh <- fmt.Errorf("option-update worker %d hit PG deadlock 40P01: %w", idx, err)
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for e := range errCh {
+		require.NoError(t, e)
+	}
+
+	var afterAcct model.AdtyAccount
+	require.NoError(t, db.First(&afterAcct, acct.Id).Error)
+	assert.False(t, afterAcct.Balance.IsNegative())
+	assert.False(t, afterAcct.FrozenUSD.IsNegative())
+	assert.True(t, afterAcct.Balance.Add(afterAcct.FrozenUSD).Equal(decimal.RequireFromString("100.000000")),
+		"expected balance(%s)+frozen(%s)=100", afterAcct.Balance.String(), afterAcct.FrozenUSD.String())
+}

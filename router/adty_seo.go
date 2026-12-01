@@ -290,8 +290,63 @@ func adtyRenderHomePage(indexPage []byte, page adtySEOHomeLang, head adtySEOHead
 	return out
 }
 
+// adtyStripPlatformAnalytics removes platform-level Umami and Google Analytics
+// script tags before serving any HTML document to a reseller subsite (GAP-P2-06).
+func adtyStripPlatformAnalytics(page []byte) []byte {
+	stripBlock := func(src []byte, startMarker, endMarker string) []byte {
+		for {
+			a, rest, ok := bytes.Cut(src, []byte(startMarker))
+			if !ok {
+				return src
+			}
+			_, b, ok := bytes.Cut(rest, []byte(endMarker))
+			if !ok {
+				return src
+			}
+			src = bytes.Join([][]byte{a, b}, nil)
+		}
+	}
+	page = stripBlock(page, "<!--adty-umami-start-->", "<!--adty-umami-end-->")
+	page = stripBlock(page, "<!--adty-ga-start-->", "<!--adty-ga-end-->")
+	// Also strip legacy un-marked Umami / GA injections (e.g. from pre-injected test HTML).
+	for {
+		idx := bytes.Index(page, []byte(`data-website-id="`))
+		if idx < 0 {
+			break
+		}
+		openIdx := bytes.LastIndex(page[:idx], []byte("<script"))
+		closeRel := bytes.Index(page[idx:], []byte("</script>"))
+		if openIdx < 0 || closeRel < 0 {
+			break
+		}
+		page = append(append([]byte(nil), page[:openIdx]...), page[idx+closeRel+len("</script>"):]...)
+	}
+	for {
+		idx := bytes.Index(page, []byte("googletagmanager.com/gtag/js"))
+		if idx < 0 {
+			break
+		}
+		openIdx := bytes.LastIndex(page[:idx], []byte("<script"))
+		closeRel := bytes.Index(page[idx:], []byte("</script>"))
+		if openIdx < 0 || closeRel < 0 {
+			break
+		}
+		endPos := idx + closeRel + len("</script>")
+		// Strip immediately following inline gtag config script if present.
+		tail := page[endPos:]
+		if bytes.HasPrefix(tail, []byte("<script>window.dataLayer")) {
+			if c2 := bytes.Index(tail, []byte("</script>")); c2 >= 0 {
+				endPos += c2 + len("</script>")
+			}
+		}
+		page = append(append([]byte(nil), page[:openIdx]...), page[endPos:]...)
+	}
+	return page
+}
+
 // Only server-controlled template markers are replaced. Brand values are data, never markup.
 func adtyBrandDocument(page []byte, site *model.AdtySite, direct bool) []byte {
+	page = adtyStripPlatformAnalytics(page)
 	brand := service.AdtyBrandFor(site)
 	esc := html.EscapeString
 	title := brand.Title

@@ -650,6 +650,7 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 	if err := model.DB.Where("ticket_id = ? AND message_type <> ? AND visibility IN ?", ticket.Id, model.AdtyTicketMsgTypeSystemEvent, visibility).Order("id ASC").Find(&messages).Error; err != nil {
 		return nil, err
 	}
+	autoTranslateTickets, _ := adtyAutoTranslateTicketsEnabled(model.DB)
 	keys := map[string]int{}
 	var translationKeys []string
 	for i, m := range messages {
@@ -657,7 +658,11 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 			key := ticketTranslationKey(m.Id)
 			keys[key] = i
 			translationKeys = append(translationKeys, key)
-			messages[i].TranslationStatus = model.AdtyTranslationPending
+			// GAP-P2-11: Only show implicit pending status when auto_translate_tickets is enabled;
+			// when disabled, avoid leaving replies permanently stuck in pending.
+			if autoTranslateTickets {
+				messages[i].TranslationStatus = model.AdtyTranslationPending
+			}
 		}
 	}
 	if len(translationKeys) > 0 {

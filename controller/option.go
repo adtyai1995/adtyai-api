@@ -228,6 +228,11 @@ func isRetiredOptionKey(k string) bool {
 		"AutoGroups",
 		"MaxTokenAutoGroups",
 		"DefaultUseAutoGroup",
+		"ModelRequestRateLimitEnabled",
+		"ModelRequestRateLimitCount",
+		"ModelRequestRateLimitDurationMinutes",
+		"ModelRequestRateLimitSuccessCount",
+		"ModelRequestRateLimitGroup",
 		"console_setting.uptime_kuma_base_url",
 		"console_setting.api_info",
 		"console_setting.api_info_enabled",
@@ -235,6 +240,7 @@ func isRetiredOptionKey(k string) bool {
 		return true
 	}
 	return strings.HasPrefix(k, "perf_metrics_setting.") ||
+		strings.HasPrefix(k, "adty_limit_setting.") ||
 		strings.HasPrefix(k, "passkey.") ||
 		strings.HasPrefix(k, "adty_legal_setting.site_agreement") ||
 		strings.HasPrefix(k, "adty_legal_setting.site_customer_terms") ||
@@ -436,12 +442,6 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-	case "ModelRequestRateLimitGroup":
-		err = setting.CheckModelRequestRateLimitGroup(option.Value.(string))
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
 	case "AutomaticDisableStatusCodes":
 		_, err = operation_setting.ParseHTTPStatusCodeRanges(option.Value.(string))
 		if err != nil {
@@ -634,10 +634,6 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	valueStr := option.Value.(string)
-	if err := adty_setting.ValidateLimitSettingOption(option.Key, valueStr); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, err)
-		return
-	}
 	if err := adty_setting.ValidateEpaySettingOption(option.Key, valueStr); err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return

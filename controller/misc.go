@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -365,12 +367,50 @@ func SendPasswordResetEmail(c *gin.Context) {
 	})
 }
 
+const adtyPasswordResetGuideCooldown = 2 * time.Minute
+
+var (
+	adtyPasswordResetGuideMu       sync.Mutex
+	adtyPasswordResetGuideLastSent = map[string]time.Time{}
+)
+
+func allowAmbiguousPasswordResetGuideEmail(siteID int, email string) bool {
+	key := fmt.Sprintf("adty:pwreset-guide:%d:%s", siteID, strings.ToLower(strings.TrimSpace(email)))
+	if common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := common.RedisOpContext()
+		ok, err := common.RDB.SetNX(ctx, key, "1", adtyPasswordResetGuideCooldown).Result()
+		cancel()
+		if err == nil {
+			return ok
+		}
+	}
+	now := time.Now()
+	adtyPasswordResetGuideMu.Lock()
+	defer adtyPasswordResetGuideMu.Unlock()
+	if last, ok := adtyPasswordResetGuideLastSent[key]; ok && now.Sub(last) < adtyPasswordResetGuideCooldown {
+		return false
+	}
+	if len(adtyPasswordResetGuideLastSent) > 4096 {
+		for k, ts := range adtyPasswordResetGuideLastSent {
+			if now.Sub(ts) >= adtyPasswordResetGuideCooldown {
+				delete(adtyPasswordResetGuideLastSent, k)
+			}
+		}
+	}
+	adtyPasswordResetGuideLastSent[key] = now
+	return true
+}
+
 func sendAmbiguousPasswordResetUsernameGuide(c *gin.Context, email string, siteID int) {
 	if model.DB == nil || email == "" {
 		return
 	}
 	reqSite := service.AdtySiteForRequest(c)
 	if siteID > 0 && !service.AdtySiteServesCustomers(reqSite) {
+		return
+	}
+	// GAP-P2-06: Per-email anti-spam cooldown before sending multi-account guidance email.
+	if !allowAmbiguousPasswordResetGuideEmail(siteID, email) {
 		return
 	}
 	var candidates []model.User
@@ -399,7 +439,12 @@ func sendAmbiguousPasswordResetUsernameGuide(c *gin.Context, email string, siteI
 	if hasSiteTable {
 		var ownerIDs []int
 		if err := model.DB.Model(&model.AdtySite{}).
-			Where("owner_user_id IN ? AND status IN ?", candidateIDs, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
+			Where("owner_user_id IN ? AND status IN ?", candidateIDs, []string{
+				model.AdtySiteStatusPending,
+				model.AdtySiteStatusActive,
+				model.AdtySiteStatusClosing,
+				model.AdtySiteStatusDeleting,
+			}).
 			Pluck("owner_user_id", &ownerIDs).Error; err != nil {
 			logger.LogWarn(c.Request.Context(), common.LogText("lookup active site owners for password reset %s: %s", email, err.Error()))
 			return

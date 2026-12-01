@@ -67,10 +67,6 @@ type AdtyBilingualNoticeTemplate struct {
 	UpdatedAt int64  `json:"updated_at" gorm:"not null;default:0"`
 }
 
-func (AdtyBilingualNoticeTemplate) TableName() string {
-	return "adty_bilingual_notice_templates"
-}
-
 const (
 	AdtyOutboxChannelEmail              = "email"
 	AdtyOutboxChannelTelegram           = "telegram"

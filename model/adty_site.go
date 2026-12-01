@@ -171,8 +171,6 @@ type AdtySiteReferralAuditLog struct {
 	CreatedAt    int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
-func (AdtySiteReferralAuditLog) TableName() string { return "adty_site_referral_audit_logs" }
-
 func (a *AdtySiteReferralAuditLog) BeforeCreate(*gorm.DB) error {
 	a.Reason = RedactAuditText(a.Reason)
 	a.UserAgent = RedactAuditText(a.UserAgent)
@@ -192,8 +190,6 @@ type AdtySiteAudit struct {
 	Reason     string `json:"reason" gorm:"type:text"`
 	CreatedAt  int64  `json:"created_at" gorm:"autoCreateTime;index"`
 }
-
-func (AdtySiteAudit) TableName() string { return "adty_site_audits" }
 
 func (a *AdtySiteAudit) BeforeCreate(*gorm.DB) error {
 	a.Reason = RedactAuditText(a.Reason)
@@ -414,18 +410,6 @@ type AdtySiteReport struct {
 	HandledAt  int64  `json:"handled_at"`
 	CreatedAt  int64  `json:"created_at"`
 }
-
-// AdtySiteLookup 记站长每次精确查找客户（11.7）：限流按小时数这张表，同时就是审计。
-type AdtySiteLookup struct {
-	Id        int64  `json:"id"`
-	SiteId    int    `json:"site_id" gorm:"index:idx_site_lookup_time,priority:1"`
-	OwnerId   int    `json:"owner_id"`
-	Query     string `json:"-" gorm:"type:varchar(255)"` // 只给后台审计看
-	Found     bool   `json:"found"`
-	CreatedAt int64  `json:"created_at" gorm:"index:idx_site_lookup_time,priority:2"`
-}
-
-func (AdtySiteLookup) TableName() string { return "adty_site_lookups" }
 
 // AdtySiteLegalDocs stores a subsite's own multilingual legal documents (en, zh-CN)
 // for publication. Subsites never fall back to main site legal docs.

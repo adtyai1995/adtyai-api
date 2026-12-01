@@ -490,7 +490,9 @@ func SaveAdtyNotificationPublicationWithAudit(actorID int, issuer *model.AdtySit
 	row.ReadKey = adtyNotificationVersion("publication:" + common.GetUUID())
 	// 不勾同步就把频道一起清掉：留着上一轮的频道名，下次勾上会安静地发到
 	// 一个没人预期的目标。
-	if input.SyncTelegram {
+	// GAP-P2-03: When Telegram network delivery is disabled (ADTY_TELEGRAM_ALLOW_NETWORK != "1"),
+	// ignore sync_telegram so announcements never accumulate dead Telegram outbox entries.
+	if input.SyncTelegram && adtyTelegramNetworkEnabled() {
 		ch := strings.TrimSpace(input.TelegramChannel)
 		switch {
 		case row.Audience == "team" || row.Audience == "user":

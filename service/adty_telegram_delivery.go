@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -632,10 +633,19 @@ func adtyTelegramSendSingleMessageHTTPWithContext(ctx context.Context, token, ch
 // the unified ADTY ticker scheduler (S05-P3-01).
 var adtyTelegramDeliveryRunning atomic.Bool
 
+func adtyTelegramNetworkEnabled() bool {
+	return os.Getenv("ADTY_TELEGRAM_ALLOW_NETWORK") == "1" || AdtyTelegramSender != nil
+}
+
 func startAdtyTelegramDeliveryTask() {
-	if AdtyTelegramSender == nil && adtyTelegramHasConfiguredBots() {
-		common.SysError(common.LogText(
-			"telegram delivery is disabled but a bot is configured: ADTY_TELEGRAM_ALLOW_NETWORK is not \"1\"; queued deliveries will stay pending until network delivery is enabled"))
+	// GAP-P2-03: Do not start an idle retry worker goroutine when Telegram
+	// network delivery is disabled (ADTY_TELEGRAM_ALLOW_NETWORK != "1").
+	if !adtyTelegramNetworkEnabled() {
+		if adtyTelegramHasConfiguredBots() {
+			common.SysError(common.LogText(
+				"telegram delivery is disabled but a bot is configured: ADTY_TELEGRAM_ALLOW_NETWORK is not \"1\"; queued deliveries will stay pending until network delivery is enabled"))
+		}
+		return
 	}
 	if !adtyTelegramDeliveryRunning.CompareAndSwap(false, true) {
 		return

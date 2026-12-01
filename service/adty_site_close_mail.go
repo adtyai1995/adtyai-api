@@ -617,19 +617,44 @@ func renderAdtySiteCloseMigrationMail(site *model.AdtySite, recipient *model.Adt
 		support = "the main site support channel"
 	}
 	name := AdtyBrandFor(site).Name
-	subject = name + " 即将关闭，请登录主站 / Site closure and main-site sign-in"
-	intro := name + " is closing."
-	if when := adtyMailWhen(site.CloseExecuteAt); when != "" {
-		intro = name + " will close on " + when + "."
+	isClosed := site != nil && site.Status == model.AdtySiteStatusClosed
+	var subjectText, intro, introPrefix string
+	var paragraphs []string
+	if isClosed {
+		subjectText = name + " 已关闭，请登录主站 / Site closed — sign in on the main site"
+		intro = name + " has closed."
+		if when := adtyMailWhen(site.ClosedAt); when != "" {
+			intro = name + " closed on " + when + "."
+			introPrefix = "分站关闭时间 / Site closed: " + when + ". "
+		} else if when := adtyMailWhen(site.CloseExecuteAt); when != "" {
+			intro = name + " closed on " + when + "."
+			introPrefix = "分站关闭时间 / Site closed: " + when + ". "
+		}
+		paragraphs = []string{
+			"您的账号已迁入主站。请使用原用户名 " + recipient.Username + " 登录主站并完成验证。",
+			"您的订单和余额仍归原账号。原分站 API Key 已撤销，请在主站重新创建。客服联系方式：" + support,
+			"Your account has been moved to the main site only. It cannot be transferred to another site.",
+			"Sign in on the main site with your unique username: " + recipient.Username + ". Use that username to select your account, then verify your password and complete any required verification.",
+			"Your orders and balance remain with this account. They have not been merged with another account that uses the same email address.",
+			"Your API keys from the closed site have been revoked upon migration. Your historical records are kept; please create new API keys on the main site.",
+		}
+	} else {
+		subjectText = name + " 即将关闭，请登录主站 / Site closure and main-site sign-in"
+		intro = name + " is closing."
+		if when := adtyMailWhen(site.CloseExecuteAt); when != "" {
+			intro = name + " will close on " + when + "."
+		}
+		introPrefix = "分站关闭时间 / Site closure: " + adtyMailWhen(site.CloseExecuteAt) + ". "
+		paragraphs = []string{
+			"您的账号将迁入主站。请使用原用户名 " + recipient.Username + " 登录主站并完成验证。",
+			"您的订单和余额仍归原账号。分站 API Key 将被撤销，请在主站重新创建。客服联系方式：" + support,
+			"Your account will move to the main site only. It cannot be transferred to another site.",
+			"Sign in on the main site with your unique username: " + recipient.Username + ". Use that username to select your account, then verify your password and complete any required verification.",
+			"Your orders and balance stay with this account. They will not be merged with another account that uses the same email address.",
+			"Your API keys from the closing site will be revoked at migration. Your historical records will be kept; create new API keys on the main site.",
+		}
 	}
-	paragraphs := []string{
-		"您的账号将迁入主站。请使用原用户名 " + recipient.Username + " 登录主站并完成验证。",
-		"您的订单和余额仍归原账号。分站 API Key 将被撤销，请在主站重新创建。客服联系方式：" + support,
-		"Your account will move to the main site only. It cannot be transferred to another site.",
-		"Sign in on the main site with your unique username: " + recipient.Username + ". Use that username to select your account, then verify your password and complete any required verification.",
-		"Your orders and balance stay with this account. They will not be merged with another account that uses the same email address.",
-		"Your API keys from the closing site will be revoked at migration. Your historical records will be kept; create new API keys on the main site.",
-	}
+	subject = subjectText
 	if tpl, customized, err := GetAdtyNoticeTemplate("site_close_migration"); err == nil && customized && tpl != nil {
 		vars := map[string]string{
 			"site_name": name,
@@ -659,7 +684,7 @@ func renderAdtySiteCloseMigrationMail(site *model.AdtySite, recipient *model.Adt
 		}
 	}
 	return subject, AdtyRenderMail(site, AdtyMailMessage{
-		Title: subject, Intro: "分站关闭时间 / Site closure: " + adtyMailWhen(site.CloseExecuteAt) + ". " + intro,
+		Title: subject, Intro: introPrefix + intro,
 		Paragraphs:  paragraphs,
 		ActionLabel: "登录主站 / Sign in on the main site", ActionURL: AdtySiteBaseURL(nil),
 		Footnote: "For support, contact: " + support,

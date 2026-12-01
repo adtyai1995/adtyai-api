@@ -102,7 +102,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/api/adty/teams/:id/members/:userId/password", "session"},
 		{http.MethodPost, "/api/adty/teams/:id/keys", "session"},
 		{http.MethodPost, "/api/adty/teams/:id/keys/:tokenId/revoke", "session"},
-		{http.MethodPost, "/api/adty/teams/:id/transfer", "session"},
 		{http.MethodGet, "/api/adty/badges", "profile:read"},
 		{http.MethodPost, "/api/adty/badges/seen", "profile:write"},
 		{http.MethodGet, "/api/adty/tickets", "profile:read"},
@@ -154,7 +153,6 @@ func registerAdtyWorkspaceRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/teams/:id/members/:userId/password", middleware.UserAuth(), middleware.AnonymousRequestBodyLimit(), controller.PostAdtyTeamEmployeePassword)
 	apiRouter.POST("/adty/teams/:id/keys", middleware.UserAuth(), controller.PostAdtyTeamBindKey)
 	apiRouter.POST("/adty/teams/:id/keys/:tokenId/revoke", middleware.UserAuth(), controller.PostAdtyTeamRevokeKey)
-	apiRouter.POST("/adty/teams/:id/transfer", middleware.UserAuth(), controller.PostAdtyTeamTransfer)
 	root := apiRouter.Group("/adty/admin", middleware.RootAuth())
 	root.PUT("/ticket-image-policy", controller.PutAdtyTicketImagePolicy)
 	root.GET("/notice-templates", controller.GetAdtyNoticeTemplates)
@@ -301,7 +299,6 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/topup/self", "scope", "wallet:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/vouchers/redeem", "scope", "wallet:write")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/teams/mine", "scope", "wallet:read")
-	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/teams", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/teams/:id/invites", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/teams/:id/invites", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/teams/:id/invites/:inviteId/revoke", "session", "")
@@ -343,7 +340,6 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.GET("/adty/site-commissions/:id/convert/by-key", middleware.UserAuth(), controller.GetAdtySiteCommissionConversionByKey)
 	apiRouter.POST("/adty/site-commissions/:id/convert", middleware.UserAuth(), controller.PostAdtySiteCommissionConvert)
 	apiRouter.GET("/adty/teams/mine", middleware.UserAuth(), controller.GetAdtyTeamMine)
-	apiRouter.POST("/adty/teams", middleware.UserAuth(), controller.PostAdtyTeam)
 	apiRouter.POST("/adty/teams/:id/invites", middleware.UserAuth(), controller.PostAdtyTeamInvite)
 	apiRouter.GET("/adty/teams/:id/invites", middleware.UserAuth(), controller.GetAdtyTeamInvites)
 	apiRouter.POST("/adty/teams/:id/invites/:inviteId/revoke", middleware.UserAuth(), controller.PostAdtyTeamRevokeInvite)
@@ -496,13 +492,11 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		method, path, scope string
 		handlers            []gin.HandlerFunc
 	}{
-		{http.MethodPost, "/apply", "wallet:write", []gin.HandlerFunc{controller.ApplyAdtySite}},
 		{http.MethodPost, "/close", "session", []gin.HandlerFunc{controller.RequestAdtySiteClose}},
 		// 改价、改加赠、删域名等敏感操作需二次验证（任务 11.6）
 		{http.MethodPut, "/pricing", "session", []gin.HandlerFunc{controller.PutAdtySitePricingWithProof}},
 		{http.MethodGet, "/pricing/history", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerPricingHistory}},
 		{http.MethodGet, "/customers/:id/pricing/history", ownerCustRead, []gin.HandlerFunc{controller.GetAdtyOwnerPricingHistory}},
-		{http.MethodPut, "/customers/:id/pricing", "session", []gin.HandlerFunc{controller.PutAdtySiteCustomerPricingWithProof}},
 		// 自定义域名（任务 11.8）
 		{http.MethodGet, "/domains", ownerSetRead, []gin.HandlerFunc{controller.GetAdtySiteDomains}},
 		{http.MethodPost, "/domains", ownerSetWrite, []gin.HandlerFunc{controller.AddAdtySiteDomain}},
@@ -539,7 +533,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodPost, "/margin-refunds/:id/cancel", "session", []gin.HandlerFunc{controller.PostAdtySiteMarginRefundCancel}},
 		{http.MethodGet, "/wallet-ledgers", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerWalletLedger}},
 		{http.MethodGet, "/orders", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrders}},
-		{http.MethodGet, "/orders/summary", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrderSummary}},
 		{http.MethodGet, "/orders/:trade_no", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtyOwnerOrder}},
 		{http.MethodGet, "/teams", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeams}},
 		{http.MethodGet, "/teams/:id", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeam}},

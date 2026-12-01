@@ -40,8 +40,6 @@ type AdtyDataRetentionPolicy struct {
 	UpdatedAt     int64  `json:"updated_at" gorm:"not null"`
 }
 
-func (AdtyDataRetentionPolicy) TableName() string { return "adty_data_retention_policies" }
-
 // AdtyDataRetentionRun is one classified retention-task execution.
 type AdtyDataRetentionRun struct {
 	Id           int64  `json:"id" gorm:"primaryKey"`
@@ -51,8 +49,6 @@ type AdtyDataRetentionRun struct {
 	Scope        string `json:"scope" gorm:"type:varchar(64);not null"`
 	SystemTaskID string `json:"system_task_id" gorm:"type:varchar(64)"`
 }
-
-func (AdtyDataRetentionRun) TableName() string { return "adty_data_retention_runs" }
 
 // AdtyDataRetentionRunItem records per-category outcomes for one run.
 type AdtyDataRetentionRunItem struct {
@@ -67,8 +63,6 @@ type AdtyDataRetentionRunItem struct {
 	SkipReason      string `json:"skip_reason" gorm:"type:text"`
 	ExecutedAt      int64  `json:"executed_at" gorm:"not null"`
 }
-
-func (AdtyDataRetentionRunItem) TableName() string { return "adty_data_retention_run_items" }
 
 func DataRetentionCategoryOrder() []string {
 	return []string{

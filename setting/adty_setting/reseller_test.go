@@ -124,16 +124,7 @@ func TestValidPublicEdgeIPv4AndPatchNormalization(t *testing.T) {
 	}))
 }
 
-func TestLimitAndEpaySettingBoundsAndBonusLockRace(t *testing.T) {
-	assert.NoError(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "0"))
-	assert.NoError(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "1000"))
-	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "-1"))
-	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultRPM, "1000001"))
-	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultTPM, "-5"))
-	assert.Error(t, ValidateLimitSettingOption(LimitSettingKeyDefaultConcurrency, "100001"))
-	assert.NoError(t, ValidateLimitSetting(&LimitSetting{DefaultRPM: 60, DefaultTPM: 100000, DefaultConcurrency: 10}))
-	assert.Error(t, ValidateLimitSetting(&LimitSetting{DefaultRPM: -1}))
-
+func TestEpaySettingBoundsAndBonusLockRace(t *testing.T) {
 	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "10"))
 	assert.NoError(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "0"))
 	assert.Error(t, ValidateEpaySettingOption(EpaySettingKeyUnpaidThreshold, "-1"))

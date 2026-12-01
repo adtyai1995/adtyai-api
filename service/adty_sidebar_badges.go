@@ -69,15 +69,16 @@ type AdtyReferralAdminBadges struct {
 // cannot learn that work exists outside their scope (EMP-017). Individual
 // counter query failures are logged and degraded to 0 so one failing subquery
 // never takes down the entire sidebar badge response (R-33 #3).
-// MarkAdtySidebarBadgesSeen records the current timestamp as seen for the given
-// confirmed badge keys so opening a menu immediately clears its badge (R-32 #6).
+// MarkAdtySidebarBadgesSeen records the current timestamp as seen ONLY for
+// reminder-type badge keys; state-driven handler queues (withdrawals, tickets,
+// anomalies, orphans, leads) never clear on view (GAP-P2-04).
 func MarkAdtySidebarBadgesSeen(userID int, keys []string) error {
 	if userID <= 0 || len(keys) == 0 {
 		return nil
 	}
-	allowed := map[string]struct{}{}
-	for _, k := range AdtySidebarBadgeConfirmedKinds() {
-		allowed[k] = struct{}{}
+	allowed := map[string]struct{}{
+		AdtyBadgeNotificationUnread: {},
+		AdtyBadgeTicketsWaitingUser: {},
 	}
 	filtered := make([]string, 0, len(keys))
 	for _, k := range keys {
@@ -482,19 +483,19 @@ func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor,
 		}
 	}
 
-	// 2. Platform handler pending badge.
+	// 2. Platform handler pending badge (live queue count, skips seen_at, GAP-P2-04).
 	if onMainSite && actor.PlatformMain {
 		if resolved := resolveScope("platform"); resolved != "denied" {
-			badges := countForScope(AdtyBadgePlatformTicketsPending, resolved, max(seenMap[AdtyBadgePlatformTicketsPending], seenMap[AdtyBadgeTicketsPending]))
+			badges := countForScope(AdtyBadgePlatformTicketsPending, resolved, 0)
 			counts[AdtyBadgePlatformTicketsPending] = badges.Pending
 			counts[AdtyBadgeTicketsPending] = badges.Pending
 		}
 	}
 
-	// 3. Site-owner handler pending badge (only on main host or the owner's own site host).
+	// 3. Site-owner handler pending badge (live queue count, skips seen_at, GAP-P2-04).
 	if actor.OwnerTickets && (onMainSite || (requestSite != nil && requestSite.Id == actor.OwnerSiteId)) {
 		if resolved := resolveScope("owner"); resolved != "denied" {
-			badges := countForScope(AdtyBadgeOwnerTicketsPending, resolved, max(seenMap[AdtyBadgeOwnerTicketsPending], seenMap[AdtyBadgeTicketsPending]))
+			badges := countForScope(AdtyBadgeOwnerTicketsPending, resolved, 0)
 			counts[AdtyBadgeOwnerTicketsPending] = badges.Pending
 			if _, exists := counts[AdtyBadgeTicketsPending]; !exists {
 				counts[AdtyBadgeTicketsPending] = badges.Pending
@@ -502,18 +503,17 @@ func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor,
 		}
 	}
 
-	// 4. Site-staff handler badges (never cross into another site's host).
+	// 4. Site-staff handler badges (never cross into another site's host; pending queue skips seen_at, GAP-P2-04).
 	staffSiteID := actor.User.StaffSiteId
 	if actor.Staff != nil && actor.Staff.SiteId > 0 {
 		staffSiteID = actor.Staff.SiteId
 	}
 	if actor.StaffTickets && (onMainSite || (requestSite != nil && requestSite.Id == staffSiteID)) {
 		if resolved := resolveScope("staff"); resolved != "denied" {
-			pendingSeen := seenMap[AdtyBadgeTicketsPending]
-			waitingSeen := seenMap[AdtyBadgeTicketsWaitingUser]
-			pendingBadges := countForScope(AdtyBadgeTicketsPending, resolved, pendingSeen)
+			pendingBadges := countForScope(AdtyBadgeTicketsPending, resolved, 0)
 			counts[AdtyBadgeTicketsPending] = pendingBadges.Pending
-			if waitingSeen == pendingSeen {
+			waitingSeen := seenMap[AdtyBadgeTicketsWaitingUser]
+			if waitingSeen == 0 {
 				counts[AdtyBadgeTicketsWaitingUser] = pendingBadges.WaitingUser
 			} else {
 				waitingBadges := countForScope(AdtyBadgeTicketsWaitingUser, resolved, waitingSeen)

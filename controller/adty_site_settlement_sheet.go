@@ -133,6 +133,10 @@ func sanitizeOwnerSettlementJSONObject(raw common.RawMessage) (map[string]common
 	delete(fields, "batch_id")
 	delete(fields, "event_watermark")
 	delete(fields, "sources")
+	// NEW-P2-02: Owners must not see cumulative customer recharge totals or currency breakdowns.
+	delete(fields, "topup_face_usd")
+	delete(fields, "paid_usd")
+	delete(fields, "paid_by_currency")
 	if legacyRaw, ok := fields["legacy_coverage"]; ok && bytes.HasPrefix(bytes.TrimSpace(legacyRaw), []byte("[")) {
 		var entries []map[string]common.RawMessage
 		if err := common.Unmarshal(legacyRaw, &entries); err != nil {

@@ -135,10 +135,7 @@ func IsAllowedWritableOptionKey(key string) bool {
 		key == AdtyGroupModelAllowOption ||
 		key == "theme.frontend" ||
 		key == "GroupGroupRatio" ||
-		key == "TopupGroupRatio" ||
-		key == "AutoGroups" ||
-		key == "MaxTokenAutoGroups" ||
-		key == "DefaultUseAutoGroup" {
+		key == "TopupGroupRatio" {
 		return true
 	}
 	knownBaseOptionKeysMu.RLock()
@@ -168,14 +165,12 @@ func IsAllowedWritableOptionKey(key string) bool {
 		"WorkerAllowHttpImageRequestEnabled", "CustomCallbackAddress", "Price",
 		"USDExchangeRate", "MinTopUp", "TurnstileSiteKey", "TurnstileSecretKey",
 		"QuotaForNewUser", "QuotaRemindEnabled", "QuotaRemindThreshold",
-		"PreConsumedQuota", "ModelRequestRateLimitCount",
-		"ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitSuccessCount",
-		"ModelRequestRateLimitGroup", "GroupRatio", "UserUsableGroups", "QuotaPerUnit",
+		"PreConsumedQuota", "GroupRatio", "UserUsableGroups", "QuotaPerUnit",
 		"RetryTimes", "DataExportInterval", "DataExportDefaultTime",
 		"DefaultCollapseSidebar", "MjNotifyEnabled", "MjAccountFilterEnabled",
 		"MjModeClearEnabled", "MjForwardUrlEnabled", "MjActionCheckSuccessEnabled",
 		"CheckSensitiveEnabled", "DemoSiteEnabled", "SelfUseModeEnabled",
-		"ModelRequestRateLimitEnabled", "CheckSensitiveOnPromptEnabled",
+		"CheckSensitiveOnPromptEnabled",
 		"SensitiveWords", "AutomaticDisableKeywords", "AutomaticDisableStatusCodes",
 		"AutomaticRetryStatusCodes", "ExposeRatioEnabled":
 		return true
@@ -259,10 +254,6 @@ func InitOptionMap() {
 	common.OptionMap["QuotaRemindEnabled"] = strconv.FormatBool(common.QuotaRemindEnabled)
 	common.OptionMap["QuotaRemindThreshold"] = strconv.Itoa(common.QuotaRemindThreshold)
 	common.OptionMap["PreConsumedQuota"] = strconv.Itoa(common.PreConsumedQuota)
-	common.OptionMap["ModelRequestRateLimitCount"] = strconv.Itoa(setting.ModelRequestRateLimitCount)
-	common.OptionMap["ModelRequestRateLimitDurationMinutes"] = strconv.Itoa(setting.ModelRequestRateLimitDurationMinutes)
-	common.OptionMap["ModelRequestRateLimitSuccessCount"] = strconv.Itoa(setting.ModelRequestRateLimitSuccessCount)
-	common.OptionMap["ModelRequestRateLimitGroup"] = setting.ModelRequestRateLimitGroup2JSONString()
 	common.OptionMap["GroupRatio"] = ratio_setting.GroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
 	//common.OptionMap["ChatLink"] = common.ChatLink
@@ -280,7 +271,6 @@ func InitOptionMap() {
 	common.OptionMap["CheckSensitiveEnabled"] = strconv.FormatBool(setting.CheckSensitiveEnabled)
 	common.OptionMap["DemoSiteEnabled"] = strconv.FormatBool(operation_setting.DemoSiteEnabled)
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
-	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
 	common.OptionMap["CheckSensitiveOnPromptEnabled"] = strconv.FormatBool(setting.CheckSensitiveOnPromptEnabled)
 	common.OptionMap["SensitiveWords"] = setting.SensitiveWordsToString()
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
@@ -515,9 +505,6 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.LogMaxRangeDaysOptionKey {
 		return operation_setting.ValidateLogMaxRangeDays(value)
 	}
-	if key == "MaxTokenAutoGroups" {
-		return setting.ValidateMaxTokenAutoGroups(value)
-	}
 	switch key {
 	case "QuotaPerUnit":
 		return rejectChangedQuotaPerUnit(value)
@@ -551,34 +538,10 @@ func validateOptionValue(key string, value string) error {
 		if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
 			return common.NewMessage("{{key}} must be a JSON object", map[string]any{"key": key})
 		}
-	case "AutoGroups":
-		parsed := []string{}
-		if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
-			return common.NewMessage("{{key}} must be a JSON array", map[string]any{"key": key})
-		}
-	case "ModelRequestRateLimitDurationMinutes":
-		n, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || n < 1 || n > 1440 {
-			return common.NewMessage("{{key}} must be an integer between {{min}} and {{max}}", map[string]any{"key": key, "min": 1, "max": 1440})
-		}
-	case "ModelRequestRateLimitCount":
-		n, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || n < 0 || n > math.MaxInt32 {
-			return common.NewMessage("{{key}} must be an integer between {{min}} and {{max}}", map[string]any{"key": key, "min": 0, "max": math.MaxInt32})
-		}
-	case "ModelRequestRateLimitSuccessCount":
-		n, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || n < 1 || n > math.MaxInt32 {
-			return common.NewMessage("{{key}} must be an integer between {{min}} and {{max}}", map[string]any{"key": key, "min": 1, "max": math.MaxInt32})
-		}
 	case "DataExportInterval":
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 1 || n > 1440 {
 			return common.NewMessage("{{key}} must be an integer between {{min}} and {{max}}", map[string]any{"key": key, "min": 1, "max": 1440})
-		}
-	case "ModelRequestRateLimitGroup":
-		if err := setting.CheckModelRequestRateLimitGroup(value); err != nil {
-			return err
 		}
 	case "payment_setting.amount_options":
 		parsed := []int{}
@@ -972,7 +935,7 @@ func updateOptionMap(key string, value string) (err error) {
 	}()
 
 	// 处理传统配置项...
-	if strings.HasSuffix(key, "Enabled") || key == "DefaultCollapseSidebar" || key == "DefaultUseAutoGroup" || key == "SMTPForceAuthLogin" || key == "SMTPInsecureSkipVerify" {
+	if strings.HasSuffix(key, "Enabled") || key == "DefaultCollapseSidebar" || key == "SMTPForceAuthLogin" || key == "SMTPInsecureSkipVerify" {
 		boolValue := value == "true"
 		switch key {
 		case "PasswordRegisterEnabled":
@@ -1046,8 +1009,6 @@ func updateOptionMap(key string, value string) (err error) {
 			operation_setting.SetSelfUseModeEnabled(boolValue)
 		case "CheckSensitiveOnPromptEnabled":
 			setting.CheckSensitiveOnPromptEnabled = boolValue
-		case "ModelRequestRateLimitEnabled":
-			setting.SetModelRequestRateLimitEnabled(boolValue)
 		case "SMTPSSLEnabled":
 			common.SMTPSSLEnabled = boolValue
 		case "SMTPStartTLSEnabled":
@@ -1058,8 +1019,6 @@ func updateOptionMap(key string, value string) (err error) {
 			common.SMTPForceAuthLogin = boolValue
 		case "WorkerAllowHttpImageRequestEnabled":
 			system_setting.WorkerAllowHttpImageRequestEnabled = boolValue
-		case "DefaultUseAutoGroup":
-			setting.SetDefaultUseAutoGroup(boolValue)
 		case "ExposeRatioEnabled":
 			billing_setting.SetExposeRatioEnabled(boolValue)
 		}
@@ -1089,10 +1048,6 @@ func updateOptionMap(key string, value string) (err error) {
 		system_setting.WorkerUrl = value
 	case "WorkerValidKey":
 		system_setting.WorkerValidKey = value
-	case "AutoGroups":
-		err = setting.UpdateAutoGroupsByJsonString(value)
-	case "MaxTokenAutoGroups":
-		err = setting.UpdateMaxTokenAutoGroups(value)
 	case "CustomCallbackAddress":
 		operation_setting.SetCustomCallbackAddress(value)
 	case "Price":
@@ -1131,20 +1086,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.QuotaRemindThreshold, _ = strconv.Atoi(value)
 	case "PreConsumedQuota":
 		common.PreConsumedQuota, _ = strconv.Atoi(value)
-	case "ModelRequestRateLimitCount":
-		if v, parseErr := strconv.Atoi(strings.TrimSpace(value)); parseErr == nil && v >= 0 && v <= math.MaxInt32 {
-			setting.SetModelRequestRateLimitCount(v)
-		}
-	case "ModelRequestRateLimitDurationMinutes":
-		if v, parseErr := strconv.Atoi(strings.TrimSpace(value)); parseErr == nil && v >= 1 && v <= 1440 {
-			setting.SetModelRequestRateLimitDurationMinutes(v)
-		}
-	case "ModelRequestRateLimitSuccessCount":
-		if v, parseErr := strconv.Atoi(strings.TrimSpace(value)); parseErr == nil && v >= 1 && v <= math.MaxInt32 {
-			setting.SetModelRequestRateLimitSuccessCount(v)
-		}
-	case "ModelRequestRateLimitGroup":
-		err = setting.UpdateModelRequestRateLimitGroupByJSONString(value)
 	case "RetryTimes":
 		common.RetryTimes, _ = strconv.Atoi(value)
 	case "DataExportInterval":

@@ -24,27 +24,9 @@ import (
 type tokenRequest struct {
 	model.Token
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
-	AllowUserQuotaQuery  *bool `json:"allow_user_quota_query"`
-	RateLimitPerMinute   *int  `json:"rate_limit_per_minute"`
-	RateLimitTPM         *int  `json:"rate_limit_tpm"`
-	RateLimitConcurrency *int  `json:"rate_limit_concurrency"`
-	remainQuotaSet       bool  `json:"-"`
-	groupSet             bool  `json:"-"`
-}
-
-func unmarshalFirstOptionalInt(fields map[string]json.RawMessage, keys ...string) (*int, error) {
-	for _, key := range keys {
-		raw, ok := fields[key]
-		if !ok || strings.TrimSpace(string(raw)) == "null" {
-			continue
-		}
-		var value int
-		if err := common.Unmarshal(raw, &value); err != nil {
-			return nil, err
-		}
-		return &value, nil
-	}
-	return nil, nil
+	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	remainQuotaSet      bool  `json:"-"`
+	groupSet            bool  `json:"-"`
 }
 
 func (r *tokenRequest) UnmarshalJSON(data []byte) error {
@@ -58,27 +40,6 @@ func (r *tokenRequest) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*r = tokenRequest(body)
-	if r.RateLimitPerMinute == nil {
-		val, err := unmarshalFirstOptionalInt(fields, "rpm_limit", "rpm", "per_minute")
-		if err != nil {
-			return err
-		}
-		r.RateLimitPerMinute = val
-	}
-	if r.RateLimitTPM == nil {
-		val, err := unmarshalFirstOptionalInt(fields, "tpm_limit", "tokens_per_minute", "tpm")
-		if err != nil {
-			return err
-		}
-		r.RateLimitTPM = val
-	}
-	if r.RateLimitConcurrency == nil {
-		val, err := unmarshalFirstOptionalInt(fields, "concurrency_limit", "max_concurrency", "concurrency")
-		if err != nil {
-			return err
-		}
-		r.RateLimitConcurrency = val
-	}
 	if _, ok := fields["group"]; ok {
 		r.groupSet = true
 	}
@@ -95,16 +56,6 @@ func (r *tokenRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func validateTokenKeyLimits(c *gin.Context, r tokenRequest) bool {
-	if (r.RateLimitPerMinute != nil && *r.RateLimitPerMinute < 0) ||
-		(r.RateLimitTPM != nil && *r.RateLimitTPM < 0) ||
-		(r.RateLimitConcurrency != nil && *r.RateLimitConcurrency < 0) {
-		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
-		return false
-	}
-	return true
-}
-
 func validatePersonalTokenGroup(c *gin.Context, siteID int, group string) bool {
 	group = strings.TrimSpace(group)
 	if group == "" || group == "auto" {
@@ -118,21 +69,8 @@ func validatePersonalTokenGroup(c *gin.Context, siteID int, group string) bool {
 	return true
 }
 
-func (r tokenRequest) keyLimitPatch() model.AdtyKeyLimitPatch {
-	return model.AdtyKeyLimitPatch{
-		PerMinute:   r.RateLimitPerMinute,
-		TPM:         r.RateLimitTPM,
-		Concurrency: r.RateLimitConcurrency,
-	}
-}
-
 type tokenResponse struct {
 	*model.Token
-	RateLimitPerMinute   int `json:"rate_limit_per_minute"`
-	RateLimitTPM         int `json:"rate_limit_tpm"`
-	RateLimitConcurrency int `json:"rate_limit_concurrency"`
-	TPMLimit             int `json:"tpm_limit"`
-	ConcurrencyLimit     int `json:"concurrency_limit"`
 }
 
 func maxTokenQuota() int {
@@ -145,7 +83,7 @@ func maxTokenQuota() int {
 	return quota
 }
 
-func buildMaskedTokenResponseWithLimit(token *model.Token, limits model.AdtyKeyLimits) *tokenResponse {
+func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if token == nil {
 		return nil
 	}
@@ -153,37 +91,17 @@ func buildMaskedTokenResponseWithLimit(token *model.Token, limits model.AdtyKeyL
 	maskedToken.Key = token.GetMaskedKey()
 	maskedToken.Status = token.EffectiveStatus(common.GetTimestamp())
 	return &tokenResponse{
-		Token:                &maskedToken,
-		RateLimitPerMinute:   limits.PerMinute,
-		RateLimitTPM:         limits.TPM,
-		RateLimitConcurrency: limits.Concurrency,
-		TPMLimit:             limits.TPM,
-		ConcurrencyLimit:     limits.Concurrency,
+		Token: &maskedToken,
 	}
-}
-
-func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
-	if token == nil {
-		return nil
-	}
-	limits, _ := model.GetAdtyKeyLimits(token.Id)
-	return buildMaskedTokenResponseWithLimit(token, limits)
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
-	tokenIDs := make([]int, 0, len(tokens))
-	for _, token := range tokens {
-		if token != nil && token.Id > 0 {
-			tokenIDs = append(tokenIDs, token.Id)
-		}
-	}
-	limitsMap, _ := model.GetAdtyKeyLimitsBatch(tokenIDs)
 	maskedTokens := make([]*tokenResponse, 0, len(tokens))
 	for _, token := range tokens {
 		if token == nil {
 			continue
 		}
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponseWithLimit(token, limitsMap[token.Id]))
+		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
 	}
 	return maskedTokens
 }
@@ -464,9 +382,6 @@ func addPersonalToken(c *gin.Context) {
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	siteID := tokenRequestSiteID(c)
-	if !validateTokenKeyLimits(c, request) {
-		return
-	}
 	if !validateTokenTextFieldLimits(c, token.ModelLimits, token.AllowIps) {
 		return
 	}
@@ -496,7 +411,7 @@ func addPersonalToken(c *gin.Context) {
 	}
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
 	event := prepareTokenMutationAudit(c, "token.create", params)
-	err = cleanToken.InsertWithLimitAndKeyLimit(maxTokens, request.keyLimitPatch(), event)
+	err = cleanToken.InsertWithLimit(maxTokens, event)
 	if err != nil {
 		if errors.Is(err, model.ErrTokenLimit) {
 			common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
@@ -618,14 +533,11 @@ func UpdateToken(c *gin.Context) {
 		}
 		cleanToken = updated
 	} else {
-		if !validateTokenKeyLimits(c, request) {
-			return
-		}
 		if !validateTokenTextFieldLimits(c, token.ModelLimits, token.AllowIps) {
 			return
 		}
 		event = prepareTokenMutationAudit(c, "token.update", params)
-		updated, _, _, err := model.ApplyTokenMetadataUpdate(userId, token.Id, model.TokenMetadataUpdate{
+		updated, err := model.ApplyTokenMetadataUpdate(userId, token.Id, model.TokenMetadataUpdate{
 			Name:                 token.Name,
 			ExpiredTime:          token.ExpiredTime,
 			RemainQuota:          token.RemainQuota,
@@ -641,7 +553,7 @@ func UpdateToken(c *gin.Context) {
 			RequestedStatus:      token.Status,
 			ValidateEnabledGroup: validateGroupErr,
 			ResolveSiteID:        resolveSiteID,
-		}, request.keyLimitPatch(), event)
+		}, event)
 		if err != nil {
 			common.ApiError(c, err)
 			return

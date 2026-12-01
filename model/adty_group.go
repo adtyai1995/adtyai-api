@@ -35,11 +35,9 @@ var AdtyOnSiteGroupConfigChanged func()
 var ValidateAdtyGroupOptionTx func(tx *gorm.DB, key, value string) error
 
 var adtyGroupOptionKeysSorted = []string{
-	"AutoGroups",
 	"GroupGroupRatio",
 	AdtyGroupModelAllowOption,
 	"GroupRatio",
-	"ModelRequestRateLimitGroup",
 	"TopupGroupRatio",
 	"UserUsableGroups",
 	"group_ratio_setting.group_special_usable_group",
@@ -47,8 +45,6 @@ var adtyGroupOptionKeysSorted = []string{
 
 func adtyGroupOptionDefaultValue(key string) string {
 	switch key {
-	case "AutoGroups":
-		return setting.AutoGroups2JsonString()
 	case "GroupRatio":
 		return ratio_setting.GroupRatio2JSONString()
 	case "UserUsableGroups":
@@ -60,11 +56,6 @@ func adtyGroupOptionDefaultValue(key string) string {
 	case "group_ratio_setting.group_special_usable_group":
 		if spec := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup; spec != nil {
 			return spec.MarshalJSONString()
-		}
-		return "{}"
-	case "ModelRequestRateLimitGroup":
-		if raw := setting.ModelRequestRateLimitGroup2JSONString(); raw != "" {
-			return raw
 		}
 		return "{}"
 	default:
@@ -104,8 +95,8 @@ var adtyGroupConfigMu sync.Mutex
 
 func adtyGroupConfigOption(key string) bool {
 	switch key {
-	case "GroupRatio", "UserUsableGroups", "TopupGroupRatio", "GroupGroupRatio", "AutoGroups",
-		"group_ratio_setting.group_special_usable_group", "ModelRequestRateLimitGroup", AdtyGroupModelAllowOption:
+	case "GroupRatio", "UserUsableGroups", "TopupGroupRatio", "GroupGroupRatio",
+		"group_ratio_setting.group_special_usable_group", AdtyGroupModelAllowOption:
 		return true
 	default:
 		return false

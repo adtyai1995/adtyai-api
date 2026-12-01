@@ -270,7 +270,9 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 	}
 	GoAdtySafe("partner_lead_notify", func() {
 		notifyRootNewPartnerLead(&leadCopy, refCopy)
-		queueRootPartnerLeadTelegramNotices(&leadCopy, refCopy)
+		if adtyTelegramNetworkEnabled() {
+			queueRootPartnerLeadTelegramNotices(&leadCopy, refCopy)
+		}
 	})
 
 	return lead, strings.TrimSpace(resellerSetting().PartnerContactTelegram), nil

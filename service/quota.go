@@ -484,10 +484,6 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 			quotaInfo = applySnapshotToQuotaInfo(quotaInfo, snap)
 		} else {
 			if !quotaInfo.hasGroupRatioDecimal || quotaInfo.GroupRatioDecimal.IsZero() && !relayInfo.PriceData.GroupRatioInfo.HasBilledGroupRatio() {
-				autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
-				if exists {
-					relayInfo.UsingGroup = autoGroup.(string)
-				}
 				actualGroupRatioDec := ratio_setting.GetGroupRatioDecimal(relayInfo.UsingGroup)
 				actualGroupRatioDec, _ = AdtyApplySiteMarkupDecimal(ctx, relayInfo.UserId, relayInfo.UsingGroup, actualGroupRatioDec, modelName) // 二开：任务 11.4
 				quotaInfo = withBilledGroupRatio(quotaInfo, actualGroupRatioDec)

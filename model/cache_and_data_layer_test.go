@@ -171,8 +171,8 @@ func TestListAdtyGroupsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestGetGroupsEnabledModelsBatchAndKeyLimitLockTx(t *testing.T) {
-	db := setupDataLayerTestDB(t, &Ability{}, &Token{})
+func TestGetGroupsEnabledModelsBatch(t *testing.T) {
+	db := setupDataLayerTestDB(t, &Ability{})
 	require.NoError(t, db.Create(&Ability{Group: "g1", Model: "m1", ChannelId: 1, Enabled: true}).Error)
 	require.NoError(t, db.Create(&Ability{Group: "g1", Model: "m2", ChannelId: 1, Enabled: false}).Error)
 	require.NoError(t, db.Create(&Ability{Group: "g2", Model: "m3", ChannelId: 2, Enabled: true}).Error)
@@ -181,19 +181,6 @@ func TestGetGroupsEnabledModelsBatchAndKeyLimitLockTx(t *testing.T) {
 	models := GetGroupsEnabledModels([]string{"g1", "g2", "g1", ""})
 	assert.ElementsMatch(t, []string{"m1", "m3"}, models)
 	assert.Nil(t, GetGroupsEnabledModels(nil))
-
-	tok := Token{UserId: 1, Key: "sk-limit-test", Name: "t1", Status: common.TokenStatusEnabled}
-	require.NoError(t, db.Create(&tok).Error)
-	require.NoError(t, SaveAdtyKeyLimits(tok.Id, 60, 10000, 5))
-	got, err := GetAdtyKeyLimits(tok.Id)
-	require.NoError(t, err)
-	assert.Equal(t, 60, got.PerMinute)
-	assert.Equal(t, 10000, got.TPM)
-	assert.Equal(t, 5, got.Concurrency)
-	require.NoError(t, ClearAdtyKeyLimit(tok.Id))
-	got, err = GetAdtyKeyLimits(tok.Id)
-	require.NoError(t, err)
-	assert.Zero(t, got.PerMinute)
 }
 
 func TestDeliverPendingAuditIntentsClaimLeaseAndDelivery(t *testing.T) {

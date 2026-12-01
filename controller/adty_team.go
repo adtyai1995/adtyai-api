@@ -496,10 +496,6 @@ func GetAdtyTeamLedgers(c *gin.Context) {
 	})
 }
 
-func PostAdtyTeam(c *gin.Context) {
-	common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyTeamForbidden)
-}
-
 func PostAdtyMainTeam(c *gin.Context) {
 	if c.GetInt("role") != common.RoleRootUser {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))

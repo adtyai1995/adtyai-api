@@ -99,7 +99,11 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 	}
 
 	if strings.TrimSpace(row.AccountURI) == "" {
-		acct, regErr := client.Register(ctx, &acme.Account{}, acme.AcceptTOS)
+		regAcct := &acme.Account{}
+		if acmeEmail := strings.TrimSpace(adty_setting.GetResellerSetting().EdgeACMEEmail); acmeEmail != "" {
+			regAcct.Contact = []string{"mailto:" + acmeEmail}
+		}
+		acct, regErr := client.Register(ctx, regAcct, acme.AcceptTOS)
 		if errors.Is(regErr, acme.ErrAccountAlreadyExists) {
 			acct, regErr = client.GetReg(ctx, "")
 		}

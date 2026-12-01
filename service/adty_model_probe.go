@@ -287,6 +287,12 @@ func RunAdtyModelProbesOnce(ctx context.Context, filterGroupID string) (AdtyMode
 		return AdtyModelProbeRunSummary{}, ErrAdtyModelProbeAlreadyRunning
 	}
 	defer adtyModelProbeRunning.Store(false)
+	// GAP-P2-07: Reuse the global distributed lock on manual triggers too.
+	releaseLock, acquired := acquireAdtyModelProbeDistributedLock()
+	if !acquired {
+		return AdtyModelProbeRunSummary{}, ErrAdtyModelProbeAlreadyRunning
+	}
+	defer releaseLock()
 	return runAdtyModelProbes(ctx, filterGroupID, false)
 }
 
@@ -406,6 +412,11 @@ func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled boo
 			// Do not pollute model availability history with synthetic Down rows when
 			// the parent probe context was canceled (e.g., server shutdown).
 			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil
+			}
+			// GAP-P2-07: Re-verify group still owns this model right before writing
+			// probe history so concurrent group/model removals do not leave stale rows.
+			if liveByGroup, reErr := model.AdtyProbeModelsByGroup(model.DB.WithContext(ctx)); reErr == nil && !slices.Contains(liveByGroup[target.groupID], target.modelName) {
 				return nil
 			}
 

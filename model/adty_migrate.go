@@ -234,9 +234,6 @@ func adtyGroupSeedSources() (map[string]string, error) {
 	for id := range topup {
 		add(id)
 	}
-	for _, id := range setting.GetAutoGroups() {
-		add(id)
-	}
 	nested := map[string]map[string]float64{}
 	if err := adtyUnmarshalObject(ratio_setting.GroupGroupRatio2JSONString(), &nested); err != nil {
 		return nil, err
@@ -255,13 +252,6 @@ func adtyGroupSeedSources() (map[string]string, error) {
 				add(adtyStripGroupPrefix(key))
 			}
 		}
-	}
-	limits := map[string][2]int{}
-	if err := adtyUnmarshalObject(setting.ModelRequestRateLimitGroup2JSONString(), &limits); err != nil {
-		return nil, err
-	}
-	for id := range limits {
-		add(id)
 	}
 	return groups, nil
 }

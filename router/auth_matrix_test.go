@@ -95,12 +95,6 @@ func issueTestDashboardBearer(t *testing.T, db *gorm.DB, username string, role i
 func TestRouterAuthGuardMatrix(t *testing.T) {
 	db := setupAuthMatrixTestDB(t)
 
-	prevGlobalAPI := common.GlobalApiRateLimitEnable
-	common.GlobalApiRateLimitEnable = false
-	t.Cleanup(func() {
-		common.GlobalApiRateLimitEnable = prevGlobalAPI
-	})
-
 	engine := gin.New()
 	engine.Use(middleware.AdtySiteContext())
 	SetApiRouter(engine)
@@ -208,29 +202,6 @@ func TestTelegramWebhookHasNoRequestRateLimit(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
 	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "1")
 
-	prevGlobalAPI := common.GlobalApiRateLimitEnable
-	prevCriticalEnable := common.CriticalRateLimitEnable
-	prevCriticalNum := common.CriticalRateLimitNum
-	prevCriticalDur := common.CriticalRateLimitDuration
-	prevTGNum := middleware.TelegramWebhookRateLimitNum
-	prevTGDur := middleware.TelegramWebhookRateLimitDuration
-
-	common.GlobalApiRateLimitEnable = false
-	common.CriticalRateLimitEnable = true
-	common.CriticalRateLimitNum = 3
-	common.CriticalRateLimitDuration = 60
-	middleware.TelegramWebhookRateLimitNum = 8
-	middleware.TelegramWebhookRateLimitDuration = 60
-
-	t.Cleanup(func() {
-		common.GlobalApiRateLimitEnable = prevGlobalAPI
-		common.CriticalRateLimitEnable = prevCriticalEnable
-		common.CriticalRateLimitNum = prevCriticalNum
-		common.CriticalRateLimitDuration = prevCriticalDur
-		middleware.TelegramWebhookRateLimitNum = prevTGNum
-		middleware.TelegramWebhookRateLimitDuration = prevTGDur
-	})
-
 	engine := gin.New()
 	SetApiRouter(engine)
 
@@ -258,18 +229,6 @@ func TestTelegramWebhookHasNoRequestRateLimit(t *testing.T) {
 
 func TestPublicWebEndpointsHaveNoRequestRateLimit(t *testing.T) {
 	_ = setupAuthMatrixTestDB(t)
-
-	prevWebEnable := common.GlobalWebRateLimitEnable
-	prevWebNum := common.GlobalWebRateLimitNum
-	prevWebDur := common.GlobalWebRateLimitDuration
-	common.GlobalWebRateLimitEnable = true
-	common.GlobalWebRateLimitNum = 2
-	common.GlobalWebRateLimitDuration = 60
-	t.Cleanup(func() {
-		common.GlobalWebRateLimitEnable = prevWebEnable
-		common.GlobalWebRateLimitNum = prevWebNum
-		common.GlobalWebRateLimitDuration = prevWebDur
-	})
 
 	engine := gin.New()
 	engine.Use(middleware.AdtySiteContext())
@@ -306,12 +265,6 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 	_ = setupAuthMatrixTestDB(t)
 	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "")
 
-	prevGlobalAPI := common.GlobalApiRateLimitEnable
-	common.GlobalApiRateLimitEnable = false
-	t.Cleanup(func() {
-		common.GlobalApiRateLimitEnable = prevGlobalAPI
-	})
-
 	engine := gin.New()
 	engine.Use(middleware.AdtySiteContext())
 	SetApiRouter(engine)
@@ -326,11 +279,19 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		return w
 	}
 
-	// Ensure zero passkey or ollama routes remain registered in the Gin route table.
+	// Ensure zero passkey, ollama, or physically deleted fake-403 routes remain registered in the Gin route table.
+	deletedFake403 := map[string]bool{
+		"POST /api/adty/site/apply":                 true,
+		"PUT /api/adty/site/customers/:id/pricing":  true,
+		"GET /api/adty/site/orders/summary":         true,
+		"POST /api/adty/teams":                      true,
+		"POST /api/adty/teams/:id/transfer":         true,
+	}
 	for _, ri := range engine.Routes() {
 		lowerPath := strings.ToLower(ri.Path)
 		assert.NotContains(t, lowerPath, "passkey", "retired passkey route must not be registered: %s %s", ri.Method, ri.Path)
 		assert.NotContains(t, lowerPath, "ollama", "retired ollama route must not be registered: %s %s", ri.Method, ri.Path)
+		assert.False(t, deletedFake403[ri.Method+" "+ri.Path], "deleted fake-403 route must not be registered: %s %s", ri.Method, ri.Path)
 	}
 
 	retiredRoutes := []struct {
@@ -355,6 +316,11 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		{http.MethodGet, "/api/adty/admin/users/1/limits"},
 		{http.MethodPut, "/api/adty/admin/users/1/limits"},
 		{http.MethodPost, "/api/adty/staff/customers/1/password-reset"},
+		// Retired fake-403 routes physically deleted under GAP-P2-14 (must return 404)
+		{http.MethodPost, "/api/adty/site/apply"},
+		{http.MethodPut, "/api/adty/site/customers/1/pricing"},
+		{http.MethodPost, "/api/adty/teams"},
+		{http.MethodPost, "/api/adty/teams/1/transfer"},
 		// Deferred Telegram routes unmounted by default (A.18.4 / G.10)
 		{http.MethodPost, "/api/adty/telegram/webhook/notify"},
 		{http.MethodGet, "/api/adty/telegram/me"},
@@ -386,23 +352,6 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 func TestVerifyRouteNotThrottledByCriticalRateLimit(t *testing.T) {
 	db := setupAuthMatrixTestDB(t)
 	bearer := issueTestDashboardBearer(t, db, "verify-root", common.RoleRootUser)
-
-	prevGlobalAPI := common.GlobalApiRateLimitEnable
-	prevCriticalEnable := common.CriticalRateLimitEnable
-	prevCriticalNum := common.CriticalRateLimitNum
-	prevCriticalDur := common.CriticalRateLimitDuration
-
-	common.GlobalApiRateLimitEnable = false
-	common.CriticalRateLimitEnable = true
-	common.CriticalRateLimitNum = 2
-	common.CriticalRateLimitDuration = 60
-
-	t.Cleanup(func() {
-		common.GlobalApiRateLimitEnable = prevGlobalAPI
-		common.CriticalRateLimitEnable = prevCriticalEnable
-		common.CriticalRateLimitNum = prevCriticalNum
-		common.CriticalRateLimitDuration = prevCriticalDur
-	})
 
 	engine := gin.New()
 	SetApiRouter(engine)

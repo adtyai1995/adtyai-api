@@ -69,6 +69,7 @@ type ResellerSetting struct {
 	// 大陆边缘加速节点（自建香港 Nginx + 进程内 ACME 证书 + Cloudflare DNS 故障切换）。
 	EdgeMainlandEnabled   bool     `json:"edge_mainland_enabled"`
 	EdgeACMEAliasSuffix   string   `json:"edge_acme_alias_suffix"`
+	EdgeACMEEmail         string   `json:"edge_acme_email"`
 	EdgeACMEStaging       bool     `json:"edge_acme_staging"`
 	EdgeNodeIP            string   `json:"edge_node_ip"`
 	EdgeNodeIPs           []string `json:"edge_node_ips"`

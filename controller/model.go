@@ -383,6 +383,16 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		return
 	}
 	if !visible {
+		if modelType == constant.ChannelTypeAnthropic {
+			c.JSON(http.StatusNotFound, gin.H{
+				"type": "error",
+				"error": gin.H{
+					"type":    "not_found_error",
+					"message": fmt.Sprintf("model: %s", modelId),
+				},
+			})
+			return
+		}
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": types.OpenAIError{
 				Message: fmt.Sprintf("The model '%s' does not exist", modelId),

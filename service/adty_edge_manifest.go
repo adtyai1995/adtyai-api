@@ -74,9 +74,10 @@ type AdtyEdgeManifest struct {
 	GeneratedAt                int64                          `json:"generated_at"`
 	EdgeMainlandEnabled        bool                           `json:"edge_mainland_enabled"`
 	PlatformRootDomains        []string                       `json:"platform_root_domains"`
-	PlatformSubdomainsEnforced bool                           `json:"platform_subdomains_enforced"`
-	PlatformSubdomains         []string                       `json:"platform_subdomains"`
-	MainSiteHost               string                         `json:"main_site_host,omitempty"`
+	PlatformSubdomainsEnforced     bool                           `json:"platform_subdomains_enforced"`
+	PlatformSubdomains             []string                       `json:"platform_subdomains"`
+	RedirectOnlyPlatformSubdomains []string                       `json:"redirect_only_platform_subdomains,omitempty"`
+	MainSiteHost                   string                         `json:"main_site_host,omitempty"`
 	RejectedHosts              []string                       `json:"rejected_hosts,omitempty"`
 	APISubdomainRegex          string                         `json:"api_subdomain_regex"`
 	FallbackOrigin             string                         `json:"fallback_origin"`
@@ -338,9 +339,10 @@ type adtyEdgeManifestCustomDigest struct {
 type adtyEdgeManifestDigestPayload struct {
 	EdgeMainlandEnabled        bool                             `json:"edge_mainland_enabled"`
 	PlatformRootDomains        []string                         `json:"platform_root_domains"`
-	PlatformSubdomainsEnforced bool                             `json:"platform_subdomains_enforced"`
-	PlatformSubdomains         []string                         `json:"platform_subdomains"`
-	MainSiteHost               string                           `json:"main_site_host,omitempty"`
+	PlatformSubdomainsEnforced     bool                             `json:"platform_subdomains_enforced"`
+	PlatformSubdomains             []string                         `json:"platform_subdomains"`
+	RedirectOnlyPlatformSubdomains []string                         `json:"redirect_only_platform_subdomains,omitempty"`
+	MainSiteHost                   string                           `json:"main_site_host,omitempty"`
 	RejectedHosts              []string                         `json:"rejected_hosts,omitempty"`
 	APISubdomainRegex          string                           `json:"api_subdomain_regex"`
 	FallbackOrigin             string                           `json:"fallback_origin"`
@@ -465,7 +467,9 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		manifest.RejectedHosts = rejected
 	}
 
-	// Stage 1a: Load ready wildcard cert rows (without decrypting private keys yet).
+	// Stage 1a: Load ready wildcard cert rows (requiring >24h remaining validity, GAP-P2-05).
+	const minCertValiditySec int64 = 86400
+	certMinNotAfter := nowUnix + minCertValiditySec
 	var wildcardRows []model.AdtyEdgeCert
 	if len(roots) > 0 {
 		wildcardNames := make([]string, 0, len(roots))
@@ -474,7 +478,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		}
 		if err := model.DB.WithContext(ctx).
 			Where("kind = ? AND cert_name IN ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> ? AND key_encrypted <> ?",
-				model.AdtyEdgeCertKindWildcard, wildcardNames, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
+				model.AdtyEdgeCertKindWildcard, wildcardNames, model.AdtyEdgeCertStatusReady, env, certMinNotAfter, "", "").
 			Order("cert_name ASC").Find(&wildcardRows).Error; err != nil {
 			return nil, "", false, err
 		}
@@ -516,7 +520,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		var certs []model.AdtyEdgeCert
 		if err := model.DB.WithContext(ctx).
 			Where("kind = ? AND cert_name IN ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> ? AND key_encrypted <> ?",
-				model.AdtyEdgeCertKindCustom, hostnames, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
+				model.AdtyEdgeCertKindCustom, hostnames, model.AdtyEdgeCertStatusReady, env, certMinNotAfter, "", "").
 			Find(&certs).Error; err != nil {
 			return nil, "", false, err
 		}
@@ -578,7 +582,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		var mainCert model.AdtyEdgeCert
 		res := model.DB.WithContext(ctx).
 			Where("kind = ? AND cert_name = ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> ? AND key_encrypted <> ?",
-				model.AdtyEdgeCertKindMain, mainHost, model.AdtyEdgeCertStatusReady, env, nowUnix, "", "").
+				model.AdtyEdgeCertKindMain, mainHost, model.AdtyEdgeCertStatusReady, env, certMinNotAfter, "", "").
 			Limit(1).Find(&mainCert)
 		if res.Error != nil {
 			return nil, "", false, res.Error
@@ -611,31 +615,40 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		}
 		subSeen := make(map[string]bool, len(subRows))
 		subs := make([]string, 0, len(subRows))
+		redirectSeen := make(map[string]bool)
+		redirectSubs := make([]string, 0)
 		for _, r := range subRows {
 			h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.Hostname)), ".")
 			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
-				continue
-			}
-			if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
 				continue
 			}
 			firstLabel, rest, ok := strings.Cut(h, ".")
 			if !ok || firstLabel == "" || !rootSet[rest] {
 				continue
 			}
+			// GAP-P2-05: Closed platform subdomains (and redirect_only platform subdomains)
+			// must be emitted under redirect_only_platform_subdomains (never cached/served as active).
+			if r.SiteStatus == model.AdtySiteStatusClosed || r.DesiredState == "redirect_only" {
+				if !redirectSeen[h] {
+					redirectSeen[h] = true
+					redirectSubs = append(redirectSubs, h)
+				}
+				continue
+			}
 			subSeen[h] = true
 			subs = append(subs, h)
 		}
-		// Also include active/closing sites' default platform subdomains directly from adty_sites
-		// so subsites without a materialized adty_site_domains platform row are never blocked.
+		// Also include active/closing/closed sites' default platform subdomains directly from adty_sites
+		// so subsites without a materialized adty_site_domains platform row are properly routed.
 		type activeSiteSubRow struct {
 			Subdomain  string `gorm:"column:subdomain"`
 			RootDomain string `gorm:"column:root_domain"`
+			Status     string `gorm:"column:status"`
 		}
 		var siteRows []activeSiteSubRow
 		if err := model.DB.WithContext(ctx).Table("adty_sites").
-			Select("subdomain, root_domain").
-			Where("status IN ? AND subdomain <> ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}, "").
+			Select("subdomain, root_domain, status").
+			Where("status IN ? AND subdomain <> ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing, model.AdtySiteStatusClosed}, "").
 			Find(&siteRows).Error; err != nil {
 			return nil, "", false, err
 		}
@@ -653,6 +666,13 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
 				continue
 			}
+			if sr.Status == model.AdtySiteStatusClosed {
+				if !redirectSeen[h] {
+					redirectSeen[h] = true
+					redirectSubs = append(redirectSubs, h)
+				}
+				continue
+			}
 			subSeen[h] = true
 			subs = append(subs, h)
 		}
@@ -667,7 +687,11 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			subs = append(subs, probeHost)
 		}
 		slices.Sort(subs)
+		slices.Sort(redirectSubs)
 		manifest.PlatformSubdomains = subs
+		if len(redirectSubs) > 0 {
+			manifest.RedirectOnlyPlatformSubdomains = redirectSubs
+		}
 	}
 
 	// Filter out wildcard certs already known to have corrupted encrypted private keys so
@@ -689,9 +713,10 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	digestPayload := adtyEdgeManifestDigestPayload{
 		EdgeMainlandEnabled:        manifest.EdgeMainlandEnabled,
 		PlatformRootDomains:        manifest.PlatformRootDomains,
-		PlatformSubdomainsEnforced: manifest.PlatformSubdomainsEnforced,
-		PlatformSubdomains:         manifest.PlatformSubdomains,
-		MainSiteHost:               manifest.MainSiteHost,
+		PlatformSubdomainsEnforced:     manifest.PlatformSubdomainsEnforced,
+		PlatformSubdomains:             manifest.PlatformSubdomains,
+		RedirectOnlyPlatformSubdomains: manifest.RedirectOnlyPlatformSubdomains,
+		MainSiteHost:                   manifest.MainSiteHost,
 		RejectedHosts:              manifest.RejectedHosts,
 		APISubdomainRegex:          manifest.APISubdomainRegex,
 		FallbackOrigin:             manifest.FallbackOrigin,

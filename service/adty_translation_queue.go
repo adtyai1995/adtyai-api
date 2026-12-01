@@ -256,12 +256,18 @@ func translateAdtyDynamicInternal(objectKey, source string, siteId, notifPubID i
 			prevLease = head.LeaseUntil
 		}
 		leaseUntil = nextAdtyTranslationLeaseUntil(prevLease)
+		// GAP-P2-09: Preserve any existing valid English translation on re-translation
+		// attempts so a transient failure never erases the previously published translation.
+		preservedEnglish := ""
+		if lookup.RowsAffected > 0 {
+			preservedEnglish = head.English
+		}
 		head.ObjectKey = objectKey
 		head.SiteId = siteId
 		head.Version = version
 		head.SourceHash = hash
 		head.Source = source
-		head.English = ""
+		head.English = preservedEnglish
 		head.Status = model.AdtyTranslationPending
 		head.HumanEdited = false
 		head.ModelName = ""
@@ -277,7 +283,6 @@ func translateAdtyDynamicInternal(objectKey, source string, siteId, notifPubID i
 				"version":      version,
 				"source_hash":  hash,
 				"source":       source,
-				"english":      "",
 				"status":       model.AdtyTranslationPending,
 				"human_edited": false,
 				"model_name":   "",

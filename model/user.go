@@ -101,9 +101,8 @@ type User struct {
 	TwoFARebindRequired bool                          `json:"twofa_rebind_required" gorm:"not null;default:false;column:twofa_rebind_required"`
 	SiteId              int                           `json:"site_id" gorm:"index;default:0;column:site_id"`                                        // 所属分站（任务 11.1），0 是主站；只由分站服务写
 	InheritedFromSiteId int                           `json:"inherited_from_site_id" gorm:"index;not null;default:0;column:inherited_from_site_id"` // 关站继承到主站时记下原分站；0 表示不是继承身份
-	StaffSiteId         int                           `json:"staff_site_id" gorm:"index;not null;default:0"`                                        // Dedicated employee identity, written only by the staff service.
-	Limits              AdtyJSONObject[AdtyUserLimit] `json:"-" gorm:"column:limits_json"`
-	AdminPermissions    map[string]map[string]bool    `json:"admin_permissions,omitempty" gorm:"-:all"`
+	StaffSiteId         int                        `json:"staff_site_id" gorm:"index;not null;default:0"` // Dedicated employee identity, written only by the staff service.
+	AdminPermissions    map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
 }
 
 func (user *User) ToBaseUser() *UserBase {

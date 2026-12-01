@@ -257,18 +257,6 @@ func adtyGroupOptionsWithout(id string, load func(string) (string, error)) (map[
 		return nil, err
 	}
 
-	autoRaw, err := adtyGroupOptionSource(load, "AutoGroups", setting.AutoGroups2JsonString())
-	if err != nil {
-		return nil, err
-	}
-	auto := []string{}
-	if err := adtyUnmarshalObject(autoRaw, &auto); err != nil {
-		return nil, err
-	}
-	if err := put("AutoGroups", slices.Contains(auto, id), slices.DeleteFunc(slices.Clone(auto), func(group string) bool { return group == id })); err != nil {
-		return nil, err
-	}
-
 	specialMemory := ""
 	if spec := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup; spec != nil {
 		specialMemory = spec.MarshalJSONString()
@@ -295,20 +283,6 @@ func adtyGroupOptionsWithout(id string, load func(string) (string, error)) (map[
 		special[owner] = next
 	}
 	if err := put("group_ratio_setting.group_special_usable_group", had, special); err != nil {
-		return nil, err
-	}
-
-	limitRaw, err := adtyGroupOptionSource(load, "ModelRequestRateLimitGroup", setting.ModelRequestRateLimitGroup2JSONString())
-	if err != nil {
-		return nil, err
-	}
-	limits := map[string][2]int{}
-	if err := adtyUnmarshalObject(limitRaw, &limits); err != nil {
-		return nil, err
-	}
-	_, had = limits[id]
-	delete(limits, id)
-	if err := put("ModelRequestRateLimitGroup", had, limits); err != nil {
 		return nil, err
 	}
 

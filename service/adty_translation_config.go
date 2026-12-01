@@ -63,16 +63,17 @@ func AdtyTranslateFunc(modelName, text string) (string, error) {
 	return adtyTranslateViaProvider(modelName, text)
 }
 
-// AdtyTranslationBackoffFunc calculates the retry backoff duration for 1-based retry index.
+// AdtyTranslationBackoffFunc calculates the retry backoff duration for 1-based retry index
+// (1s on retry 1, 3s on retry >= 2 per GAP-P2-09).
 func AdtyTranslationBackoffFunc(retry int) time.Duration {
-	if retry <= 0 {
+	switch {
+	case retry <= 0:
 		return 0
+	case retry == 1:
+		return time.Second
+	default:
+		return 3 * time.Second
 	}
-	shift := retry - 1
-	if shift > 4 {
-		shift = 4
-	}
-	return time.Duration(1<<shift) * 50 * time.Millisecond
 }
 
 type AdtyTranslationView struct {
@@ -164,12 +165,22 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 	if input.Mode != model.AdtyTranslationModeOwn && input.Mode != model.AdtyTranslationModeSet {
 		return nil, ErrAdtyTranslationInvalid
 	}
-	if input.ModelName == "" || input.MaxChars < 0 || input.DailyQuota < 0 || input.RetryLimit < 0 || input.Concurrency < 0 ||
+	if input.ModelName == "" ||
 		utf8.RuneCountInString(input.BaseURL) > 256 || utf8.RuneCountInString(input.ModelName) > 80 || utf8.RuneCountInString(input.BackupModel) > 80 {
 		return nil, ErrAdtyTranslationInvalid
 	}
-	if input.RetryLimit > 5 {
-		return nil, common.NewMessage("Translation retry limit must be between 0 and 5")
+	// GAP-P2-09: Enforce strict operational bounds on translation config.
+	if input.MaxChars < 1 || input.MaxChars > 2500 {
+		return nil, common.NewMessage("Translation max characters must be between 1 and 2500")
+	}
+	if input.DailyQuota < 1 {
+		return nil, common.NewMessage("Translation daily quota must be at least 1")
+	}
+	if input.Concurrency < 1 {
+		return nil, common.NewMessage("Translation concurrency must be at least 1")
+	}
+	if input.RetryLimit < 0 || input.RetryLimit > 2 {
+		return nil, common.NewMessage("Translation retry limit must be between 0 and 2")
 	}
 	if input.TimeoutSec < 0 || input.TimeoutSec > 300 {
 		return nil, common.NewMessage("Translation timeout must be between 0 and 300 seconds")

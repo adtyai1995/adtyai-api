@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -680,13 +679,6 @@ type rechargeAuditSummaryRow struct {
 // GetRechargeAuditSummary 按状态和支付商汇总，金额都是美元。
 func GetRechargeAuditSummary(c *gin.Context) {
 	getRechargeAuditSummary(c, nil)
-}
-
-func GetAdtyOwnerOrderSummary(c *gin.Context) {
-	if _, ok := adtyOwnerSiteOr403(c); !ok {
-		return
-	}
-	common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site owners cannot view recharge summaries"))
 }
 
 func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {

@@ -292,16 +292,46 @@ var (
 )
 
 func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, siteID int) (string, error) {
-	// S05-P2-01: Read concurrency and daily quota outside the in-flight mutex.
+	// S05-P2-01 / GAP-P2-12: Read concurrency and daily quota outside the in-flight mutex,
+	// and aggregate in-flight concurrency via Redis across replicas when Redis is enabled.
 	cfgConcurrency := 0
 	dailyQuota := 0
+	timeoutSec := int(adtyTranslationDefaultTimeout / time.Second)
 	if cfg, found, err := model.GetAdtyTranslationConfigRow(model.DB); err == nil && found && cfg != nil {
 		cfgConcurrency = cfg.Concurrency
 		dailyQuota = cfg.DailyQuota
+		if cfg.TimeoutSec > 0 {
+			timeoutSec = cfg.TimeoutSec
+		}
+	}
+	usedRedisInflight := false
+	const redisInflightKey = "adty:translation:inflight"
+	redisDecr := func(k string) {
+		ctx, cancel := common.RedisOpContext()
+		_, _ = common.RDB.Decr(ctx, k).Result()
+		cancel()
+	}
+	if cfgConcurrency > 0 && common.RedisEnabled && common.RDB != nil {
+		ctx, cancel := common.RedisOpContext()
+		n, rErr := common.RDB.Incr(ctx, redisInflightKey).Result()
+		if rErr == nil {
+			_ = common.RDB.Expire(ctx, redisInflightKey, time.Duration(timeoutSec+30)*time.Second).Err()
+		}
+		cancel()
+		if rErr == nil {
+			if int(n) > cfgConcurrency {
+				redisDecr(redisInflightKey)
+				return "", ErrAdtyTranslationInvalid
+			}
+			usedRedisInflight = true
+		}
 	}
 	adtyTranslationFlight.Lock()
 	if cfgConcurrency > 0 && adtyTranslationInflight >= cfgConcurrency {
 		adtyTranslationFlight.Unlock()
+		if usedRedisInflight {
+			redisDecr(redisInflightKey)
+		}
 		return "", ErrAdtyTranslationInvalid
 	}
 	adtyTranslationInflight++
@@ -310,6 +340,9 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 		adtyTranslationFlight.Lock()
 		adtyTranslationInflight--
 		adtyTranslationFlight.Unlock()
+		if usedRedisInflight {
+			redisDecr(redisInflightKey)
+		}
 	}()
 
 	day := model.AdtyTranslationDay(time.Now())
@@ -353,22 +386,52 @@ func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error
 		return ErrAdtyTranslationQuota
 	}
 	nextSiteCalls := 0
+	redisSiteKey := ""
+	redisSiteIncremented := false
+	decrSiteKey := func() {
+		if redisSiteIncremented && redisSiteKey != "" {
+			ctx, cancel := common.RedisOpContext()
+			_, _ = common.RDB.Decr(ctx, redisSiteKey).Result()
+			cancel()
+		}
+	}
 	if siteID > 0 && siteQuota > 0 {
 		dbCalls, err := adtyTranslationSiteCallsTodayWithDB(model.DB, siteID, now)
 		if err != nil {
 			return err
 		}
 		used := max(dbCalls, memSiteCalls)
+		// GAP-P2-12: Aggregate per-site 25% daily quota across replicas via Redis when enabled.
+		if common.RedisEnabled && common.RDB != nil {
+			redisSiteKey = "adty:translation:site_calls:" + day + ":" + strconv.Itoa(siteID)
+			ctx, cancel := common.RedisOpContext()
+			rCount, rErr := common.RDB.Incr(ctx, redisSiteKey).Result()
+			if rErr == nil {
+				_ = common.RDB.Expire(ctx, redisSiteKey, 48*time.Hour).Err()
+			}
+			cancel()
+			if rErr == nil {
+				redisSiteIncremented = true
+				if int(rCount) > siteQuota || used >= siteQuota {
+					decrSiteKey()
+					return ErrAdtyTranslationQuota
+				}
+				used = max(used, int(rCount)-1)
+			}
+		}
 		if used >= siteQuota {
+			decrSiteKey()
 			return ErrAdtyTranslationQuota
 		}
 		nextSiteCalls = used + 1
 	}
 	_, allowed, err := model.ReserveAdtyTranslationUsageCall(day, dailyQuota)
 	if err != nil {
+		decrSiteKey()
 		return err
 	}
 	if !allowed {
+		decrSiteKey()
 		return ErrAdtyTranslationQuota
 	}
 	if siteID > 0 && siteQuota > 0 {
@@ -523,11 +586,12 @@ func fallbackAdtyTranslationWithGuard(objectKey, source string, siteId, version 
 		if found.RowsAffected == 0 {
 			return tx.Create(&head).Error
 		}
+		// GAP-P2-09: On failure, do not wipe an existing valid English translation.
+		head.English = current.English
 		return tx.Model(&current).Updates(map[string]any{
 			"version":     version,
 			"source_hash": hash,
 			"source":      source,
-			"english":     "",
 			"status":      model.AdtyTranslationFailed,
 			"notice":      AdtyTranslationNotReady,
 			"model_name":  modelName,

@@ -31,9 +31,9 @@ const (
 	dataRetentionSkipDeidentify   = "de-identification is not implemented for this category; no automatic deletion was performed"
 )
 
-// ErrDataRetentionReadOnlyCategory rejects PUT requests trying to modify statutory
-// permanently retained or non-auto-cleanable data retention categories (10.2 #15).
-var ErrDataRetentionReadOnlyCategory = common.NewMessage("Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.")
+// ErrDataRetentionReadOnlyCategory rejects PUT requests trying to modify
+// non-auto-cleanable / read-only data retention categories (GAP-P2-08).
+var ErrDataRetentionReadOnlyCategory = common.NewMessage("This data retention category is read-only under platform defaults and cannot be configured for automatic cleanup.")
 
 // DataRetentionCategoryView is the Root admin representation of one category.
 type DataRetentionCategoryView struct {
@@ -160,8 +160,8 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 			Title:           "Task inputs, outputs, and generated file references",
 			AutoCleanable:   false,
 			AllowedActions:  []string{model.DataRetentionActionExclude},
-			DefaultBehavior: "permanent_retention",
-			Notes:           "Statutory permanent retention (read-only). This category is retained long-term for compliance and audit requirements and cannot be configured for automatic cleanup.",
+			DefaultBehavior: "platform_default_retained",
+			Notes:           "Platform-default retained (read-only). Task inputs, outputs, and generated file references are kept by default and are not configured for automatic cleanup.",
 			SkipConfigured:  dataRetentionSkipArtifacts,
 		},
 	}
@@ -245,17 +245,8 @@ func SaveDataRetentionPolicies(c *gin.Context, actorID int, actorName string, in
 		}
 		action := strings.TrimSpace(strings.ToLower(input.Action))
 		if category == model.DataRetentionCategoryNotificationHistory || !spec.AutoCleanable {
-			if category == model.DataRetentionCategoryNotificationHistory {
-				if input.Clear {
-					continue
-				}
-				if input.RetentionDays != nil || (action != "" && action != model.DataRetentionActionExclude) {
-					return "", common.NewMessage("Notification history cannot be given an automatic cleanup period")
-				}
-				continue
-			}
-			// 10.2 #15: Reject any attempt to configure or alter statutory read-only
-			// / non-auto-cleanable categories (orders_payments, financial_ledgers, task_artifacts).
+			// GAP-P2-08 & GAP-P2-13: Reject any attempt to configure or Clear:true read-only
+			// categories (orders_payments, financial_ledgers, notification_history, task_artifacts).
 			if input.Clear || input.RetentionDays != nil || (action != "" && action != model.DataRetentionActionExclude) {
 				return "", ErrDataRetentionReadOnlyCategory
 			}
@@ -270,6 +261,10 @@ func SaveDataRetentionPolicies(c *gin.Context, actorID int, actorName string, in
 		}
 		if input.RetentionDays == nil || *input.RetentionDays < 1 || *input.RetentionDays > maxDataRetentionDays {
 			return "", common.NewMessage("A retention period must be a positive number of days")
+		}
+		// GAP-P2-08: Enforce category minimum retention floor (e.g. 90 days for usage logs & tickets) on save.
+		if spec.MinDays > 0 && *input.RetentionDays < spec.MinDays {
+			return "", common.NewMessage("Retention period must be at least {{days}} days for this category", map[string]any{"days": spec.MinDays})
 		}
 		if action == "" {
 			action = model.DataRetentionActionDelete

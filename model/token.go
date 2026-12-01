@@ -29,14 +29,13 @@ type Token struct {
 	Group              string         `json:"group" gorm:"default:''"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 	// 允许用此令牌查询所属用户的额度；新建令牌默认开启，已有令牌升级后保持关闭
-	AllowUserQuotaQuery bool                          `json:"allow_user_quota_query"`
-	Limits              AdtyJSONObject[AdtyKeyLimits] `json:"-" gorm:"column:limits_json"`
-	TeamId              int64                         `json:"team_id,omitempty" gorm:"index;not null;default:0"`
-	TeamKeyStatus       string                        `json:"-" gorm:"type:varchar(16);not null;default:'';index"`
-	TeamBoundAt         int64                         `json:"-" gorm:"not null;default:0"`
-	CacheExpiresAt      int64                         `json:"-" gorm:"-"`
-	CacheMAC            string                        `json:"-" gorm:"-"`
-	CacheGeneration     string                        `json:"-" gorm:"-"`
+	AllowUserQuotaQuery bool   `json:"allow_user_quota_query"`
+	TeamId              int64  `json:"team_id,omitempty" gorm:"index;not null;default:0"`
+	TeamKeyStatus       string `json:"-" gorm:"type:varchar(16);not null;default:'';index"`
+	TeamBoundAt         int64  `json:"-" gorm:"not null;default:0"`
+	CacheExpiresAt      int64  `json:"-" gorm:"-"`
+	CacheMAC            string `json:"-" gorm:"-"`
+	CacheGeneration     string `json:"-" gorm:"-"`
 }
 
 var ErrTokenLimit = errors.New("maximum number of tokens reached")
@@ -337,13 +336,7 @@ func (token *Token) Insert() error {
 
 // InsertWithLimit serializes owner-scoped creation across processes. The count
 // includes disabled and expired tokens until they are actually deleted.
-func (token *Token) InsertWithLimit(limit int) error {
-	return token.InsertWithLimitAndKeyLimit(limit, AdtyKeyLimitPatch{})
-}
-
-// InsertWithLimitAndKeyLimit atomically inserts the token and persists its per-key
-// rate-limit policy in the same transaction so neither commits without the other.
-func (token *Token) InsertWithLimitAndKeyLimit(limit int, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) error {
+func (token *Token) InsertWithLimit(limit int, audits ...AuditLog) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockAssignableAdtyGroupsTx(tx, []string{token.Group}); err != nil {
 			return err
@@ -365,11 +358,6 @@ func (token *Token) InsertWithLimitAndKeyLimit(limit int, keyLimitPatch AdtyKeyL
 		}
 		if err := insertAdtyEmployeeTokenTx(tx, token, member); err != nil {
 			return err
-		}
-		if keyLimitPatch.HasChanges() {
-			if _, _, err := ApplyAdtyKeyLimitPatchTx(tx, token.Id, keyLimitPatch); err != nil {
-				return err
-			}
 		}
 		for _, event := range audits {
 			if err := appendTokenMutationAuditTx(tx, event, nil, token); err != nil {
@@ -510,9 +498,9 @@ func UpdateTokenStatus(userID, tokenID, newStatus int, validate func(current *To
 // ApplyTokenMetadataUpdate reads and locks the authoritative token row inside
 // a transaction, merges only the requested editable columns, and never
 // resurrects a token that was concurrently disabled.
-func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) (updated *Token, previousLimit AdtyKeyLimits, updatedLimit AdtyKeyLimits, err error) {
+func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, audits ...AuditLog) (updated *Token, err error) {
 	if userID <= 0 || tokenID <= 0 {
-		return nil, previousLimit, updatedLimit, common.NewMessage("Token ID or user ID is empty")
+		return nil, common.NewMessage("Token ID or user ID is empty")
 	}
 	var key string
 	var result Token
@@ -621,13 +609,6 @@ func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, key
 		if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Updates(updates).Error; err != nil {
 			return err
 		}
-		if keyLimitPatch.HasChanges() {
-			var limitErr error
-			previousLimit, updatedLimit, limitErr = ApplyAdtyKeyLimitPatchTx(tx, tokenID, keyLimitPatch)
-			if limitErr != nil {
-				return limitErr
-			}
-		}
 		current.Name = nextName
 		current.ExpiredTime = nextExpired
 		current.RemainQuota = nextRemainQuota
@@ -658,9 +639,6 @@ func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, key
 					{"allow_ips", (before.AllowIps == nil) != (current.AllowIps == nil) || (before.AllowIps != nil && current.AllowIps != nil && *before.AllowIps != *current.AllowIps)},
 					{"allow_user_quota_query", before.AllowUserQuotaQuery != current.AllowUserQuotaQuery},
 					{"group", before.Group != current.Group},
-					{"rate_limit_per_minute", keyLimitPatch.PerMinute != nil && previousLimit.PerMinute != updatedLimit.PerMinute},
-					{"rate_limit_tpm", keyLimitPatch.TPM != nil && previousLimit.TPM != updatedLimit.TPM},
-					{"rate_limit_concurrency", keyLimitPatch.Concurrency != nil && previousLimit.Concurrency != updatedLimit.Concurrency},
 				} {
 					if field.changed {
 						fields = append(fields, field.name)
@@ -675,37 +653,33 @@ func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, key
 		return nil
 	})
 	if err != nil {
-		return nil, previousLimit, updatedLimit, err
+		return nil, err
 	}
 	if key != "" {
 		if err := invalidateTokenCacheForMutation(key); err != nil {
 			common.SysLog(common.LogText("failed to invalidate token cache after commit: %s", err.Error()))
 		}
 	}
-	return &result, previousLimit, updatedLimit, nil
+	return &result, nil
 }
 
 // Update writes the editable token fields except remain_quota. A loaded snapshot
 // must not put an already-spent balance back.
 func (token *Token) Update() error {
-	_, _, err := token.UpdateWithKeyLimit(false, AdtyKeyLimitPatch{})
-	return err
+	return token.updateMetadataWithAudit(false)
 }
 
 // UpdateReplacingRemainQuota writes remain_quota as well. Call it only when the
 // request asks for a different remaining quota than the one just read.
 func (token *Token) UpdateReplacingRemainQuota() error {
-	_, _, err := token.UpdateWithKeyLimit(true, AdtyKeyLimitPatch{})
-	return err
+	return token.updateMetadataWithAudit(true)
 }
 
-// UpdateWithKeyLimit atomically updates the token metadata and applies any per-key
-// rate-limit policy changes inside one database transaction.
-func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch AdtyKeyLimitPatch, audits ...AuditLog) (previousLimit AdtyKeyLimits, updatedLimit AdtyKeyLimits, err error) {
+func (token *Token) updateMetadataWithAudit(writeRemainQuota bool, audits ...AuditLog) error {
 	columns := []string{"name", "status", "expired_time", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group",
 		"allow_user_quota_query"}
-	err = token.mutateMetadata(func(tx *gorm.DB) error {
+	return token.mutateMetadata(func(tx *gorm.DB) error {
 		if token.Status == common.TokenStatusEnabled {
 			if err := ValidateAdtyTeamTokenTx(tx, token); err != nil {
 				return err
@@ -735,13 +709,6 @@ func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch Adty
 		if err := tx.Model(token).Select(columns).Updates(token).Error; err != nil {
 			return err
 		}
-		if keyLimitPatch.HasChanges() {
-			var limitErr error
-			previousLimit, updatedLimit, limitErr = ApplyAdtyKeyLimitPatchTx(tx, token.Id, keyLimitPatch)
-			if limitErr != nil {
-				return limitErr
-			}
-		}
 		for _, event := range audits {
 			if event.Other.Op != nil {
 				params := event.Other.Op.Params
@@ -758,7 +725,6 @@ func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch Adty
 						{"unlimited_quota", before.UnlimitedQuota != token.UnlimitedQuota}, {"model_limits_enabled", before.ModelLimitsEnabled != token.ModelLimitsEnabled},
 						{"model_limits", before.ModelLimits != token.ModelLimits}, {"allow_ips", (before.AllowIps == nil) != (token.AllowIps == nil) || (before.AllowIps != nil && token.AllowIps != nil && *before.AllowIps != *token.AllowIps)},
 						{"allow_user_quota_query", before.AllowUserQuotaQuery != token.AllowUserQuotaQuery}, {"group", before.Group != token.Group},
-						{"rate_limit_per_minute", keyLimitPatch.PerMinute != nil && previousLimit.PerMinute != updatedLimit.PerMinute}, {"rate_limit_tpm", keyLimitPatch.TPM != nil && previousLimit.TPM != updatedLimit.TPM}, {"rate_limit_concurrency", keyLimitPatch.Concurrency != nil && previousLimit.Concurrency != updatedLimit.Concurrency},
 					} {
 						if field.changed {
 							fields = append(fields, field.name)
@@ -778,7 +744,6 @@ func (token *Token) UpdateWithKeyLimit(writeRemainQuota bool, keyLimitPatch Adty
 		}
 		return []string{token.Group}
 	}()...)
-	return previousLimit, updatedLimit, err
 }
 
 func (token *Token) SelectUpdate() (err error) {
