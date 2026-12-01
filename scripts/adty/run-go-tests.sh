@@ -64,8 +64,7 @@ if [ -z "${expected_pkgs//[[:space:]]/}" ]; then
   exit 1
 fi
 
-set +e
-go test -json -count=1 -timeout="$timeout_arg" "${extra_flags[@]}" "${pkg_patterns[@]}" | python3 - "$expected_pkgs" <<'PY'
+py_verifier="$(cat <<'PY'
 import json
 import sys
 
@@ -129,8 +128,13 @@ if missing:
 tested_count = sum(1 for v in expected.values() if v)
 print(f"PASS: verified {tested_count}/{tested_count} tested Go packages ({len(expected)} total) via go test -json")
 PY
-rc="${PIPESTATUS[0]}"
-py_rc="${PIPESTATUS[1]}"
+)"
+
+set +e
+go test -json -count=1 -timeout="$timeout_arg" "${extra_flags[@]}" "${pkg_patterns[@]}" | python3 -c "$py_verifier" "$expected_pkgs"
+pipe_status=("${PIPESTATUS[@]}")
+rc="${pipe_status[0]}"
+py_rc="${pipe_status[1]}"
 set -e
 
 if [ "$rc" -ne 0 ] || [ "$py_rc" -ne 0 ]; then

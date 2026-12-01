@@ -148,7 +148,7 @@ jobs:
       - name: Run PostgreSQL 18.1 migration and ledger tests
         run: |
           set -euo pipefail
-          go test -json -count=1 -timeout=20m ./model/... ./controller/... ./service/... | python3 - <<'PY'
+          pg18_verifier="$(cat <<'PY'
           import json, sys
           req = [
               "TestAdtyEdgeMigrationPostgres18",
@@ -182,6 +182,8 @@ jobs:
               print("FAILURES:", fails, file=sys.stderr)
           sys.exit(0 if ok else 1)
           PY
+          )"
+          go test -json -count=1 -timeout=20m ./model/... ./controller/... ./service/... | python3 -c "$pg18_verifier"
 
   frontend:
     name: Frontend lint, typecheck, build, i18n, plugins, and Vitest
