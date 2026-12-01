@@ -211,10 +211,10 @@ func GetStepUpIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 }
 
 // adtyMustChangePasswordAllowed restricts dashboard/API-console access when
-// users.must_change_password is true (A.12.4 / G.14 #6). Relay /v1/* API Key
-// calls never pass through authHelper and remain unaffected.
+// users.must_change_password or users.twofa_rebind_required is true (A.12.4 / G.14 #6).
+// Relay /v1/* API Key calls never pass through authHelper and remain unaffected.
 func adtyMustChangePasswordAllowed(c *gin.Context, user *model.UserBase) bool {
-	if user == nil || !user.MustChangePassword {
+	if user == nil || (!user.MustChangePassword && !user.TwoFARebindRequired) {
 		return true
 	}
 	method := c.Request.Method
@@ -222,18 +222,23 @@ func adtyMustChangePasswordAllowed(c *gin.Context, user *model.UserBase) bool {
 	switch method + " " + fullPath {
 	case "GET /api/user/self",
 		"PUT /api/user/self",
-		"POST /api/user/logout",
-		"GET /api/user/logout",
+		"POST /api/user/auth/logout",
 		"GET /api/status",
-		"GET /api/user/password-encryption-key",
 		"POST /api/user/auth/refresh",
+		"GET /api/user/login/encryption-key",
 		"GET /api/verify/methods",
 		"POST /api/verify",
 		"POST /api/verify/email-code",
-		"GET /api/user/2fa/status":
+		"GET /api/user/2fa/status",
+		"POST /api/user/2fa/setup",
+		"POST /api/user/2fa/enable":
 		return true
 	}
-	abortWithWebMessage(c, http.StatusForbidden, "MUST_CHANGE_PASSWORD", common.NewMessage("You must change your password before continuing."))
+	if user.MustChangePassword {
+		abortWithWebMessage(c, http.StatusForbidden, "MUST_CHANGE_PASSWORD", common.NewMessage("You must change your password before continuing."))
+		return false
+	}
+	abortWithWebMessage(c, http.StatusForbidden, "TWOFA_REBIND_REQUIRED", common.NewMessage("You must re-enable two-factor authentication before continuing."))
 	return false
 }
 

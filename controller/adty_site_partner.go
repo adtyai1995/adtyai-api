@@ -208,6 +208,9 @@ func PostAdtyAdminPartnerLeadReject(c *gin.Context) {
 	if strings.TrimSpace(reviewNote) == "" {
 		reviewNote = body.Note
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("partner_lead_reject", leadID)) == nil {
+		return
+	}
 	lead, eventID, err := service.RejectAdtyPartnerLeadWithAudit(leadID, c.GetInt("id"), reviewNote)
 	if err != nil {
 		common.ApiError(c, err)
@@ -275,6 +278,9 @@ func PutAdtyAdminSitePartnerReferral(c *gin.Context) {
 func PostAdtyAdminHourlySettlementRun(c *gin.Context) {
 	if c.GetInt("role") < common.RoleRootUser {
 		denyAdtyAdminAction(c)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "hourly_settlement_run")) == nil {
 		return
 	}
 	summary, err := service.RunAdtyHourlySettlement(time.Now())

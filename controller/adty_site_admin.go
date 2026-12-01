@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -619,6 +620,9 @@ func ResolveAdtyAdminCloseMail(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "close_mail_resolve")) == nil {
 		return
 	}
 	eventID, err := service.ResolveAdtyCloseMailRecipientWithAudit(id, c.GetInt("id"), req.RecipientID, req.Attempt, req.Decision, req.Reason)

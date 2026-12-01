@@ -149,7 +149,12 @@ func isJSONNullRaw(raw json.RawMessage) bool {
 // requires browser step-up proof.
 func IsSecurityBoundaryOptionKey(key string) bool {
 	trimmed := strings.TrimSpace(key)
-	if strings.HasPrefix(trimmed, "fetch_setting.") {
+	if strings.HasPrefix(trimmed, "fetch_setting.") ||
+		strings.HasPrefix(trimmed, "quota_setting.") ||
+		strings.HasPrefix(trimmed, "adty_epay_setting.") ||
+		strings.HasPrefix(trimmed, "adty_topup_setting.") ||
+		strings.HasPrefix(trimmed, "adty_bepusdt.") ||
+		strings.HasPrefix(trimmed, "adty_site_setting.") {
 		return true
 	}
 	switch trimmed {
@@ -182,12 +187,9 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"WorkerValidKey",
 		"WorkerAllowHttpImageRequestEnabled",
 		"TaskPluginEnabled",
-		"adty_site_setting.api_base_url",
-		"adty_site_setting.site_url",
-		"adty_bepusdt.enabled",
-		"adty_bepusdt.base_url",
-		"adty_bepusdt.secret",
-		"adty_bepusdt.trade_types",
+		"SelfUseModeEnabled",
+		"HomePageContent",
+		"tool_price_setting.prices",
 		"global.pass_through_request_enabled":
 		return true
 	default:

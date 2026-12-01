@@ -175,6 +175,9 @@ func AdjustAdtyAdminSite(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteAdjustOperation(id, "adjust")) == nil {
+		return
+	}
 	site, eventID, err := service.AdjustAdtySiteWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), service.AdtySiteAdjust{
 		CostFactor: costFactor, ClearCostFactor: clearCostFactor,
 		Visibility: body.Visibility, AllowedGroups: body.AllowedGroups,
@@ -288,6 +291,9 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 func ResumeAdtySiteSettlement(c *gin.Context) {
 	id, ok := siteIdParam(c)
 	if !ok {
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteAdjustOperation(id, "settlement_resume")) == nil {
 		return
 	}
 	site, eventID, err := service.ResumeAdtySiteSettlementWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), time.Now())

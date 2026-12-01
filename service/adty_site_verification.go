@@ -40,14 +40,27 @@ const (
 	AdtySiteOwnerActionVoucherIssue     = "voucher.issue"     // target: site ID
 	AdtySiteOwnerActionVoucherFreeze    = "voucher.freeze"    // target: voucher ID
 	AdtySiteOwnerActionVoucherCancel    = "voucher.cancel"    // target: voucher ID
-	AdtySiteOwnerActionCustomerPassword = "customer.password" // target: customer user ID
-	AdtySiteOwnerActionWithdrawalCreate = "withdrawal.create" // target: site ID
+	AdtySiteOwnerActionCustomerPassword         = "customer.password"            // target: customer user ID
+	AdtySiteOwnerActionWithdrawalCreate         = "withdrawal.create"            // target: site ID
+	AdtySiteOwnerActionSiteClose                = "site.close"                   // target: site ID
+	AdtySiteOwnerActionEarningToMargin          = "earning.to_margin"            // target: site ID
+	AdtySiteOwnerActionCommissionWithdrawReview = "commission_withdrawal.review" // target: withdrawal ID
+	AdtySiteOwnerActionCommissionWithdrawPaid   = "commission_withdrawal.paid"   // target: withdrawal ID
+	AdtySiteOwnerActionTeamDiscount             = "team.discount"                // target: team ID
+	AdtySiteOwnerActionTeamManage               = "team.manage"                  // target: site ID
+	AdtySiteOwnerActionReferralConfig           = "referral.config"              // target: site ID
+	AdtySiteOwnerActionCommissionRelease        = "commission.release"           // target: commission ID
+	AdtySiteOwnerActionCommissionVoid           = "commission.void"              // target: commission ID
 )
 
 var adtySiteOwnerActions = []string{AdtySiteOwnerActionPricing, AdtySiteOwnerActionBonus, AdtySiteOwnerActionDomain, AdtySiteOwnerActionSender, AdtySiteOwnerActionMailConfig, AdtySiteOwnerActionAuthConfig,
 	AdtySiteOwnerActionStaffCreate, AdtySiteOwnerActionStaffUpdate, AdtySiteOwnerActionStaffPassword, AdtySiteOwnerActionStaffDelete,
 	AdtySiteOwnerActionVoucherIssue, AdtySiteOwnerActionVoucherFreeze, AdtySiteOwnerActionVoucherCancel,
-	AdtySiteOwnerActionCustomerPassword, AdtySiteOwnerActionWithdrawalCreate}
+	AdtySiteOwnerActionCustomerPassword, AdtySiteOwnerActionWithdrawalCreate,
+	AdtySiteOwnerActionSiteClose, AdtySiteOwnerActionEarningToMargin,
+	AdtySiteOwnerActionCommissionWithdrawReview, AdtySiteOwnerActionCommissionWithdrawPaid,
+	AdtySiteOwnerActionTeamDiscount, AdtySiteOwnerActionTeamManage,
+	AdtySiteOwnerActionReferralConfig, AdtySiteOwnerActionCommissionRelease, AdtySiteOwnerActionCommissionVoid}
 
 // AdtySiteOwnerContext 是 proof 绑定的操作：哪种操作、对哪个目标，员工写操作及资金操作还会绑定请求体摘要。
 type AdtySiteOwnerContext struct {

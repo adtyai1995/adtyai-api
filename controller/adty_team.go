@@ -515,6 +515,9 @@ func PostAdtyMainTeam(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_create", 0)) == nil {
+		return
+	}
 	created, eventID, replayed, err := service.CreateAdtySiteTeamByRootWithAudit(c.GetInt("id"), body.SiteId, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		writeAdtyConflictOrError(c, err)
@@ -536,6 +539,9 @@ func PostAdtyOwnerSiteTeam(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamManage, site.Id) {
 		return
 	}
 	created, eventID, replayed, err := service.CreateAdtyOwnerSiteTeamWithAudit(c.GetInt("id"), site.Id, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key"))
@@ -755,6 +761,9 @@ func PostAdtyMainTeamRegistration(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_registration_create", 0)) == nil {
+		return
+	}
 	issued, eventID, err := service.CreateAdtyMainTeamRegistrationWithAudit(c.GetInt("id"), ttl, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		writeAdtyConflictOrError(c, err)
@@ -786,6 +795,9 @@ func PostAdtyMainTeamRegistrationRevoke(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_registration_revoke", int64(id))) == nil {
+		return
+	}
 	view, eventID, err := service.RevokeAdtyMainTeamRegistrationWithAudit(c.GetInt("id"), int64(id))
 	if err != nil {
 		common.ApiError(c, err)
@@ -802,6 +814,9 @@ func PostAdtyOwnerSiteTeamRegistration(c *gin.Context) {
 	}
 	ttl, ok := parseAdtyTeamInviteTTL(c)
 	if !ok {
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamManage, site.Id) {
 		return
 	}
 	issued, eventID, err := service.CreateAdtyOwnerSiteTeamRegistrationWithAudit(c.GetInt("id"), site.Id, ttl, c.GetHeader("Idempotency-Key"))
@@ -833,6 +848,9 @@ func PostAdtyOwnerSiteTeamRegistrationRevoke(c *gin.Context) {
 	}
 	id, ok := adtyPathId(c)
 	if !ok {
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamManage, site.Id) {
 		return
 	}
 	view, err := service.RevokeAdtyOwnerSiteTeamRegistration(c.GetInt("id"), site.Id, int64(id))

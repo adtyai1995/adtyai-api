@@ -28,6 +28,7 @@ const (
 	VerificationScopeAdtyAdminPricingPolicy    = "adty.admin.pricing_policy"
 	VerificationScopeAdtyAdminVoucherIssue     = "adty.admin.voucher.issue"
 	VerificationScopeAdtyAdminSiteLifecycle    = "adty.admin.site.lifecycle"
+	VerificationScopeAdtyAdminSiteAdjust       = "adty.admin.site.adjust"
 	VerificationScopeAdtyAdminResellerSettings = "adty.admin.reseller.settings"
 	VerificationScopeAdtyAdminWithdrawSettings = "adty.admin.withdraw.settings"
 	VerificationScopeAdtyAdminBonusMethodWrite = "adty.admin.bonus_method.write"
@@ -195,8 +196,9 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyTopUpManualComplete:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentOrphanCredit:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentOrphanResolve:  authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtyTopUpQuery:            authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtySiteEarningReview:     authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyTopUpQuery:           authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtySiteEarningReview:    authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyAdminSiteAdjust:      authz.AdtySiteAdjust,
 }
 
 func adtyIsRootControlPlaneVerificationScope(scope string) bool {
@@ -554,11 +556,13 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "model_pricing", "reset_model_ratio", "request_policy":
+		case "model_pricing", "reset_model_ratio", "request_policy",
+			"group_create", "group_update", "group_delete", "group_migrate",
+			"team_create", "team_registration_create", "site_referral_batch_policy":
 			if context.TargetID != 0 {
 				return nil, false
 			}
-		case "team_agreement_price":
+		case "team_agreement_price", "team_registration_revoke", "anomaly_disposition_review", "partner_lead_reject":
 			if context.TargetID <= 0 {
 				return nil, false
 			}
@@ -632,11 +636,36 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "create", "tiers_update":
+		case "create", "tiers_update", "hourly_settlement_run":
 			if context.SiteID != 0 {
 				return nil, false
 			}
-		case "close", "delete", "review", "tier", "tier_principal", "commission_margin":
+		case "close", "delete", "review", "tier", "tier_principal", "commission_margin", "close_mail_resolve":
+			if context.SiteID <= 0 {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminSiteAdjust:
+		var context AdtyAdminSiteLifecycleContext
+		if fields["action"] == nil || isJSONNullRaw(fields["action"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "site_id", "action":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		switch context.Action {
+		case "adjust", "settlement_resume":
 			if context.SiteID <= 0 {
 				return nil, false
 			}
@@ -863,6 +892,14 @@ func AdtyAdminSiteLifecycleOperation(siteID int, action string) VerificationOper
 		Action: strings.ToLower(strings.TrimSpace(action)),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteLifecycle, Context: payload}
+}
+
+func AdtyAdminSiteAdjustOperation(siteID int, action string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteLifecycleContext{
+		SiteID: siteID,
+		Action: strings.ToLower(strings.TrimSpace(action)),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteAdjust, Context: payload}
 }
 
 func AdtyAdminResellerSettingsOperation() VerificationOperation {

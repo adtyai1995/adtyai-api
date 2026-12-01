@@ -24,6 +24,10 @@ func ApplyAdtySite(c *gin.Context) {
 
 // RequestAdtySiteClose 站长申请关站：POST /api/adty/site/close {reason}。客户去向由管理员定。
 func RequestAdtySiteClose(c *gin.Context) {
+	site, ok := adtyOwnerSiteOr403(c)
+	if !ok {
+		return
+	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
@@ -31,12 +35,15 @@ func RequestAdtySiteClose(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	site, err := service.RequestAdtySiteClose(c.GetInt("id"), body.Reason)
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionSiteClose, site.Id) {
+		return
+	}
+	closedReq, err := service.RequestAdtySiteClose(c.GetInt("id"), body.Reason)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"id": site.Id, "close_requested_at": site.CloseRequestedAt})
+	common.ApiSuccess(c, gin.H{"id": closedReq.Id, "close_requested_at": closedReq.CloseRequestedAt})
 }
 
 // GetAdtySiteDomains 列出站长自己站上的自定义域名（任务 11.8），带要加的 DNS 记录和状态。

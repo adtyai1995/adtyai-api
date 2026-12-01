@@ -52,6 +52,9 @@ func PostAdtyEarningToMargin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionEarningToMargin, site.Id) {
+		return
+	}
 	if err := service.TransferAdtyEarningToMargin(site.Id, c.GetInt("id"), amount, "earn-margin:"+key); err != nil {
 		writeAdtySiteWalletError(c, err)
 		return
@@ -173,6 +176,9 @@ func PostAdtyAnomalyDispositionReview(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("anomaly_disposition_review", id)) == nil {
 		return
 	}
 	eventID, err := service.ReviewAdtyAnomalyDispositionWithAudit(id, c.GetInt("id"), body.Status, body.Note)

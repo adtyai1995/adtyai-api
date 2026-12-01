@@ -185,6 +185,7 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminPricingPolicy] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminVoucherIssue] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteLifecycle] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteAdjust] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminResellerSettings] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminWithdrawSettings] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminBonusMethodWrite] = ""

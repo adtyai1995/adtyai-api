@@ -449,8 +449,10 @@ func InitResources() error {
 // read-only container filesystem.
 func runBreakGlassCLI(args []string) int {
 	_ = godotenv.Load(".env")
+	common.InitEnvWithoutLogDir()
+	// Always force non-master mode AFTER env init so Break-Glass CLI never runs
+	// DDL AutoMigrate or master background bootstraps (GAP-P0-09 / G.14 #6).
 	common.IsMasterNode = false
-	common.InitEnv()
 	model.CheckAdtyPostgreSQL()
 	if err := model.PreflightLogDB(); err != nil {
 		_, _ = os.Stderr.WriteString("break-glass preflight LOG_DB failed: " + err.Error() + "\n")

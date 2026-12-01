@@ -548,7 +548,8 @@ func GetSelfUserById(id int) (*User, error) {
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "role", "status", "email", "telegram_id",
 		"group", "quota", "quota_pending", "used_quota", "request_count", "setting",
-		"auth_version", "site_id", "inherited_from_site_id", "staff_site_id",
+		"auth_version", "must_change_password", "twofa_rebind_required",
+		"site_id", "inherited_from_site_id", "staff_site_id",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword

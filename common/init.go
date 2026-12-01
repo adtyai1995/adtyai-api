@@ -73,6 +73,19 @@ func PrepareCLIAndLogDir() {
 
 func InitEnv() {
 	PrepareCLIAndLogDir()
+	InitEnvWithoutLogDir()
+}
+
+// InitEnvWithoutLogDir initializes environment-derived runtime settings without
+// parsing HTTP server CLI flags or creating ./logs on disk (required by local
+// Break-Glass CLI execution inside read-only containers).
+func InitEnvWithoutLogDir() {
+	envVersion := os.Getenv("VERSION")
+	if envVersion != "" {
+		Version = envVersion
+	}
+	DefaultLanguage = os.Getenv("DEFAULT_LANGUAGE")
+	SetLogLanguage(DefaultLanguage)
 
 	// Initialize debug mode early so startup security enforcement (secrets and
 	// secure cookies) accurately distinguishes production from local debug/test.

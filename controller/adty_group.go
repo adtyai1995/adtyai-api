@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -104,6 +105,9 @@ func PostAdtyGroup(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_create", 0)) == nil {
+		return
+	}
 	created, err := model.CreateAdtyGroup(body.Name, body.Desc)
 	if err != nil {
 		writeAdtyGroupError(c, err)
@@ -131,6 +135,9 @@ func UpdateAdtyGroup(c *gin.Context) {
 	}
 	if err := model.ValidateAdtyGroupTexts(body.Names, body.Descs); err != nil {
 		writeAdtyGroupError(c, err)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_update", 0)) == nil {
 		return
 	}
 	previous, err := model.GetAdtyGroup(id)
@@ -164,6 +171,9 @@ func MigrateAdtyGroup(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_migrate", 0)) == nil {
+		return
+	}
 	moved, err := model.MigrateAdtyGroup(id, body.To)
 	if err != nil {
 		writeAdtyGroupError(c, err)
@@ -185,6 +195,9 @@ func MigrateAdtyGroup(c *gin.Context) {
 // 在同一事务内清理渠道、分站白名单、用户默认分组及全部 8 个分组配置项，提交后刷新缓存。
 func DeleteAdtyGroup(c *gin.Context) {
 	id := c.Param("id")
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_delete", 0)) == nil {
+		return
+	}
 	if err := model.DeleteAdtyGroup(id); err != nil {
 		writeAdtyGroupError(c, err)
 		return

@@ -73,6 +73,9 @@ func PutAdtySiteInviteBatchPolicy(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("site_referral_batch_policy", 0)) == nil {
+		return
+	}
 	if err := service.SaveAdtySiteInviteBatchPolicy(body.Threshold, body.WindowHours); err != nil {
 		common.ApiError(c, err)
 		return
@@ -158,6 +161,9 @@ func PutAdtyOwnerSiteReferral(c *gin.Context) {
 	var body service.AdtySiteMarketingUpdate
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil || body == (service.AdtySiteMarketingUpdate{}) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
 		return
 	}
 	if err := service.SaveAdtyOwnerSiteMarketingWithAudit(site.Id, c.GetInt("id"), body, c.ClientIP(), c.Request.UserAgent()); err != nil {
@@ -456,6 +462,13 @@ func PostAdtyOwnerSiteInviteWithdrawalReview(c *gin.Context) {
 	if _, ok := adtyOwnerSiteOr403(c); !ok {
 		return
 	}
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawReview, int(id)) {
+		return
+	}
 	processSiteWithdrawalReview(c, func(ownerID int, id int64, approve bool, reason string) error {
 		return service.ReviewAdtySiteInviteWithdrawalWithClientMeta(ownerID, id, approve, reason, c.ClientIP(), c.Request.UserAgent())
 	})
@@ -510,6 +523,13 @@ func processClosedSiteWithdrawalReview(c *gin.Context, proofAction string, proce
 
 func PostAdtyOwnerSiteInviteWithdrawalPaid(c *gin.Context) {
 	if _, ok := adtyOwnerSiteOr403(c); !ok {
+		return
+	}
+	id, ok := parseAdtyPositiveInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawPaid, int(id)) {
 		return
 	}
 	processSiteWithdrawalPaid(c, func(ownerID int, id int64, txID, proof string) error {
@@ -614,6 +634,9 @@ func PutAdtyOwnerSiteReferralEnabled(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
+		return
+	}
 	if err := service.SaveAdtyOwnerSiteMarketingWithAudit(site.Id, c.GetInt("id"), service.AdtySiteMarketingUpdate{Enabled: body.Enabled}, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		common.ApiError(c, err)
 		return
@@ -624,6 +647,9 @@ func PutAdtyOwnerSiteReferralEnabled(c *gin.Context) {
 func PostAdtyOwnerSiteCoverageResume(c *gin.Context) {
 	site, ok := adtyOwnerSiteOr403(c)
 	if !ok {
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
 		return
 	}
 	if err := service.ResumeAdtySiteInviteCoverageWithAudit(site.Id, c.GetInt("id"), time.Now(), c.ClientIP(), c.Request.UserAgent()); err != nil {
@@ -651,6 +677,9 @@ func PostAdtyOwnerSiteCommissionRelease(c *gin.Context) {
 			return
 		}
 	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionRelease, int(id)) {
+		return
+	}
 	if err := service.ReleaseSiteInviteRiskHeldCommission(site.Id, c.GetInt("id"), id, body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		common.ApiError(c, err)
 		return
@@ -675,6 +704,9 @@ func PostAdtyOwnerSiteCommissionVoid(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionVoid, int(id)) {
+		return
 	}
 	if err := service.VoidSiteInviteRiskHeldCommission(site.Id, c.GetInt("id"), id, body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		common.ApiError(c, err)
@@ -719,6 +751,9 @@ func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamDiscount, int(id)) {
 		return
 	}
 	if err := service.SaveAdtyOwnerSiteTeamDiscount(site.Id, c.GetInt("id"), id, body.Discount); err != nil {
@@ -845,6 +880,9 @@ func PostAdtyOwnerSiteInvite(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
+		return
+	}
 	if err := service.BindAdtyOwnerSiteInviteFromIPWithAudit(site.Id, c.GetInt("id"), body.InviterID, body.InviteeID, "", c.ClientIP(), c.Request.UserAgent()); err != nil {
 		common.ApiError(c, err)
 		return
@@ -864,6 +902,9 @@ func PostAdtyOwnerSiteReferralAffiliateUpdate(c *gin.Context) {
 	var body service.AdtySiteAffiliateUpdateInput
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
 		return
 	}
 	if err := service.UpdateAdtyOwnerSiteReferralAffiliate(site.Id, c.GetInt("id"), userID, body, c.ClientIP(), c.Request.UserAgent()); err != nil {
