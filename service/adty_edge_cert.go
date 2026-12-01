@@ -828,7 +828,13 @@ func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, now time.Time
 	}
 	var certs []model.AdtyEdgeCert
 	if err := model.DB.WithContext(ctx).
-		Where("status = ? AND environment = ? AND not_after > 0", model.AdtyEdgeCertStatusReady, env).
+		Where("status IN ? AND environment = ? AND cert_pem <> '' AND not_after > 0",
+			[]string{
+				model.AdtyEdgeCertStatusReady,
+				model.AdtyEdgeCertStatusFailed,
+				model.AdtyEdgeCertStatusWaitingDNS,
+				model.AdtyEdgeCertStatusIssuing,
+			}, env).
 		Find(&certs).Error; err != nil {
 		return
 	}

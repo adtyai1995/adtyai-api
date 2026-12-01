@@ -398,6 +398,7 @@ func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pag
 	if normalizedStatus == "all" {
 		normalizedStatus = ""
 	}
+	const publicStatusExpr = "CASE WHEN LOWER(status) = 'refunded' THEN 'closed' ELSE LOWER(status) END"
 	base := model.DB.Model(&model.PaymentOrder{}).Where("team_id = ?", teamID)
 	now := time.Now().Unix()
 	if normalizedStatus == common.TopUpStatusPending {
@@ -405,7 +406,7 @@ func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pag
 	} else if normalizedStatus == common.TopUpStatusExpired {
 		base = base.Where("(LOWER(status) = ? OR (LOWER(status) = ? AND expire_at > 0 AND expire_at <= ?))", common.TopUpStatusExpired, common.TopUpStatusPending, now)
 	} else if normalizedStatus != "" {
-		base = base.Where("LOWER(status) = ?", normalizedStatus)
+		base = base.Where(publicStatusExpr+" = ?", normalizedStatus)
 	}
 	var total int64
 	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {

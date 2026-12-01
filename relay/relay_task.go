@@ -22,14 +22,12 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
-	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -944,13 +942,16 @@ func publicTaskResultURL(task *model.Task) string {
 		return ""
 	}
 	raw := task.GetResultURL()
-	if !isGatewayVideoResultURL(raw, task.TaskID) {
-		return taskcommon.BuildProxyURL(task.TaskID)
+	if !isGatewayVideoResultURL(task, raw, task.TaskID) {
+		if proxyURL := service.BuildTaskVideoProxyURL(task); proxyURL != "" {
+			return proxyURL
+		}
+		return ""
 	}
 	return raw
 }
 
-func isGatewayVideoResultURL(raw, taskID string) bool {
+func isGatewayVideoResultURL(task *model.Task, raw, taskID string) bool {
 	if raw == "" || taskID == "" {
 		return false
 	}
@@ -958,7 +959,11 @@ func isGatewayVideoResultURL(raw, taskID string) bool {
 	if err != nil || !result.IsAbs() || result.Host == "" || result.User != nil || result.RawQuery != "" || result.Fragment != "" || result.Opaque != "" {
 		return false
 	}
-	server, err := url.Parse(system_setting.GetServerAddress())
+	apiBase, err := service.ResolveTaskArtifactBaseURL(service.TaskArtifactSiteID(task))
+	if err != nil || strings.TrimSpace(apiBase) == "" {
+		return false
+	}
+	server, err := url.Parse(strings.TrimRight(strings.TrimSpace(apiBase), "/"))
 	if err != nil || !server.IsAbs() || server.Host == "" || server.User != nil || server.Path != "" || server.RawQuery != "" || server.Fragment != "" || server.Opaque != "" {
 		return false
 	}

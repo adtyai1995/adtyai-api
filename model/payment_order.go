@@ -562,6 +562,7 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 			base = base.Where("business = ?", business)
 		}
 	}
+	const publicStatusExpr = "CASE WHEN LOWER(status) = 'refunded' THEN 'closed' ELSE LOWER(status) END"
 	if status := strings.ToLower(strings.TrimSpace(filter.Status)); status != "" && status != "all" {
 		if status == "cancelled" {
 			status = TopUpStatusCanceled
@@ -573,7 +574,7 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 		case common.TopUpStatusExpired:
 			base = base.Where("(LOWER(status) = ? OR (LOWER(status) = ? AND expire_at > 0 AND expire_at <= ?))", common.TopUpStatusExpired, common.TopUpStatusPending, now)
 		default:
-			base = base.Where("LOWER(status) = ?", status)
+			base = base.Where(publicStatusExpr+" = ?", status)
 		}
 	}
 	if method := strings.ToLower(strings.TrimSpace(filter.Method)); method != "" && method != "all" {
@@ -602,7 +603,7 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
 		like := "%" + escapeAdtySQLLike(keyword) + "%"
 		base = base.Where(
-			"(LOWER(trade_no) LIKE ? ESCAPE '!' OR LOWER(method) LIKE ? ESCAPE '!' OR LOWER(provider) LIKE ? ESCAPE '!' OR LOWER(status) LIKE ? ESCAPE '!' OR LOWER(method_label) LIKE ? ESCAPE '!' OR LOWER(payment_scene) LIKE ? ESCAPE '!' OR LOWER(payment_scene_name) LIKE ? ESCAPE '!' OR LOWER(gateway_trade_id) LIKE ? ESCAPE '!')",
+			"(LOWER(trade_no) LIKE ? ESCAPE '!' OR LOWER(method) LIKE ? ESCAPE '!' OR LOWER(provider) LIKE ? ESCAPE '!' OR "+publicStatusExpr+" LIKE ? ESCAPE '!' OR LOWER(method_label) LIKE ? ESCAPE '!' OR LOWER(payment_scene) LIKE ? ESCAPE '!' OR LOWER(payment_scene_name) LIKE ? ESCAPE '!' OR LOWER(gateway_trade_id) LIKE ? ESCAPE '!')",
 			like, like, like, like, like, like, like, like,
 		)
 	}

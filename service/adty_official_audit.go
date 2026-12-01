@@ -20,10 +20,18 @@ func deliverAdtyCommittedAudit(event model.AuditLog) {
 }
 
 func appendAdtyOfficialAuditTx(tx *gorm.DB, actorId, siteId int, objectType, objectID, action, reason, approvalRef string, before, after any, result string) (*model.AuditLog, error) {
-	return appendAdtyOfficialAuditWithOpParamsTx(tx, actorId, siteId, objectType, objectID, action, reason, approvalRef, nil, before, after, result)
+	return appendAdtyOfficialAuditWithOpParamsAndIPTx(tx, actorId, siteId, objectType, objectID, action, reason, approvalRef, "", nil, before, after, result)
+}
+
+func appendAdtyOfficialAuditWithIPTx(tx *gorm.DB, actorId, siteId int, objectType, objectID, action, reason, approvalRef, clientIP string, before, after any, result string) (*model.AuditLog, error) {
+	return appendAdtyOfficialAuditWithOpParamsAndIPTx(tx, actorId, siteId, objectType, objectID, action, reason, approvalRef, clientIP, nil, before, after, result)
 }
 
 func appendAdtyOfficialAuditWithOpParamsTx(tx *gorm.DB, actorId, siteId int, objectType, objectID, action, reason, approvalRef string, opParams map[string]any, before, after any, result string) (*model.AuditLog, error) {
+	return appendAdtyOfficialAuditWithOpParamsAndIPTx(tx, actorId, siteId, objectType, objectID, action, reason, approvalRef, "", opParams, before, after, result)
+}
+
+func appendAdtyOfficialAuditWithOpParamsAndIPTx(tx *gorm.DB, actorId, siteId int, objectType, objectID, action, reason, approvalRef, clientIP string, opParams map[string]any, before, after any, result string) (*model.AuditLog, error) {
 	objectType = strings.TrimSpace(objectType)
 	objectID = strings.TrimSpace(objectID)
 	action = strings.TrimSpace(action)
@@ -54,6 +62,7 @@ func appendAdtyOfficialAuditWithOpParamsTx(tx *gorm.DB, actorId, siteId int, obj
 		ApprovalRef: approvalRef,
 		Result:      result,
 		Success:     result == model.AuditResultSuccess,
+		Ip:          strings.TrimSpace(clientIP),
 	}
 	if len(opParams) > 0 {
 		rec.Other.Op = &model.AuditOperation{

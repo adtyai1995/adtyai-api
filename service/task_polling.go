@@ -893,13 +893,13 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 		}
 		if strings.HasPrefix(taskResult.Url, "data:") {
 			// data: URI (e.g. Vertex base64 encoded video) — keep in Data, not in ResultURL
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = BuildTaskVideoProxyURL(task)
 		} else if taskResult.Url != "" {
 			// Direct upstream URL (e.g. Kling, Ali, Doubao, etc.)
 			task.PrivateData.ResultURL = taskResult.Url
 		} else {
 			// No URL from adaptor — construct proxy URL using public task ID
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = BuildTaskVideoProxyURL(task)
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:

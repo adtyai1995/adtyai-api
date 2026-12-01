@@ -34,6 +34,9 @@ func saveAdtyTicketNoticeTx(tx *gorm.DB, row model.AdtyTicketNotice) error {
 }
 
 func queueAdtyTicketTelegramNoticeTx(tx *gorm.DB, userId int, purpose, body, eventKey string, createdAt int64) error {
+	if !adtyTelegramNetworkEnabled() {
+		return nil
+	}
 	body = strings.TrimSpace(redactAdtySecrets(body))
 	eventKey = strings.TrimSpace(eventKey)
 	if userId <= 0 || eventKey == "" || body == "" || adtyTextHasSecret(body) {
@@ -120,11 +123,15 @@ func recordTicketNoticeTx(tx *gorm.DB, ticket model.AdtyTicket, eventID int64, a
 	}
 	key += ":to:" + strconv.Itoa(userID)
 	createdAt := time.Now().Unix()
+	telegramEnabled := adtyTelegramNetworkEnabled()
 	if err := saveAdtyTicketNoticeTx(tx, model.AdtyTicketNotice{
 		EventKey: key, TicketId: ticket.Id, EventId: eventID, SiteId: ticket.HandlingSite(),
-		UserId: userID, ActorId: actorID, Purpose: purpose, Action: action, Title: title, Content: body, CreatedAt: createdAt, TelegramPending: true,
+		UserId: userID, ActorId: actorID, Purpose: purpose, Action: action, Title: title, Content: body, CreatedAt: createdAt, TelegramPending: telegramEnabled,
 	}); err != nil {
 		return err
+	}
+	if !telegramEnabled {
+		return nil
 	}
 	// A Telegram lookup failure may be retried without rolling back the reply.
 	// A savepoint keeps the outer PostgreSQL transaction usable on failure.
@@ -194,7 +201,7 @@ func emitAdtyTicketStatusNoticesTx(tx *gorm.DB, ticket model.AdtyTicket, event m
 // Retry only the indexed pending notices. Their recipient, purpose, content
 // and timestamp were frozen in the original business transaction.
 func SyncAdtyTicketEventNotices() (int, error) {
-	if model.DB == nil {
+	if model.DB == nil || !adtyTelegramNetworkEnabled() {
 		return 0, nil
 	}
 	var ids []int64

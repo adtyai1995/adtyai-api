@@ -2,6 +2,7 @@ package adty_setting
 
 import (
 	"math"
+	"net/mail"
 	"regexp"
 	"slices"
 	"strings"
@@ -403,6 +404,23 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 	}
 	if touches("edge_acme_alias_suffix") && normalizedEdgeACMEAliasSuffix != "" && !validResellerDomain(normalizedEdgeACMEAliasSuffix) {
 		return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_alias_suffix"})
+	}
+	if touches("edge_acme_email") {
+		acmeEmail := strings.TrimSpace(s.EdgeACMEEmail)
+		if acmeEmail != "" {
+			if len(acmeEmail) > 254 || strings.ContainsAny(acmeEmail, "\r\n\t ") {
+				return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_email"})
+			}
+			for _, r := range acmeEmail {
+				if r < 0x21 || r == 0x7f {
+					return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_email"})
+				}
+			}
+			addr, parseErr := mail.ParseAddress(acmeEmail)
+			if parseErr != nil || addr == nil || addr.Address != acmeEmail || !strings.Contains(addr.Address, "@") {
+				return common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "edge_acme_email"})
+			}
+		}
 	}
 	if touches("edge_node_ips") {
 		ips := NormalizeEdgeNodeIPs(s.EdgeNodeIPs)

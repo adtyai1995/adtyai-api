@@ -401,9 +401,7 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 				return errors.New("realtime turn denied: user is no longer an active team member")
 			}
 		}
-		if team.SiteId > 0 {
-			billingSiteID = team.SiteId
-		}
+		billingSiteID = team.SiteId
 	} else {
 		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
 		if err != nil {
@@ -422,12 +420,15 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 	}
 
 	if billingSiteID > 0 {
+		if !resellerSetting().Enabled {
+			return errors.New("realtime turn denied: reseller sites are disabled")
+		}
 		var site model.AdtySite
 		if err := model.DB.Select("id", "status").First(&site, billingSiteID).Error; err != nil {
 			return fmt.Errorf("realtime turn denied: site unavailable: %w", err)
 		}
-		if site.Status == model.AdtySiteStatusClosed {
-			return errors.New("realtime turn denied: site is closed")
+		if !AdtySiteServesCustomers(&site) {
+			return errors.New("realtime turn denied: site is not serving customers")
 		}
 		if relayInfo.UsingGroup != "" && !SiteGroupAllowed(billingSiteID, relayInfo.UsingGroup) {
 			return errors.New("realtime turn denied: group is no longer allowed on site")

@@ -241,15 +241,57 @@ func GetPrivacyPolicy(c *gin.Context) {
 	serveRevalidatedJSON(c, system_setting.GetLegalSettings().PrivacyPolicy)
 }
 
+func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// If HomePageContent looks like a standalone URL (custom iframe mode), ensure it
+	// is strictly https:// and never targets the current host, platform root domains,
+	// or dedicated API domains.
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+			return ""
+		}
+		targetHost := service.AdtyNormalizeHost(parsed.Host)
+		if targetHost == "" {
+			return ""
+		}
+		if c != nil && targetHost == service.AdtyNormalizeHost(c.Request.Host) {
+			return ""
+		}
+		if service.AdtyIsMainHost(targetHost) || service.AdtyHostAllowsRelay(targetHost) || service.AdtyIsApiOnlyHost(targetHost) {
+			return ""
+		}
+		if site != nil {
+			if siteHost := service.AdtyNormalizeHost(service.AdtySiteDisplayHost(site)); siteHost != "" && targetHost == siteHost {
+				return ""
+			}
+			if root := strings.ToLower(strings.TrimSpace(site.RootDomain)); root != "" && (targetHost == root || strings.HasSuffix(targetHost, "."+root)) {
+				return ""
+			}
+		}
+		for _, root := range adty_setting.GetResellerSetting().RootDomains {
+			r := strings.ToLower(strings.TrimSpace(root))
+			if r != "" && (targetHost == r || strings.HasSuffix(targetHost, "."+r)) {
+				return ""
+			}
+		}
+	}
+	return raw
+}
+
 func GetHomePageContent(c *gin.Context) {
 	if site := service.AdtySiteForRequest(c); site != nil {
-		serveRevalidatedJSON(c, site.HomePageContent)
+		serveRevalidatedJSON(c, sanitizePublicHomePageContent(c, site, site.HomePageContent))
 		return
 	}
 	common.OptionMapRWMutex.RLock()
 	homePageContent := common.OptionMap["HomePageContent"]
 	common.OptionMapRWMutex.RUnlock()
-	serveRevalidatedJSON(c, homePageContent)
+	serveRevalidatedJSON(c, sanitizePublicHomePageContent(c, nil, homePageContent))
 }
 
 func SendEmailVerification(c *gin.Context) {

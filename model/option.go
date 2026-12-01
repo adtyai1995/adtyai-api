@@ -624,6 +624,11 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(s
 				}
 			}
 		}
+		if key == "console_setting.uptime_kuma_groups" {
+			if err := validateAdtyProbeModelAssignments(tx, value); err != nil {
+				return err
+			}
+		}
 		if err := SaveOptionsTx(tx, values); err != nil {
 			return err
 		}
@@ -648,6 +653,18 @@ func UpdateOption(key string, value string) error {
 	}
 	if err := validateOptionValue(key, value); err != nil {
 		return err
+	}
+	if key == "console_setting.uptime_kuma_groups" {
+		values := map[string]string{key: value}
+		if err := DB.Transaction(func(tx *gorm.DB) error {
+			if err := validateAdtyProbeModelAssignments(tx, value); err != nil {
+				return err
+			}
+			return SaveOptionsTx(tx, values)
+		}); err != nil {
+			return err
+		}
+		return ApplyOptionValues(values)
 	}
 	if adtyGroupConfigOption(key) {
 		values := map[string]string{key: value}

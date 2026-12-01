@@ -2,12 +2,15 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
@@ -217,12 +220,16 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 	if input.TrialGrantMaxUSD != nil || input.TrialGrantDailyUSD != nil {
 		return common.NewMessage("Trial credit budgets have been retired")
 	}
-	return model.DB.Transaction(func(tx *gorm.DB) error {
+	var lockedSite model.AdtySite
+	var notifyTitleZh, notifyTitleEn, notifyBodyZh, notifyBodyEn string
+	var shouldNotify bool
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		sitePtr, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
 		if err != nil {
 			return err
 		}
 		site := *sitePtr
+		lockedSite = site
 		policy := site.MarketingPolicy
 		oldMethods, oldNetworks := effectiveSiteInviteWithdrawConfig(policy)
 		oldSnap := map[string]any{
@@ -370,6 +377,8 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		if err != nil {
 			return err
 		}
+		oldEnabled := rateFound && rate.Enabled
+		oldRate := rate.Rate
 		if rateFound {
 			oldSnap["rate"] = rate.Rate.String()
 			oldSnap["enabled"] = rate.Enabled
@@ -411,8 +420,86 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 				}
 			}
 		}
+		programDisabled := oldEnabled && !rate.Enabled
+		rateReduced := rateFound && input.Rate != nil && rate.Rate.LessThan(oldRate)
+		if programDisabled || rateReduced {
+			shouldNotify = true
+			if programDisabled {
+				notifyTitleZh = "推广返佣计划已停用"
+				notifyTitleEn = "Referral commission program paused"
+				notifyBodyZh = "本站推广返佣计划已停用，停用后产生的新消费不再计提邀请佣金，已结算的可用佣金不受影响。"
+				notifyBodyEn = "This site's referral commission program has been disabled. New consumption after this change will not accrue referral commissions; already-settled available commissions remain unaffected."
+			} else {
+				oldPct := oldRate.Mul(decimal.NewFromInt(100)).Round(4).String()
+				newPct := rate.Rate.Mul(decimal.NewFromInt(100)).Round(4).String()
+				notifyTitleZh = "推广返佣比例已调整"
+				notifyTitleEn = "Referral commission rate updated"
+				notifyBodyZh = fmt.Sprintf("本站推广返佣比例已由 %s%% 调整为 %s%%，仅影响调整后的新结算周期，已结算佣金不受影响。", oldPct, newPct)
+				notifyBodyEn = fmt.Sprintf("This site's referral commission rate has been lowered from %s%% to %s%%. Only new settlement periods after this change are affected; already-settled commissions remain unchanged.", oldPct, newPct)
+			}
+			if hasNoticeTable, nErr := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{}); nErr == nil && hasNoticeTable {
+				now := time.Now().Unix()
+				notice := model.AdtyNotificationPublication{
+					IssuerSiteId:   siteID,
+					PublisherId:    ownerID,
+					PublisherName:  "site_owner",
+					Title:          notifyTitleZh + " / " + notifyTitleEn,
+					Content:        notifyBodyZh + "\n\n" + notifyBodyEn,
+					Kind:           "system",
+					Audience:       "site_customers",
+					TargetSiteId:   siteID,
+					TargetSiteName: AdtyBrandFor(&site).Name,
+					Business:       "site_referral_policy_change",
+					Status:         "published",
+					Revision:       1,
+					PublishedAt:    now,
+					UpdatedAt:      now,
+					UpdatedBy:      ownerID,
+					ReadKey:        adtyNotificationVersion("site-ref-policy:" + strconv.Itoa(siteID) + ":" + common.GetUUID()),
+				}
+				if err := tx.Create(&notice).Error; err != nil {
+					return err
+				}
+			}
+		}
 		return recordSiteReferralAuditTx(tx, siteID, "settings_update", 0, ownerID, "", ip, ua, oldSnap, input)
 	})
+	if err != nil {
+		return err
+	}
+	if shouldNotify && AdtySendSiteEmailAsync != nil && EnsureAdtySiteMailConfigured(&lockedSite) == nil {
+		var inviterIDs []int
+		if bErr := model.DB.Model(&model.ReferralBinding{}).
+			Where("site_id = ? AND inviter_user_id > 0", siteID).
+			Distinct("inviter_user_id").
+			Limit(200).
+			Pluck("inviter_user_id", &inviterIDs).Error; bErr == nil && len(inviterIDs) > 0 {
+			var users []model.User
+			if uErr := model.DB.Select("id", "email", "setting").
+				Where("id IN ? AND status = ? AND email <> ''", inviterIDs, common.UserStatusEnabled).
+				Find(&users).Error; uErr == nil {
+				brandName := AdtyBrandFor(&lockedSite).Name
+				for i := range users {
+					u := users[i]
+					email := strings.TrimSpace(u.Email)
+					if email == "" {
+						continue
+					}
+					var subject string
+					var msg AdtyMailMessage
+					if AccountMailLanguageForUser(&u) == i18n.LangZhCN {
+						subject = brandName + "：" + notifyTitleZh
+						msg = AdtyMailMessage{Title: notifyTitleZh, Intro: notifyBodyZh}
+					} else {
+						subject = brandName + ": " + notifyTitleEn
+						msg = AdtyMailMessage{Title: notifyTitleEn, Intro: notifyBodyEn}
+					}
+					AdtySendSiteEmailAsync(&lockedSite, subject, email, AdtyRenderMail(&lockedSite, msg))
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Legacy callers receive the same migration message as the retired HTTP endpoints.

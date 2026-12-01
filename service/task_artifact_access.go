@@ -99,8 +99,8 @@ func ValidateTaskArtifactBaseURL(raw string) error {
 }
 
 // ValidateTaskPublicAddressURL validates TaskPublicAddress against syntax rules
-// and ensures it does not point at the main website domain (ServerAddress) or a
-// non-API domain when ADTY API domains are configured (GAP-P1-19 #4 / A.6.7).
+// and ensures it matches the main site's dedicated API host (never the website
+// domain, a subsite domain, or an arbitrary external host).
 func ValidateTaskPublicAddressURL(raw string) error {
 	if err := ValidateTaskArtifactBaseURL(raw); err != nil {
 		return err
@@ -114,12 +114,40 @@ func ValidateTaskPublicAddressURL(raw string) error {
 	if serverHost != "" && candidateHost == serverHost {
 		return errors.New("task public address must use a dedicated API domain, not the website domain")
 	}
-	if mainAPI := AdtySiteAPIBaseURL(nil); mainAPI != "" {
-		if !AdtyHostAllowsRelay(parsed.Host) {
-			return errors.New("task public address must match a registered platform or site API domain")
-		}
+	if AdtyAPIKeyHostStatus(0, parsed.Host) != 0 || !AdtyHostAllowsRelay(parsed.Host) {
+		return errors.New("task public address must match the main site's dedicated API domain")
 	}
 	return nil
+}
+
+// ResolveTaskArtifactBaseURL returns the dedicated API base URL for siteID
+// (subsite API domain for siteID > 0; TaskPublicAddress or main API domain for siteID == 0).
+func ResolveTaskArtifactBaseURL(siteID int) (string, error) {
+	return resolveTaskArtifactBaseURL(siteID)
+}
+
+// TaskArtifactSiteID extracts the billing site ID associated with a task.
+func TaskArtifactSiteID(task *model.Task) int {
+	if task == nil {
+		return 0
+	}
+	if task.PrivateData.BillingContext != nil && task.PrivateData.BillingContext.SiteId > 0 {
+		return task.PrivateData.BillingContext.SiteId
+	}
+	return 0
+}
+
+// BuildTaskVideoProxyURL builds the /v1/videos/<taskID>/content URL on the task
+// owner site's dedicated API domain (never leaking the main website domain).
+func BuildTaskVideoProxyURL(task *model.Task) string {
+	if task == nil || strings.TrimSpace(task.TaskID) == "" {
+		return ""
+	}
+	base, err := resolveTaskArtifactBaseURL(TaskArtifactSiteID(task))
+	if err != nil || strings.TrimSpace(base) == "" {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(base), "/") + "/v1/videos/" + task.TaskID + "/content"
 }
 
 func resolveTaskArtifactBaseURL(siteID int) (string, error) {

@@ -266,7 +266,10 @@ func GetReferralWithdrawals(c *gin.Context) {
 		redactReferralWithdrawalForUser(&rows[i])
 		item := referralWithdrawalUserItem{ReferralWithdrawal: rows[i]}
 		if rows[i].Status == model.ReferralWithdrawalStatusPending {
-			deadline := rows[i].SubmittedAt + window
+			deadline := rows[i].CancelDeadline
+			if deadline <= 0 {
+				deadline = rows[i].SubmittedAt + window
+			}
 			item.CancelDeadline = deadline
 			if now <= deadline {
 				item.CanCancel = true

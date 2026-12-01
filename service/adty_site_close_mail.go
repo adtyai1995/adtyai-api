@@ -654,6 +654,29 @@ func renderAdtySiteCloseMigrationMail(site *model.AdtySite, recipient *model.Adt
 			"Your API keys from the closing site will be revoked at migration. Your historical records will be kept; create new API keys on the main site.",
 		}
 	}
+	// R2-P2-17: Append dedicated bilingual team-leader migration details when the
+	// recipient leads an active/migrated team originally on this site.
+	if model.DB != nil && site != nil && recipient != nil && recipient.UserId > 0 {
+		if hasTeams, tErr := model.AdtyTableExists(model.DB, &model.AdtyTeam{}); tErr == nil && hasTeams {
+			var teamCount int64
+			if cErr := model.DB.Model(&model.AdtyTeam{}).
+				Where("leader_user_id = ? AND status = ? AND (site_id = ? OR source_site_id = ?)",
+					recipient.UserId, model.AdtyTeamStatusActive, site.Id, site.Id).
+				Count(&teamCount).Error; cErr == nil && teamCount > 0 {
+				if isClosed {
+					paragraphs = append(paragraphs,
+						"【团队负责人提醒】您负责的团队及团队共享余额已一并迁入主站；团队倍率已重置为 1.0x，原分站团队 API Key 已自动撤销，请登录主站重新生成团队 API Key。",
+						"[Team Leader Notice] Your team and its shared balance have been migrated to the main site. The team multiplier has been reset to 1.0x and previous subsite team API keys have been revoked; please issue new team API keys on the main site.",
+					)
+				} else {
+					paragraphs = append(paragraphs,
+						"【团队负责人提醒】关站执行时，您负责的团队及团队共享余额将一并迁入主站；届时团队倍率将重置为 1.0x，原分站团队 API Key 将被自动撤销，请提前做好切换准备并在关站后于主站重新生成团队 API Key。",
+						"[Team Leader Notice] Upon site closure, your team and its shared balance will migrate to the main site. The team multiplier will be reset to 1.0x and subsite team API keys will be revoked; please plan ahead and issue new team API keys on the main site after migration.",
+					)
+				}
+			}
+		}
+	}
 	subject = subjectText
 	if tpl, customized, err := GetAdtyNoticeTemplate("site_close_migration"); err == nil && customized && tpl != nil {
 		vars := map[string]string{

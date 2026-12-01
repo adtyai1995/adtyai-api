@@ -240,11 +240,8 @@ func ResetAdtySiteCustomerPasswordWithAudit(siteID, ownerUserID, customerID int,
 		if err := recordSiteCompatibilityAuditTx(tx, siteID, "customer.password_reset", ownerUserID, auditBefore, auditAfter, reason); err != nil {
 			return err
 		}
-		auditEvent, err = appendAdtyOfficialAuditTx(tx, ownerUserID, siteID, "site_customer", strconv.Itoa(customer.Id),
-			"adty.site.customer.password_reset", reason, "", auditBefore, auditAfter, model.AuditResultSuccess)
-		if err == nil && auditEvent != nil && clientIP != "" {
-			auditEvent.Ip = clientIP
-		}
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, ownerUserID, siteID, "site_customer", strconv.Itoa(customer.Id),
+			"adty.site.customer.password_reset", reason, "", clientIP, auditBefore, auditAfter, model.AuditResultSuccess)
 		return err
 	})
 	if err != nil {

@@ -309,10 +309,8 @@ func MutateAdtyStaff(ownerID, siteID, staffID int, action string, input AdtyStaf
 		if syncDisabledAuthVersion {
 			staff.DisabledAuthVersion = nextAuthVersion
 		}
-		if staff.Status != "enabled" || action == AdtySiteOwnerActionStaffPassword || action == AdtySiteOwnerActionStaffDelete {
-			if _, err := model.DeleteUserAccessTokensWithTx(tx, staff.UserId); err != nil {
-				return err
-			}
+		if _, err := model.DeleteUserAccessTokensWithTx(tx, staff.UserId); err != nil {
+			return err
 		}
 		if err := tx.Session(&gorm.Session{Logger: logger.Discard}).Model(&model.User{}).Where("id = ? AND staff_site_id = ?", staff.UserId, siteID).Updates(userUpdates).Error; err != nil {
 			if isAdtyUniqueConstraintErr(err) {

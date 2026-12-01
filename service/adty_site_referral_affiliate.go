@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -613,17 +614,24 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 	if siteID <= 0 || ownerID <= 0 || targetUserID <= 0 || targetUserID == ownerID {
 		return common.NewMessage("Invalid parameters")
 	}
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID); err != nil {
+	var lockedSite model.AdtySite
+	var targetUser model.User
+	var notifyTitleZh, notifyTitleEn, notifyBodyZh, notifyBodyEn string
+	var shouldNotify bool
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		sitePtr, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
+		if err != nil {
 			return err
 		}
+		lockedSite = *sitePtr
 		var target model.User
-		if err := tx.Select("id", "site_id", "staff_site_id").First(&target, targetUserID).Error; err != nil {
+		if err := tx.Select("id", "site_id", "staff_site_id", "email", "setting").First(&target, targetUserID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("User not found")
 			}
 			return err
 		}
+		targetUser = target
 		belongs := target.SiteId == siteID && target.StaffSiteId == 0
 		if !belongs {
 			var invCount int64
@@ -712,8 +720,87 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ?", aff.Id).Updates(updates).Error; err != nil {
 			return err
 		}
+		// R2-P2-15: Notify the affected promoter via in-app notice (and site email after commit)
+		// when their affiliate status is disabled or their effective commission rate is lowered.
+		var siteRateRow model.AdtySiteReferralRate
+		siteRateFound := false
+		if rRow, ok, rErr := model.GetAdtySiteReferralRate(tx, siteID); rErr == nil {
+			siteRateRow, siteRateFound = rRow, ok
+		}
+		oldEffective := decimal.Zero
+		if aff.RateOverride != nil {
+			oldEffective = *aff.RateOverride
+		} else if siteRateFound {
+			oldEffective = siteRateRow.Rate
+		}
+		if input.Action == "disable" && aff.Status != model.AdtySiteAffiliateStatusDisabled {
+			shouldNotify = true
+			notifyTitleZh = "推广员资格已停用"
+			notifyTitleEn = "Referral affiliate status disabled"
+			notifyBodyZh = "您在本站的推广员资格已被站长停用，停用后不再计提新的邀请佣金，已结算的可用佣金不受影响。"
+			notifyBodyEn = "Your referral affiliate status on this site has been disabled by the site owner. New consumption will no longer accrue referral commissions; already-settled commissions remain unaffected."
+		} else if input.Action == "rate" {
+			newEffective := decimal.Zero
+			if dec, ok := updates["rate_override"].(decimal.Decimal); ok {
+				newEffective = dec
+			} else if siteRateFound {
+				newEffective = siteRateRow.Rate
+			}
+			if newEffective.LessThan(oldEffective) {
+				shouldNotify = true
+				oldPct := oldEffective.Mul(decimal.NewFromInt(100)).Round(4).String()
+				newPct := newEffective.Mul(decimal.NewFromInt(100)).Round(4).String()
+				notifyTitleZh = "个人推广返佣比例已调整"
+				notifyTitleEn = "Your referral commission rate was updated"
+				notifyBodyZh = fmt.Sprintf("您在本站的推广返佣比例已由 %s%% 调整为 %s%%，仅影响调整后的新结算周期。", oldPct, newPct)
+				notifyBodyEn = fmt.Sprintf("Your referral commission rate on this site has been lowered from %s%% to %s%% for new settlement periods.", oldPct, newPct)
+			}
+		}
+		if shouldNotify {
+			if hasNoticeTable, nErr := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{}); nErr == nil && hasNoticeTable {
+				now := time.Now().Unix()
+				notice := model.AdtyNotificationPublication{
+					IssuerSiteId:   siteID,
+					PublisherId:    ownerID,
+					PublisherName:  "site_owner",
+					Title:          notifyTitleZh + " / " + notifyTitleEn,
+					Content:        notifyBodyZh + "\n\n" + notifyBodyEn,
+					Kind:           "system",
+					Audience:       "user",
+					TargetSiteId:   siteID,
+					TargetSiteName: "user:" + strconv.Itoa(targetUserID),
+					Business:       "site_referral_affiliate_change",
+					Status:         "published",
+					Revision:       1,
+					PublishedAt:    now,
+					UpdatedAt:      now,
+					UpdatedBy:      ownerID,
+					ReadKey:        adtyNotificationVersion("site-ref-aff:" + strconv.Itoa(siteID) + ":" + strconv.Itoa(targetUserID) + ":" + common.GetUUID()),
+				}
+				if err := tx.Create(&notice).Error; err != nil {
+					return err
+				}
+			}
+		}
 		return recordSiteReferralAuditTx(tx, siteID, input.Action, targetUserID, ownerID, input.Reason, ip, ua, oldSnap, input)
 	})
+	if err != nil {
+		return err
+	}
+	if shouldNotify && strings.TrimSpace(targetUser.Email) != "" && AdtySendSiteEmailAsync != nil && EnsureAdtySiteMailConfigured(&lockedSite) == nil {
+		brandName := AdtyBrandFor(&lockedSite).Name
+		var subject string
+		var msg AdtyMailMessage
+		if AccountMailLanguageForUser(&targetUser) == i18n.LangZhCN {
+			subject = brandName + "：" + notifyTitleZh
+			msg = AdtyMailMessage{Title: notifyTitleZh, Intro: notifyBodyZh}
+		} else {
+			subject = brandName + ": " + notifyTitleEn
+			msg = AdtyMailMessage{Title: notifyTitleEn, Intro: notifyBodyEn}
+		}
+		AdtySendSiteEmailAsync(&lockedSite, subject, strings.TrimSpace(targetUser.Email), AdtyRenderMail(&lockedSite, msg))
+	}
+	return nil
 }
 
 // AdtySiteReferralAuditLogItem is one subsite referral activity row matching main-site AuditLogPanel.

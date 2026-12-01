@@ -208,6 +208,15 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 	var hasIntent bool
 	var costFactorChanged bool
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// Canonical lock order: AdtySiteTier(FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin).
+		var tiers []model.AdtySiteTier
+		if hasTierTable, tErr := model.AdtyTableExists(tx, &model.AdtySiteTier{}); tErr != nil {
+			return tErr
+		} else if hasTierTable {
+			if err := model.AdtyLockForShare(tx).Where("enabled = ?", true).Order("code ASC").Find(&tiers).Error; err != nil {
+				return err
+			}
+		}
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -281,10 +290,6 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		tierAfter := site.TierCode
 		if site.TierMode != AdtySiteTierModeManual {
 			if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
-				return err
-			}
-			var tiers []model.AdtySiteTier
-			if err := tx.Where("enabled = ?", true).Find(&tiers).Error; err != nil {
 				return err
 			}
 			nextStats := statsBefore

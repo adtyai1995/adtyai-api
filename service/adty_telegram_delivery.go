@@ -22,6 +22,9 @@ import (
 )
 
 func QueueAdtyTelegramNotice(userId int, purpose, body, eventKey string) error {
+	if !adtyTelegramNetworkEnabled() {
+		return nil
+	}
 	if !adtyValidTelegramPurpose(purpose) {
 		return ErrAdtyTelegramInvalid
 	}

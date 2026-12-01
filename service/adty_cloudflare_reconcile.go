@@ -355,8 +355,14 @@ func ListAdtySiteDomains(ownerUserId int) ([]model.AdtySiteDomain, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ListAdtySiteDomainsBySiteID(site.Id)
+}
+
+// ListAdtySiteDomainsBySiteID lists non-removed domains for an explicit site ID
+// (including closed/archived sites accessed via archived_site_id accounting endpoints).
+func ListAdtySiteDomainsBySiteID(siteID int) ([]model.AdtySiteDomain, error) {
 	domains := []model.AdtySiteDomain{}
-	err = model.DB.Where("site_id = ? AND status <> ?", site.Id, model.AdtySiteDomainRemoved).Order("id").Find(&domains).Error
+	err := model.DB.Where("site_id = ? AND status <> ?", siteID, model.AdtySiteDomainRemoved).Order("id").Find(&domains).Error
 	if err != nil {
 		return nil, err
 	}

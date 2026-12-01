@@ -18,6 +18,10 @@ func AdtyLockForUpdate(tx *gorm.DB) *gorm.DB {
 	return lockForUpdate(tx)
 }
 
+func AdtyLockForShare(tx *gorm.DB) *gorm.DB {
+	return lockForShare(tx)
+}
+
 // AdtyCreditUserQuotaTx 在调用方的事务里给用户加额度，返回加之前的额度（写余额流水用）。
 // 提交后调用方要调 AdtySyncCreditUserQuotaCache。
 func AdtyCreditUserQuotaTx(tx *gorm.DB, userId int, quota int64) (before int64, err error) {

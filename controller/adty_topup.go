@@ -375,17 +375,18 @@ func parseAdtyTopUpFilterTimestamp(raw string, isEnd bool) (int64, error) {
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
 		return t.Unix(), nil
 	}
+	bizLoc := model.AdtyBusinessLocation(nil)
 	for _, layout := range []string{
 		"2006-01-02 15:04:05",
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04",
 		"2006-01-02T15:04",
 	} {
-		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+		if t, err := time.ParseInLocation(layout, raw, bizLoc); err == nil {
 			return t.Unix(), nil
 		}
 	}
-	if d, err := time.ParseInLocation("2006-01-02", raw, time.Local); err == nil {
+	if d, err := time.ParseInLocation("2006-01-02", raw, bizLoc); err == nil {
 		if isEnd {
 			return d.Add(24*time.Hour - time.Second).Unix(), nil
 		}

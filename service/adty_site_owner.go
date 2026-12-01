@@ -62,7 +62,7 @@ const (
 type adtySiteOwnerCacheKey struct {
 	db     *gorm.DB
 	userID int
-	active bool
+	mode   string
 }
 
 type adtySiteOwnerCacheEntry struct {
@@ -86,18 +86,15 @@ func adtySiteOwnerCacheEnabled(db *gorm.DB) bool {
 	return db.Dialector != nil && db.Dialector.Name() != "sqlite"
 }
 
-func adtySiteOwnerRedisKey(userID int, activeOnly bool) string {
-	if activeOnly {
-		return "adty:site_owner:active:" + strconv.Itoa(userID)
-	}
-	return "adty:site_owner:strict:" + strconv.Itoa(userID)
+func adtySiteOwnerRedisKey(userID int, mode string) string {
+	return "adty:site_owner:" + mode + ":" + strconv.Itoa(userID)
 }
 
-func getCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool) (bool, bool) {
+func getCachedAdtySiteOwner(db *gorm.DB, userID int, mode string) (bool, bool) {
 	if !adtySiteOwnerCacheEnabled(db) {
 		return false, false
 	}
-	key := adtySiteOwnerCacheKey{db: db, userID: userID, active: activeOnly}
+	key := adtySiteOwnerCacheKey{db: db, userID: userID, mode: mode}
 	now := time.Now()
 	adtySiteOwnerCacheMu.RLock()
 	entry, ok := adtySiteOwnerCacheMap[key]
@@ -106,7 +103,7 @@ func getCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool) (bool, boo
 		return entry.isOwner, true
 	}
 	if common.RedisEnabled && common.RDB != nil {
-		if raw, err := common.RedisGet(adtySiteOwnerRedisKey(userID, activeOnly)); err == nil && (raw == "0" || raw == "1") {
+		if raw, err := common.RedisGet(adtySiteOwnerRedisKey(userID, mode)); err == nil && (raw == "0" || raw == "1") {
 			isOwner := raw == "1"
 			setLocalAdtySiteOwnerCache(key, isOwner, now)
 			return isOwner, true
@@ -127,18 +124,18 @@ func setLocalAdtySiteOwnerCache(key adtySiteOwnerCacheKey, isOwner bool, now tim
 	adtySiteOwnerCacheMu.Unlock()
 }
 
-func storeCachedAdtySiteOwner(db *gorm.DB, userID int, activeOnly bool, isOwner bool) {
+func storeCachedAdtySiteOwner(db *gorm.DB, userID int, mode string, isOwner bool) {
 	if !adtySiteOwnerCacheEnabled(db) {
 		return
 	}
 	now := time.Now()
-	setLocalAdtySiteOwnerCache(adtySiteOwnerCacheKey{db: db, userID: userID, active: activeOnly}, isOwner, now)
+	setLocalAdtySiteOwnerCache(adtySiteOwnerCacheKey{db: db, userID: userID, mode: mode}, isOwner, now)
 	if common.RedisEnabled && common.RDB != nil {
 		val := "0"
 		if isOwner {
 			val = "1"
 		}
-		_ = common.RedisSet(adtySiteOwnerRedisKey(userID, activeOnly), val, adtySiteOwnerCacheRedisTTL)
+		_ = common.RedisSet(adtySiteOwnerRedisKey(userID, mode), val, adtySiteOwnerCacheRedisTTL)
 	}
 }
 
@@ -162,8 +159,9 @@ func InvalidateAdtySiteOwnerCache(userID int) {
 	evictLocalAdtySiteOwnerCache(userID)
 	if common.RedisEnabled && common.RDB != nil {
 		if userID > 0 {
-			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, false))
-			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, true))
+			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, "strict"))
+			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, "active"))
+			_ = common.RedisDel(adtySiteOwnerRedisKey(userID, "any"))
 		} else {
 			scanCtx, scanCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			var cursor uint64
@@ -272,7 +270,7 @@ func AdtyIsSiteOwnerStrict(userId int) (bool, error) {
 	if model.DB == nil {
 		return false, errors.New("database is unavailable")
 	}
-	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, false); hit {
+	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, "strict"); hit {
 		return cached, nil
 	}
 	var count int64
@@ -280,7 +278,7 @@ func AdtyIsSiteOwnerStrict(userId int) (bool, error) {
 		return false, err
 	}
 	isOwner := count > 0
-	storeCachedAdtySiteOwner(model.DB, userId, false, isOwner)
+	storeCachedAdtySiteOwner(model.DB, userId, "strict", isOwner)
 	return isOwner, nil
 }
 
@@ -293,6 +291,9 @@ func AdtyIsAnySiteOwnerStrict(userId int) (bool, error) {
 	if model.DB == nil {
 		return false, errors.New("database is unavailable")
 	}
+	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, "any"); hit {
+		return cached, nil
+	}
 	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
 	if err != nil {
 		return false, err
@@ -304,7 +305,9 @@ func AdtyIsAnySiteOwnerStrict(userId int) (bool, error) {
 	if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status IN ?", userId, adtySiteOwnerAnyStatuses).Count(&count).Error; err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	isOwner := count > 0
+	storeCachedAdtySiteOwner(model.DB, userId, "any", isOwner)
+	return isOwner, nil
 }
 
 // AdtyIsArchivedSiteOwnerOnlyStrict reports whether userId owns at least one
@@ -371,7 +374,7 @@ func AdtyIsActiveSiteOwnerStrict(userId int) (bool, error) {
 	if model.DB == nil {
 		return false, errors.New("database is unavailable")
 	}
-	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, true); hit {
+	if cached, hit := getCachedAdtySiteOwner(model.DB, userId, "active"); hit {
 		return cached, nil
 	}
 	var count int64
@@ -380,7 +383,7 @@ func AdtyIsActiveSiteOwnerStrict(userId int) (bool, error) {
 		return false, err
 	}
 	isOwner := count > 0
-	storeCachedAdtySiteOwner(model.DB, userId, true, isOwner)
+	storeCachedAdtySiteOwner(model.DB, userId, "active", isOwner)
 	return isOwner, nil
 }
 

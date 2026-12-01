@@ -574,9 +574,9 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 		if userCache.Role < common.RoleAdminUser {
-			isOwner, ownerErr := service.AdtyIsSiteOwnerStrict(token.UserId)
+			isOwner, ownerErr := service.AdtyIsAnySiteOwnerStrict(token.UserId)
 			if ownerErr != nil {
-				common.SysLog(common.LogText("TokenAuthReadOnly AdtyIsSiteOwnerStrict error for user %d: %v", token.UserId, ownerErr))
+				common.SysLog(common.LogText("TokenAuthReadOnly AdtyIsAnySiteOwnerStrict error for user %d: %v", token.UserId, ownerErr))
 				common.ApiErrorStatus(c, http.StatusInternalServerError, errors.New(common.TranslateMessage(c, i18n.MsgDatabaseError)))
 				c.Abort()
 				return
@@ -715,11 +715,11 @@ func TokenAuth() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			return
 		}
-		// R-32 (#25): Site owner accounts are pure management-only and cannot invoke model APIs.
+		// R-32 (#25): Site owner accounts (including archived owners) are pure management-only and cannot invoke model APIs.
 		if userCache.Role < common.RoleAdminUser {
-			isOwner, ownerErr := service.AdtyIsSiteOwnerStrict(token.UserId)
+			isOwner, ownerErr := service.AdtyIsAnySiteOwnerStrict(token.UserId)
 			if ownerErr != nil {
-				common.SysLog(common.LogText("TokenAuth AdtyIsSiteOwnerStrict error for user %d: %v", token.UserId, ownerErr))
+				common.SysLog(common.LogText("TokenAuth AdtyIsAnySiteOwnerStrict error for user %d: %v", token.UserId, ownerErr))
 				abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
 				return
 			}

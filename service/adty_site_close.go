@@ -389,6 +389,25 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			if len(teamRevokedTokens) > 0 {
 				revokedTokens = append(revokedTokens, teamRevokedTokens...)
 			}
+			// Disable any legacy API keys on the site owner account so an archived
+			// owner retains zero live API tokens post-close.
+			if site.OwnerUserId > 0 {
+				var ownerTokens []model.Token
+				if err := model.AdtyLockForUpdate(tx).
+					Where("user_id = ? AND status = ?", site.OwnerUserId, common.TokenStatusEnabled).
+					Order("id ASC").
+					Find(&ownerTokens).Error; err != nil {
+					return err
+				}
+				if len(ownerTokens) > 0 {
+					if err := tx.Model(&model.Token{}).
+						Where("user_id = ? AND status = ?", site.OwnerUserId, common.TokenStatusEnabled).
+						Update("status", common.TokenStatusDisabled).Error; err != nil {
+						return err
+					}
+					revokedTokens = append(revokedTokens, ownerTokens...)
+				}
+			}
 			if err := InheritAdtyVouchersOnCloseTx(tx, site.Id, moved); err != nil {
 				return err
 			}

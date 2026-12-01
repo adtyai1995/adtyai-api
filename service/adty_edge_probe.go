@@ -177,7 +177,7 @@ func adtySelectEdgeProbeTargetAt(ctx context.Context, cfg *adty_setting.Reseller
 		var count int64
 		err := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
 			Where("kind = ? AND cert_name = ? AND status = ? AND environment = ? AND not_after > ? AND cert_pem <> '' AND key_encrypted <> ''",
-				kind, certName, model.AdtyEdgeCertStatusReady, env, nowUnix).
+				kind, certName, model.AdtyEdgeCertStatusReady, env, nowUnix+86400).
 			Count(&count).Error
 		return count > 0, err
 	}

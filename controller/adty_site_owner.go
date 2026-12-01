@@ -123,7 +123,7 @@ func adtyRequireOwnerProof(c *gin.Context, action string, target int, request ..
 
 // GetAdtyOwnerSite 是站点资料：GET /api/adty/site/self。站长能看到自己的 d（要会算利润），看不到别人的。
 func GetAdtyOwnerSite(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
 		return
 	}
@@ -146,7 +146,7 @@ func GetAdtyOwnerSite(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	domains, err := service.ListAdtySiteDomains(c.GetInt("id"))
+	domains, err := service.ListAdtySiteDomainsBySiteID(site.Id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -217,7 +217,7 @@ func PutAdtyOwnerSite(c *gin.Context) {
 // GetAdtyOwnerStats 是经营数据：GET /api/adty/site/stats?from&to（日期 2006-01-02）。
 // 站长前台不展示累计或区间充值汇总，所以响应里省略 topup_usd；内部账务仍按原样计算。
 func GetAdtyOwnerStats(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
 		return
 	}
@@ -582,8 +582,12 @@ func adtyOwnerExportOverLimit(c *gin.Context, total int64) bool {
 // GetAdtyOwnerExport 导出：GET /api/adty/site/export?kind=earnings|stats|customers&from&to，CSV。
 // 只能导出收益流水、经营报表、按客户汇总；邮箱一律打码（不看 customer_email 设置）。
 func GetAdtyOwnerExport(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
+		return
+	}
+	if site.Status == model.AdtySiteStatusClosed && c.Query("kind") == "customers" {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Archived sites only allow exporting earnings and stats"))
 		return
 	}
 	var b strings.Builder

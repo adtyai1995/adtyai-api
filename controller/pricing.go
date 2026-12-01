@@ -155,9 +155,9 @@ func applyPricingTeamMultiplier(c *gin.Context, userID, siteID int, rawGroupRati
 	if team == nil {
 		return pricing, nil
 	}
-	maxDiscount := decimal.NewFromInt(10)
 	if siteID == 0 {
-		if !team.Discount.IsPositive() || team.Discount.GreaterThan(maxDiscount) {
+		maxMainDiscount := decimal.NewFromInt(1)
+		if !team.Discount.IsPositive() || team.Discount.GreaterThan(maxMainDiscount) {
 			return pricing, nil
 		}
 		for g, rawRatio := range rawGroupRatio {
@@ -170,6 +170,7 @@ func applyPricingTeamMultiplier(c *gin.Context, userID, siteID int, rawGroupRati
 		}
 		return pricing, nil
 	}
+	maxDiscount := decimal.NewFromInt(10)
 	if !adty_setting.GetResellerSetting().Enabled {
 		return pricing, nil
 	}

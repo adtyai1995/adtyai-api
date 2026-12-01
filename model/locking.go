@@ -21,3 +21,10 @@ func lockForUpdate(tx *gorm.DB) *gorm.DB {
 	}
 	return tx.Clauses(clause.Locking{Strength: "UPDATE"})
 }
+
+func lockForShare(tx *gorm.DB) *gorm.DB {
+	if tx == nil || (tx.Dialector != nil && tx.Dialector.Name() == "sqlite") {
+		return tx
+	}
+	return tx.Clauses(clause.Locking{Strength: "SHARE"})
+}

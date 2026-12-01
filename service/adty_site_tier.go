@@ -534,6 +534,14 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 	var warn bool
 	var costFactorChanged bool
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		// Canonical lock order: AdtySiteTier(FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin).
+		var tiers []model.AdtySiteTier
+		if err := model.AdtyLockForShare(tx).
+			Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).
+			Order("code ASC").
+			Find(&tiers).Error; err != nil {
+			return err
+		}
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtySiteNotFound
@@ -552,10 +560,6 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		}
 		if siteHasTierEvalPeriod(site, periodID) {
 			return nil
-		}
-		var tiers []model.AdtySiteTier
-		if err := tx.Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).Find(&tiers).Error; err != nil {
-			return err
 		}
 		// R3-026 / R3-22: Bail out without wiping existing site tier assignment if no ready enabled tiers exist.
 		if len(tiers) == 0 {

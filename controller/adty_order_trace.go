@@ -62,7 +62,7 @@ func enrichAdtyOrderTraceEntries(entries []adtyOrderTraceEntry) {
 func GetRechargeAuditOrder(c *gin.Context) { getAdtyUnifiedOrderTrace(c, nil, nil) }
 
 func GetAdtyOwnerOrder(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if ok {
 		getAdtyUnifiedOrderTrace(c, &site.Id, nil)
 	}
@@ -493,12 +493,25 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 // Each section has its own total and pagination. Static projections omit raw
 // provider payload/error fields and administrative credentials for every role.
 func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *int, isSelf bool) (*gorm.DB, string, bool) {
+	isTeamTopup := order.TeamId > 0 || order.Business == model.AdtyBusinessTeamTopup
 	switch section {
 	case "wallet":
-		return model.DB.Model(&model.AdtyBalanceLedger{}).Where("ref_type IN ? AND ref_id = ? AND user_id = ?", []string{"topup", "voucher"}, order.TradeNo, order.UserId),
+		q := model.DB.Model(&model.AdtyBalanceLedger{}).Where("ref_type IN ? AND ref_id = ?", []string{"topup", "voucher"}, order.TradeNo)
+		if isTeamTopup && order.TeamId > 0 {
+			q = q.Where("owner_type = ? AND owner_id = ?", "team", order.TeamId)
+		} else {
+			q = q.Where("user_id = ?", order.UserId)
+		}
+		return q,
 			"id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at", true
 	case "funds":
-		return model.DB.Model(&model.AdtyFundBatch{}).Where("user_id = ? AND source = ?", order.UserId, order.TradeNo),
+		q := model.DB.Model(&model.AdtyFundBatch{}).Where("source = ?", order.TradeNo)
+		if isTeamTopup && order.TeamId > 0 {
+			q = q.Where("owner_type = ? AND owner_id = ?", "team", order.TeamId)
+		} else {
+			q = q.Where("user_id = ?", order.UserId)
+		}
+		return q,
 			"id, kind, status, source AS reference, remaining AS delta_quota, created_at", true
 	case "site_wallet":
 		if ownerSiteID != nil {

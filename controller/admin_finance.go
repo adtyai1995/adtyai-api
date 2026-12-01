@@ -606,7 +606,7 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 	return query, true
 }
 
-var rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS username, a.site_id, a.trade_no, a.method AS payment_method, a.provider AS payment_provider,
+var rechargeAuditSelect = `a.id, a.user_id, COALESCE(u.username, '') AS username, a.site_id, COALESCE(a.team_id, 0) AS team_id, a.trade_no, a.method AS payment_method, a.provider AS payment_provider,
 	COALESCE(a.business, 'wallet_topup') AS business,
 	COALESCE(a.payment_scene, '') AS payment_scene, COALESCE(a.payment_scene_name, '') AS payment_scene_name, COALESCE(a.payment_scene_version, 0) AS payment_scene_version,
 	` + auditPaymentStatus("a.status") + ` AS status, a.created_at AS create_time, a.complete_time, CAST(COALESCE(a.face_usd, 0) AS BIGINT) AS amount, COALESCE(a.pay_amount, 0) AS money,
@@ -624,7 +624,7 @@ func GetRechargeAudit(c *gin.Context) {
 
 // GetAdtyOwnerOrders uses the order's frozen site, even after a customer moves.
 func GetAdtyOwnerOrders(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if ok {
 		getRechargeAudit(c, &site.Id)
 	}
@@ -712,6 +712,8 @@ func getRechargeAuditSummary(c *gin.Context, ownerSiteID *int) {
 	sitesQuery := model.DB.Table("payment_orders AS a")
 	if ownerSiteID != nil {
 		sitesQuery = sitesQuery.Where("a.site_id = ?", *ownerSiteID)
+	} else if c.GetInt("role") != common.RoleRootUser {
+		sitesQuery = sitesQuery.Where("a.site_id = 0")
 	}
 	var siteIDs []int
 	if err := sitesQuery.Distinct("a.site_id").Order("a.site_id").Pluck("a.site_id", &siteIDs).Error; err != nil {

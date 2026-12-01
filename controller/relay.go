@@ -20,7 +20,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
-	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -767,7 +766,7 @@ func executeTaskSubmissionWith(
 		if immediate.Url != "" {
 			task.PrivateData.ResultURL = immediate.Url
 		} else if immediate.Status == model.TaskStatusSuccess {
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			task.PrivateData.ResultURL = service.BuildTaskVideoProxyURL(task)
 		}
 	}
 	// A native submit route may declare retainResult: false. It applies only
@@ -785,6 +784,7 @@ func executeTaskSubmissionWith(
 		if ok && pinned.Route.RetainResult != nil && !*pinned.Route.RetainResult {
 			if immediateTerminal {
 				task.PrivateData.ResultDiscarded = true
+				task.PrivateData.ResultURL = ""
 				insertOmits = append(insertOmits, "data")
 			} else {
 				logger.LogWarn(c, common.LogText("task plugin route %s %s declares retainResult: false but returned an asynchronous result; retaining task %s", pinned.Route.Method, pinned.Route.Path, task.TaskID))
@@ -794,6 +794,7 @@ func executeTaskSubmissionWith(
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists && immediateTerminal {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Protocol == pluginruntime.ProtocolOpenAIImage {
 			task.PrivateData.ResultDiscarded = true
+			task.PrivateData.ResultURL = ""
 			insertOmits = append(insertOmits, "data")
 		}
 	}

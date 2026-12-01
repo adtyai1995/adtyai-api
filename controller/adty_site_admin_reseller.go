@@ -53,6 +53,7 @@ type adtyResellerSettingsView struct {
 	FallbackOrigin             string                                 `json:"fallback_origin"`
 	EdgeMainlandEnabled        bool                                   `json:"edge_mainland_enabled"`
 	EdgeACMEAliasSuffix        string                                 `json:"edge_acme_alias_suffix"`
+	EdgeACMEEmail              string                                 `json:"edge_acme_email"`
 	EdgeACMEStaging            bool                                   `json:"edge_acme_staging"`
 	EdgeNodeIP                 string                                 `json:"edge_node_ip"`
 	EdgeNodeIPs                []string                               `json:"edge_node_ips"`
@@ -230,6 +231,7 @@ func GetAdtyResellerSettings(c *gin.Context) {
 		FallbackOrigin:             cfg.FallbackOrigin,
 		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
 		EdgeACMEAliasSuffix:        cfg.EdgeACMEAliasSuffix,
+		EdgeACMEEmail:              cfg.EdgeACMEEmail,
 		EdgeACMEStaging:            cfg.EdgeACMEStaging,
 		EdgeNodeIP:                 edgeFirstIP,
 		EdgeNodeIPs:                edgeIPs,
@@ -415,6 +417,7 @@ func UpdateAdtyResellerSettings(c *gin.Context) {
 		next.CnameTarget = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.CnameTarget)), ".")
 		next.FallbackOrigin = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.FallbackOrigin)), ".")
 		next.EdgeACMEAliasSuffix = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeACMEAliasSuffix)), ".")
+		next.EdgeACMEEmail = strings.TrimSpace(next.EdgeACMEEmail)
 		next.EdgeMainSiteHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeMainSiteHost)), ".")
 		next.EdgeMainSiteOriginSNI = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(next.EdgeMainSiteOriginSNI)), ".")
 		next.PartnerContactTelegram = strings.TrimSpace(next.PartnerContactTelegram)

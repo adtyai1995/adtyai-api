@@ -101,7 +101,7 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 		matchPrefix("/api/user/2fa") ||
 		matchPrefix("/api/user/sessions") ||
 		matchPrefix("/api/user/auth") ||
-		matchPrefix("/api/user/email") ||
+		matchPrefix("/api/oauth/email/bind") ||
 		rawPath == "/api/user/setting" ||
 		matchPrefix("/api/security") ||
 		matchPrefix("/api/verify") ||
@@ -112,8 +112,7 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 	}
 	// Read-only workspace/inbox/sidebar state.
 	if matchPrefix("/api/adty/notifications") ||
-		matchPrefix("/api/adty/todos") ||
-		matchPrefix("/api/adty/sidebar/badges") ||
+		matchPrefix("/api/adty/badges") ||
 		(method == http.MethodGet && matchPrefix("/api/adty/workspace")) {
 		return true
 	}

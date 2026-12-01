@@ -194,11 +194,8 @@ func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySit
 		var ev *model.AuditLog
 		if txErr := model.DB.Transaction(func(tx *gorm.DB) error {
 			var aErr error
-			ev, aErr = appendAdtyOfficialAuditTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
-				"adty.legal.consent_accepted", flow, "", nil, after, model.AuditResultSuccess)
-			if aErr == nil && ev != nil && ip != "" {
-				ev.Ip = ip
-			}
+			ev, aErr = appendAdtyOfficialAuditWithIPTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
+				"adty.legal.consent_accepted", flow, "", ip, nil, after, model.AuditResultSuccess)
 			return aErr
 		}); txErr == nil && ev != nil {
 			deliverAdtyCommittedAudit(*ev)

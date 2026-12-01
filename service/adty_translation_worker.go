@@ -670,6 +670,16 @@ func adtyTranslationKeepsFactsWithDB(db *gorm.DB, source, english string) bool {
 	if strings.TrimSpace(englishCheck) == "" {
 		return false
 	}
+	if adtyContainsChinese(sourceCheck) {
+		if adtyContainsChinese(englishCheck) || !adtyContainsASCIILatin(englishCheck) {
+			return false
+		}
+		normSource := strings.Join(strings.Fields(strings.TrimSpace(sourceCheck)), " ")
+		normEnglish := strings.Join(strings.Fields(strings.TrimSpace(englishCheck)), " ")
+		if strings.EqualFold(normSource, normEnglish) {
+			return false
+		}
+	}
 	if !adtyEqualTokenCounts(adtyURLToken.FindAllString(sourceCheck, -1), adtyURLToken.FindAllString(englishCheck, -1)) {
 		return false
 	}
