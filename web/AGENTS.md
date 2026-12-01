@@ -181,15 +181,15 @@
 - 密码传输加密统一使用浏览器原生 WebCrypto（`crypto.subtle`，见 `src/features/auth/lib/password-encryption.ts`），不得回流 `node-forge`。
 - 前后端均做数据校验（如 Zod），不信任仅前端校验；敏感信息不落前端存储，配置用环境变量，禁止硬编码密钥。
 - 依赖 React 默认转义，慎用 `dangerouslySetInnerHTML`；跨域与 Cookie 使用 `withCredentials` 并按后端要求处理 CSRF。
-- 分站由 Root 创建。站长不可更换，前端不得提供交接或更换站长入口。关站迁移仅 Root 可发起。历史订单、任务、退款和结算沿用原操作冻结的财务归属，不能按当前站长重算。员工使用独立工作区及明确授权，客服身份不授予退款、调额、提现、Key 或钱包操作。前端入口不能代替服务端校验。
-- 团队页、工单、Telegram 绑定和内置轻量模型/图片探活（渠道状态 `/model-status` 与概览面板；原分组健康页已退役）沿用现有 ADTY 组件。工单只上传图片。模型探活无样本时显示暂无数据，不用绿色表示 100%，且模型广场 `/pricing` 不展示连通性。监控数据不能改 Key 分组。
+- 分站由 Root 创建。站长不可更换，前端不得提供交接或更换站长入口。关站迁移仅 Root 可发起。历史订单、任务和结算沿用原操作冻结的财务归属，不能按当前站长重算。客户充值退款功能已全面退役（历史退款流水仅只读保留），前端不再提供客户充值退款申请或审批入口。员工使用独立工作区及明确授权，客服身份不授予调额、提现、Key 或钱包操作。前端入口不能代替服务端校验。
+- 团队页、工单和内置轻量模型/图片探活（渠道状态 `/model-status` 与概览面板；原分组健康页已退役）沿用现有 ADTY 组件；Telegram 通知绑定入口**本期暂缓隐藏**（路由默认关闭）。工单只上传图片。模型探活无样本时显示暂无数据，不用绿色表示 100%，且模型广场 `/pricing` 不展示连通性。监控数据不能改 Key 分组。
 
 ### 3.14 测试
 
 - 工具函数与纯逻辑优先单元测试（Vitest），测试文件 `*.test.ts(x)`；组件用 React Testing Library 测交互与行为，避免测实现细节。
 - 新增功能、修复缺陷或修改现有行为时，必须同步新增或更新测试；Bug 修复必须先编写能够稳定复现问题的失败用例，再实现修复并确认用例转为通过。
 - 修改前端组件的布局、尺寸、滚动定位、焦点管理、键盘操作、选中状态、禁用状态、加载状态、空状态、错误状态或响应式行为时，必须补充对应的回归测试，覆盖本次变更保护的用户可见行为，防止后续调整重新引入问题。
-- 功能模块或组件模块的测试必须放在该模块专属的 `__tests__/` 目录中，例如 `src/components/model-group-selector/__tests__/layout.test.ts`；禁止将新增测试文件与正式代码文件平铺在同一目录。
+- 功能模块或组件模块的测试必须放在该模块专属的 `__tests__/` 目录中，例如 `src/components/layout/__tests__/footer.test.tsx`；禁止将新增测试文件与正式代码文件平铺在同一目录。
 - 测试文件按被测职责命名，例如 `layout.test.ts`、`selection.test.ts`、`validation.test.ts`；一个测试文件只覆盖一个明确模块或职责，避免形成跨模块的超大测试文件。
 - 每个测试用例应只保护一个可描述的行为，名称必须包含触发条件和预期结果；优先使用 Arrange、Act、Assert 的清晰结构，避免在单个用例中混合多个无关断言。
 - 测试必须覆盖主要成功路径以及本次变更涉及的关键边界和失败路径，包括空数据、单项和多项数据、超长文本、无效输入、禁用状态、异步失败与降级逻辑；不得为了数量机械枚举不相关输入。
@@ -239,13 +239,13 @@
 - **2026-01-31**：在 3.2 中补充「类型检查」要求：改动 TS/TSX 后须执行 typecheck 并修复至无错。
 - **2026-06-21**：在 3.2 中补充「Lint 检查」要求：完成代码改动前须修复所涉及文件的所有 lint error。
 - **2026-09-06**：明确组件复用的强制检索流程、业务封装优先级、新增条件、常用入口及审查要求。
-- **2026-11-02**：公开首页保持白底，并增加接入说明；公开页脚不再放产品、客服、源码列和上游署名；关于页空状态不再列上游仓库。
+- **2026-11-02**：公开首页保持白底并增加接入说明；公开页脚精简了旧产品、客服与源码列，但依据 AGPLv3 §7(b) 与 `NOTICE` 条款，主站与分站界面醒目的法律、关于、页脚或署名位置须合规保留法定上游署名 `"Frontend design and development by New API contributors."` 与原项目链接 `https://github.com/QuantumNous/new-api`（不将旧创作者名单或旧产品发行身份冒充为 ADTY AI 创作者）。
 - **2026-11-03**：Mutation 的 `onError` 不能直接传入 `handleServerError`；导出组件的文件不得再导出普通函数。
 - **2026-11-04**：界面语言包按当前语言加载，首屏等待该语言包；使用日志只渲染可见行；未变化的价目与状态不重复重建。
 - **2026-11-10**：同步分站交接、员工授权、历史资金归属和构建版本号约定。
 - **2026-11-12**：站长不可更换。正式语言为简体中文和英文。工单、通知机器人和分组健康沿用现有组件，不另造视觉系统。镜像版本规则与构建工作流一致，仓库内 `VERSION` 保持为空。
 - **2026-11-16**：翻译门禁与实际可加载的中英语言包一致，允许语义化英文显示值，并拒绝中文保留英文显示值或原始键的回退。
 - **2026-11-16**：删除繁体中文、法语、日语、韩语、俄语、越南语的语言包和文档站内容，仓库只保留简体中文和英文。
-- **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，未使用的 `components/ui` 基础组件、品牌图标、首页未渲染的区块和 `i18n/static-keys.ts`；移除 11 个不再使用的依赖。
-- **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；裁剪 4,751 个死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与 24 个长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解 30 个巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（61 文件 / 267 用例）。
-- **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 从 46 个分散目录（含历史 `adty-*`、`admin-referral`、`recharge-audit`）收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁通过（`typecheck` 1,353 文件 0 错、`lint` 1,313 文件 0 warnings / 0 errors、`copyright:check` 0 缺漏、`i18n-check` 7,211 键、`vitest` 64 文件 / 272 用例全绿、`build` 含 `prerender-home` 0 错）。
+- **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，以及未使用的 `components/ui` 基础组件、品牌图标、首页未渲染区块与已退役的静态键清单文件；移除 11 个不再使用的依赖。
+- **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；清理死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（具体文件数与用例数以实测门禁输出为准）。
+- **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁（`bun run typecheck`、`bun run lint`、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun --bun vitest run`、`bun run build` 含 `prerender-home`）以各门禁命令实测通过为准。

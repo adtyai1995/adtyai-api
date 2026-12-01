@@ -8,8 +8,9 @@
 
 除非单项另有说明，以下规则适用于所有已确认角标：
 
-- **只读实时重算**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标。
-- **点击/进入即清零（`clear-on-view`）**：点击映射的侧边栏菜单项或直接访问对应路由时，前端调用 `clearSidebarBadgesForPath` → `getSidebarBadgeKeysForPath(pathname)`，先在 TanStack Query 缓存中乐观清零，再发送 `POST /api/adty/badges/seen`（`{ "keys": [...] }`）。后端仅接受白名单键，在 `adty_badge_seens` 表按 `(user_id, menu_key, seen_at)` 单调递增推进水位线；后续 `GET /api/adty/badges` 过滤 `<time_col> > seen_at`，直到出现更新的业务记录前保持清零。
+- **只读实时重算与 `singleflight` 隔离**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标；前端配 `staleTime: 30_000` 节流，后端 `singleflight` 与短缓存键按调用者身份（`user_id`、`site_id`、`role`、`auth_version` 与会话/PAT 有效 scope）隔离，撤权或改权即时隔离。
+- **高优财务 / 风控 / 审批 / 处理人待办状态驱动（不随点开清零）**：`site_withdrawals_pending`、`fund_anomalies_open`、`pending_partner_leads`、`payment_orphans_pending_review`、`referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen`（统计 `risk_held`）、`invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` 及处理人待办工单（`tickets_pending`、`platform_tickets_pending`、`owner_tickets_pending`）均直接按后端真实未处理数驱动，**点击或进入路由绝不通过 `seen_at` 清零**，仅在实际审核、打款、覆盖、释放/作废、结案或工单状态流转后自然减少至 0。
+- **普通提醒类点击即清零（`clear-on-view`）**：仅面向普通提醒类角标（如客户侧 `tickets_waiting_user`）生效；点击菜单或进入路由时前端乐观清零并调用 `POST /api/adty/badges/seen`（`{ "keys": [...] }`），后端在 `adty_badge_seens` 表按 `(user_id, menu_key, seen_at)` 单调递增推进水位线，后续过滤 `<time_col> > seen_at`，直到出现更新记录前保持清零。
 - **业务写操作刷新**：审批、打款、覆盖、已读、工单状态变更、异常处置复核等写操作完成后，前端调用 `invalidateSidebarBadges` 触发重拉，确保角标与列表/详情一致。
 - **通知未读例外**：顶栏收件箱未读数 `notification_unread` 不走 `adty_badge_seens`，仅通过正式的通知已读/隐藏接口清零。
 - **降级保护**：后端单个子查询异常时记录日志并将该项降级为 `0`，不拖垮整包响应；前端请求失败时静默隐藏角标，不展示过期数字或报错胶囊。
@@ -44,89 +45,89 @@
 ### 2. 平台推广提现待审核（`referral_withdrawals_pending`）
 
 - **待办定义**：主站推广提现处于 `ReferralWithdrawalStatusPending` 的申请，及关站后移交主站推广财务处理的分站客户邀请佣金 `pending` 提现。
-- **数据来源**：`referral_withdrawals.status`（`updated_at > seen_at`，关联 `users.site_id`）及已关站 `adty_site_invite_withdrawals`（`created_at > seen_at OR reviewed_at > seen_at`）。
+- **数据来源**：`adty_withdrawals`（`domain = main_referral`，关联 `users.site_id`）及已关站分站 `adty_withdrawals`（`domain = site_invite`，状态 `pending`）。
 - **角色范围**：Root（全局）；具推广读取+审核权限的普通主站管理员（仅主站）。站长、员工、客户省略。
-- **计数规则**：范围内晚于 `seen_at` 的待审核记录条数。
-- **清零条件**：访问 `/admin-referral` 触发 `POST /api/adty/badges/seen`，或审核后状态离开 `pending`。
+- **计数规则**：范围内当前处于 `pending` 状态的真实未审核记录条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：完成审核使记录状态离开 `pending` 后自然减少/归零（点击或访问 `/admin-referral` 不清零）。
 - **刷新机制**：通用规则。
 
 ### 3. 平台推广提现待打款（`referral_withdrawals_approved`）
 
 - **待办定义**：主站推广及关站移交的已审核通过待打款提现（`ReferralWithdrawalStatusApproved`）。
-- **数据来源 / 角色范围 / 计数规则**：与第 2 项同范围及 `seen_at` 水位过滤（需具备推广读取+打款权限），统计 `approved` 条数。
-- **清零条件**：访问 `/admin-referral` 触发 `clear-on-view`，或标记打款后状态离开 `approved`。
+- **数据来源 / 角色范围 / 计数规则**：与第 2 项同范围（需具备推广读取+打款权限），直接统计当前 `approved` 条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：标记打款或驳回/取消使状态离开 `approved` 后自然归零（访问 `/admin-referral` 不清零）。
 - **刷新机制**：通用规则；与第 2、7 项同属推广管理菜单项。
 
 ### 4. 分站收益提现待审核（`site_withdrawals_pending`）
 
 - **待办定义**：站长收益提现处于 `AdtySiteWithdrawPending` 的申请（处理入口 `/site-admin/withdrawals`，`GET /api/adty/admin/site-withdrawals`）。打款中状态 `paying` 不计入待审核。
-- **数据来源**：`adty_site_withdrawals.status`（`created_at > seen_at`）。
+- **数据来源**：`adty_withdrawals`（`domain = site_owner`，`status = 'pending'`）。
 - **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户省略。
-- **计数规则**：范围内 `created_at > seen_at` 的 `pending` 条数。
-- **清零条件**：访问 `/site-admin`（或其子路由）触发 `clear-on-view`，或审核后离开 `pending`。
+- **计数规则**：当前所有处于 `pending` 状态的待审条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：完成审核/推进状态离开 `pending` 后自然归零（点击或访问 `/site-admin` 不清零）。
 - **刷新机制**：通用规则；不与第 2、5 项合并。
 
 ### 5. 分站邀请佣金提现待审核（`invite_withdrawals_pending`）
 
 - **待办定义**：本站客户邀请佣金外部提现处于 `AdtySiteInviteWithdrawPending` 的申请（由站长审核 `ReviewAdtySiteInviteWithdrawal`）。
-- **数据来源**：`adty_site_invite_withdrawals.status` 与 `site_id`（`created_at > seen_at`）。
+- **数据来源**：`adty_withdrawals`（`domain = site_invite`，按 `site_id` 隔离，`status = 'pending'`）。
 - **角色范围**：所属分站站长（PAT `site_owner_order:read`）。非该站站长的 Root、员工、用户省略。
-- **计数规则**：本站 `created_at > seen_at` 的 `pending` 条数。
-- **清零条件**：访问 `/site-owner/commissions` 触发 `clear-on-view`，或审核后离开 `pending`。
+- **计数规则**：本站当前 `pending` 条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：审核/处置后离开 `pending` 自然归零（访问 `/site-owner/commissions` 不清零）。
 - **刷新机制**：通用规则。
 
 ### 6. 分站返佣待覆盖（`site_invite_commissions_pending_coverage`）
 
 - **待办定义**：本站客户邀请佣金处于 `pending_coverage`（`AdtySiteCommissionPendingCoverage`）待站长补足资金覆盖的记录。
-- **数据来源**：`adty_site_invite_commissions.status` 与 `site_id`（`created_at > seen_at`）。
+- **数据来源**：`referral_commissions`（`program_kind = site_invite`，按 `site_id` 隔离，`status = 'pending_coverage'`）。
 - **角色范围**：所属分站站长（覆盖接口 `/api/adty/site/referral/cover-pending`，PAT `site_owner_order:read`）。
-- **计数规则**：本站 `created_at > seen_at` 的 `pending_coverage` 行数（不拼接金额）。
-- **清零条件**：访问 `/site-owner/commissions` 触发 `clear-on-view`，或完成覆盖离开 `pending_coverage`。
+- **计数规则**：本站当前 `pending_coverage` 行数（不拼接金额；**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：完成资金覆盖离开 `pending_coverage` 后自然归零（访问 `/site-owner/commissions` 不清零）。
 - **刷新机制**：通用规则。
 
-### 7. 冻结中佣金 — 平台推广（`referral_commissions_frozen`）
+### 7. 推广风控待审佣金 — 平台推广（`referral_commissions_frozen`）
 
-- **待办定义**：平台推广佣金处于 `ReferralCommissionStatusFrozen` 的记录。
-- **数据来源**：`referral_commissions.status`（`updated_at > seen_at`，关联 `users.site_id`）。
+- **待办定义**：平台推广佣金因风控暂停结算而进入 **`risk_held`**（`ReferralCommissionStatusRiskHeld`）待管理员核查释放或作废的记录（注：`ReferralCommissionStatusFrozen` 为提现冻结现行状态而非废弃状态，侧边栏风控待审角标口径统一按 `risk_held` 统计，API 键名暂保持兼容）。
+- **数据来源**：`referral_commissions`（`program_kind IN ('', 'main')` 且 `status = 'risk_held'`，关联 `users.site_id`）。
 - **角色范围**：与第 2 项一致（Root 全局；具推广读取权限的普通管理员限主站）。
-- **计数规则**：范围内 `updated_at > seen_at` 的 `frozen` 条数。
-- **清零条件**：访问 `/admin-referral` 触发 `clear-on-view`，或状态离开 `frozen`。
+- **计数规则**：范围内当前 `risk_held` 条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：管理员在「佣金明细」执行释放或作废使状态离开 `risk_held` 后自然归零（访问 `/admin-referral` 不清零）。
 - **刷新机制**：通用规则；归属推广管理菜单项，绝不并入财务/工单角标。
 
 ### 8. 财务异常（`fund_anomalies_open`）
 
 - **待办定义**：资金异常工作台已登记且处于 `open` 或 `reviewing` 状态的处置单（`CollectAdtyFundAnomalies` / `AdtyAnomalyDisposition`）。
-- **数据来源**：`adty_anomaly_dispositions.status`（`created_at > seen_at`）。
+- **数据来源**：`adty_anomaly_dispositions.status`。
 - **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户严格不可见。
-- **计数规则**：`status IN ('open', 'reviewing')` 且 `created_at > seen_at` 的条数。
-- **清零条件**：访问 `/site-admin`（或其子路由）触发 `clear-on-view`，或复核关闭（`closed`）。
+- **计数规则**：`status IN ('open', 'reviewing')` 的真实未结案条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：复核关闭（`closed`）后自然归零（点击或访问 `/site-admin` 不清零）。
 - **刷新机制**：通用规则。
 
 ### 9. 客服工单待处理 — 员工工作台与兼容汇总（`tickets_pending`）
 
 - **待办定义**：待处理工单队列（`new` + `pending_assignment`，兼容未指派旧 `open`）。直接服务于员工工作台（`/site-staff`），并与拆分后的 `platform_tickets_pending`、`owner_tickets_pending` 并存兼容。
-- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`updated_at > seen_at`）。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`。
 - **角色范围**：具备对应范围工单处理权限的启用员工（以及兼容填充的平台管理员/站长）。普通客户与非处理人团队账号不返回此项。
-- **计数规则**：对应范围内 `updated_at > seen_at` 的待处理工单数。
-- **清零条件**：访问 `/site-staff` 触发 `clear-on-view`，或工单流转离开待处理状态。
+- **计数规则**：对应范围内当前待处理工单数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：工单指派/回复/流转离开待处理状态后自然归零（访问 `/site-staff` 不清零）。
 - **刷新机制**：通用规则。
 
 ### 10. 平台工单待处理（`platform_tickets_pending`）
 
-- **待办定义**：主站平台处理人视角下的待处理工单队列（`new` + `pending_assignment`，`platform` 范围），与站长工单拆分以保持独立水位线。
-- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`platform` 范围，`updated_at > max(seen_at[platform_tickets_pending], seen_at[tickets_pending])`）。
+- **待办定义**：主站平台处理人视角下的待处理工单队列（`new` + `pending_assignment`，`platform` 范围）。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`platform` 范围）。
 - **角色范围**：主站请求（`requestSite == nil`）且具备平台工单处理权限（Root 或获授 `adty_ticket:manage` / `adty_ticket:manage_all`）。
-- **计数规则**：晚于有效 `seen_at` 的平台待处理工单数。
-- **清零条件**：访问 `/admin-tickets`（或子路由）触发 `clear-on-view`，或状态流转离开待处理。
+- **计数规则**：当前平台待处理工单数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：工单状态流转离开待处理后自然归零（访问 `/admin-tickets` 不清零）。
 - **刷新机制**：通用规则；挂载于平台「工单管理」（`/admin-tickets`）。
 
 ### 11. 分站站长工单待处理（`owner_tickets_pending`）
 
 - **待办定义**：分站站长视角下本站待处理工单队列（`new` + `pending_assignment`，`owner` 范围）。
-- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`owner` 范围，`updated_at > max(seen_at[owner_tickets_pending], seen_at[tickets_pending])`）。
+- **数据来源**：`countAdtyTicketBadges` / `adty_tickets`（`owner` 范围）。
 - **角色范围**：具备本站工单权限的站长（严格限本人所属分站）。
-- **计数规则**：晚于有效 `seen_at` 的本站待处理工单数。
-- **清零条件**：访问 `/site-owner/tickets`（或子路由）触发 `clear-on-view`，或状态流转离开待处理。
+- **计数规则**：当前本站待处理工单数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：工单状态流转离开待处理后自然归零（访问 `/site-owner/tickets` 不清零）。
 - **刷新机制**：通用规则；挂载于站长中心「工单管理」（`/site-owner/tickets`）。
 
 ### 12. 客服工单等待用户（`tickets_waiting_user`）
@@ -134,18 +135,27 @@
 - **待办定义**：调用方现有工单可见范围内状态为 `waiting_user` 的工单（详见上方权限矩阵的 `participant` 与 `staff` 范围）。
 - **数据来源**：`countAdtyTicketBadges.WaitingUser`（`adty_tickets`，`updated_at > seen_at`）。
 - **角色范围**：任何具备读取上述工单权限的已登录账号（含团队负责人/成员及启用员工）。
-- **计数规则**：可见范围内 `updated_at > seen_at` 的 `waiting_user` 条数。
+- **计数规则**：可见范围内 `updated_at > seen_at` 的 `waiting_user` 条数（普通提醒类，支持 `clear-on-view`）。
 - **清零条件**：访问「支持中心」（`/support` 或 `/support/*`）触发 `clear-on-view`，或工单状态离开 `waiting_user`。
 - **刷新机制**：通用规则；挂载于「支持中心」（`/support`）。
 
 ### 13. 支付异常 — 待审核孤儿事件（`payment_orphans_pending_review`）
 
 - **待办定义**：订单管理异常队列中处于 `PaymentOrphanStatusPendingReview` 的待人工核实支付事件。
-- **数据来源**：`adty_payment_orphan_events.status`（`create_time > seen_at`）；按 `reference_id` 关联 `payment_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
+- **数据来源**：`adty_payment_orphan_events.status`；按 `reference_id` 关联 `payment_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
 - **角色范围**：Root（全部）；具财务读取权限的普通管理员（仅主站订单）。站长、员工、普通用户省略。
-- **计数规则**：范围内 `create_time > seen_at` 的 `pending_review` 条数。
-- **清零条件**：访问 `/recharge-audit` 触发 `clear-on-view`，或结案/补单/忽略后离开 `pending_review`。
+- **计数规则**：范围内当前 `pending_review` 条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：结案/补单/忽略后离开 `pending_review` 自然归零（访问 `/recharge-audit` 不清零）。
 - **刷新机制**：通用规则。
+
+### 14. 分站合作开站申请待审核（`pending_partner_leads`）
+
+- **待办定义**：通过主站公开分站合作入口（`/partner`）提交且处于 `pending`（`AdtyPartnerLeadStatusPending`）待 Root 审核的开站意向申请（处理入口 `/site-admin/partner-leads`）。
+- **数据来源**：`adty_partner_leads.status`（`status = 'pending'`）。
+- **角色范围**：仅 Root（主站，PAT `option:read`）。普通管理员、站长、员工、客户严格省略。
+- **计数规则**：当前处于 `pending` 状态的待审开站意向条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：Root 审核驳回或「通过并开站」使状态离开 `pending` 后自然归零（点击或访问 `/site-admin` 不清零）。
+- **刷新机制**：通用规则；与第 4、8 项同属主站「分站管理」（`/site-admin`）菜单项。
 
 ---
 
@@ -159,23 +169,22 @@
 4. **分站待处理事项**：自助开站已退役，未明确 `AdtySiteStatusPending` 或关站中状态是否需独立 Root 角标。
 5. **分站邀请佣金「冻结中」派生状态**：分站邀请佣金为派生冻结额（`FrozenUSD`），未明确按行数或金额计标，禁止与平台 `referral_commissions_frozen` 混算。
 6. **分站收益提现 `paying` 状态**：当前仅统计 `pending` 待审核，未决定是否单独展示「待打款」角标。
-7. **人工退款已提交待审批**：`AdtyManualRefundStatusSubmitted` 尚未决定独立出角标或归入订单待处理。
-8. **统一轮询间隔**：当前仅在页面聚焦、路由切换与写操作失效时刷新，未约定强制全局固定轮询周期。
+7. **统一轮询间隔**：当前仅在页面聚焦、路由切换与写操作失效时刷新（前端配 `staleTime: 30_000`），未约定强制全局高频轮询周期。
 
 ---
 
-## 侧边栏菜单挂载与 `clear-on-view` 路由映射
+## 侧边栏菜单挂载与清零机制映射
 
-| 导航入口 / 路由 | 对应角标键 | 进入/点击清零动作（`POST /api/adty/badges/seen`） |
+| 导航入口 / 路由 | 对应角标键 | 清零机制 |
 | --- | --- | --- |
 | 顶栏通知中心 | `notification_unread` | 不走 `adty_badge_seens`，经通知已读/隐藏接口清零 |
-| 支持中心（`/support`、`/support/*`） | `tickets_waiting_user` | 清零 `tickets_waiting_user` |
-| 平台工单管理（`/admin-tickets`、`/admin-tickets/*`） | `platform_tickets_pending` | 清零 `platform_tickets_pending` |
-| 站长工单管理（`/site-owner/tickets`、`/site-owner/tickets/*`） | `owner_tickets_pending` | 清零 `owner_tickets_pending` |
-| 站长推广管理（`/site-owner/commissions`、`/site-owner/commissions/*`） | `invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` | 同时清零两项（仅映射 `/site-owner/commissions`） |
-| 员工工作台（`/site-staff`、`/site-staff/*`） | `tickets_pending` | 清零 `tickets_pending` |
-| 推广管理（`/admin-referral`、`/admin-referral/*`） | `referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen` | 清零全部三项推广管理角标 |
-| 订单管理（`/recharge-audit`、`/recharge-audit/*`） | `payment_orphans_pending_review` | 清零 `payment_orphans_pending_review` |
-| 分站管理（`/site-admin`、`/site-admin/*`） | `site_withdrawals_pending`、`fund_anomalies_open` | 清零两项分站管理角标 |
+| 支持中心（`/support`、`/support/*`） | `tickets_waiting_user` | `clear-on-view`（访问路由发送 `POST /api/adty/badges/seen` 清零 `tickets_waiting_user`） |
+| 平台工单管理（`/admin-tickets`、`/admin-tickets/*`） | `platform_tickets_pending` | **状态驱动**（不随点击清零，工单处置离开待处理后归零） |
+| 站长工单管理（`/site-owner/tickets`、`/site-owner/tickets/*`） | `owner_tickets_pending` | **状态驱动**（不随点击清零，工单处置离开待处理后归零） |
+| 站长推广管理（`/site-owner/commissions`、`/site-owner/commissions/*`） | `invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` | **状态驱动**（不随点击清零，审核或补足覆盖后归零） |
+| 员工工作台（`/site-staff`、`/site-staff/*`） | `tickets_pending` | **状态驱动**（不随点击清零，工单处置离开待处理后归零） |
+| 推广管理（`/admin-referral`、`/admin-referral/*`） | `referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen`（`risk_held`） | **状态驱动**（不随点击清零，审核/打款/释放或作废后归零） |
+| 订单管理（`/recharge-audit`、`/recharge-audit/*`） | `payment_orphans_pending_review` | **状态驱动**（不随点击清零，结案/补单/忽略后归零） |
+| 分站管理（`/site-admin`、`/site-admin/*`） | `site_withdrawals_pending`、`fund_anomalies_open`、`pending_partner_leads` | **状态驱动**（不随点击清零，提现审核/异常闭环/意向审核后归零） |
 
 多职责菜单项（推广管理、分站管理、站长推广管理）绝不把不同语义的数字强行相加：仅单项大于 0 时显示该数字，多项同时大于 0 时显示非数字待办提示（`mixedLabel`）。

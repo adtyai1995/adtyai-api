@@ -6,7 +6,7 @@
 
 - Access Token 是有效期 15 分钟的 JWT，只保存在浏览器内存中，通过 `Authorization: Bearer <token>` 发送。
 - Refresh Token 是随机不透明值，有效期最长 30 天。浏览器只通过 `HttpOnly`、`SameSite=Strict` Cookie 持有它；服务端仅保存 HMAC 摘要，并在每次刷新时轮换。
-- Refresh Cookie 名为 `adtyai_refresh`。`adtyai_has_session` 是 Refresh Cookie 的会话提示，值恒为 `1`，`Path=/`、非 `HttpOnly`，与 Refresh Cookie 同时写入、同时清除、同一过期时间。它只声明"曾签发过 Refresh Cookie"，不含任何凭据，也不参与任何鉴权判定；伪造它唯一的效果是自费一次注定失败的 refresh。它存在的原因是 Refresh Cookie 被 `HttpOnly` 和 `Path=/api/user/auth` 双重限制，`/` 上的页面无法判断自己是否匿名，否则每次冷启动都要发一次注定 401 的 refresh，而该请求还会占用按 IP 计数的 `CriticalRateLimit` 配额。
+- Refresh Cookie 名为 `adtyai_refresh`。`adtyai_has_session` 是 Refresh Cookie 的会话提示，值恒为 `1`，`Path=/`、非 `HttpOnly`，与 Refresh Cookie 同时写入、同时清除、同一过期时间。它只声明"曾签发过 Refresh Cookie"，不含任何凭据，也不参与任何鉴权判定；伪造它唯一的效果是自费一次注定失败的 refresh。它存在的原因是 Refresh Cookie 被 `HttpOnly` 和 `Path=/api/user/auth` 双重限制，`/` 上的页面无法判断自己是否匿名，避免公开页冷启动时无谓发送注定返回 401 的 refresh 请求。
 - `user_sessions` 是登录会话控制面，记录设备、IP、登录方式、最后活跃时间、到期时间和撤销状态。数据库中的 Session 状态是最终权威；撤销传播速度取决于下文所述的 Redis 拓扑。
 - 用户的密码、状态、角色、分组或安全因子发生安全相关变化时，`auth_version` 会递增并使旧登录会话失效，同时刷新授权缓存。
 - Redis 缓存保存用户鉴权快照和登录会话快照。版本栅栏和撤销 tombstone 防止旧缓存重新授权；Session 快照使用跟随 `SYNC_FREQUENCY` 的短 TTL，缓存未命中或未启用 Redis 时回退到数据库校验。
@@ -17,15 +17,15 @@
 
 多节点部署必须共用同一主数据库。登录 Session、账户级活跃 Session 上限和签发窗口计数都以数据库为权威，因此这些限制在应用节点间全局生效。Redis 中的 Session Hash（包含 `revoking`/`revoked` tombstone）只是缓存，其 TTL 为 Session 剩余寿命与有效 `SYNC_FREQUENCY` 中的较小值；`SYNC_FREQUENCY` 默认及非法值回退均为 `60` 秒。读取缓存不会续期，过期后会按 SID 回源数据库。延迟完成的 active 缓存回写只能使用其数据库观察窗口尚未消耗的 TTL，不能在撤销 tombstone 到期后重新启动一个完整缓存周期。
 
-| Redis 部署方式 | Session 状态传播 | 限流语义 |
+| Redis 部署方式 | Session 状态传播 | 认证防爆破语义（登录锁 / 单挑战错试计数） |
 | --- | --- | --- |
-| 所有节点共享 Redis | 正常撤销和版本发布通过同一缓存即时传播 | Redis 限流额度在所有节点间共享 |
-| 每个节点使用独立 Redis | 最迟在该节点 Session 缓存 TTL 到期后回源收敛，即不超过有效 `SYNC_FREQUENCY`；版本轮换期间，新 Token 在持有旧缓存的节点上可能短暂返回 401 | 每个节点独立计数，集群总额度最坏约为单节点阈值乘以节点数 |
-| 不使用 Redis | 每次 Session 校验直接读取数据库 | 使用各节点的内存限流器，额度同样按节点独立 |
+| 所有节点共享 Redis | 正常撤销和版本发布通过同一缓存即时传播 | 登录失败锁定、邮箱 OTP 与 2FA TOTP 单挑战错试计数在所有节点间共享 |
+| 每个节点使用独立 Redis | 最迟在该节点 Session 缓存 TTL 到期后回源收敛，即不超过有效 `SYNC_FREQUENCY`；版本轮换期间，新 Token 在持有旧缓存的节点上可能短暂返回 401 | 依赖 Redis 的防爆破计数按节点独立（应用层已移除业务频率限制） |
+| 不使用 Redis | 每次 Session 校验直接读取数据库 | 登录锁定与验证挑战状态在进程内存内维护，按节点独立 |
 
 `SYNC_FREQUENCY` 越大，独立 Redis 部署的陈旧窗口越长；值越小，每个活跃 SID 在每个节点上回源数据库的频率越高。默认配置下，持续活跃的 Session 每个节点最多约每 60 秒增加一次数据库主键点查。共享 Redis 时，撤销 tombstone 和版本发布仍保持即时传播。
 
-所有节点必须使用相同的 `SESSION_SECRET`。当多个节点连接同一个 Redis 时，还必须使用相同的 `CRYPTO_SECRET`，否则节点生成的缓存键摘要不一致，无法正确共享缓存。上述保证只覆盖登录 Session 鉴权的有界陈旧语义；限流额度及其他 Redis 缓存仍会受到 Redis 拓扑影响，不能据此认为整个控制面与拓扑无关。
+所有节点必须使用相同的 `SESSION_SECRET`。当多个节点连接同一个 Redis 时，还必须使用相同的 `CRYPTO_SECRET`，否则节点生成的缓存键摘要不一致，无法正确共享缓存。上述保证只覆盖登录 Session 鉴权的有界陈旧语义；登录锁、验证挑战计数及其他 Redis 缓存仍会受到 Redis 拓扑影响，不能据此认为整个控制面与拓扑无关。
 
 ## 浏览器接口
 
@@ -127,7 +127,7 @@ SESSION_COOKIE_TRUSTED_URL=https://panel.example.com,https://admin.example.com
 
 该开关只控制面板 Refresh Cookie 和 refresh/logout 的 OriginGuard，不会修改 relay、旧 billing dashboard、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。
 
-## 可信代理与 IP 限流
+## 可信代理与认证防爆破边界
 
 Gin 默认会信任所有代理提供的客户端 IP 请求头。本项目改为兼顾公网直连安全与反代拓扑的显式配置：
 
@@ -137,11 +137,11 @@ Gin 默认会信任所有代理提供的客户端 IP 请求头。本项目改为
 
 Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头，并从转发链右侧向左寻找首个非可信地址。因此常见 Nginx `$proxy_add_x_forwarded_for` 链中的公网客户端地址会阻止更左侧的伪造前缀生效。使用 `private` 的残余风险是：能够从同一私网直接访问应用的其他机器或容器仍可伪造这些请求头；生产部署应优先配置精确代理地址（或在公网直连场景保持未设置/`none`）。
 
-Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 实现。这是有意的语义变化：窗口边界两侧可分别打满一次，极短时间内通过量最高约为配置值的两倍。例如 `20 次/20 分钟` 在边界可通过约 40 次。帐户级 Session 上限和签发窗口继续控制数据库增长；如未来需要严格抑制边界突发，需单独迁移为 ZSET 滑动窗口。登录失败锁定（`common/login_lock.go`）在 Redis 与内存模式下均采用滑动窗口语义，每次登录失败会刷新锁定 TTL，并与密码错误返回统一提示以防账号枚举。
+**零业务限流与认证防爆破解耦**：全站应用层与边缘节点已全面移除业务 API 频率与并发限制（`d4fc6658`，流量防刷统一交由 Cloudflare WAF/边缘安全承接）。账户安全防爆破独立保留以下防线：
 
-用户级模型成功请求限流仍使用原有 Redis List 近似滑动窗口，但列表时间戳统一写为 UTC。滚动升级期间，旧节点写入的本地时间字符串和新节点写入的 UTC 字符串无法从格式上区分，可能在一个模型限流窗口内临时误放行或误拒绝。所有节点升级完成并经过一个完整窗口后会自然收敛；本次升级不会切换 Key 或主动删除现有列表。
-
-开放注册仍会受 Critical IP 限流保护，但分布式 IP 多账号攻击不能仅靠 IP 限流阻止。公网开放注册的部署应同时启用 Turnstile 和邮箱验证；更强的设备或多维风控需作为独立安全项目设计。
+- **登录失败锁定**（`common/login_lock.go`）：同一账号密码连续错误达到上限后触发锁定窗口，在 Redis 与内存模式下均采用滑动窗口语义，每次登录失败会刷新锁定 TTL，并与密码错误返回统一提示以防账号枚举；TOTP 验证不解除正常登录锁。
+- **邮箱 OTP 与 2FA TOTP 单挑战错试上限**：对邮箱一次性验证码（注册、绑定、重置、二次验证）及 2FA TOTP 强制实施单次挑战错试次数上限（连续错试达上限即作废当前挑战或触发短期锁定），同时保留 TOTP 已用时间步防重放。
+- **开放注册防护**：公网开放注册部署应启用 Turnstile 人机验证与邮箱验证；账户级 Session 上限和签发窗口继续控制数据库增长。
 
 ## PAT 调用契约
 
@@ -152,8 +152,8 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 - scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受内置无锁权限引擎（`service/authz`，持久化于 `authz_policies`）保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
 - 每条面板路由都必须声明所需 scope。未声明的路由一律拒绝（403 `ACCESS_TOKEN_ROUTE_UNDECLARED`），scope 不足返回 403 `ACCESS_TOKEN_SCOPE_DENIED`，令牌过期返回 401 `ACCESS_TOKEN_EXPIRED`。
 - PAT 不能创建、改名或撤销 PAT，也不能管理登录会话；这些接口只接受浏览器登录会话。
-- PAT 可以完成二次验证，Proof 绑定到该令牌，并且令牌必须持有该操作对应的 scope：`channel.key.read` 需要 `channel:secret_view`，对普通用户的 `admin.user.*` 按具体操作分别需要 `adty_user:delete`、`adty_user:quota` 或 `adty_user:write`，本人的密码、2FA、账号绑定和注销需要 `account_security:write`。创建管理员账号（`admin.user.create`）、`promote`/`demote`、修改 `admin_permissions` 以及所有针对管理员及以上目标用户（`role >= RoleAdminUser`）的变更操作（编辑、禁用/启用、删除、关闭 2FA、清除绑定等）仅接受浏览器登录会话，PAT 一律拒绝。
-- 通过 PAT 完成的安全变更（如修改密码、2FA 等）会让该用户的所有浏览器登录会话下线，令牌本身保持可用。
+- **PAT 禁止通过 Step-Up 二次验证**：`/api/verify`、`/api/verify/methods`、`/api/verify/email-code` 及全站所有挂载 `middleware.RequireSecurityProof` 的高危写操作路由均在中间件入口统一拒绝 PAT（`session-only`），仅允许交互式浏览器实时会话完成二次验证并执行（覆盖渠道密钥查看 `channel.key.read`、安全边界配置 `option.security.update`、任务插件写入、账户安全变更、`admin.user.*` 管理变更、财务/分站/站长/员工高危写操作等）。
+- 浏览器会话完成的安全变更（如修改密码、2FA 等）会递增 `auth_version` 吊销旧浏览器登录会话；其余无需 Step-Up 但显式标记 `session-only` 的端点同样拒绝 PAT。
 - 用户被禁用期间，其令牌全部不可用，重新启用后恢复；注销或删除用户时，其令牌被删除。
 - 最后使用时间和 IP 每个令牌每分钟最多更新一次；更新失败不影响请求。
 
@@ -176,9 +176,9 @@ Telegram 绑定不走 `auth_flows`：已登录前端调用 `POST /api/adty/teleg
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email, telegram}`）：`DELETE /api/user/:id/bindings/:binding_type`。
 
-这些 `admin.user.*` scope 只对管理员及以上角色签发；产品前端的重要操作支持从账户已启用的验证方式（`password`、`email_code`、`2fa`）中任选其一完成二次验证（密码登录始终保持开启且禁止关闭；Root 账号已移除 `root_exempt`，执行高危操作均强制要求二次验证，且已启用 2FA 的 Root 须通过 `2fa` 或 `password` 校验，不能仅凭邮箱验证码放行；Passkey 已彻底移除）。通过 PAT 调用上述接口时，仅允许操作普通用户（`role < RoleAdminUser`），令牌需持有对应的 `adty_user:{delete,quota,write}` scope 并按要求完成二次验证；创建管理员（`admin.user.create`）、角色升降级（`promote`/`demote`）、修改 `admin_permissions`、修改安全边界系统配置（`option.security.update`）以及任何针对管理员及以上目标用户的敏感操作均仅支持浏览器登录会话，一律拒绝 PAT。
+这些 `admin.user.*` scope 只对管理员及以上角色签发；产品前端的重要操作支持从账户已启用的验证方式（`password`、`email_code`、`2fa`）中任选其一完成二次验证（密码登录始终保持开启且禁止关闭；已移除 `VerificationMethodSession`、`passkey` 与 `root_exempt`）。**Root 启用 2FA 禁降级红线**：Root 账号一旦启用 TOTP 2FA，执行所有高危控制面操作与重新生成恢复码时**强制仅允许实时 `2fa`（TOTP）动态码，严禁回退密码、`email_code` 或备用恢复码**（普通登录仍接受有效 TOTP 或未用备用恢复码）；如 Root 丢失 2FA 设备或密码，仅允许通过服务器本地 Break-Glass CLI 应急重置。此外，所有需要二次验证（Step-Up）的路由及 `/api/verify*` 均强制 `session-only`，**一律拒绝 PAT**。
 
-Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 scope，不能跨用户、跨会话或跨用途复用。对 PAT 而言，Proof 绑定的“登录会话”就是令牌本身。
+Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 scope，不能跨用户、跨会话或跨用途复用，且严禁绑定 PAT。
 
 ## 升级注意事项
 
@@ -188,8 +188,7 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 - `user_sessions.previous_refresh_hash` 会从定长 `char(64)` 迁移为 `varchar(64)`。应用会兼容读取历史定长字段留下的空格填充；迁移后的目标结构必须保持幂等，连续启动不应反复执行列类型变更。
 - 仅 master 节点定时清理过期登录会话、超过配置保留期的 revoked 会话和已过保留期的 AuthFlow。
 - 未配置或留空 `TRUSTED_PROXIES` 时默认采用严格直连模式（不信任任何代理，行为与 `none` 相同）；部署在回环/常见私网反向代理后需显式设为 `private`，生产推荐显式配置反代 IP/CIDR（如 `127.0.0.1/32,10.0.0.0/8`）。
-- Redis 限流从近似滑动窗口改为原子固定窗口，存在明确的边界双倍突发语义。
-- 用户级模型成功请求限流的 UTC 时间戳在滚动升级期间存在一个窗口的混合格式过渡，期间可能临时误放行或误拒绝。
-- 自建客户端应按新的 AuthBundle、`flow_token` 和 Security Proof 契约升级；PAT 客户端可直接移除 `New-Api-User`。
+- 全站应用层业务限流已全面移除（`d4fc6658`），不再依赖历史 Redis 固定窗口或用户级模型限流列表；登录失败锁定及邮箱 OTP / 2FA TOTP 单挑战错试上限在升级后独立生效。
+- 自建客户端应按新的 AuthBundle、`flow_token` 和 Security Proof 契约升级；PAT 客户端可直接移除 `New-Api-User`，且不再支持使用 PAT 调用任何 Step-Up 路由。
 - 旧版无作用域 PAT（`users.access_token`）及其过渡期逻辑已彻底退役移除；所有 PAT 均存放在 `user_access_tokens` 并强制校验细粒度 scope。
 - 删除了 `/api/user/token*` 接口，改为 `/api/user/access_tokens`。

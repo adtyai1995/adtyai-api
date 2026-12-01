@@ -4,7 +4,7 @@
 
 ## 1. 部署和初始化
 
-- [ ] 按 [deploy.md](deploy.md) 第 1–4 节初始化宿主机目录并执行 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs`，确认 `adtyai-api` 以非 root `10001:10001` + `read_only: true` + `tmpfs /tmp (256m)` + `DiskCachePath=/data/cache` 正常启动；`docker network inspect` 确认网关和 `TRUSTED_PROXIES` 一致，日志里没有 `TRUSTED_PROXIES is unset`。
+- [ ] 按 [deploy.md](deploy.md) 第 1–4 节初始化宿主机 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 目录，确认 `adtyai-api` 按实际安全基线（`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`tmpfs /tmp` 与可写数据/日志卷）正常启动；若同时部署香港边缘节点，核验 `adtyai-edge` 的 `read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与命名卷 `edge_cache:/var/cache/nginx`；`docker network inspect` 确认网关和 `TRUSTED_PROXIES` 一致，日志里没有 `TRUSTED_PROXIES is unset`。
 - [ ] 配 Nginx 之前，用 SSH 隧道（`ssh -L 3000:127.0.0.1:3000 <服务器>`）打开 `http://localhost:3000`，完成初始化向导，只建超级管理员。
 - [ ] 建好超级管理员后再按 deploy.md 第 5 节开放 Nginx 和防火墙；之后的后台设置都用正式域名登录后改。
 - [ ] 生产环境统一锁定不可变 `sha-<7位>` 标签（`ghcr.io/adtyai1995/adtyai-api:sha-<7位>`、`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`），严禁使用 `:main` 或 `:latest`；GHCR 包的可见性和 deploy.md 第 3 节选的拉取方式一致。
@@ -51,7 +51,7 @@
 - [ ] 渠道亲和打开。
 - [ ] **不要关数据导出**（DataExportEnabled），概览的数据依赖它。
 - [ ] 流式保活：「系统设置 → 模型 → Global Model Configuration」打开「Keep-alive Ping」，间隔设 30 秒（初始是关、60 秒）。不开的话，推理模型等首字超过 125 秒会被 Cloudflare 以 524 断开。
-- [ ] 按用户限流（安全设置 → 按用户限流）：定好开关和默认的 RPM、TPM、并发数（`adty_limit_setting`）。多实例时必须先接好 Redis。
+- [ ] 认证防爆破与人机验证（全站已移除业务限流）：确认应用层不启用按用户/Key/模型的 RPM/TPM/并发限流；实测密码错误登录锁定窗口、邮箱 OTP 验证码与 2FA TOTP 的单挑战错试上限，并按站点需求核验 Turnstile 人机验证与 Root 开启 2FA 后高危操作强制仅实时 TOTP（禁止降级密码/备用码及 PAT）。
 
 ### 条款
 
@@ -75,7 +75,7 @@
 
 ### 运营
 
-- [ ] Telegram：在「系统设置 → 运营 → Telegram bots」保存两个机器人的 Token 并启用，确保已配置 `ADTY_TELEGRAM_ALLOW_NETWORK=1`，再于个人页（`/profile`）绑定用户机器人；Root 仅在「系统设置 → 运营 → Telegram bots」下方绑定管理机器人，非 Root 且具有工单权限的主站管理员在个人页（`/profile`）绑定管理机器人，最后点「发送测试」确认收到测试通知。
+- [ ] Telegram 双 Bot：**本期暂缓（不阻塞上线）**。确认前端 Telegram 配置与绑定入口保持隐藏、路由默认关闭，生产 `.env` 中 `ADTY_TELEGRAM_ALLOW_NETWORK` 设为 `0`；待后续正式启用期再按双 Bot 规则单独联调。
 - [ ] 系统翻译：在「系统设置 → 运营 → System translation」选平台模型或独立接口并保存，点「测试连接」通过；按需设每日调用上限。
 - [ ] 模型探活：在「系统设置 → 内容 → 服务监控 / 模型探活」确认内置轻量模型/图片探活引擎的探活间隔（`console_setting.model_probe_interval_minutes`、`image_probe_interval_minutes`）与超时（`model_probe_timeout_seconds`），并执行一次手动探活确认渠道状态页（`/model-status`）与控制台概览展示正常（模型广场 `/pricing` 不展示连通性，不再轮询外部 Uptime Kuma）。原「系统设置 → 运营 → 分组健康」已退役，不再配置。
 
@@ -83,7 +83,7 @@
 
 - [ ] 发件走 Resend 或 Amazon SES。
 - [ ] 正式主站域名 `adtyai.com` 配好 SPF、DKIM、DMARC。
-- [ ] 用主站及分站测试邮箱各收一封内置英文系统邮件（验证码和重置邮件）：确认收件箱送达正常、未进垃圾箱且 SPF/DKIM/DMARC 校验通过，核对发件地址、英文文案、本站站名和按钮目标；分站 Logo 应来自本站，关闭图片后站名、验证码、链接仍可读。
+- [ ] 用主站及分站测试邮箱分别收发中英文内置事务邮件（验证码、密码重置及关站迁移同封双语通知）：确认收件箱送达正常、未进垃圾箱且 SPF/DKIM/DMARC 校验通过，核对发件地址、中英文双语文案（按收件人语言偏好择一，迁站通知同封双语）、本站站名和按钮目标；分站 Logo 应来自本站，关闭图片后站名、验证码、链接仍可读。
 
 ## 6. 支付实测
 
@@ -93,7 +93,7 @@
 
 ## 7. 推广和后台权限实测
 
-- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（按条 `available_at` 满 24 小时成熟解锁；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均校验满 24h 成熟并受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；仅营业中分站站长线下给推广员打款的外部提现受 72 小时推广员异议冷却保护） → 未消费本金退款不冲回消费返佣、已消费本金人工退款/外部拒付按原单消费分摊比例触发三方联动扣回。
+- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（入账即可用、0 冻结期；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；营业中分站站长上传打款凭证后释放冻结、无 72 小时冷却，关站后由主站推广财务接管代付） → 核验主站、分站及 Root 后台均无客户站内充值退款入口残留，并实测外部支付商异常支付/拒付事件在 `/recharge-audit` 异常队列中的凭证核查与结案流程。
 - [ ] 推广管理（`/admin-referral`）的「佣金明细」与「后台操作记录」页签能对上这几步的每一笔佣金变动与审核记录（原「计佣任务」「佣金流水」前端页签已移除）。
 - [ ] 建一个管理员，分别套用客服、运营、财务预设，确认菜单和接口都按权限放行。
 
@@ -109,8 +109,8 @@
 
 - [ ] 按 deploy.md 第 7 节做真实 IP 验证（用户设置里要打开「记录 IP」）。
 - [ ] 真实 IP 验证通过之后，把批量注册阈值改回 3。
-- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练，恢复后执行 `sudo chown -R 10001:10001 /opt/adtyai/data /opt/adtyai/logs` 并确认非 root `read_only: true` 容器正常写日志、缓存与上传文件；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。
-- [ ] 数据保留：在「数据保留」页为各分类设保留期（API 日志和工单最低 90 天；订单、支付事件、资金流水、任务产物不会被自动删）。主节点每 24 小时自动清理一次，跑完在「数据保留」页下方的「最近的清理记录」看每类删了多少（接口 `GET /api/adty/admin/data-retention/runs`）。
+- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练，确认 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 权限正常且在 `cap_drop: [ALL]` + `no-new-privileges: true` 容器下正常写日志、缓存与上传文件；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。
+- [ ] 数据保留：在「数据保留」页为各分类设保留期（API 日志和工单最低 90 天；订单及支付事件、资金流水永久不自动删；任务产物 `task_artifacts` 按平台默认保留，到期或注销账号均不自动删除；通知历史按永久保留排除自动清理）。主节点每 24 小时自动清理一次，跑完在「数据保留」页下方的「最近的清理记录」看每类删了多少（接口 `GET /api/adty/admin/data-retention/runs`）。
 
 ## 10. SEO
 
@@ -144,7 +144,7 @@
 ### 走一遍
 
 - [ ] 用测试账号：Root 创建分站（填写 `owner_username`/`owner_password` 创建全新独立纯管理端站长账号）→ 设全站倍率 → 在站长中心「充值赠送」配置本站 USDT 赠送比例 → 在分站注册客户 → 充值 → 调用（流式和非流式各一次）→ 核对当小时预估与整点小时结算后入账的可用收益和钱包流水 → 站长在「收益提现」页申请 USDT 收益提现，Root 在「分站管理 → 提现」标记打款中、记录打款 → 关站并把客户转回主站。每一步都核对一次「客户付 = 平台收 + 站长赚」；普通管理员创建/旧申请审批及用户自助申请均应被拒绝。
-- [ ] 分站合作与老站长推荐开站：确认主站公开 `/partner` 正常提交意向并展示招商 Telegram，分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容且无 favicon 泄露；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时终态净平台供货成本默认 5%（每小时整点批量结算、按条 `available_at` 满 24 小时成熟解锁、仅见脱敏 `Site #ID`）结算进老站长收益钱包。
+- [ ] 分站合作与老站长推荐开站：确认主站公开 `/partner` 正常提交意向并展示招商 Telegram，分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容且无 favicon 泄露；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时终态净平台供货成本默认 5%（每小时整点批量结算、入账即可用、0 冻结期、仅见脱敏 `Site #ID`）结算进老站长收益钱包。
 - [ ] 自定义域名：按两种 role 各加一个测试域名。`role=site` 的域名可浏览、登录、充值、管密钥并拒绝模型调用（403）；`role=base_url` 的 API 地址验证模型中转（`/v1`、`/v1beta`、`/mj`；Playground 已删除，`/pg` 应 404）及本站页面/探活接口，且禁止访问平台管理接口（403）。两种域名都要验证主站 Key、其他分站 Key 和未知 Host 的请求被拒绝。
 - [ ] 邮件：分站客户的验证码、找回密码邮件，链接是分站地址，站名是分站站名；用伪造的 Host 请求找回密码，收到的链接仍然是用户所属站点的地址。
 - [ ] 支付：分站客户用支付宝付款，付完回到分站钱包。
@@ -154,7 +154,7 @@
 ### 中国大陆首页加速（选配，按 deploy.md 第 12 节）
 
 - [ ] 在阿里云根域 `adtyai-fz.top` 默认线路添加一次 `_acme-challenge.adtyai-fz.top CNAME wild.acme.adtyaicf.top`；源站 `.env` 配置 `ADTY_EDGE_TOKEN` 与 `ADTY_EDGE_ALLOW_IPS`，将香港 VPS 公网 IPv4 写入 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 刷新 Nginx 白名单与 UFW `adtyai-edge` 规则。
-- [ ] 在「分站管理 → 域名设置 → 中国大陆首页加速」填写一个或多个香港节点 IPv4（单节点填 1 行、多节点填多行）并先勾选 Let's Encrypt 测试环境验证通过，再切回生产环境确认 `*.adtyai-fz.top` 泛域名证书签发 `ready`；确认香港节点 `adtyai-edge` 容器（锁定不可变 `sha-<7位>`、`read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与非持久磁盘卷 `/var/cache/nginx`）正常拉取清单、通过 `nginx -t` 并命中静态缓存，同时拒绝未知 Host 与 `api-sN.adtyai-fz.top`。
+- [ ] 在「分站管理 → 域名设置 → 中国大陆首页加速」填写一个或多个香港节点 IPv4（单节点填 1 行、多节点填多行）并先勾选 Let's Encrypt 测试环境验证通过，再切回生产环境确认 `*.adtyai-fz.top` 泛域名证书签发 `ready`；确认香港节点 `adtyai-edge` 容器（锁定不可变 `sha-<7位>`、`read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与命名卷 `edge_cache:/var/cache/nginx`）正常拉取清单、通过 `nginx -t` 并命中静态缓存，同时拒绝未知 Host 与 `api-sN.adtyai-fz.top`。
 - [ ] 验证阿里云按用途分流：平台网站域名（`role=site`）存在 `default -> edge.adtyaicf.top` 与 `internal -> cn.adtyaicf.top`；平台 API 域名（`role=base_url`）仅存在 `default -> edge.adtyaicf.top`，不经香港节点。
 - [ ] 验证站长自定义域名极简绑定（新域名先提域名再加 2 条默认线路 CNAME 即可生效、无需 TXT；跨站认领历史释放域名仍强验 TXT；可选中国大陆首页加速默认折叠、支持展开第 1 步 `_acme-challenge` 并行预签与「立即检测证书」、仅在域名 `active` 且证书 `ready` 后才展示第 2 步大陆 CNAME；自定义 API 域名不展示）、Root 后台「一键回切 Cloudflare」（将 `cn.adtyaicf.top` 安全切换为指向 `origin.adtyaicf.top`/`edge.adtyaicf.top` 的橙云 `CNAME` `proxied=true`；缺失合法回源目标时拒切并高优告警，绝不退化为指向死机香港 IP 的橙云 A 记录）/「切回香港边缘节点」（恢复全部已配置节点灰云 TTL 60s）、每分钟并发多节点 HTTPS SNI 探活与节点明细表（含开启「自动摘除故障节点与全挂回切」后的连续 3 次失败摘除、连续 5–10 分钟稳定健康 + 15 分钟切换冷却窗恢复加回/自动切回，以及 Redis 不可用时降级只读监控不自动切回行为）。
 

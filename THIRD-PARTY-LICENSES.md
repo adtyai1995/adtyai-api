@@ -3,7 +3,7 @@
 This file summarizes direct third-party dependencies used by distributed builds of this project.
 It is an engineering compliance artifact and should be kept with Docker images, standalone binaries, and frontend bundles.
 
-Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` module), `web/package.json`, and `docs-site/package.json` (built into `/app/docs` in Docker images). Offline email-template tooling under `scripts/mail/package.json` (not distributed in release binaries or Docker images) is excluded.
+Scope: direct dependencies from `go.mod` (including the in-repo `relaykit` module), `web/package.json`, `docs-site/package.json` (built into `/app/docs` in Docker images), and `scripts/mail/package.json` (offline React Email template generator for embedded Go transactional email templates).
 Versions below are the resolved versions for the checked-in manifests and lockfiles. Go module versions are listed separately when the standalone modules resolve different versions. Transitive dependencies should be audited before a final external release.
 
 ## Dependency Inventory
@@ -99,6 +99,9 @@ Versions below are the resolved versions for the checked-in manifests and lockfi
 | web      | development | npm       | `vitest`                                                | `5.0.4`                              | MIT                     |
 | docs-site | development | npm      | `vitepress`                                             | `1.6.4`                              | MIT                     |
 | docs-site | development | npm      | `vue`                                                   | `3.5.13`                             | MIT                     |
+| scripts/mail | development | npm   | `react`                                                 | `19.2.6`                             | MIT                     |
+| scripts/mail | development | npm   | `react-dom`                                             | `19.2.6`                             | MIT                     |
+| scripts/mail | development | npm   | `react-email`                                           | `6.11.16`                            | MIT                     |
 
 ## License Texts
 
@@ -230,3 +233,7 @@ https://openfontlicense.org/open-font-license-official-text/
 
 When distributing font files, preserve the OFL license text, copyright notices,
 and reserved font name restrictions supplied by the upstream font project.
+
+## Offline Tooling Notices (`scripts/mail/package.json`)
+
+- **`react-email`** (`6.11.16`): MIT License — https://github.com/resend/react-email (used offline to generate embedded transactional email templates in `service/templates/transactional.gohtml`).

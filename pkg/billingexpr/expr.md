@@ -100,7 +100,7 @@ Anthropic 的独立缓存计数语义不采用这一 OpenAI 图片拆分。
 
 ### 旧定价转换
 
-旧倍率和旧按次模式仍可运行，管理界面标记为弃用，新建定价默认使用表达式。
+Plan A 单轨计费表达式已全面接管内置默认定价（统一收敛于 `setting/billing_setting/`，禁止向旧倍率表新增内置模型价格），管理界面新建与维护定价默认使用表达式；旧倍率和旧按次模式仅保留历史配置兼容与迁移转换能力。
 `POST /api/option/model_pricing/convert` 接收 `{model_name, pricing}`，其中 `pricing`
 为完整的旧定价草稿，缺少的键继承运行时默认值。接口返回表达式及本次转换使用的生效定价快照，或具体不支持原因，不写数据库。
 管理界面先用该快照显示左右对照预览，确认后才更新草稿；取消不改变原草稿。
@@ -467,7 +467,7 @@ When a request arrives and the model uses `tiered_expr` billing:
 4. Converts output to quota: `rawCost / 1,000,000 * QuotaPerUnit`. For token-priced leaves, multiplies this reservation by `quota_setting.pre_consume_multiplier` (default 1; any finite positive decimal). The multiplier does not change context-length tier selection, actual settlement, or request-priced leaves. The snapshot freezes the multiplier for image quantity retries; group retries reuse the multiplied reservation. Older snapshots with no multiplier retain a factor of 1.
 5. Creates `BillingSnapshot` and stores it on `RelayInfo`. Expression and request state stay frozen for settlement. An auto-group retry refreshes group-dependent fields from the selected group before the next upstream attempt. If a free initial group skipped pre-consume and the retry selects a paid group, the billing session is created before that attempt. If an existing session moves to a more expensive group, its reservation is raised to that group's estimate before sending; cheaper groups are refunded only after actual usage is settled.
 
-Wallet trust bypass uses `quota_setting.trust_quota_usd` (default 10 USD; 0 disables bypass). Both the wallet and any limited API token must exceed the threshold. The wallet must still cover the estimated reservation before bypass is considered. Subscriptions and asynchronous tasks do not use this bypass. Legacy token-ratio pricing also reserves estimated input cost times the multiplier, without the former `PreConsumedQuota` floor or output-token estimate. Task usage pricing is unchanged.
+For ADTY zero-overdraft enforcement, wallet requests never bypass pre-consume via `quota_setting.trust_quota_usd` (the legacy setting key is retained only for compatibility and has no effect on wallet requests): every paid wallet request atomically reserves its estimated quota upfront and is rejected before upstream submission if balance is insufficient. Legacy token-ratio pricing also reserves estimated input cost times the multiplier, without the former `PreConsumedQuota` floor or output-token estimate. Task usage pricing is unchanged.
 
 ### 4. Settlement (Actual Billing)
 

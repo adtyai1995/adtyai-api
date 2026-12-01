@@ -163,7 +163,7 @@ ADTY AI is a white page with one blue line drawn across it. The ground is pure w
 
 Density runs in two registers. Public pages are spacious: 1320px container, 96 to 128px between sections, display type at up to 83px, large 24px-radius gray tiles. The console is compact: 14px system text, 32px controls, 12px radius, hairline rings. Both share the same palette, the same blue, the same ink, so a visitor moving from the home page into the console never feels a brand change.
 
-The build carries a factual tone into its visuals: illustrations are product mechanisms (a diff of the base URL, a hold/settle/return ledger, a 24-slot probe strip), labeled as examples, never invented metrics. User-selectable theme presets (`theme-presets.css`) can still override the palette per user; a subsite may only swap name, logo and favicon, never colours or taglines.
+The build carries a factual tone into its visuals: illustrations are product mechanisms (a diff of the base URL, a hold/settle/return ledger, a 24-slot probe strip), labeled as examples, never invented metrics. Only the official Light and Dark themes are provided (no user-selectable theme presets); a subsite may only swap name, logo and favicon, never colours or taglines.
 
 **Key Characteristics:**
 - White-dominant: white page, white cards, a white console work surface on a barely tinted frame; pale gray tiles carry grouping.
@@ -206,7 +206,7 @@ A white-and-ink palette with a single saturated blue; every neutral is tinted fa
 ### Named Rules
 **The One Blue Rule.** ADTY logo blue is the only accent. It marks one word in a headline, the primary action, and at most one solid tile per bento. Chart and overview accents (teal, green, violet, rose) live only inside charts and data badges.
 
-**The Locked Palette Rule.** A subsite swaps its name, logo and favicon only. It never changes colours or taglines; the palette above is the platform's, not the site's. Per-user theme presets are the only sanctioned palette override.
+**The Locked Palette Rule.** A subsite swaps its name, logo and favicon only. It never changes colours or taglines; the palette above is the platform's, not the site's. Only the official Light and Dark themes are provided; there are no per-user theme presets.
 
 **The Honest Signal Rule.** Status visuals show only measured values. An hour, group or probe with no sample shows a dash or a dashed empty slot in neutral, never a green bar and never 100%.
 

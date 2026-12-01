@@ -13,33 +13,33 @@
 - 脚本放 `scripts/adty/`，工程文档放 `docs/adty/`，用户文档站源码放 `docs-site/`。设计稿与临时调研材料不进仓库。
 
 **约定 B：模块边界与结构维护**
-- 保持核心入口与公共挂载点清晰可控：`router/api-router.go`（`SetApiRouter` 末尾调用 `SetAdtyRouter`）、`main.go`（`model.InitDB()` 前检查 PostgreSQL，加载 `.env` 后调用 `service.InitAdtyRuntimeEnv()`，`authz.Init` 开启后台权限快照，`service.StartAdty()` 启动后台任务并在停机时调用 `service.StopAdtyBackgroundTasksWithContext`）、`model/main.go`（调用 `MigrateAdtyTables`）、`middleware/auth.go`（后台权限检查）、`controller/user.go`（用户生命周期钩子）、`controller/option.go`（分组与密钥校验）、`model/log.go`（日志投影、TPM 计数）、`model/payment_order.go`、`i18n/i18n.go`（加载 `adty.zh-CN.yaml`、`adty.en.yaml` 并归一非正式语言）、`web/src/styles/theme.css`（主题）。
-- 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（公开页高频键，`<= 80 KiB`）及按需加载的 `zh-console.json`，后端仅保留 `zh-CN.yaml`、`en.yaml` 与 `adty.zh-CN.yaml`、`adty.en.yaml`；`zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 语言包已彻底移除，不得恢复。
+- 保持核心入口与公共挂载点清晰可控：`router/api-router.go`（`SetApiRouter` 末尾调用 `SetAdtyRouter`）、`main.go`（`model.InitDB()` 前检查 PostgreSQL，加载 `.env` 后调用 `service.InitAdtyRuntimeEnv()`，`authz.Init` 开启后台权限快照，`service.StartAdty()` 启动后台任务并在停机时调用 `service.StopAdtyBackgroundTasksWithContext`）、`model/main.go`（调用 `MigrateAdtyTables`）、`middleware/auth.go`（后台权限检查）、`controller/user.go`（用户生命周期钩子）、`controller/option.go`（分组与密钥校验）、`model/log.go`（日志投影）、`model/payment_order.go`、`i18n/i18n.go`（加载 `i18n/locales/zh-CN.json`、`i18n/locales/en.json` 并归一非正式语言）、`web/src/styles/theme.css`（主题）。
+- 正式语言仅保留简体中文与英文（与 `AGENTS.md` 一致）：前端仅保留 `en.json`、`zh.json`（公开页高频键，`<= 80 KiB`）及按需加载的 `zh-console.json`，后端仅保留 `i18n/locales/zh-CN.json` 与 `i18n/locales/en.json`；`zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 语言包已彻底移除，不得恢复。
 - 前端架构护栏：禁止跨 `web/src/features/*` 形成循环依赖，禁止 `web/src/components/layout/` 或 `web/src/routes/` 反向导入重型 feature 注册表（系统设置元数据统一收口在 `web/src/lib/system-settings-sections.ts`）；图表统一通过 `web/src/lib/vchart-core.tsx` 按需注册，密码加密统一走 WebCrypto，仅保留官方 Light/Dark 双主题，禁止回流 `@visactor/react-vchart`、`motion`、`node-forge`、`clsx`、`@fontsource-variable/lora`、`react-top-loading-bar`、`yace`、`@codemirror/lang-markdown`、`yaml`。
 - `web/src/routeTree.gen.ts` 由构建生成并入库。增删路由后先跑 `bun run build` 重新生成，确认无残留旧路由后再提交，禁止手工拼接修改。
 
 **约定 C：钱**
 - 计算一律用 `github.com/shopspring/decimal`，禁止用 float 直接加减和比较。新表金额列写 `type:decimal(20,8);not null;default:0`；decimal 读到 NULL 会报错，LEFT JOIN 查询必须 COALESCE。
-- 余额沿用整数额度：1 USD = 500000 额度。`QuotaPerUnit` 只接受 500000；保存其他值必须拒绝，已存的其他值加载时不生效，也不能在内存里改成另一个比例。入账额度 = (面额 + 加赠) × 500000，先 `.Floor()` 再转成整数。退款不能超过原单可退额度，不调用支付商退款 API；已消费部分只有主站明确授权时才能登记，差额和责任留在人工记录。
+- 余额沿用整数额度：1 USD = 500000 额度。`QuotaPerUnit` 只接受 500000；保存其他值必须拒绝，已存的其他值加载时不生效，也不能在内存里改成另一个比例。入账额度 = (面额 + 加赠) × 500000，先 `.Floor()` 再转成整数。客户站内充值退款已全面退役（`db3b74d5`），不调用支付商退款 API 且不再新增人工充值退款写入口；外部支付商已发生的拒付/撤回由 Root 凭凭证线下核实并记录异常审核。
 - 余额不能变负：每个钱包请求都要先预扣，余额不够直接拒绝；结算补扣最多扣到 0，没扣到的差额记入日志和账户短差记录，不暂停后续有余额时的新付费请求（见 [features.md](features.md) 的「余额下限」）。新写的扣费代码要走「预扣分摊 → `model.ApplyBillingSettlement` 结算」路径，不得直接改余额或绕过余额下限准入调用 `model.DecreaseUserQuota`。
 - 显示：美元、人民币保留 2 位；USDT 按网关返回的位数原样显示。
 - 支付商名：`bepusdt`、`adty_epay`。支付方式：`usdt.trc20`、`usdt.erc20`、`usdt.bep20`、`usdt.polygon`、`usdt.xlayer`、`alipay`、`wxpay`。
-- 订单表已收口为单一权威表 `payment_orders`（`model/payment_order.go`），状态包含 `pending`、`success`、`expired`、`failed`、`canceled`、`refunded`（`common/constants.go` 中的 `TopUpStatus*` 与 `model/payment_order.go` 中的 `AdtyTopupOrderStatus*` 常量）。
+- 订单表已收口为单一权威表 `payment_orders`（`model/payment_order.go`），现行状态包含 `pending`、`success`、`expired`、`failed`、`canceled`（历史已落库的 `refunded` 状态仅只读兼容，不再由站内充值退款写入；常量见 `common/constants.go` 的 `TopUpStatus*` 与 `model/payment_order.go` 的 `AdtyTopupOrderStatus*`）。
 - 后台「货币显示」设为 USD。TOKENS 显示模式会改变金额含义，报价接口直接拒绝（`service/adty_topup_quote.go` 中的 `adtyQuoteForSite`）。
 
 **约定 D：权限和密钥**
 - 后台接口一律用 `handlePermissionRoute(adminGroup, 方法, 路径, authz.AdtyXxx, 处理函数)` 注册，`adminGroup` 挂 `middleware.AdminAuth()`。只有超级管理员能做的（系统设置、易支付通道新增/编辑/更换/撤销/删除、管理员任免、分组管理）使用 `middleware.RootAuth()`（`middleware/auth.go` 中的 `RootAuth`），访问令牌规则登记为 `option:read` 或 `option:write`。
 - 存进 options 的密钥，键名必须以 `secret`、`Secret`、`Key`、`Token` 或 `api_key` 结尾，`GET /api/option/` 才会过滤掉（`controller/option.go` 中的 `GetOptions` 与密钥过滤逻辑）。易支付通道的商户密钥存在通道表的 `merchant_key` 列，字段带 `json:"-"`。
 - 任何密钥、私钥、生产 `.env` 均禁止提交进仓库（`.gitignore` 已忽略 `.env` 与 `.env.*`）。
-- AGPL：严禁删除 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.md` 和源文件版权头（`bun run copyright:check` 会校验），公开页脚不放历史署名、外部源码链接和客服邮箱。
+- AGPL：严禁删除 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.md` 和源文件版权头（`bun run copyright:check` 会校验）；依据 AGPLv3 §7(b) 与 `NOTICE`，主站与分站界面醒目的法律、关于、页脚或署名位置须合规保留 `"Frontend design and development by New API contributors."` 与原项目链接 `https://github.com/QuantumNous/new-api`（不将旧创作者名单或旧发行身份冒充为 ADTY AI 创作者，页脚亦不放客服邮箱）。
 
 **约定 E：文案和语言**
-- 正式语言只有简体中文 `zh-CN` 和英文 `en`。用户端、后台、站长和员工工作区、团队页、订单、资金说明、表单、错误、文档和站内通知均需双语齐备。内置邮件主题及正文统一使用英文。语言不改变美元记账、支付币种、站点或价格。
+- 正式语言只有简体中文 `zh-CN` 和英文 `en`。用户端、后台、站长和员工工作区、团队页、订单、资金说明、表单、错误、文档和站内通知均需双语齐备。内置事务邮件同步支持中英双语（普通事务邮件维护 `zh-CN` 与 `en` 两套模板按收件人语言偏好择一发送；正式关站迁移通知同封包含中英双语）。语言不改变美元记账、支付币种、站点或价格。
 - `zh-TW`、`fr`、`ja`、`ko`、`ru`、`vi` 的语言包已彻底移除，选择器、首页、文档和验收不得出现这六种语言。浏览器偏好是中文时用简体中文，否则用英文；用户手动选择优先。
 - 内容语言键和界面语言码不要混用。前端 i18next 正式界面语言码为 `zhCN`、`en`（`web/src/i18n/languages.ts`），内容键用 `zh-CN`、`en`。需要转换时统一调用 `toContentLang()` / `toIntlLocale()`。
 - 控制台接口的提示用 `common.ApiErrorT(c, "英文原文")`，译文放前端语言包，键就是英文原文。新的正式文案必须写入 `en.json` 和 `zh.json`（或 `zh-console.json`），并通过 `node scripts/adty/i18n-check.mjs` 验证。
 - 固定界面、订单状态和机器人通知沿用中英模板。获准的动态中文在保存时生成英文；失败时保留中文并标明英文未就绪。邮件不翻译站长填写的站名、用户名和业务数据；金额、订单号、模型名、URL 和占位符由程序插入。
-- 中转接口（`/v1`）的报错用 `i18n.T` / `i18n.Translate`，键常量写 `i18n/keys.go`（`MsgAdtyXxx = "adty.xxx"`），正式译文写中文和英文。邮件复用翻译键时显式取英文。
+- 中转接口（`/v1`）的报错用 `i18n.T` / `i18n.Translate`，键常量写 `i18n/keys.go`（`MsgAdtyXxx = "adty.xxx"`），正式译文写中文和英文。邮件复用翻译键时按目标语言（`zh-CN` 或 `en`）渲染。
 - 站名写 `ADTY AI`，正式语言均不翻译。代码里引用 `common.AdtyBrandName` 和前端的 `ADTY_BRAND_NAME`，不要另写字面量。
 - 对外名字：访客、调用 API 的人、上游服务商和浏览器开发者工具能看到的名字是 `ADTY AI` 或 `adtyai`（后端常量 `common.AdtyBrandName`、`AdtyBrandSlug`、`AdtyBrandURL`）。仓库地址为 https://github.com/adtyai1995/adtyai-api ，容器镜像为 `ghcr.io/adtyai1995/adtyai-api`，创作者为 `adtyai1995`。以下技术/许可标识保持不变：
   - Go 模块路径和 import 路径（`github.com/QuantumNous/new-api/...`）；
@@ -65,7 +65,7 @@
 - 提交信息：`feat(范围): …`、`fix`、`test`、`docs`、`ci`、`chore`。每次提交聚焦单一变更。
 
 **约定 H：开发环境（仓库在 Windows，WSL 用于 Linux 构建与测试）**
-- 仓库在 Windows 目录中维护，WSL2（Debian）经 `/mnt/c/` 同步到 Linux 本地副本 `~/adtyai/mirror/main` 进行依赖安装、构建与测试；`scripts/adty/check.sh` 默认拒绝在 `/mnt` 下运行（避免向 Windows 盘写入 Linux 依赖，确需覆盖可设 `ADTY_ALLOW_MNT=1`）。
+- 仓库在 Windows 目录中维护，WSL2（Debian）经 `/mnt/c/` 同步到 Linux 本地副本 `~/adtyai/mirror/adtyai-api` 进行依赖安装、构建与测试；`scripts/adty/check.sh` 默认拒绝在 `/mnt` 下运行（避免向 Windows 盘写入 Linux 依赖，确需覆盖可设 `ADTY_ALLOW_MNT=1`）。
 - 换行：克隆时设 `core.autocrlf=false`、`core.eol=lf`，全部文本文件严格保持纯 **LF**（`.gitattributes` 已声明所有代码、脚本与配置类型为 `text eol=lf`）。不要用 PowerShell 的 `Out-File`/`Set-Content` 写仓库文件。
 - 仓库局部提交身份固定为 `adtyai1995 <358059270+adtyai1995@users.noreply.github.com>`。
 - 只用 Linux 版工具：`check.sh` 开头校验 `git go bun node make` 均位于 Linux PATH 而非 `/mnt/c`。
@@ -79,11 +79,11 @@
 - 站长不可更换。Root 开站时通过 `owner_username`/`owner_password` 创建全新独立纯管理端站长账号并固定唯一站长，转让/交接写接口和前端入口必须拒绝。关站时客户和存续团队迁入主站；负责人已退出而关闭的团队不复活。
 - 站长界面只显示收益和保证金。经营钱包继续记账，但不出现在站长页面，站长充值汇总接口返回 403。
 - 分站客户的一级邀请佣金单独记账，不进主站 `referral_*`，也不进站长收益提现。成立时先冻结本站收益；收益不够时，只在 Root 已授权的保证金周期额度内冻结。两边都不够就保持待覆盖，不能转余额或提现。转到站内余额时扣掉对应冻结并在同一事务加可消费额度。站点营业期间现金提现由该站站长审核；站点关闭后存量分站客户邀请佣金提现由具备主站推广读取、审核与打款权限的主站推广财务席位（含 Root）承接；外部打款仅为支付宝或 USDT。提交、驳回、撤销或打款失败均不释放冻结；仅标记打款完成后退回原来源。最低额、手续费和人民币汇率未保存时拒绝现金方式，不抄 `adty_site_withdraw.*`，也不调用 `Referral.CreateWithdrawal`。
-- ADTY 的正式运行、部署、资金测试和验收只使用 PostgreSQL 18.x（主库和独立日志库均核对服务端版本）。SQLite 仅用于离线单元测试，不作为验收证据。
+- ADTY 的正式运行、部署、资金测试和验收只使用 PostgreSQL 18.x（主库和独立日志库均核对服务端版本 `180000 <= server_version_num < 190000`，仅支持 `ADTY_ALLOW_PG_NEWER=true` 作为向前演进逃生开关）。SQLite 仅用于离线单元测试，不作为验收证据。
 - 全平台只有一种充值额度兑换码（`adty_vouchers`）。优惠码已整条删除，报价和下单不再接受优惠码；兑换码不是优惠加赠，也不产生渠道赠金或邀请佣金。
-- 团队只有一个负责人，不能转让。负责人退出或注销时关闭团队，共享余额保留，不自动退款或分给成员。绑定的 Key 只扣团队共享余额。主站团队最终价 = 主站当前分组售价 × 团队折扣（`0 < discount <= 10`，最多 4 位小数）；分站团队定价基准为供货价，最终价 = `max(供货价, 供货价 × 分站团队倍率)`，分站团队倍率限定为 `1.0x–10.0x`（最多 4 位小数），低于下限时直接拒绝（`ErrAdtySubsiteTeamDiscountBelowFloor`）。
-- Telegram 只有两个通知机器人：用户通知、管理通知。Token 仅 Root 配置，加密保存、脱敏展示，变更走二次验证。绑定不复用 Telegram OAuth，也不能登录、找回密码或充当二次验证。机器人不能查询或修改账户、余额、Key、退款或提现。
-- 工单附件只允许图片。客户接口不能返回内部备注。客服身份不授予退款、调额、提现、Key 或钱包权限。
+- 团队只有一个负责人，不能转让。负责人退出或注销时关闭团队，共享余额保留，不自动分给成员。绑定的 Key 只扣团队共享余额。主站团队最终价 = 主站当前分组售价 × 主站团队折扣（`0 < discount <= 1`，最多 4 位小数）；分站团队定价基准为供货价，最终价 = `max(供货价, 供货价 × 分站团队倍率)`，分站团队倍率限定为 `1.0x–10.0x`（最多 4 位小数），低于下限时直接拒绝（`ErrAdtySubsiteTeamDiscountBelowFloor`）。
+- Telegram 只有两个通知机器人：用户通知、管理通知（**本期暂缓**：前端入口隐藏、路由与外发默认关闭）。Token 仅 Root 配置，加密保存、脱敏展示，变更走二次验证。绑定不复用 Telegram OAuth，也不能登录、找回密码或充当二次验证。机器人不能查询或修改账户、余额、Key 或提现。
+- 工单附件只允许图片。客户接口不能返回内部备注。客户站内充值退款已全面退役；客服身份不授予调额、提现、Key 或钱包权限。
 - 系统翻译是平台任务。不扣客户、团队或站长余额，不用客户 Key，不递归调用本站中转。旧任务晚返回不能覆盖新版本，人工修改不能被普通重试覆盖。
 - 原分组健康监控及 `/group-health*` 路由已退役并返回 410 Gone，现由主节点内置轻量模型/图片探活引擎替代（不再轮询外部 Uptime Kuma，且模型广场 `/pricing` 不展示连通性）。无样本、新建项或探活停止时显示暂无数据，不伪造 100% 或绿色；客户侧拒绝不计为上游故障；探活数据不能自动改 Key 分组，也不能暴露上游渠道密钥或凭据。
 - 不建设公开平台服务状态页、用户消费分析报表、旧版上游兑换码批次系统、配置一键恢复、桌面客户端发布，以及 Telegram 内充值、登录、Mini App 或 Key 管理。
