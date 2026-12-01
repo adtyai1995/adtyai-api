@@ -52,7 +52,8 @@ export function SystemBrand(props: SystemBrandProps) {
   const { logo, systemName } = useSystemConfig()
 
   const variant = props.variant ?? 'sidebar'
-  const name = status?.system_name || systemName || props.defaultName || ADTY_BRAND_NAME
+  const name =
+    status?.system_name || systemName || props.defaultName || ADTY_BRAND_NAME
 
   // The bundled ADTY artwork already contains the wordmark: render it on its
   // own, uncropped, and fall back to the plain site name only when no logo
@@ -72,7 +73,8 @@ export function SystemBrand(props: SystemBrandProps) {
             'object-contain',
             // Site-supplied artwork keeps its own colours; park it on a light
             // chip in dark mode instead of recolouring it.
-            !darkLogo && 'dark:bg-white/10 dark:rounded-md dark:px-1 dark:py-0.5'
+            !darkLogo &&
+              'dark:bg-white/10 dark:rounded-md dark:px-1 dark:py-0.5'
           )}
         />
       )

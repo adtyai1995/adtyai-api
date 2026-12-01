@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { mentionsRefund } from '@/lib/finance-display'
 import {
   AlertTriangle,
   Check,
@@ -34,6 +33,7 @@ import { useTranslation } from 'react-i18next'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatLogQuota, formatTokens } from '@/lib/format'
 
 import { AuditDetailFields } from '../../../audit/components/audit-detail-fields'
@@ -235,7 +235,10 @@ export function AdminDiagnosticsSections(props: {
             <DetailRow
               label={t('Plugin author')}
               value={
-                <PluginAuthorLink author={adminInfo.task_plugin.author} showUrl />
+                <PluginAuthorLink
+                  author={adminInfo.task_plugin.author}
+                  showUrl
+                />
               }
             />
           ) : null}
@@ -323,7 +326,9 @@ export function AuditAndLoginSections(props: {
 
   const showLegacyTopupWarning = isTopup && isAdmin && !adminInfo
   const showTopupAuditSection =
-    isTopup && isAdmin && (topupAuditFields.length > 0 || showLegacyTopupWarning)
+    isTopup &&
+    isAdmin &&
+    (topupAuditFields.length > 0 || showLegacyTopupWarning)
 
   const manageOperator = (() => {
     if (!isManage || !isAdmin || !adminInfo) return null
@@ -451,18 +456,17 @@ export function AuditAndLoginSections(props: {
             />
           )}
           {changedFieldsText !== '' && (
-            <DetailRow
-              label={t('Changed Fields')}
-              value={changedFieldsText}
-            />
+            <DetailRow label={t('Changed Fields')} value={changedFieldsText} />
           )}
-          {auditRoute?.method && auditRoute?.route && !mentionsRefund(auditRoute.route) && (
-            <DetailRow
-              label={t('Request')}
-              value={`${auditRoute.method} ${auditRoute.route}`}
-              mono
-            />
-          )}
+          {auditRoute?.method &&
+            auditRoute?.route &&
+            !mentionsRefund(auditRoute.route) && (
+              <DetailRow
+                label={t('Request')}
+                value={`${auditRoute.method} ${auditRoute.route}`}
+                mono
+              />
+            )}
           {auditRoute?.status != null && (
             <DetailRow
               label={t('Result')}

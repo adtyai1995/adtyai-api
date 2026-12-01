@@ -80,10 +80,7 @@ export function PluginIntegrityCheck(props: PluginIntegrityCheckProps) {
       >
         {status === 'pending' && <Spinner />}
         {status === 'verified' && (
-          <CheckCircle2
-            className='text-success'
-            aria-hidden='true'
-          />
+          <CheckCircle2 className='text-success' aria-hidden='true' />
         )}
         {(status === 'failed' ||
           (status === 'unavailable' && props.sourceAvailable)) && (

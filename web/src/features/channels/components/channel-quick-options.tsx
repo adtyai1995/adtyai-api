@@ -20,11 +20,11 @@ import { type ReactNode, useId } from 'react'
 import { type UseFormReturn, useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { ChannelHealthSource } from '@/components/settings/related-policy-link'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { FieldGroup } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
-import { ChannelHealthSource } from '@/components/settings/related-policy-link'
 import { cn } from '@/lib/utils'
 
 import { CHANNEL_TYPE_TASK_PLUGIN, MODEL_FETCHABLE_TYPES } from '../constants'

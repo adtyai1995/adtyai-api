@@ -80,7 +80,9 @@ export function ChannelDrawer(props: ChannelDrawerProps) {
           action: props.channel ? 'update' : 'create',
         },
         title: t('Confirm it is you'),
-        description: t('Changing payment channels requires fresh verification.'),
+        description: t(
+          'Changing payment channels requires fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return { cancelled: true }
       await saveEpayChannel(props.channel?.id ?? null, input, proof.proof_token)

@@ -17,22 +17,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { formatUsd } from '@/lib/money-bigint'
-import { financialDisplayText } from '@/lib/finance-display'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
+import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
+import { formatUsdtAmount, usdtNetworkLabel } from '@/lib/withdrawal-shared'
 
 import {
   cancelReferralWithdrawal,
@@ -41,8 +44,6 @@ import {
   REFERRAL_PAGE_SIZE,
   referralQueryKeys,
 } from '../api'
-import { formatUsdtAmount, usdtNetworkLabel } from '@/lib/withdrawal-shared'
-import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   COMMISSION_STATUS_VARIANTS,
   commissionSourceLabel,
@@ -52,7 +53,6 @@ import {
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
 import type { ReferralWithdrawal } from '../types'
-import { PageSwitcher } from '@/components/data-table'
 
 export function CommissionTable() {
   const { t, i18n } = useTranslation()

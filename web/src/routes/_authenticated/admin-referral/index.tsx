@@ -16,16 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, redirect, useRouterState } from '@tanstack/react-router'
+import {
+  createFileRoute,
+  redirect,
+  useRouterState,
+} from '@tanstack/react-router'
 
 import { AdminReferral } from '@/features/referral/admin'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/admin-referral/')({
-  validateSearch: (search): { withdrawals?: 'pending' | 'approved' | 'actionable' } => {
+  validateSearch: (
+    search
+  ): { withdrawals?: 'pending' | 'approved' | 'actionable' } => {
     const status = search.withdrawals
-    if (status === 'pending' || status === 'approved' || status === 'actionable') {
+    if (
+      status === 'pending' ||
+      status === 'approved' ||
+      status === 'actionable'
+    ) {
       return { withdrawals: status }
     }
     return {}
@@ -41,6 +51,8 @@ export const Route = createFileRoute('/_authenticated/admin-referral/')({
 
 function ReferralPage() {
   const { withdrawals } = Route.useSearch()
-  const entry = useRouterState({ select: (state) => state.location.state.__TSR_key })
+  const entry = useRouterState({
+    select: (state) => state.location.state.__TSR_key,
+  })
   return <AdminReferral key={entry} initialStatus={withdrawals} />
 }

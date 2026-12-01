@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -36,12 +35,13 @@ import {
 } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { siteOwnerKeys } from '@/lib/adty-query-keys'
-import { parsePositiveIntId } from '@/lib/url-validation'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { parsePositiveIntId } from '@/lib/url-validation'
 
 import {
   bindOwnerSiteInvite,
@@ -183,10 +183,7 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
               getRowKey={(row) => String(row.id)}
               tableProps={{ 'aria-label': t('One-level invites') }}
               emptyContent={
-                <EmptyState
-                  className='min-h-24'
-                  title={t('No invites yet')}
-                />
+                <EmptyState className='min-h-24' title={t('No invites yet')} />
               }
               columns={[
                 {
@@ -214,9 +211,7 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
                   id: 'created_at',
                   header: t('Created at'),
                   cell: (row) =>
-                    row.created_at > 0
-                      ? formatTimestamp(row.created_at)
-                      : '-',
+                    row.created_at > 0 ? formatTimestamp(row.created_at) : '-',
                 },
               ]}
             />

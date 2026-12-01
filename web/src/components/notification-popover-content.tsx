@@ -215,9 +215,7 @@ function AnnouncementDetailButton(props: { readKey: string }) {
         contentHeight='auto'
       >
         {detail.isPending && <p className='text-sm'>{t('Loading...')}</p>}
-        {detail.isError && (
-          <ErrorState onRetry={() => void detail.refetch()} />
-        )}
+        {detail.isError && <ErrorState onRetry={() => void detail.refetch()} />}
         {detail.isSuccess && (
           <div className='space-y-2'>
             {safeContent &&
@@ -453,7 +451,9 @@ function AnnouncementsContent(props: {
                             size='sm'
                             variant='ghost'
                             disabled={props.hiding === item.read_key}
-                            onClick={() => props.onHide?.(String(item.read_key))}
+                            onClick={() =>
+                              props.onHide?.(String(item.read_key))
+                            }
                           >
                             {props.t('Hide')}
                           </Button>
@@ -490,9 +490,9 @@ export default function NotificationPopoverBody(
   const staffSiteId = user?.staff_site_id ?? 0
   const isAdminReader = Boolean(
     user &&
-      (user.role >= ROLE.ADMIN ||
-        user.adty_site_owner === true ||
-        staffSiteId > 0)
+    (user.role >= ROLE.ADMIN ||
+      user.adty_site_owner === true ||
+      staffSiteId > 0)
   )
   const recipientReaderMode: 'admin' | 'customer' = isAdminReader
     ? 'admin'

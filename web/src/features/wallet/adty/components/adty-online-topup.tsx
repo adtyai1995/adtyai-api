@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 
 import {
   adtyTopupQueryKeys,
@@ -74,11 +74,9 @@ export function AdtyOnlineTopup(props: {
     queryFn: () => getAdtyTopupInfo(props.business),
   })
   const rawPendingOrders =
-    info.data?.pending_orders ??
-    (info.data?.pending ? [info.data.pending] : [])
+    info.data?.pending_orders ?? (info.data?.pending ? [info.data.pending] : [])
   const pendingOrders = rawPendingOrders.filter(
-    (order) =>
-      (order.ext?.business || 'wallet_topup') === normalizedBusiness
+    (order) => (order.ext?.business || 'wallet_topup') === normalizedBusiness
   )
   const refreshOrders = () =>
     client.invalidateQueries({ queryKey: ['adty-topup'] })

@@ -92,7 +92,9 @@ function restoreSelectionRange(
   return range
 }
 
-function detectCurrentHeading(root: HTMLElement | null): NotificationHeadingTag {
+function detectCurrentHeading(
+  root: HTMLElement | null
+): NotificationHeadingTag {
   if (!root || typeof window === 'undefined') return 'p'
   const selection = window.getSelection()
   if (!selection || selection.rangeCount === 0) return 'p'
@@ -153,10 +155,7 @@ function unwrapElement(element: HTMLElement): Range {
   return range
 }
 
-function wrapRangeWithElement(
-  range: Range,
-  element: HTMLElement
-): Range {
+function wrapRangeWithElement(range: Range, element: HTMLElement): Range {
   if (range.collapsed) {
     const marker = document.createTextNode('\u200B')
     element.append(marker)
@@ -490,7 +489,9 @@ export function RichNotificationEditor(props: RichNotificationEditorProps) {
                 <input
                   type='color'
                   aria-label={t('Custom text color')}
-                  value={currentColor.startsWith('#') ? currentColor : '#111827'}
+                  value={
+                    currentColor.startsWith('#') ? currentColor : '#111827'
+                  }
                   onChange={(event) => applyTextColor(event.target.value)}
                   className='h-6 w-8 cursor-pointer rounded border bg-transparent p-0'
                 />
@@ -547,7 +548,9 @@ export function RichNotificationEditor(props: RichNotificationEditorProps) {
           data-testid='rich-notification-char-count'
           className={cn(
             'tabular-nums',
-            isOverLimit ? 'text-destructive font-medium' : 'text-muted-foreground'
+            isOverLimit
+              ? 'text-destructive font-medium'
+              : 'text-muted-foreground'
           )}
         >
           {plainLength} / {MAX_NOTIFICATION_PLAIN_LENGTH}

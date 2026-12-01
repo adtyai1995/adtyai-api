@@ -16,21 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable,
-  PageSwitcher,
-} from '@/components/data-table'
+import { StaticDataTable, PageSwitcher } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { OwnerCustomer } from '@/lib/site-types'
 import { ORDER_TRACE_LABELS } from '@/features/payment-admin/audit/trace-labels'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import type { OwnerCustomer } from '@/lib/site-types'
 
 import { getStaffCustomerRecords, STAFF_PAGE_SIZE } from './api'
 

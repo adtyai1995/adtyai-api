@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SetupWizard } from '@/features/setup/setup-wizard'
 import { getSetupStatus } from '@/features/setup/api'
+import { SetupWizard } from '@/features/setup/setup-wizard'
 import { loadConsoleLanguagePack } from '@/i18n/config'
 
 export const Route = createFileRoute('/setup/')({

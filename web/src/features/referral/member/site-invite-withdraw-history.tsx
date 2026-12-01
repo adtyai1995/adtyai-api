@@ -21,15 +21,15 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { ImagePreviewDialog } from '@/components/image-preview-dialog'
-import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import { financialDisplayText } from '@/lib/finance-display'
+import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 
+import { WithdrawalCancellation } from '../shared/withdrawal-cancellation'
 import {
   siteInviteMethodLabel,
   siteInviteStatusLabel,
   type SiteInviteWithdrawal,
 } from './site-invite-withdraw-api'
-import { WithdrawalCancellation } from '../shared/withdrawal-cancellation'
 
 export function SiteInviteWithdrawHistory(props: {
   rows: SiteInviteWithdrawal[]
@@ -75,7 +75,7 @@ export function SiteInviteWithdrawHistory(props: {
           href={safeProofUrl}
           target='_blank'
           rel='noopener noreferrer'
-          className='text-primary underline break-all'
+          className='text-primary break-all underline'
         >
           {t('Payment proof')}
         </a>
@@ -120,7 +120,8 @@ export function SiteInviteWithdrawHistory(props: {
                   {t(siteInviteStatusLabel(row.status))}
                   {row.payout_amount !== '' &&
                     ` · ${row.payout_amount} ${row.payout_currency}`}
-                  {financialDisplayText(row.reject_reason) && ` · ${row.reject_reason}`}
+                  {financialDisplayText(row.reject_reason) &&
+                    ` · ${row.reject_reason}`}
                 </span>
                 <WithdrawalCancellation
                   state={row}

@@ -22,13 +22,13 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useAdtySite, useApiBaseUrl } from '@/lib/adty-site'
 import {
   getDefaultPingStatus,
   testUrlLatency,
 } from '@/features/dashboard/lib/api-info'
 import type { ApiInfoItem, PingStatusMap } from '@/features/dashboard/types'
 import { useStatus } from '@/hooks/use-status'
+import { useAdtySite, useApiBaseUrl } from '@/lib/adty-site'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { ApiInfoItemComponent } from './api-info-item'

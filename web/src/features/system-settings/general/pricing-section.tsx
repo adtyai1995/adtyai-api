@@ -22,6 +22,7 @@ import type { Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
 import {
   SettingsForm,
   SettingsSwitchContent,
@@ -49,7 +50,6 @@ import {
 import { Switch } from '@/components/ui/switch'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'

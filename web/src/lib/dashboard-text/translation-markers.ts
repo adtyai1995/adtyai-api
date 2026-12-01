@@ -434,9 +434,7 @@ function stripOneTrailingNotReadyBlock(text: string): string {
         hasBrackets: innerBlock.hasBrackets,
       })
       if (cutPos !== null) {
-        return (
-          text.slice(0, cutPos) + text.slice(containerClose.start)
-        ).trim()
+        return (text.slice(0, cutPos) + text.slice(containerClose.start)).trim()
       }
     }
   }

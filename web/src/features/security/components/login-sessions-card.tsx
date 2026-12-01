@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useNavigate } from '@tanstack/react-router'
 import { LogOut, Smartphone } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -47,6 +46,7 @@ import {
   revokeLoginSession,
   revokeOtherLoginSessions,
 } from '@/features/profile/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { clearAuthenticatedClientState } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'

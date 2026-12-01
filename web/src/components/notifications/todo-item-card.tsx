@@ -17,18 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { api } from '@/lib/api'
 import {
   extractAnnouncementPlainText,
   resolveLocalizedAnnouncement,
   stripTranslationNotReadyMarkers,
 } from '@/lib/dashboard-text'
-import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -59,10 +59,7 @@ function sanitizeTodoPlainText(raw: string): string {
 
 const todoListKey = ['adty-severe-todos'] as const
 
-function statusLabel(
-  status: string,
-  t: (key: string) => string
-): string {
+function statusLabel(status: string, t: (key: string) => string): string {
   if (status === 'pending') return t('Todo status pending')
   if (status === 'in_progress') return t('Todo status in progress')
   if (status === 'completed') return t('Completed')
@@ -99,7 +96,7 @@ export function TodoItemCard(props: {
         </span>
       </div>
       {displayContent ? (
-        <p className='text-muted-foreground text-xs whitespace-pre-line break-words'>
+        <p className='text-muted-foreground text-xs break-words whitespace-pre-line'>
           {displayContent}
         </p>
       ) : null}
@@ -182,7 +179,9 @@ export function SevereTodoList() {
     return <p className='text-muted-foreground text-xs'>{t('Loading...')}</p>
   }
   if (todos.isError) {
-    return <ErrorState onRetry={() => void todos.refetch()} className='min-h-24' />
+    return (
+      <ErrorState onRetry={() => void todos.refetch()} className='min-h-24' />
+    )
   }
   if (todos.data.length === 0) return null
 

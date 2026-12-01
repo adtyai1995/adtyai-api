@@ -16,19 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Skeleton } from '@/components/ui/skeleton'
 import { NotificationManager } from '@/features/notifications/announcements/components/notification-manager'
+import { RechargeAudit } from '@/features/payment-admin/audit'
+import { SiteReferralAdmin } from '@/features/referral/subsite-admin/site-referral-admin'
 import { OwnerTeamAdmin } from '@/features/teams/admin'
 import { TicketCenter } from '@/features/tickets/ticket-center'
-import { RechargeAudit } from '@/features/payment-admin/audit'
-import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 
 import {
@@ -50,7 +51,6 @@ import { SettlementSheetPanel } from './components/settlement-sheet-panel'
 import { SiteAuthPanel } from './components/site-auth-panel'
 import { SiteMailPanel } from './components/site-mail-panel'
 import { SitePartnerPanel } from './components/site-partner-panel'
-import { SiteReferralAdmin } from '@/features/referral/subsite-admin/site-referral-admin'
 import { SiteSettingsPanel } from './components/site-settings-panel'
 import { StaffPanel } from './components/staff-panel'
 import { VoucherPanel } from './components/voucher-panel'
@@ -165,7 +165,9 @@ export function SiteOwnerCenter(props: {
                   <OwnerTeamAdmin
                     closing={site.data.status !== 'active'}
                     siteStatus={site.data.status}
-                    siteBaseUrl={site.data.public_base_url || site.data.base_url}
+                    siteBaseUrl={
+                      site.data.public_base_url || site.data.base_url
+                    }
                     ownerPageSize={OWNER_PAGE_SIZE}
                     loadOwnerCustomers={getOwnerCustomers}
                     lookupOwnerCustomer={lookupOwnerCustomer}
@@ -227,12 +229,8 @@ export function SiteOwnerCenter(props: {
                   <StaffPanel siteId={site.data.id} closing={closing} />
                 )}
                 {props.section === 'tickets' && <TicketCenter scope='owner' />}
-                {props.section === 'auth' && (
-                  <SiteAuthPanel site={site.data} />
-                )}
-                {props.section === 'mail' && (
-                  <SiteMailPanel site={site.data} />
-                )}
+                {props.section === 'auth' && <SiteAuthPanel site={site.data} />}
+                {props.section === 'mail' && <SiteMailPanel site={site.data} />}
                 {props.section === 'settings' && (
                   <SiteSettingsPanel site={site.data} />
                 )}

@@ -22,7 +22,11 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import { resolveMethodBonusPercent } from '../api'
-import { methodLabel, paymentMethodKey, paymentMethodLabels } from '../lib/methods'
+import {
+  methodLabel,
+  paymentMethodKey,
+  paymentMethodLabels,
+} from '../lib/methods'
 import type { AdtyMethod } from '../types'
 import { PaymentMethodIcon } from './payment-logos'
 
@@ -65,10 +69,7 @@ export function PaymentMethodButtons(props: PaymentMethodButtonsProps) {
             onClick={() => props.onSelect(key)}
           >
             <div className='flex w-full min-w-0 items-center gap-2.5'>
-              <PaymentMethodIcon
-                method={item.id}
-                className='size-6 shrink-0'
-              />
+              <PaymentMethodIcon method={item.id} className='size-6 shrink-0' />
               <div className='flex min-w-0 flex-1 flex-col items-start gap-1'>
                 <span className='w-full truncate text-sm leading-tight font-medium'>
                   {labels[index]}
@@ -79,7 +80,7 @@ export function PaymentMethodButtons(props: PaymentMethodButtonsProps) {
                   </span>
                 )}
                 {item.available && bonusPercent && (
-                  <span className='bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 inline-flex items-center rounded-full px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums'>
+                  <span className='inline-flex items-center rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[11px] leading-none font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/20 dark:text-emerald-300'>
                     {t('Bonus +{{percent}}%', { percent: bonusPercent })}
                   </span>
                 )}

@@ -34,6 +34,7 @@ import {
   TruncatedCell,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
+import { policyLabel } from '@/components/settings/policy-label'
 import { StatusBadge, StatusBadgeList } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -49,7 +50,6 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
-import { policyLabel } from '@/components/settings/policy-label'
 import type { AffinityRule, CacheStats, SessionMode } from './types'
 
 interface SessionRulesTableProps {

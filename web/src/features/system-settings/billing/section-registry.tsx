@@ -19,9 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import { parseCurrencyDisplayType } from '@/lib/currency'
+import { createSectionRegistry } from '@/lib/section-registry'
 
 import type { BillingSettings } from '../types'
-import { createSectionRegistry } from '@/lib/section-registry'
 
 const PricingSection = lazy(() =>
   import('../general/pricing-section').then((module) => ({

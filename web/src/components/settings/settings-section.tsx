@@ -16,12 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cn } from '@/lib/utils'
-
 import {
   useSettingsPageTitle,
   useSuppressSettingsSectionHeader,
 } from '@/hooks/use-settings-page-context'
+import { cn } from '@/lib/utils'
 
 type SettingsSectionProps = {
   title: string

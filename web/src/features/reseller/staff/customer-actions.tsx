@@ -22,13 +22,13 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import type { OwnerCustomer } from '@/lib/site-types'
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import type { OwnerCustomer } from '@/lib/site-types'
 
 import { manageStaffCustomer, type StaffCustomerAction } from './api'
 

@@ -389,7 +389,9 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
                   }}
                 >
                   {enabledNetworks.length > 1 && (
-                    <NativeSelectOption value=''>{t('Choose a network')}</NativeSelectOption>
+                    <NativeSelectOption value=''>
+                      {t('Choose a network')}
+                    </NativeSelectOption>
                   )}
                   {enabledNetworks.map((item) => (
                     <NativeSelectOption key={item} value={item}>

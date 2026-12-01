@@ -18,11 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  creditedUsdAmount,
-  formatPaymentAmount,
-  formatUsd,
-} from '../lib/money'
+import { creditedUsdAmount, formatPaymentAmount, formatUsd } from '../lib/money'
 
 describe('wallet money fixed-point arithmetic and Intl.NumberFormat caching (P2-27)', () => {
   afterEach(() => {

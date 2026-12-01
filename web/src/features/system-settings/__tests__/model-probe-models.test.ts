@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { describe, expect, it } from 'vitest'
+
 import { sortSelectableModels } from '../content/model-probe-types'
 
 describe('model probe choices', () => {

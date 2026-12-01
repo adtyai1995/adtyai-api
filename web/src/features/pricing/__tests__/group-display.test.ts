@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
-import { describe, expect, it } from 'vitest'
 
 import {
   formatEffectiveGroupRatio,
@@ -40,13 +41,31 @@ describe('pricing group display and ratio formatting', () => {
       { id: 'c', names: { en: 'Claude-1' } },
       { id: 'd', names: { en: 'glm-1' } },
     ]
-    store.setGroups(catalog.map((group) => ({ ...group, descs: {}, usable: true, visible: true })))
+    store.setGroups(
+      catalog.map((group) => ({
+        ...group,
+        descs: {},
+        usable: true,
+        visible: true,
+      }))
+    )
     try {
       const { result } = renderHook(() => useGroupDisplay())
       const ids = ['a', 'missing', 'c', 'b', 'd'].sort(result.current.compare)
       expect(ids).toEqual(['c', 'd', 'b', 'a', 'missing'])
-      expect(ids.map(result.current.name)).toEqual(['Claude-1', 'glm-1', 'GLM-2', 'GLM-10', '—'])
-      expect(result.current.groups.map((group) => group.id)).toEqual(['c', 'd', 'b', 'a'])
+      expect(ids.map(result.current.name)).toEqual([
+        'Claude-1',
+        'glm-1',
+        'GLM-2',
+        'GLM-10',
+        '—',
+      ])
+      expect(result.current.groups.map((group) => group.id)).toEqual([
+        'c',
+        'd',
+        'b',
+        'a',
+      ])
     } finally {
       store.setGroups(store.groups)
     }
@@ -75,15 +94,11 @@ describe('pricing group display and ratio formatting', () => {
     expect(resolvePricingGroupName('grp_test', '测试组', usableGroup)).toBe(
       '测试组'
     )
-    expect(resolvePricingGroupName('grp_test', '—', usableGroup)).toBe(
-      '测试'
-    )
+    expect(resolvePricingGroupName('grp_test', '—', usableGroup)).toBe('测试')
     expect(resolvePricingGroupName('grp_obj', '—', usableGroup)).toBe(
       'VIP 高速'
     )
-    expect(resolvePricingGroupName('grp_unknown', '—', {})).toBe(
-      '—'
-    )
+    expect(resolvePricingGroupName('grp_unknown', '—', {})).toBe('—')
   })
 
   it('retains non-default groups from usableGroup and groupRatio and computes effective selling ratio', () => {

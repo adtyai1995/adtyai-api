@@ -17,10 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { upsertSystemOption } from '../hooks/use-update-option'
@@ -40,7 +40,8 @@ export function useSavePolicy() {
       savePolicyConfig(options, proofToken),
     onSuccess: (data, { options }) => {
       setAuthQueryData(client, ['request-policy'], data)
-      setAuthQueryData<SystemOptionsResponse>(client, 
+      setAuthQueryData<SystemOptionsResponse>(
+        client,
         ['system-options'],
         (current) => {
           if (!current || !Array.isArray(current.data)) return current

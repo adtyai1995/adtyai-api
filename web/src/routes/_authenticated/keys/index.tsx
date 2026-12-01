@@ -49,9 +49,7 @@ function parseGroupParam(value: unknown): string | undefined {
   return trimmed || undefined
 }
 
-function validateApiKeysSearch(
-  search: Record<string, unknown>
-): ApiKeysSearch {
+function validateApiKeysSearch(search: Record<string, unknown>): ApiKeysSearch {
   return {
     page: asOptionalNumberCatch(search.page, 1),
     pageSize: asOptionalNumberCatch(search.pageSize, undefined),

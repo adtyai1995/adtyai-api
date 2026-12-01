@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -29,11 +28,12 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { parsePositiveIntId } from '@/lib/url-validation'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
+import { parsePositiveIntId } from '@/lib/url-validation'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -226,9 +226,7 @@ export function OpenSiteDialog(props: {
   if (trimmedReferrerRate !== '') {
     const parsedRate = Number(trimmedReferrerRate)
     if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 50) {
-      referrerRateError = t(
-        'Partner referral rate must be between 0% and 50%'
-      )
+      referrerRateError = t('Partner referral rate must be between 0% and 50%')
     }
   }
 
@@ -243,7 +241,9 @@ export function OpenSiteDialog(props: {
         subdomain: subdomainMode === 'custom' ? normalizedSub : '',
       }
       if (trimmedEmail !== '') body.owner_email = trimmedEmail
-      if (trimmedDisplayName !== '') body.owner_display_name = trimmedDisplayName
+      if (trimmedDisplayName !== '') {
+        body.owner_display_name = trimmedDisplayName
+      }
       if (!automationOn && effectiveRoot) body.root_domain = effectiveRoot
       if (costFactor.trim() !== '') body.cost_factor = costFactor.trim()
       if (tierCode !== '') {
@@ -337,164 +337,164 @@ export function OpenSiteDialog(props: {
           if (!nextOpen) resetForm()
           props.onOpenChange(nextOpen)
         }}
-      title={createdSite ? t('Site opened') : t('Open a reseller site')}
-      description={
-        createdSite
-          ? t(
-              'Save the newly created site owner credentials and review the generated site addresses below.'
-            )
-          : t(
-              'Create a dedicated standalone site owner account and configure initial domain and supply settings.'
-            )
-      }
-      contentClassName='sm:max-w-2xl'
-      footer={
-        createdSite ? (
-          <div className='flex flex-wrap justify-end gap-2'>
-            <Button
-              type='button'
-              variant='ghost'
-              onClick={() => {
-                resetForm()
-                props.onOpenChange(false)
-              }}
-            >
-              {t('Close')}
-            </Button>
-            {!lead && (
-              <Button type='button' variant='outline' onClick={resetForm}>
-                {t('Open another site')}
+        title={createdSite ? t('Site opened') : t('Open a reseller site')}
+        description={
+          createdSite
+            ? t(
+                'Save the newly created site owner credentials and review the generated site addresses below.'
+              )
+            : t(
+                'Create a dedicated standalone site owner account and configure initial domain and supply settings.'
+              )
+        }
+        contentClassName='sm:max-w-2xl'
+        footer={
+          createdSite ? (
+            <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                type='button'
+                variant='ghost'
+                onClick={() => {
+                  resetForm()
+                  props.onOpenChange(false)
+                }}
+              >
+                {t('Close')}
               </Button>
-            )}
-            <Button
-              type='button'
-              variant='brand'
-              onClick={() => {
-                const target = createdSite
-                resetForm()
-                props.onOpenChange(false)
-                ;(props.onViewSite ?? props.onOpened)?.(target)
-              }}
-            >
-              {t('View site details')}
-            </Button>
-          </div>
-        ) : (
-          <div className='flex flex-wrap justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              disabled={openMutation.isPending || verification.isActive}
-              onClick={() => {
-                if (openMutation.isPending || verification.isActive) return
-                resetForm()
-                props.onOpenChange(false)
-              }}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              type='submit'
-              variant='brand'
-              form={`${fieldId}-form`}
-              disabled={!canSubmit}
-            >
-              {t('Confirm and open site')}
-            </Button>
-          </div>
-        )
-      }
-    >
-      {createdResult ? (
-        <OpenSiteResultView
-          result={createdResult}
-          automationOn={automationOn}
-        />
-      ) : (
-        <form
-          id={`${fieldId}-form`}
-          className='flex flex-col gap-5'
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (!canSubmit) return
-            openMutation.mutate()
-          }}
-        >
-          {lead && (
-            <Alert>
-              <AlertDescription className='text-xs'>
-                {t('Approving partner application #{{id}} for {{name}}.', {
-                  id: lead.id,
-                  name: lead.contact_name,
-                })}
-              </AlertDescription>
-            </Alert>
-          )}
-          <OpenSiteOwnerSection
-            fieldId={fieldId}
-            ownerUsername={ownerUsername}
-            ownerPassword={ownerPassword}
-            ownerEmail={ownerEmail}
-            ownerDisplayName={ownerDisplayName}
-            usernameError={usernameError}
-            passwordError={passwordError}
-            emailError={emailError}
-            displayNameError={displayNameError}
-            onUsernameChange={(value) => {
-              setOwnerUsername(value)
-              setConfirmed(false)
-            }}
-            onPasswordChange={setOwnerPassword}
-            onEmailChange={setOwnerEmail}
-            onDisplayNameChange={setOwnerDisplayName}
-          />
-          <OpenSiteDomainSection
-            fieldId={fieldId}
+              {!lead && (
+                <Button type='button' variant='outline' onClick={resetForm}>
+                  {t('Open another site')}
+                </Button>
+              )}
+              <Button
+                type='button'
+                variant='brand'
+                onClick={() => {
+                  const target = createdSite
+                  resetForm()
+                  props.onOpenChange(false)
+                  ;(props.onViewSite ?? props.onOpened)?.(target)
+                }}
+              >
+                {t('View site details')}
+              </Button>
+            </div>
+          ) : (
+            <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={openMutation.isPending || verification.isActive}
+                onClick={() => {
+                  if (openMutation.isPending || verification.isActive) return
+                  resetForm()
+                  props.onOpenChange(false)
+                }}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='submit'
+                variant='brand'
+                form={`${fieldId}-form`}
+                disabled={!canSubmit}
+              >
+                {t('Confirm and open site')}
+              </Button>
+            </div>
+          )
+        }
+      >
+        {createdResult ? (
+          <OpenSiteResultView
+            result={createdResult}
             automationOn={automationOn}
-            roots={roots}
-            effectiveRoot={effectiveRoot}
-            subdomainMode={subdomainMode}
-            subdomain={subdomain}
-            subdomainError={subdomainError}
-            previewWebsiteHost={previewWebsiteHost}
-            previewApiHost={previewApiHost}
-            costFactor={costFactor}
-            costFactorError={costFactorError}
-            tierCode={tierCode}
-            tierMode={tierMode}
-            enabledTiers={enabledTiers}
-            contactInfo={contactInfo}
-            hasLead={Boolean(lead)}
-            referrerCode={referrerCode}
-            referrerSiteId={referrerSiteId}
-            referrerSiteIdError={referrerSiteIdError}
-            referrerRate={referrerRate}
-            referrerRateError={referrerRateError}
-            defaultPartnerRate={defaultPartnerRate}
-            onRootDomainChange={setRootDomain}
-            onSubdomainModeChange={(mode) => {
-              setSubdomainMode(mode)
-              if (mode === 'auto') setSubdomain('')
+          />
+        ) : (
+          <form
+            id={`${fieldId}-form`}
+            className='flex flex-col gap-5'
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!canSubmit) return
+              openMutation.mutate()
             }}
-            onSubdomainChange={setSubdomain}
-            onCostFactorChange={setCostFactor}
-            onTierCodeChange={setTierCode}
-            onTierModeChange={setTierMode}
-            onContactInfoChange={setContactInfo}
-            onReferrerCodeChange={setReferrerCode}
-            onReferrerSiteIdChange={setReferrerSiteId}
-            onReferrerRateChange={setReferrerRate}
-          />
-          <OpenSiteConfirmSection
-            fieldId={fieldId}
-            trimmedUsername={trimmedUsername}
-            usernameValid={trimmedUsername !== '' && usernameError === ''}
-            previewCostFactor={previewCostFactor}
-            confirmed={confirmed}
-            onConfirmedChange={setConfirmed}
-          />
-        </form>
-      )}
+          >
+            {lead && (
+              <Alert>
+                <AlertDescription className='text-xs'>
+                  {t('Approving partner application #{{id}} for {{name}}.', {
+                    id: lead.id,
+                    name: lead.contact_name,
+                  })}
+                </AlertDescription>
+              </Alert>
+            )}
+            <OpenSiteOwnerSection
+              fieldId={fieldId}
+              ownerUsername={ownerUsername}
+              ownerPassword={ownerPassword}
+              ownerEmail={ownerEmail}
+              ownerDisplayName={ownerDisplayName}
+              usernameError={usernameError}
+              passwordError={passwordError}
+              emailError={emailError}
+              displayNameError={displayNameError}
+              onUsernameChange={(value) => {
+                setOwnerUsername(value)
+                setConfirmed(false)
+              }}
+              onPasswordChange={setOwnerPassword}
+              onEmailChange={setOwnerEmail}
+              onDisplayNameChange={setOwnerDisplayName}
+            />
+            <OpenSiteDomainSection
+              fieldId={fieldId}
+              automationOn={automationOn}
+              roots={roots}
+              effectiveRoot={effectiveRoot}
+              subdomainMode={subdomainMode}
+              subdomain={subdomain}
+              subdomainError={subdomainError}
+              previewWebsiteHost={previewWebsiteHost}
+              previewApiHost={previewApiHost}
+              costFactor={costFactor}
+              costFactorError={costFactorError}
+              tierCode={tierCode}
+              tierMode={tierMode}
+              enabledTiers={enabledTiers}
+              contactInfo={contactInfo}
+              hasLead={Boolean(lead)}
+              referrerCode={referrerCode}
+              referrerSiteId={referrerSiteId}
+              referrerSiteIdError={referrerSiteIdError}
+              referrerRate={referrerRate}
+              referrerRateError={referrerRateError}
+              defaultPartnerRate={defaultPartnerRate}
+              onRootDomainChange={setRootDomain}
+              onSubdomainModeChange={(mode) => {
+                setSubdomainMode(mode)
+                if (mode === 'auto') setSubdomain('')
+              }}
+              onSubdomainChange={setSubdomain}
+              onCostFactorChange={setCostFactor}
+              onTierCodeChange={setTierCode}
+              onTierModeChange={setTierMode}
+              onContactInfoChange={setContactInfo}
+              onReferrerCodeChange={setReferrerCode}
+              onReferrerSiteIdChange={setReferrerSiteId}
+              onReferrerRateChange={setReferrerRate}
+            />
+            <OpenSiteConfirmSection
+              fieldId={fieldId}
+              trimmedUsername={trimmedUsername}
+              usernameValid={trimmedUsername !== '' && usernameError === ''}
+              previewCostFactor={previewCostFactor}
+              confirmed={confirmed}
+              onConfirmedChange={setConfirmed}
+            />
+          </form>
+        )}
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

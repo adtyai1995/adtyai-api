@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   AlertTriangle,
   ArrowDown,
@@ -32,6 +31,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PageSwitcher } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -48,11 +48,11 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { PageSwitcher } from '@/components/data-table'
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
@@ -595,11 +595,7 @@ export function SitesPanel(props: {
         <ConfirmDialog
           open={deletingSite !== null && !verification.isActive}
           onOpenChange={(open) => {
-            if (
-              !open &&
-              !removeMutation.isPending &&
-              !verification.isActive
-            ) {
+            if (!open && !removeMutation.isPending && !verification.isActive) {
               setDeletingSite(null)
               setDeleteReason('')
             }

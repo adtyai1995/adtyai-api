@@ -21,6 +21,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -29,9 +31,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CHAIN_NAMES } from '@/features/wallet/adty/lib/methods'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 // Ported from the previous fork (adty task 4.3): keys moved to adty_bepusdt.*,
@@ -158,7 +158,9 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
     : Number.NaN
   const baseUrlError =
     enabled && !isValidBEpusdtBaseUrl(baseUrl)
-      ? t('Enter a valid https:// gateway address before enabling USDT payments')
+      ? t(
+          'Enter a valid https:// gateway address before enabling USDT payments'
+        )
       : ''
   const secretError =
     enabled && secret.trim() === '' && !secretConfigured

@@ -22,6 +22,12 @@ import type { Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
+import {
+  SettingsForm,
+  SettingsFormGrid,
+} from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import {
   Form,
   FormControl,
@@ -35,13 +41,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
-import {
-  SettingsForm,
-  SettingsFormGrid,
-} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { isValidTaskPublicAddress } from './task-public-address'
@@ -97,8 +97,7 @@ function createSystemInfoSchema(t: (key: string) => string) {
     ServerAddress: z
       .string()
       .refine(isValidHttpUrl, {
-        error: () =>
-          t('Enter a full URL starting with http:// or https://'),
+        error: () => t('Enter a full URL starting with http:// or https://'),
       })
       .optional(),
     TaskPublicAddress: z.string().refine(isValidTaskPublicAddress, {
@@ -119,8 +118,7 @@ function createSystemInfoSchema(t: (key: string) => string) {
     Footer: z.string().optional(),
     general_setting: z.object({
       docs_link: z.string().refine(isValidHttpUrl, {
-        error: () =>
-          t('Enter a full URL starting with http:// or https://'),
+        error: () => t('Enter a full URL starting with http:// or https://'),
       }),
     }),
   })

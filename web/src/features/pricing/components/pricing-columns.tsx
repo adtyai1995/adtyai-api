@@ -195,10 +195,12 @@ export function usePricingColumns(
       accessorKey: 'enable_groups',
       header: t('Groups'),
       cell: ({ row }) => {
-        const groups = (row.original.enable_groups || []).filter(
-          (group) =>
-            !options.usableGroups || options.usableGroups.includes(group)
-        ).sort(groupDisplay.compare)
+        const groups = (row.original.enable_groups || [])
+          .filter(
+            (group) =>
+              !options.usableGroups || options.usableGroups.includes(group)
+          )
+          .sort(groupDisplay.compare)
         return (
           <BadgeListCell
             items={groups.map((group) => (

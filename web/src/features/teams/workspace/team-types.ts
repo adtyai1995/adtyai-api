@@ -17,7 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ORDER_STATUS_LABELS } from '@/features/wallet/adty/lib/methods'
-import type { AdtyOrder, AdtyOrderExt, AdtyOrderStatus } from '@/features/wallet/adty/types'
+import type {
+  AdtyOrder,
+  AdtyOrderExt,
+  AdtyOrderStatus,
+} from '@/features/wallet/adty/types'
 
 import {
   KEY_STATUS_LABELS as TEAM_KEY_STATUS_LABELS,
@@ -122,7 +126,10 @@ const EMPTY_ORDER_EXT: AdtyOrderExt = {
   paid_tx_hash: '',
 }
 
-export function isTeamOrderExpired(order: TeamTopupRow, nowSec: number): boolean {
+export function isTeamOrderExpired(
+  order: TeamTopupRow,
+  nowSec: number
+): boolean {
   return (order.expire_at ?? 0) > 0 && order.expire_at <= nowSec
 }
 
@@ -160,9 +167,7 @@ export function resolveTeamTopupStatus(
 }
 
 export function isUsdtTeamCheckout(checkout: AdtyOrderExt): boolean {
-  return (
-    checkout.provider === 'bepusdt' || checkout.method.startsWith('usdt.')
-  )
+  return checkout.provider === 'bepusdt' || checkout.method.startsWith('usdt.')
 }
 
 export function buildReturnedCheckout(order: AdtyOrder): AdtyOrderExt {

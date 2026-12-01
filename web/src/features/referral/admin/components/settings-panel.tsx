@@ -17,13 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -32,21 +32,21 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { adtySiteQueryKey } from '@/lib/adty-site'
 import { referralQueryKeys } from '@/features/referral/api'
 import {
   ReferralRuleFieldsGrid,
   ReferralWithdrawMethodsFields,
 } from '@/features/referral/shared/referral-policy-fields'
-import type { UsdtNetwork } from '@/lib/withdrawal-shared'
-import { SettingsSection } from '@/components/settings/settings-section'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
+import type { UsdtNetwork } from '@/lib/withdrawal-shared'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import {
@@ -279,10 +279,10 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   const hasRuleValidationError = Object.keys(ruleErrors).length > 0
   const hasValidationError = Boolean(
     usdtChainError ||
-      minMissingError ||
-      feeMissingError ||
-      cnyRateMissingError ||
-      hasRuleValidationError
+    minMissingError ||
+    feeMissingError ||
+    cnyRateMissingError ||
+    hasRuleValidationError
   )
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
@@ -321,142 +321,148 @@ export function SettingsPanel(props: { canWrite: boolean }) {
           )
         }}
       >
-      <SettingsSection
-        title={t('Referral program')}
-        description={t(
-          'Commissions are calculated on actual paid-principal consumption using the live rate and settled hourly on the hour.'
-        )}
-      >
-        <div className='flex max-w-xl items-center justify-between gap-4'>
-          <div className='flex flex-col gap-0.5'>
-            <Label htmlFor='referral-enabled'>{t('Referral program')}</Label>
-            {rateMissing && (
-              <span className='text-dim text-[12.5px]'>
-                {t('Set the default rate first')}
-              </span>
-            )}
-          </div>
-          <Switch
-            id='referral-enabled'
-            checked={enabled}
-            disabled={disabled || (rateMissing && !enabled)}
-            onCheckedChange={setEnabled}
-          />
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title={t('Money (no built-in values)')}>
-        <div className='grid max-w-md gap-4 sm:grid-cols-2'>
-          <div className='space-y-2'>
-            <Label htmlFor='referral-default_rate'>{labels.default_rate}</Label>
-            <Input
-              id='referral-default_rate'
-              className='sm:max-w-44'
-              disabled={disabled}
-              type='number'
-              min={0}
-              step='0.01'
-              value={drafts.default_rate}
-              placeholder={t('Not set')}
-              onChange={(event) => set('default_rate', event.target.value)}
-            />
-            {rateMissing ? (
-              <p className='text-warning text-xs'>{t('Not set')}</p>
-            ) : (
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Live rate applied to future hourly paid-principal consumption settlements.'
-                )}
-              </p>
-            )}
-          </div>
-          <div className='space-y-2'>
-            <Label htmlFor='referral-min_withdraw_usd'>
-              {labels.min_withdraw_usd}
-            </Label>
-            <Input
-              id='referral-min_withdraw_usd'
-              className='sm:max-w-44'
-              disabled={disabled}
-              type='number'
-              min={0}
-              step='0.01'
-              value={drafts.min_withdraw_usd}
-              placeholder={t('Not set')}
-              aria-invalid={Boolean(minMissingError || minFeeError)}
-              onChange={(event) => set('min_withdraw_usd', event.target.value)}
-            />
-            {minMissingError ? (
-              <p className='text-destructive text-xs'>{minMissingError}</p>
-            ) : (
-              drafts.min_withdraw_usd.trim() === '' && (
-                <p className='text-warning text-xs'>{t('Not set')}</p>
-              )
-            )}
-          </div>
-        </div>
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('Cash withdrawal methods')}
-        description={t('Transfer to account balance is always enabled.')}
-      >
-        <div className='flex max-w-2xl flex-col gap-5'>
-          <ReferralWithdrawMethodsFields
-            idPrefix='referral'
-            disabled={disabled}
-            methods={withdrawMethods}
-            networks={withdrawUsdtNetworks}
-            usdtFee={drafts.usdt_withdraw_fee}
-            cnyRate={drafts.cny_rate}
-            usdtFeeLabel={labels.usdt_withdraw_fee}
-            usdtChainError={usdtChainError}
-            feeMissingError={feeMissingError}
-            cnyRateMissingError={cnyRateMissingError}
-            cnyRateHint={
-              <p className='text-dim text-xs' data-testid='cny-updated'>
-                {saved.withdraw_cny_rate_updated_at > 0
-                  ? t('Updated {{time}}', {
-                      time: formatTimestamp(saved.withdraw_cny_rate_updated_at),
-                    })
-                  : t('Not set')}
-              </p>
-            }
-            onToggleMethod={toggleMethod}
-            onToggleNetwork={toggleNetwork}
-            onUsdtFeeChange={(value) => set('usdt_withdraw_fee', value)}
-            onCnyRateChange={(value) => set('cny_rate', value)}
-          />
-        </div>
-      </SettingsSection>
-
-      <SettingsSection title={t('Rules')}>
-        <div className='grid max-w-3xl gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-          <ReferralRuleFieldsGrid
-            idPrefix='referral'
-            disabled={disabled}
-            inputClassName='sm:max-w-44'
-            items={RULE_KEYS.map((key) => ({
-              key,
-              label: labels[key],
-              value: drafts[key],
-              min: RULE_MIN[key],
-              error: ruleErrors[key],
-            }))}
-            onChange={(key, value) => set(key as RuleKey, value)}
-          />
-        </div>
-      </SettingsSection>
-
-      <div>
-        <Button
-          variant='brand'
-          type='submit'
-          disabled={disabled || hasValidationError}
+        <SettingsSection
+          title={t('Referral program')}
+          description={t(
+            'Commissions are calculated on actual paid-principal consumption using the live rate and settled hourly on the hour.'
+          )}
         >
-          {t('Save Changes')}
-        </Button>
-      </div>
+          <div className='flex max-w-xl items-center justify-between gap-4'>
+            <div className='flex flex-col gap-0.5'>
+              <Label htmlFor='referral-enabled'>{t('Referral program')}</Label>
+              {rateMissing && (
+                <span className='text-dim text-[12.5px]'>
+                  {t('Set the default rate first')}
+                </span>
+              )}
+            </div>
+            <Switch
+              id='referral-enabled'
+              checked={enabled}
+              disabled={disabled || (rateMissing && !enabled)}
+              onCheckedChange={setEnabled}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection title={t('Money (no built-in values)')}>
+          <div className='grid max-w-md gap-4 sm:grid-cols-2'>
+            <div className='space-y-2'>
+              <Label htmlFor='referral-default_rate'>
+                {labels.default_rate}
+              </Label>
+              <Input
+                id='referral-default_rate'
+                className='sm:max-w-44'
+                disabled={disabled}
+                type='number'
+                min={0}
+                step='0.01'
+                value={drafts.default_rate}
+                placeholder={t('Not set')}
+                onChange={(event) => set('default_rate', event.target.value)}
+              />
+              {rateMissing ? (
+                <p className='text-warning text-xs'>{t('Not set')}</p>
+              ) : (
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Live rate applied to future hourly paid-principal consumption settlements.'
+                  )}
+                </p>
+              )}
+            </div>
+            <div className='space-y-2'>
+              <Label htmlFor='referral-min_withdraw_usd'>
+                {labels.min_withdraw_usd}
+              </Label>
+              <Input
+                id='referral-min_withdraw_usd'
+                className='sm:max-w-44'
+                disabled={disabled}
+                type='number'
+                min={0}
+                step='0.01'
+                value={drafts.min_withdraw_usd}
+                placeholder={t('Not set')}
+                aria-invalid={Boolean(minMissingError || minFeeError)}
+                onChange={(event) =>
+                  set('min_withdraw_usd', event.target.value)
+                }
+              />
+              {minMissingError ? (
+                <p className='text-destructive text-xs'>{minMissingError}</p>
+              ) : (
+                drafts.min_withdraw_usd.trim() === '' && (
+                  <p className='text-warning text-xs'>{t('Not set')}</p>
+                )
+              )}
+            </div>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title={t('Cash withdrawal methods')}
+          description={t('Transfer to account balance is always enabled.')}
+        >
+          <div className='flex max-w-2xl flex-col gap-5'>
+            <ReferralWithdrawMethodsFields
+              idPrefix='referral'
+              disabled={disabled}
+              methods={withdrawMethods}
+              networks={withdrawUsdtNetworks}
+              usdtFee={drafts.usdt_withdraw_fee}
+              cnyRate={drafts.cny_rate}
+              usdtFeeLabel={labels.usdt_withdraw_fee}
+              usdtChainError={usdtChainError}
+              feeMissingError={feeMissingError}
+              cnyRateMissingError={cnyRateMissingError}
+              cnyRateHint={
+                <p className='text-dim text-xs' data-testid='cny-updated'>
+                  {saved.withdraw_cny_rate_updated_at > 0
+                    ? t('Updated {{time}}', {
+                        time: formatTimestamp(
+                          saved.withdraw_cny_rate_updated_at
+                        ),
+                      })
+                    : t('Not set')}
+                </p>
+              }
+              onToggleMethod={toggleMethod}
+              onToggleNetwork={toggleNetwork}
+              onUsdtFeeChange={(value) => set('usdt_withdraw_fee', value)}
+              onCnyRateChange={(value) => set('cny_rate', value)}
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection title={t('Rules')}>
+          <div className='grid max-w-3xl gap-4 sm:grid-cols-2 lg:grid-cols-3'>
+            <ReferralRuleFieldsGrid
+              idPrefix='referral'
+              disabled={disabled}
+              inputClassName='sm:max-w-44'
+              items={RULE_KEYS.map((key) => ({
+                key,
+                label: labels[key],
+                value: drafts[key],
+                min: RULE_MIN[key],
+                error: ruleErrors[key],
+              }))}
+              onChange={(key, value) => set(key as RuleKey, value)}
+            />
+          </div>
+        </SettingsSection>
+
+        <div>
+          <Button
+            variant='brand'
+            type='submit'
+            disabled={disabled || hasValidationError}
+          >
+            {t('Save Changes')}
+          </Button>
+        </div>
       </form>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Plus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -35,10 +34,11 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
-import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
 import { handleServerError } from '@/lib/handle-server-error'
+import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 import { ROLE } from '@/lib/roles'
 import type { EpayChannelStatusValue } from '@/lib/secure-verification-types'
 import { useAuthStore } from '@/stores/auth-store'
@@ -172,7 +172,9 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         scope: 'adty.epay.channel.status',
         context: { channel_id: args.id, status: args.status },
         title: t('Confirm it is you'),
-        description: t('Changing payment channels requires fresh verification.'),
+        description: t(
+          'Changing payment channels requires fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return { cancelled: true }
       await setEpayChannelStatus(args.id, args.status, proof.proof_token)
@@ -234,7 +236,9 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         scope: 'adty.epay.channel.write',
         context: { channel_id: id, action: 'delete' },
         title: t('Confirm it is you'),
-        description: t('Changing payment channels requires fresh verification.'),
+        description: t(
+          'Changing payment channels requires fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return { cancelled: true as const, data: null }
       const data = await deleteEpayChannel(id, proof.proof_token)
@@ -276,7 +280,9 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
         scope: 'adty.epay.channel.write',
         context: { channel_id: id, action: 'revoke' },
         title: t('Confirm it is you'),
-        description: t('Changing payment channels requires fresh verification.'),
+        description: t(
+          'Changing payment channels requires fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return { cancelled: true }
       await revokeEpayChannel(id, proof.proof_token)

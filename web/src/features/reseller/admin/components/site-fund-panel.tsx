@@ -17,16 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { isAxiosError } from 'axios'
 import { useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -37,18 +38,17 @@ import {
 } from '@/features/auth/secure-verification'
 import { siteWalletKindLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { financialDisplayText, mentionsRefund } from '@/lib/finance-display'
+import { formatUserIdentity } from '@/lib/format-user-identity'
+import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   formatUsdUnits,
   isPositiveDecimalUsd,
   parseUsdUnits,
 } from '@/lib/money-bigint'
-import { PageSwitcher } from '@/components/data-table'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { formatUserIdentity } from '@/lib/format-user-identity'
-import { financialDisplayText, mentionsRefund } from '@/lib/finance-display'
-import { handleServerError } from '@/lib/handle-server-error'
-import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 

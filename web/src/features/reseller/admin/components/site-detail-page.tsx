@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeft, Ticket, Trash2 } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
@@ -28,6 +27,8 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -37,8 +38,7 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { QuickMarginVoucherDialog } from '@/features/vouchers/quick-margin-voucher-dialog'
-import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
-import { SettingsSection } from '@/components/settings/settings-section'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
@@ -525,7 +525,10 @@ export function SiteDetailPage(props: { siteId: number }) {
                     <ConfirmDialog
                       open={confirmDelete && !verification.isActive}
                       onOpenChange={(open) => {
-                        if (!removeMutation.isPending && !verification.isActive) {
+                        if (
+                          !removeMutation.isPending &&
+                          !verification.isActive
+                        ) {
                           setConfirmDelete(open)
                         }
                       }}

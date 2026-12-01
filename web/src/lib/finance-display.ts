@@ -21,6 +21,9 @@ export function mentionsRefund(value: string | null | undefined): boolean {
   return /refund|退款|退费|退費|退回款项|退回款項/i.test(value ?? '')
 }
 
-export function financialDisplayText(value: string | null | undefined, fallback = ''): string {
+export function financialDisplayText(
+  value: string | null | undefined,
+  fallback = ''
+): string {
   return value && !mentionsRefund(value) ? value : fallback
 }

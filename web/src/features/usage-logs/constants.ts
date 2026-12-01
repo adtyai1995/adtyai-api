@@ -107,15 +107,16 @@ export const LOG_TYPES = [
  */
 export const LOG_TYPE_FILTERS = [
   { label: 'All Types', value: LOG_TYPE_ALL_VALUE, deprecated: false },
-  ...LOG_TYPES.filter((type) => type.value !== LOG_TYPE_ENUM.UNKNOWN && type.value !== LOG_TYPE_ENUM.REFUND).map(
-    (type) => ({
-      label: type.label,
-      value: String(type.value),
-      deprecated:
-        type.value === LOG_TYPE_ENUM.MANAGE ||
-        type.value === LOG_TYPE_ENUM.LOGIN,
-    })
-  ),
+  ...LOG_TYPES.filter(
+    (type) =>
+      type.value !== LOG_TYPE_ENUM.UNKNOWN &&
+      type.value !== LOG_TYPE_ENUM.REFUND
+  ).map((type) => ({
+    label: type.label,
+    value: String(type.value),
+    deprecated:
+      type.value === LOG_TYPE_ENUM.MANAGE || type.value === LOG_TYPE_ENUM.LOGIN,
+  })),
 ] as const
 
 // ============================================================================

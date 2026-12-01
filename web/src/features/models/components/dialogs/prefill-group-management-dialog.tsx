@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Layers3,
   Loader2,
@@ -28,7 +27,6 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -52,8 +50,10 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -107,7 +107,8 @@ export function PrefillGroupManagementDialog({
   })
 
   const groups = useMemo(
-    () => [...(data?.data ?? [])].sort((a, b) => compareGroupNames(a.name, b.name)),
+    () =>
+      [...(data?.data ?? [])].sort((a, b) => compareGroupNames(a.name, b.name)),
     [data?.data]
   )
 

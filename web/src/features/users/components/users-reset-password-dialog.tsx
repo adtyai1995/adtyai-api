@@ -187,10 +187,9 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
       }
       description={
         generatedPassword
-          ? t(
-              'Save this one-time password for {{user}} now before closing.',
-              { user: identity }
-            )
+          ? t('Save this one-time password for {{user}} now before closing.', {
+              user: identity,
+            })
           : t(
               'Generate a new random password for {{user}} and immediately revoke all active sessions.',
               { user: identity }
@@ -219,9 +218,7 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
               onClick={() => void handleSubmit()}
             >
               <KeyRound className='size-4' aria-hidden />
-              {isSubmitting
-                ? t('Generating...')
-                : t('Reset random password')}
+              {isSubmitting ? t('Generating...') : t('Reset random password')}
             </Button>
           </>
         )
@@ -281,9 +278,7 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
           </div>
 
           <div className='space-y-2'>
-            <Label id={`${fieldId}-length-label`}>
-              {t('Password length')}
-            </Label>
+            <Label id={`${fieldId}-length-label`}>{t('Password length')}</Label>
             <div
               role='group'
               aria-labelledby={`${fieldId}-length-label`}

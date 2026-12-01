@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,12 +27,13 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useGroupDisplay } from '@/hooks/use-group-display'
-import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
 import { cn } from '@/lib/utils'
 
 import {
@@ -254,7 +254,11 @@ export function EarningsPanel() {
                 : '—',
           },
           { id: 'model', header: t('Model'), cell: (row) => row.model_name },
-          { id: 'group', header: t('Group'), cell: (row) => row.group ? groupDisplay.name(row.group) : '—' },
+          {
+            id: 'group',
+            header: t('Group'),
+            cell: (row) => (row.group ? groupDisplay.name(row.group) : '—'),
+          },
           {
             id: 'request',
             header: t('Request'),

@@ -124,7 +124,10 @@ export function downloadCsvParts(
   document.body.append(anchor)
   anchor.click()
   anchor.remove()
-  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.setTimeout === 'function'
+  ) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   } else {
     URL.revokeObjectURL(url)

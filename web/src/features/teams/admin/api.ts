@@ -104,10 +104,9 @@ export async function listAdminTeams(
       query.site_id = params.siteId
     }
   }
-  const res = await api.get<ApiResponse<Page<TeamAdminRow>>>(
-    teamsBase(scope),
-    { params: query }
-  )
+  const res = await api.get<ApiResponse<Page<TeamAdminRow>>>(teamsBase(scope), {
+    params: query,
+  })
   return requireServerSuccess(res.data).data
 }
 

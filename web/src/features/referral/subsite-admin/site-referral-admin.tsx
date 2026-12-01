@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,11 +25,12 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { adtySiteQueryKey } from '@/lib/adty-site'
-import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { referralQueryKeys } from '@/features/referral/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
+import { siteOwnerKeys } from '@/lib/adty-query-keys'
+import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -39,13 +39,13 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { cn } from '@/lib/utils'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
+import { CommissionWithdrawalPanel } from '../shared/commission-withdrawal-panel'
 import {
   getOwnerSiteReferral,
   getOwnerSiteReferralOverview,
   resumeOwnerSiteCoverage,
   type SiteReferralOverview,
 } from './api'
-import { CommissionWithdrawalPanel } from '../shared/commission-withdrawal-panel'
 import { SiteAffiliatesTab } from './site-referral-affiliates-tab'
 import { SiteAuditLogTab } from './site-referral-audit-tab'
 import { SiteCommissionsTab } from './site-referral-commissions-tab'

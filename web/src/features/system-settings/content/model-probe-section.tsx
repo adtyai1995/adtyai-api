@@ -17,11 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Check, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
@@ -41,15 +39,17 @@ import {
   MODEL_PROBE_STATUS_QUERY_KEY,
   type ModelProbeResponseData,
 } from '@/features/model-status/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
   pickContentText,
   toContentLang,
   type ContentLang,
 } from '@/lib/adty-lang'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
   useBatchUpdateOptions,
   useUpdateOption,
@@ -298,9 +298,15 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   )
 
   const unaddedAdminGroups = useMemo(
-    () => (adminGroupsQuery.data ?? [])
-      .filter((g) => !addedGroupIds.has(g.id))
-      .sort((a, b) => compareGroupNames(groupDisplayNames.get(a.id), groupDisplayNames.get(b.id))),
+    () =>
+      (adminGroupsQuery.data ?? [])
+        .filter((g) => !addedGroupIds.has(g.id))
+        .sort((a, b) =>
+          compareGroupNames(
+            groupDisplayNames.get(a.id),
+            groupDisplayNames.get(b.id)
+          )
+        ),
     [addedGroupIds, adminGroupsQuery.data, groupDisplayNames]
   )
 
@@ -324,7 +330,9 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
         value: checked,
       })
       setIsEnabled(checked)
-      void queryClient.invalidateQueries({ queryKey: MODEL_PROBE_STATUS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
+      })
     } catch {
       // Handled by useUpdateOption onError.
     }
@@ -425,7 +433,9 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     try {
       const res = requireServerSuccess(await triggerModelProbe())
       showProbeSummaryToast(res.data)
-      void queryClient.invalidateQueries({ queryKey: MODEL_PROBE_STATUS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
+      })
     } catch (error) {
       handleServerError(error, t('Failed to run connectivity probe'))
     } finally {
@@ -443,7 +453,9 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
         await triggerModelProbe({ group_id: groupId })
       )
       showProbeSummaryToast(res.data)
-      void queryClient.invalidateQueries({ queryKey: MODEL_PROBE_STATUS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
+      })
     } catch (error) {
       handleServerError(error, t('Failed to run connectivity probe'))
     } finally {
@@ -455,10 +467,17 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     if (groupsDirty && systemModelsQuery.data) {
       const stale = groups.find((group) => {
         const groupKey = group.groupId || group.categoryName.trim()
-        return group.probeModel && !systemModelsQuery.data?.[groupKey]?.includes(group.probeModel)
+        return (
+          group.probeModel &&
+          !systemModelsQuery.data?.[groupKey]?.includes(group.probeModel)
+        )
       })
       if (stale) {
-        toast.error(t('The selected model is no longer supported by this group. Select another model to resume probing.'))
+        toast.error(
+          t(
+            'The selected model is no longer supported by this group. Select another model to resume probing.'
+          )
+        )
         setExpandedIds((current) => ({ ...current, [stale.localId]: true }))
         return
       }
@@ -506,7 +525,9 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
       },
     })
     if (savedKeys.length > 0) {
-      void queryClient.invalidateQueries({ queryKey: MODEL_PROBE_STATUS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
+      })
     }
   }
 

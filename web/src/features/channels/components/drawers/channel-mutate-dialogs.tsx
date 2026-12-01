@@ -172,7 +172,9 @@ export function ChannelMutateDialogs(props: ChannelMutateDialogsProps) {
             onOpenChange={(v) => {
               if (!v) confirmations.handlePassthroughWarningAction(false)
             }}
-            handleConfirm={() => confirmations.handlePassthroughWarningAction(true)}
+            handleConfirm={() =>
+              confirmations.handlePassthroughWarningAction(true)
+            }
           />
         )}
       </Suspense>

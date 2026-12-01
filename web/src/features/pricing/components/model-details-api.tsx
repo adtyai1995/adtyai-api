@@ -16,13 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  ChevronRight,
-  Gauge,
-  KeyRound,
-  ScrollText,
-  Sigma,
-} from 'lucide-react'
+import { ChevronRight, Gauge, KeyRound, ScrollText, Sigma } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -39,15 +33,15 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useApiBaseUrl } from '@/lib/adty-site'
 import { ADTY_BRAND_SLUG } from '@/lib/adty-brand'
+import { useApiBaseUrl } from '@/lib/adty-site'
 import { subsiteDocument } from '@/lib/subsite-document'
 
+import { replaceModelInPath } from '../lib/model-helpers'
 import {
   buildSupportedParameters,
   type SupportedParameter,
 } from '../lib/supported-parameters'
-import { replaceModelInPath } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
 // ---------------------------------------------------------------------------

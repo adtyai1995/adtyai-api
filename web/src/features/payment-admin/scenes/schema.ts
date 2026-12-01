@@ -56,10 +56,7 @@ export const paymentSceneSchema = z
       .max(6, 'Invalid parameters'),
     methods: z
       .array(
-        z
-          .string()
-          .min(1, 'Invalid parameters')
-          .max(255, 'Invalid parameters')
+        z.string().min(1, 'Invalid parameters').max(255, 'Invalid parameters')
       )
       .max(100, 'Invalid parameters'),
     channel_ids: z

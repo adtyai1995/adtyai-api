@@ -196,10 +196,7 @@ export function UserAuthForm({
             <FormItem className='relative'>
               <FormLabel>{t('Password')}</FormLabel>
               <FormControl>
-                <PasswordInput
-                  placeholder={t('Enter password')}
-                  {...field}
-                />
+                <PasswordInput placeholder={t('Enter password')} {...field} />
               </FormControl>
               <FormMessage />
               <Link

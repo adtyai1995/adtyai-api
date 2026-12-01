@@ -29,8 +29,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import type { ReferralPublicSettings } from '@/features/referral/types'
-import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatUsd } from '@/lib/money-bigint'
 
 import { estimateCommission } from '../lib/estimate'
 

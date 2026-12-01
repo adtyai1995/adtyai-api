@@ -142,7 +142,9 @@ export function ParamOverrideEditorDialog(
   const handleApplyPreset = () => {
     const preset = TEMPLATE_PRESET_CONFIG[presetKey]
     if (!preset) return
-    setDraft(JSON.stringify(localizeTemplatePayload(preset.payload, t), null, 2))
+    setDraft(
+      JSON.stringify(localizeTemplatePayload(preset.payload, t), null, 2)
+    )
   }
 
   const handleSave = () => {

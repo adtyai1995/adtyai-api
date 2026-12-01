@@ -151,7 +151,11 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   }
 
   const handleDelete = async () => {
-    if (countdown > 0 || confirmation !== props.username || code.trim() === '') {
+    if (
+      countdown > 0 ||
+      confirmation !== props.username ||
+      code.trim() === ''
+    ) {
       return
     }
     const result = await security.run(async (signal) => {
@@ -235,7 +239,9 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             <Button
               type='button'
               variant='outline'
-              disabled={sendingCode || isEmailCooldownActive || security.pending}
+              disabled={
+                sendingCode || isEmailCooldownActive || security.pending
+              }
               onClick={handleSendCode}
             >
               {isEmailCooldownActive

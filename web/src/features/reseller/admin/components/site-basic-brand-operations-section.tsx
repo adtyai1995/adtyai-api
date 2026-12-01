@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { MultiSelect } from '@/components/multi-select'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
@@ -26,6 +25,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 
 import type { SiteVisibilityDraft } from '../lib/site-visibility'
 import { SiteVisibilityEditor } from './site-visibility-editor'
@@ -56,8 +56,15 @@ export function SiteHomeAndOperationsSections(props: {
   const { t } = useTranslation()
   const { fieldId, editable, busy } = props
   const display = useGroupDisplay()
-  const selectedGroups = props.allowedGroups.split(',').map((id) => id.trim()).filter(Boolean).sort(display.compare)
-  const groupIds = new Set([...display.groups.filter((group) => group.visible).map((group) => group.id), ...selectedGroups])
+  const selectedGroups = props.allowedGroups
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .sort(display.compare)
+  const groupIds = new Set([
+    ...display.groups.filter((group) => group.visible).map((group) => group.id),
+    ...selectedGroups,
+  ])
 
   return (
     <>
@@ -110,16 +117,17 @@ export function SiteHomeAndOperationsSections(props: {
               </Label>
               <MultiSelect
                 id={`${fieldId}-allowed-groups`}
-                options={[...groupIds].map((id) => ({ value: id, label: display.name(id) }))}
+                options={[...groupIds].map((id) => ({
+                  value: id,
+                  label: display.name(id),
+                }))}
                 selected={selectedGroups}
                 placeholder={t('Every live billing group')}
                 disabled={!editable || busy}
                 onChange={(ids) => props.onAllowedGroupsChange(ids.join(', '))}
               />
               <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Leave empty to allow every live billing group.'
-                )}
+                {t('Leave empty to allow every live billing group.')}
               </p>
             </div>
           </div>

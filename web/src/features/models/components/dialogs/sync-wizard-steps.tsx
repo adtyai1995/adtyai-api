@@ -533,15 +533,15 @@ export function SyncConfirmChangesStep({
             id: 'action',
             header: t('Planned action'),
             cell: (item) =>
-              item.create
-                ? t('Create metadata')
-                : t('Update selected fields'),
+              item.create ? t('Create metadata') : t('Update selected fields'),
           },
           {
             id: 'fields',
             header: t('Fields'),
             cell: (item) =>
-              item.fields.map((field) => t(SYNC_FIELD_LABELS[field])).join(', '),
+              item.fields
+                .map((field) => t(SYNC_FIELD_LABELS[field]))
+                .join(', '),
           },
         ]}
       />

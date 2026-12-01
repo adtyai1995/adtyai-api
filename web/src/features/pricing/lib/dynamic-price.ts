@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
 import { TOKEN_UNIT_DIVISORS } from '../constants'
@@ -35,7 +36,6 @@ import {
   type ParsedTaskTier,
   type ParsedTier,
 } from './billing-expr'
-import { compileBillingExpression } from '@/lib/billing-engine/parser'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import { applyRechargeRate } from './price'

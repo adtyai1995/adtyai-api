@@ -16,11 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type {
-  AdminSiteBrand,
-  SitePage,
-  SiteStatus,
-} from '@/lib/site-types'
+import type { AdminSiteBrand, SitePage, SiteStatus } from '@/lib/site-types'
 
 export type { AdminSiteBrand, SitePage, SiteStatus }
 

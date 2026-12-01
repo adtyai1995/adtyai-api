@@ -16,14 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { mentionsRefund } from '@/lib/finance-display'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getAccessTokenScopes } from '@/lib/access-token-scopes-api'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatTimestampToDate } from '@/lib/format'
 
 import {
@@ -71,7 +71,10 @@ export function AuditLogDetailsDialog(props: {
   }
 
   const identifiers = [
-    { label: t('Route'), value: mentionsRefund(entry.route) ? '' : entry.route },
+    {
+      label: t('Route'),
+      value: mentionsRefund(entry.route) ? '' : entry.route,
+    },
     { label: t('Request ID'), value: entry.request_id },
     { label: t('Token identifier'), value: entry.token_ref },
   ].filter((field) => !!field.value)
@@ -94,7 +97,10 @@ export function AuditLogDetailsDialog(props: {
     { label: t('Approval association'), value: entry.approval_ref },
   ].filter(
     (field) =>
-      field.value !== undefined && field.value !== null && field.value !== '' && !mentionsRefund(String(field.value))
+      field.value !== undefined &&
+      field.value !== null &&
+      field.value !== '' &&
+      !mentionsRefund(String(field.value))
   )
   const hasOperation =
     detail.actor ||
@@ -105,10 +111,10 @@ export function AuditLogDetailsDialog(props: {
     detail.metadataUnavailable
   const hasRequest = Boolean(
     entry.method ||
-      entry.status ||
-      entry.ip ||
-      entry.user_agent ||
-      identifiers.length
+    entry.status ||
+    entry.ip ||
+    entry.user_agent ||
+    identifiers.length
   )
 
   return (

@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import axios from 'axios'
 
-import {
-  refreshAuthentication,
-  type RefreshOutcome,
-} from '@/lib/auth-session'
+import { refreshAuthentication, type RefreshOutcome } from '@/lib/auth-session'
 import { api, type ApiRequestConfig } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -70,7 +67,9 @@ export function securityProofConfig(
 
 interface LogoutRuntime {
   getExpectedSID: () => string | undefined
-  request: (expectedSID?: string) => Promise<{ success: boolean; message: string }>
+  request: (
+    expectedSID?: string
+  ) => Promise<{ success: boolean; message: string }>
   refresh: () => Promise<RefreshOutcome>
 }
 

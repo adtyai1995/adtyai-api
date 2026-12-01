@@ -28,11 +28,9 @@ import { lazy, Suspense, useEffect } from 'react'
 
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
-import { GroupDisplaySync } from '@/features/groups/components/group-display-sync'
-import { useAdtyPrerenderCleanup } from '@/lib/home-seo/prerender-cleanup'
-import { TawkChatLink, TawkWidget } from '@/lib/tawk/tawk-widget'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
+import { GroupDisplaySync } from '@/features/groups/components/group-display-sync'
 import { useReferralCapture } from '@/features/referral/lib/click'
 import { getSetupStatus } from '@/features/setup/public-api'
 import { useSystemConfig } from '@/hooks/use-system-config'
@@ -44,6 +42,8 @@ import {
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
 import { isHomePath } from '@/lib/home-langs'
+import { useAdtyPrerenderCleanup } from '@/lib/home-seo/prerender-cleanup'
+import { TawkChatLink, TawkWidget } from '@/lib/tawk/tawk-widget'
 import { useAuthStore } from '@/stores/auth-store'
 
 const LazyReactQueryDevtools = import.meta.env.DEV

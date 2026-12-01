@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -34,22 +33,23 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { formatUsd } from '@/lib/money-bigint'
-import { financialDisplayText } from '@/lib/finance-display'
+import { WithdrawalCancellation } from '@/features/referral/shared/withdrawal-cancellation'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_REFERRAL_ROOT_KEY,
   OWNER_PAGE_SIZE,
   siteOwnerKeys,
 } from '@/lib/adty-query-keys'
-import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
-import { uploadReferralAsset } from '@/lib/withdrawal-shared'
-import { WithdrawalCancellation } from '@/features/referral/shared/withdrawal-cancellation'
-import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { toIntlLocale } from '@/i18n/languages'
+import { financialDisplayText } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
+import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import { cn } from '@/lib/utils'
+import { uploadReferralAsset } from '@/lib/withdrawal-shared'
 
 import {
   failClosedSiteCommissionWithdrawal,

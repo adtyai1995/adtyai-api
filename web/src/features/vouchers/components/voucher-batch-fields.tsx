@@ -56,7 +56,11 @@ export function VoucherBatchFields(props: {
 
   return (
     <>
-      <div className={isGrid ? 'grid gap-3 sm:grid-cols-2' : 'flex flex-wrap gap-4'}>
+      <div
+        className={
+          isGrid ? 'grid gap-3 sm:grid-cols-2' : 'flex flex-wrap gap-4'
+        }
+      >
         <div className='flex flex-col gap-1.5'>
           <Label htmlFor={`${props.idPrefix}-amount`}>
             {t('Amount (USD)')}
@@ -93,9 +97,7 @@ export function VoucherBatchFields(props: {
       <div
         className={cn(
           'flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs',
-          isBordered
-            ? 'bg-muted/40 border-border border'
-            : 'bg-muted/50',
+          isBordered ? 'bg-muted/40 border-border border' : 'bg-muted/50',
           props.maxWidthClassName
         )}
       >

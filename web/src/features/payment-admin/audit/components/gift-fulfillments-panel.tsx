@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -35,12 +35,12 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
-import { PageSwitcher } from '@/components/data-table'
-import { formatUsd } from '@/lib/money-bigint'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
 
 import {
   getAdminGiftFulfillments,
@@ -142,98 +142,96 @@ export function GiftFulfillmentsPanel() {
           query.data && (
             <>
               <StaticDataTable
-                  tableClassName='min-w-[820px]'
-                  tableProps={{
-                    'aria-label': t('Site gift fulfillment review'),
-                  }}
-                  data={rows}
-                  getRowKey={(row) => row.id}
-                  emptyContent={
-                    <EmptyState
-                      className='min-h-24'
-                      title={t('Nothing to review')}
-                    />
-                  }
-                  columns={[
-                    {
-                      id: 'time',
-                      header: t('Time'),
-                      cell: (row) => formatTimestamp(row.created_at),
-                    },
-                    {
-                      id: 'trade_no',
-                      header: t('Order number'),
-                      cell: (row) => (
-                        <code className='font-mono text-xs'>
-                          {row.trade_no}
-                        </code>
-                      ),
-                    },
-                    {
-                      id: 'site',
-                      header: t('Site ID'),
-                      cell: (row) => row.site_id,
-                    },
-                    {
-                      id: 'customer',
-                      header: t('User'),
-                      cellClassName: 'tabular-nums',
-                      cell: (row) =>
-                        formatUserIdentity(row.user_id, row.username),
-                    },
-                    {
-                      id: 'bonus',
-                      header: t('Bonus'),
-                      cellClassName: 'tabular-nums',
-                      cell: (row) => formatUsd(Number(row.bonus_usd), locale),
-                    },
-                    {
-                      id: 'status',
-                      header: t('Status'),
-                      cell: (row) => (
-                        <StatusBadge
-                          label={giftFulfillmentStatusLabel(row.status, t)}
-                          variant={giftFulfillmentStatusVariant(row.status)}
-                          copyable={false}
-                        />
-                      ),
-                    },
-                    {
-                      id: 'reason',
-                      header: t('Reason'),
-                      cell: (row) => (
-                        <span className='text-muted-foreground text-xs break-words'>
-                          {row.reason || '—'}
-                        </span>
-                      ),
-                    },
-                    {
-                      id: 'actions',
-                      header: t('Actions'),
-                      className: 'text-right',
-                      cellClassName: 'text-right',
-                      cell: (row) =>
-                        row.status === 'pending_review' ? (
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setReviewing(row)}
-                          >
-                            {t('Review')}
-                          </Button>
-                        ) : null,
-                    },
-                  ]}
-                />
-                <PageSwitcher
-                  page={page}
-                  total={Number(query.data.total) || 0}
-                  pageSize={PAGE_SIZE}
-                  onPageChange={setPage}
-                />
-              </>
-            )
-          )}
+                tableClassName='min-w-[820px]'
+                tableProps={{
+                  'aria-label': t('Site gift fulfillment review'),
+                }}
+                data={rows}
+                getRowKey={(row) => row.id}
+                emptyContent={
+                  <EmptyState
+                    className='min-h-24'
+                    title={t('Nothing to review')}
+                  />
+                }
+                columns={[
+                  {
+                    id: 'time',
+                    header: t('Time'),
+                    cell: (row) => formatTimestamp(row.created_at),
+                  },
+                  {
+                    id: 'trade_no',
+                    header: t('Order number'),
+                    cell: (row) => (
+                      <code className='font-mono text-xs'>{row.trade_no}</code>
+                    ),
+                  },
+                  {
+                    id: 'site',
+                    header: t('Site ID'),
+                    cell: (row) => row.site_id,
+                  },
+                  {
+                    id: 'customer',
+                    header: t('User'),
+                    cellClassName: 'tabular-nums',
+                    cell: (row) =>
+                      formatUserIdentity(row.user_id, row.username),
+                  },
+                  {
+                    id: 'bonus',
+                    header: t('Bonus'),
+                    cellClassName: 'tabular-nums',
+                    cell: (row) => formatUsd(Number(row.bonus_usd), locale),
+                  },
+                  {
+                    id: 'status',
+                    header: t('Status'),
+                    cell: (row) => (
+                      <StatusBadge
+                        label={giftFulfillmentStatusLabel(row.status, t)}
+                        variant={giftFulfillmentStatusVariant(row.status)}
+                        copyable={false}
+                      />
+                    ),
+                  },
+                  {
+                    id: 'reason',
+                    header: t('Reason'),
+                    cell: (row) => (
+                      <span className='text-muted-foreground text-xs break-words'>
+                        {row.reason || '—'}
+                      </span>
+                    ),
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-right',
+                    cellClassName: 'text-right',
+                    cell: (row) =>
+                      row.status === 'pending_review' ? (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          onClick={() => setReviewing(row)}
+                        >
+                          {t('Review')}
+                        </Button>
+                      ) : null,
+                  },
+                ]}
+              />
+              <PageSwitcher
+                page={page}
+                total={Number(query.data.total) || 0}
+                pageSize={PAGE_SIZE}
+                onPageChange={setPage}
+              />
+            </>
+          )
+        )}
       </ContentSection>
       {reviewing && (
         <GiftFulfillmentReviewDialog
@@ -313,11 +311,14 @@ function GiftFulfillmentReviewDialog(props: {
           }
         }}
         title={t('Review gift fulfillment')}
-        description={t('Order {{tradeNo}} · Site #{{siteId}} · Bonus {{bonus}}', {
-          tradeNo: props.record.trade_no,
-          siteId: props.record.site_id,
-          bonus: formatUsd(Number(props.record.bonus_usd), locale),
-        })}
+        description={t(
+          'Order {{tradeNo}} · Site #{{siteId}} · Bonus {{bonus}}',
+          {
+            tradeNo: props.record.trade_no,
+            siteId: props.record.site_id,
+            bonus: formatUsd(Number(props.record.bonus_usd), locale),
+          }
+        )}
         footer={
           <>
             <Button

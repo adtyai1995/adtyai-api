@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +33,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -377,7 +377,7 @@ export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
                     {formatUsd(validAmount ? totalCreditUsd : 0, locale)}
                   </span>
                   {bonusBreakdownText && (
-                    <span className='bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium tabular-nums'>
+                    <span className='inline-flex items-center rounded-md bg-emerald-500/12 px-2 py-0.5 text-xs font-medium text-emerald-700 tabular-nums dark:bg-emerald-500/20 dark:text-emerald-300'>
                       {bonusBreakdownText}
                     </span>
                   )}

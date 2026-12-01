@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,13 +25,6 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Card, CardContent } from '@/components/ui/card'
-import { api } from '@/lib/api'
-import {
-  createServerError,
-  getServerErrorMessage,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
-
 import { cancelAdtyOrder, getAdtyOrder } from '@/features/wallet/adty/api'
 import { EpayPayDialog } from '@/features/wallet/adty/components/epay-pay-dialog'
 import { UsdtPayDialog } from '@/features/wallet/adty/components/usdt-pay-dialog'
@@ -41,6 +33,15 @@ import {
   useNowSeconds,
 } from '@/features/wallet/adty/lib/countdown'
 import { detectPayDevice } from '@/features/wallet/adty/lib/device'
+import type { AdtyOrderExt } from '@/features/wallet/adty/types'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { api } from '@/lib/api'
+import {
+  createServerError,
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+
 import { TeamBillingSection } from './team-billing-section'
 import { TeamInvitesSection } from './team-invites-section'
 import {
@@ -48,10 +49,7 @@ import {
   TeamKeysSection,
 } from './team-keys-section'
 import { TeamMembersSection } from './team-members-section'
-import {
-  TeamOverviewSection,
-  TeamRenameForm,
-} from './team-overview-section'
+import { TeamOverviewSection, TeamRenameForm } from './team-overview-section'
 import { TeamTopupSection } from './team-topup-section'
 import {
   buildReturnedCheckout,
@@ -61,7 +59,6 @@ import {
   type TeamMine,
   type TeamTopupRow,
 } from './team-types'
-import type { AdtyOrderExt } from '@/features/wallet/adty/types'
 
 type TeamPanelProps = {
   returnTradeNo?: string

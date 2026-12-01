@@ -124,9 +124,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 const SAMPLE_ORDER = {
@@ -252,34 +250,57 @@ describe('Order audit details and payment reviews', () => {
     expect(document.body.textContent).not.toMatch(/refund/i)
   })
 
-  it.each([false, true])('shows the original order details without refund fields for ownerMode=%s', async (ownerMode) => {
-    getOrderTraceMock.mockResolvedValue({
-      order: { ...SAMPLE_ORDER, status: 'closed' },
-      section: 'payments',
-      sections: ['payments', 'wallet'],
-      items: [], total: 0, page: 1, page_size: 20,
-    })
-    renderWithQuery(<OrderDetailDialog
-      tradeNo='ORD-100' orderType='topup' userId={1} ownerMode={ownerMode} onClose={vi.fn()}
-    />)
+  it.each([false, true])(
+    'shows the original order details without refund fields for ownerMode=%s',
+    async (ownerMode) => {
+      getOrderTraceMock.mockResolvedValue({
+        order: { ...SAMPLE_ORDER, status: 'closed' },
+        section: 'payments',
+        sections: ['payments', 'wallet'],
+        items: [],
+        total: 0,
+        page: 1,
+        page_size: 20,
+      })
+      renderWithQuery(
+        <OrderDetailDialog
+          tradeNo='ORD-100'
+          orderType='topup'
+          userId={1}
+          ownerMode={ownerMode}
+          onClose={vi.fn()}
+        />
+      )
 
-    expect(await screen.findByText('Order closed')).toBeTruthy()
-    expect(screen.getByText('70.00 CNY / 70.00 CNY')).toBeTruthy()
-    expect(screen.getByRole('option', { name: 'Wallet movements' })).toBeTruthy()
-    expect(document.body.textContent).not.toMatch(/refund/i)
-  })
+      expect(await screen.findByText('Order closed')).toBeTruthy()
+      expect(screen.getByText('70.00 CNY / 70.00 CNY')).toBeTruthy()
+      expect(
+        screen.getByRole('option', { name: 'Wallet movements' })
+      ).toBeTruthy()
+      expect(document.body.textContent).not.toMatch(/refund/i)
+    }
+  )
 
   it('offers dismiss and general payment decisions for a pending event', () => {
-    renderWithQuery(<PaymentOrphanReviewDialog
-      event={{
-        id: 9, provider: 'epay', event_type: 'reversal', reference_id: 'ORD-100',
-        status: 'pending_review', reason: 'reversal', error: '',
-        create_time: 1700000000, resolution_note: '', can_credit: false,
-      }}
-      canReview
-      onClose={vi.fn()}
-      onDone={vi.fn()}
-    />)
+    renderWithQuery(
+      <PaymentOrphanReviewDialog
+        event={{
+          id: 9,
+          provider: 'epay',
+          event_type: 'reversal',
+          reference_id: 'ORD-100',
+          status: 'pending_review',
+          reason: 'reversal',
+          error: '',
+          create_time: 1700000000,
+          resolution_note: '',
+          can_credit: false,
+        }}
+        canReview
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+      />
+    )
 
     expect(screen.getByRole('option', { name: 'Reconciled' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'Never credited' })).toBeTruthy()

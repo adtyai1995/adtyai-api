@@ -63,7 +63,9 @@ export const api = axios.create({
 const inFlightGet = new Map<string, Promise<unknown>>()
 const originalGet = api.get.bind(api)
 
-function hasCustomRequestHeaders(headers: ApiRequestConfig['headers']): boolean {
+function hasCustomRequestHeaders(
+  headers: ApiRequestConfig['headers']
+): boolean {
   if (!headers) return false
   if (headers instanceof AxiosHeaders) {
     return Object.keys(headers.toJSON()).length > 0

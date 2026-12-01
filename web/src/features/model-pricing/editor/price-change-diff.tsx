@@ -23,10 +23,6 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
-import { toIntlLocale } from '@/i18n/languages'
-
-import type { PricingSyncValues } from '../types'
 import {
   getPriceChangeKind,
   hasPricingValue,
@@ -34,6 +30,10 @@ import {
   type ModelRow,
   type PriceChangeKind,
 } from '@/features/model-pricing/model-pricing-snapshots'
+import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
+import { toIntlLocale } from '@/i18n/languages'
+
+import type { PricingSyncValues } from '../types'
 import {
   getSyncExpressionPricing,
   getSyncPriceLines,

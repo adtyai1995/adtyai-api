@@ -79,9 +79,7 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
         copyable={false}
         className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
       >
-        <span className='whitespace-nowrap'>
-          {formatLogQuota(props.quota)}
-        </span>
+        <span className='whitespace-nowrap'>{formatLogQuota(props.quota)}</span>
       </StatusBadge>
       {showToolSurcharge ? <ToolSurchargeMarker /> : null}
     </div>

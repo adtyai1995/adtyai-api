@@ -32,8 +32,8 @@ import {
   COMMON_TIMEZONES,
   TIME_FUNCS,
 } from '@/features/pricing/lib/billing-expr'
-import type { VisualComparison } from '@/lib/billing-engine/visual'
 import { toIntlLocale } from '@/i18n/languages'
+import type { VisualComparison } from '@/lib/billing-engine/visual'
 
 import { DraftNumberInput } from './draft-number-input'
 

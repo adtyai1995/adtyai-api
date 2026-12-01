@@ -92,13 +92,8 @@ function UsageLogsContent() {
     legacyAudioDialogOpen,
     setLegacyAudioDialogOpen,
   } = useUsageLogsContext()
-  const {
-    canManageScope,
-    viewScope,
-    setViewScope,
-    isAdminView,
-    isRootView,
-  } = useLogsViewScope()
+  const { canManageScope, viewScope, setViewScope, isAdminView, isRootView } =
+    useLogsViewScope()
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {

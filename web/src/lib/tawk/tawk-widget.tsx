@@ -21,9 +21,9 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { buttonVariants } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { useAdtySite } from '@/lib/adty-site'
 import { isHomePath } from '@/lib/home-langs'
+import { cn } from '@/lib/utils'
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -272,9 +272,7 @@ export function TawkWidget(props: { pathname?: string } = {}) {
         return
       }
       const anchor =
-        event.target instanceof Element
-          ? event.target.closest('a[href]')
-          : null
+        event.target instanceof Element ? event.target.closest('a[href]') : null
       if (!(anchor instanceof HTMLAnchorElement)) return
       if (anchor.hasAttribute('download')) return
       const anchorTarget = anchor.target.trim().toLowerCase()

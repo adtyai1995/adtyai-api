@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy } from 'react'
 
+import { createSectionRegistry } from '@/lib/section-registry'
+
 import {
   parseHeaderNavModules,
   parseSidebarModulesAdmin,
@@ -25,7 +27,6 @@ import {
   serializeSidebarModulesAdmin,
 } from '../maintenance/config'
 import type { SiteSettings } from '../types'
-import { createSectionRegistry } from '@/lib/section-registry'
 import { toAdtySeoDefaults } from './adty-seo-defaults'
 import {
   toAdtySiteDefaults,

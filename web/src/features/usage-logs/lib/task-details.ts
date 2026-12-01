@@ -26,7 +26,8 @@ export function formatTaskFailureReason(
   reason: string
 ): string {
   if (
-    reason === 'Task timed out (a task left by the old system is not refunded; contact the administrator)' ||
+    reason ===
+      'Task timed out (a task left by the old system is not refunded; contact the administrator)' ||
     reason === '任务超时（旧系统遗留任务，不进行退款，请联系管理员）'
   ) {
     return t('Legacy task timed out. Contact the administrator.')

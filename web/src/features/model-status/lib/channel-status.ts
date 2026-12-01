@@ -103,7 +103,9 @@ export function isKnownPlatform(value: unknown): value is ModelProbePlatform {
   )
 }
 
-export function getPlatformMeta(platform: ModelProbePlatform): ChannelPlatformMeta {
+export function getPlatformMeta(
+  platform: ModelProbePlatform
+): ChannelPlatformMeta {
   return PLATFORM_META_BY_ID.get(platform) ?? FALLBACK_PLATFORM_META
 }
 

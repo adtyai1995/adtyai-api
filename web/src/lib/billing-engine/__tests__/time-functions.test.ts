@@ -21,10 +21,7 @@ import { describe, expect, test } from 'vitest'
 
 import { formatBillingCondition } from '../condition-display'
 import { compileBillingExpression } from '../parser'
-import {
-  evaluateBillingCondition,
-  evaluateBillingExpression,
-} from '../runtime'
+import { evaluateBillingCondition, evaluateBillingExpression } from '../runtime'
 import { readConditionalTaskPricing } from '../task-display'
 import { DEFAULT_BILLING_TIMEZONE, TIME_FUNCTIONS } from '../types'
 import {
@@ -69,9 +66,7 @@ describe('billing-engine time functions arity and timezone evaluation (R1-P2-26)
         expect(booleanArg.diagnostic.code).toBe('type')
       }
 
-      const extraArg = compileBillingExpression(
-        `${fn}("UTC", "Asia/Shanghai")`
-      )
+      const extraArg = compileBillingExpression(`${fn}("UTC", "Asia/Shanghai")`)
       expect(extraArg.status).toBe('invalid')
       if (extraArg.status !== 'ready') {
         expect(extraArg.diagnostic.code).toBe('type')
@@ -143,7 +138,9 @@ describe('billing-engine time functions arity and timezone evaluation (R1-P2-26)
   })
 
   test('evaluateBillingCondition supports 0-arg and 1-arg time conditions', () => {
-    const zeroArgCompiled = compileBillingExpression('hour() == 0 && day() == 16')
+    const zeroArgCompiled = compileBillingExpression(
+      'hour() == 0 && day() == 16'
+    )
     expect(zeroArgCompiled.status).toBe('ready')
     if (zeroArgCompiled.status === 'ready') {
       expect(

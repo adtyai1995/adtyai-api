@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -30,11 +29,12 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { OwnerCustomer } from '@/lib/site-types'
 import { TicketCenter } from '@/features/tickets/ticket-center'
 import { WalletLotProjectionLines } from '@/features/wallet/components/wallet-lot-projection'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatQuota } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import type { OwnerCustomer } from '@/lib/site-types'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {

@@ -368,7 +368,7 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                     <TooltipTrigger
                       render={
                         <span
-                          className='inline-flex cursor-help text-warning'
+                          className='text-warning inline-flex cursor-help'
                           tabIndex={0}
                         />
                       }
@@ -433,7 +433,7 @@ function TaskMatrixGroup(props: TaskMatrixGroupProps) {
             {t('{{count}} combinations', { count: props.entries.length })}
           </span>
           {!props.allRowsFree && freeCount > 0 ? (
-            <span className='inline-flex items-center gap-1 text-xs text-warning'>
+            <span className='text-warning inline-flex items-center gap-1 text-xs'>
               <AlertTriangle aria-hidden='true' />
               {freeCount}
               <span className='sr-only'>
@@ -515,7 +515,7 @@ export function TaskPricingMatrix(props: TaskPricingMatrixProps) {
     <TooltipProvider>
       <div ref={containerRef} className='flex flex-col gap-3'>
         {allRowsFree ? (
-          <Alert className='border-amber-500/40 bg-warning/10 text-amber-800 dark:text-amber-200'>
+          <Alert className='bg-warning/10 border-amber-500/40 text-amber-800 dark:text-amber-200'>
             <AlertTriangle aria-hidden='true' />
             <AlertDescription className='text-xs text-current'>
               {t(

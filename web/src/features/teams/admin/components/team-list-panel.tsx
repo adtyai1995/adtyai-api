@@ -16,10 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -35,8 +35,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { PageSwitcher } from '@/components/data-table'
 import { getUserSites } from '@/features/users/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota, formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
@@ -221,7 +221,9 @@ export function TeamListPanel(props: {
                     <TableCell className='text-right tabular-nums'>
                       {row.site_id > 0 ? `${row.discount}x` : row.discount}
                     </TableCell>
-                    <TableCell>{formatTimestampToDate(row.created_at)}</TableCell>
+                    <TableCell>
+                      {formatTimestampToDate(row.created_at)}
+                    </TableCell>
                     <TableCell className='text-right'>
                       <Button
                         size='sm'

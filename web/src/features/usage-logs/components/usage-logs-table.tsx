@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef, Row } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -29,6 +28,7 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'

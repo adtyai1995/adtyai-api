@@ -40,15 +40,16 @@ describe('safe URL, favicon, and CSV utilities', () => {
     expect(isSafeFaviconUrl('data:text/html,<script>alert(1)</script>')).toBe(
       false
     )
-    expect(
-      isSafeFaviconUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')
-    ).toBe(false)
+    expect(isSafeFaviconUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe(
+      false
+    )
 
     applyFaviconToDom('javascript:alert(1)')
     expect(document.querySelectorAll('link[rel~="icon"]')).toHaveLength(0)
 
     applyFaviconToDom('https://cdn.example.com/safe.png')
-    const icons = document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')
+    const icons =
+      document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]')
     expect(icons).toHaveLength(1)
     expect(icons[0].href).toBe('https://cdn.example.com/safe.png')
   })

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { RefreshCw, Settings2, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,6 +32,7 @@ import {
 } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 
 import { listMarketplaceSources, listTaskPlugins } from '../api'
 import {
@@ -103,9 +103,7 @@ export function MarketplacePanel() {
         response,
         MAX_MARKETPLACE_INDEX_BYTES
       )
-      return parseMarketplaceIndex(
-        JSON.parse(new TextDecoder().decode(bytes))
-      )
+      return parseMarketplaceIndex(JSON.parse(new TextDecoder().decode(bytes)))
     },
   })
 
@@ -150,7 +148,9 @@ export function MarketplacePanel() {
           sources.length === 0 && (
             <Empty className='rounded-[14px] border'>
               <EmptyHeader>
-                <EmptyTitle>{t('No marketplace sources configured.')}</EmptyTitle>
+                <EmptyTitle>
+                  {t('No marketplace sources configured.')}
+                </EmptyTitle>
                 <EmptyDescription>
                   {t('Add an index URL to browse installable plugins.')}
                 </EmptyDescription>

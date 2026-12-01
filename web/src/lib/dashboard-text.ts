@@ -231,10 +231,7 @@ export function resolveLocalizedAnnouncement(
         translationStatus !== 'ready'))
   const translationNotReady =
     isEnglish &&
-    (titleNotReady ||
-      contentNotReady ||
-      hasUnreadyStatus ||
-      hasNotReadyNotice)
+    (titleNotReady || contentNotReady || hasUnreadyStatus || hasNotReadyNotice)
 
   const humanEdited = item.human_edited === true
   const hasTranslatedEnglish =

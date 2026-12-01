@@ -19,9 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { formatUsd } from '@/lib/money-bigint'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { formatUsd } from '@/lib/money-bigint'
 import { cn } from '@/lib/utils'
 
 import type { ReferralProfile } from '../types'

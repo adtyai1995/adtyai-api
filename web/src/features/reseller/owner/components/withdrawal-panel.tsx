@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -30,13 +29,19 @@ import { ErrorState } from '@/components/error-state'
 import { ImagePreviewDialog } from '@/components/image-preview-dialog'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
-import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import { WithdrawalQrThumbnail } from '@/components/withdrawal-proof-cell'
+import { useWithdrawalIntent } from '@/features/referral/shared/use-withdrawal-intent'
+import { WithdrawalRecovery } from '@/features/referral/shared/withdrawal-recovery'
+import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { handleServerError } from '@/lib/handle-server-error'
+import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
@@ -44,11 +49,6 @@ import {
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { useWithdrawalIntent } from '@/features/referral/shared/use-withdrawal-intent'
-import { WithdrawalRecovery } from '@/features/referral/shared/withdrawal-recovery'
-import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   cancelSiteWithdrawal,

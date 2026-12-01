@@ -34,7 +34,9 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
   return (
     <StaticDataTable
       data={props.entries}
-      getRowKey={(entry) => `${entry.id}:${entry.reference}:${entry.created_at}`}
+      getRowKey={(entry) =>
+        `${entry.id}:${entry.reference}:${entry.created_at}`
+      }
       tableProps={{ 'aria-label': t('Trace records') }}
       tableClassName='min-w-[900px]'
       emptyContent={
@@ -53,8 +55,7 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
             <div className='flex flex-col'>
               <span>{t(traceLabelKey(entry.kind))}</span>
               <span className='text-muted-foreground'>
-                {entry.source && t(traceLabelKey(entry.source))}{' '}
-                ·{' '}
+                {entry.source && t(traceLabelKey(entry.source))} ·{' '}
                 {entry.status && t(traceLabelKey(entry.status))}
               </span>
             </div>
@@ -83,8 +84,9 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
               {entry.pending_delta !== undefined && (
                 <span>
                   {t('Pending')}: {entry.pending_delta} · {t('Available')}:{' '}
-                  {entry.available_delta} · {t('Frozen amount')}: {entry.frozen_delta}{' '}
-                  · {t('Withdrawn')}: {entry.withdrawn_delta}
+                  {entry.available_delta} · {t('Frozen amount')}:{' '}
+                  {entry.frozen_delta} · {t('Withdrawn')}:{' '}
+                  {entry.withdrawn_delta}
                 </span>
               )}
             </div>
@@ -95,7 +97,9 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
           header: t('Reference'),
           cell: (entry) => (
             <div className='max-w-xs break-all'>
-              <span>{financialDisplayText(entry.reference, `#${entry.id}`)}</span>
+              <span>
+                {financialDisplayText(entry.reference, `#${entry.id}`)}
+              </span>
               {entry.operator_id !== undefined && entry.operator_id > 0 && (
                 <p className='tabular-nums'>
                   {t('Operator')}:{' '}
@@ -105,11 +109,13 @@ export function OrderTraceTable(props: { entries: OrderTraceEntry[] }) {
                   )}
                 </p>
               )}
-              {entry.note && (entry.kind === 'Financial review' || !mentionsRefund(entry.note)) && (
-                <p className='text-muted-foreground whitespace-pre-wrap'>
-                  {entry.note}
-                </p>
-              )}
+              {entry.note &&
+                (entry.kind === 'Financial review' ||
+                  !mentionsRefund(entry.note)) && (
+                  <p className='text-muted-foreground whitespace-pre-wrap'>
+                    {entry.note}
+                  </p>
+                )}
               {entry.proof && (
                 <p className='whitespace-pre-wrap'>
                   {t('Payment proof')}: {entry.proof}

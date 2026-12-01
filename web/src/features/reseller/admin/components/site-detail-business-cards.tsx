@@ -16,16 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 

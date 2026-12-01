@@ -121,10 +121,10 @@ Displays your **Earnings Wallet (`earnings`)** and **Margin Wallet (`margin`)** 
 
 #### Two Separate Margin Pools
 
-| Pool | Used For | Platform Authorization | Notes |
-|---|---|---|---|
-| **90% Cycle Allowance** (10% reserve floor) | Customer recharge bonus coverage & referral commission coverage | **Required** (independent switches) | Once exhausted, **cumulative qualifying deposits** within the cycle (online margin top-up, available earnings-to-margin transfer, `site_margin` code redemption, or direct Root credit) must reach **10% of the tier target (`>= 0.1T`)** to open a new cycle, reset cycle usage, and resume backlogged items |
-| **Excess Margin** (above 100% tier floor) | Customer quota voucher issuance when available earnings are insufficient | **Not required** (automatic) | Does not consume the 90% cycle pool and never breaches your tier's 100% deposit floor; after a tier downgrade, excess unlocks smoothly once cycle usage/holds drop within 90% of the new tier target; check this page or platform policy for exact deposit requirements |
+| Pool                                        | Used For                                                                 | Platform Authorization              | Notes                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **90% Cycle Allowance** (10% reserve floor) | Customer recharge bonus coverage & referral commission coverage          | **Required** (independent switches) | Once exhausted, **cumulative qualifying deposits** within the cycle (online margin top-up, available earnings-to-margin transfer, `site_margin` code redemption, or direct Root credit) must reach **10% of the tier target (`>= 0.1T`)** to open a new cycle, reset cycle usage, and resume backlogged items |
+| **Excess Margin** (above 100% tier floor)   | Customer quota voucher issuance when available earnings are insufficient | **Not required** (automatic)        | Does not consume the 90% cycle pool and never breaches your tier's 100% deposit floor; after a tier downgrade, excess unlocks smoothly once cycle usage/holds drop within 90% of the new tier target; check this page or platform policy for exact deposit requirements                                       |
 
 - **Funding Margin**: Online margin top-up (via enabled Epay or USDT deposit chains; Epay checkout displays the USD amount due), instant transfer from **available earnings** to margin (no step-up needed; opens a new cycle once cumulative qualifying deposits reach `0.1T`), or redeeming a platform-issued `site_margin` recharge code.
 - **Site Tiers**: Evaluated automatically based on cumulative net valid customer recharge principal—**explicitly including** regular customer and team external online top-ups plus **net principal from `site_customer` vouchers issued by your subsite and redeemed by non-owner customers** (including any main-site Root manual tier-principal adjustments). All owner top-ups, margin deposits (including `site_margin` codes), earnings-to-margin transfers, and recharge bonuses are strictly excluded. Refer to your Site Owner Center or contact platform support for tier and supply discount details.
@@ -167,6 +167,7 @@ Independently configure registration and email validation rules for your subsite
 ### 3.17 Email Configuration
 
 Choose one of two mutually exclusive outbound mail modes (secrets are stored encrypted and never displayed back). Saving requires **step-up verification (live browser session only; PAT prohibited)**:
+
 1. **Custom SMTP (`smtp`)**: Configure host, port, encryption (`None` / `SSL/TLS` / `STARTTLS`), credentials, and sender address. `localhost` and private/internal IPs are blocked (SSRF protection).
 2. **Own Resend API (`resend`)**: Use your own Resend API key and verified sender domain.
 
@@ -216,20 +217,20 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
 
 > **Platform Security Rule**: `/api/verify*` and every write endpoint protected by step-up verification **reject Personal Access Tokens (`AccessToken`) at the middleware boundary** and require an interactive live browser session with step-up verification.
 
-| Action | Step-Up Required | Digest-Bound | PAT Allowed |
-|---|:---:|:---:|:---:|
-| Save retail multiplier (`Pricing & Multiplier`) | Yes | No | **No (live browser session + step-up only)** |
-| Save USDT recharge bonus (`Recharge Bonus`) | Yes | No | **No (live browser session + step-up only)** |
-| Save basic authentication (`Basic Authentication`) | Yes | No | **No (live browser session + step-up only)** |
-| Save email configuration (`Email configuration`) | Yes | No | **No (live browser session + step-up only)** |
-| Delete active or archived custom domain | Yes | No | **No (live browser session + step-up only)** |
-| Freeze / cancel customer vouchers | Yes | No | **No (live browser session + step-up only)** |
-| Reset customer password | Yes | No | **No (live browser session + step-up only)** |
-| Issue customer vouchers | Yes | **Yes** | **No (live browser session + step-up only)** |
-| Submit USDT earnings withdrawal | Yes | **Yes** | **No (live browser session + step-up only)** |
-| Create / edit / reset / delete staff account | Yes | **Yes** | **No (live browser session + step-up only)** |
-| Brand, homepage, legal, SEO, Check DNS now, referral settings, team multiplier, earnings-to-margin, notices, closure request | **No** | — | Yes (matching `site_owner_*` scope) |
-| Ticket management (`/api/adty/tickets*`) | **No** | — | Yes (both `profile:read` + `site_owner_customer:read` for reads, or both `profile:write` + `site_owner_customer:write` for writes) |
+| Action                                                                                                                       | Step-Up Required | Digest-Bound |                                                            PAT Allowed                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------- | :--------------: | :----------: | :--------------------------------------------------------------------------------------------------------------------------------: |
+| Save retail multiplier (`Pricing & Multiplier`)                                                                              |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Save USDT recharge bonus (`Recharge Bonus`)                                                                                  |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Save basic authentication (`Basic Authentication`)                                                                           |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Save email configuration (`Email configuration`)                                                                             |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Delete active or archived custom domain                                                                                      |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Freeze / cancel customer vouchers                                                                                            |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Reset customer password                                                                                                      |       Yes        |      No      |                                            **No (live browser session + step-up only)**                                            |
+| Issue customer vouchers                                                                                                      |       Yes        |   **Yes**    |                                            **No (live browser session + step-up only)**                                            |
+| Submit USDT earnings withdrawal                                                                                              |       Yes        |   **Yes**    |                                            **No (live browser session + step-up only)**                                            |
+| Create / edit / reset / delete staff account                                                                                 |       Yes        |   **Yes**    |                                            **No (live browser session + step-up only)**                                            |
+| Brand, homepage, legal, SEO, Check DNS now, referral settings, team multiplier, earnings-to-margin, notices, closure request |      **No**      |      —       |                                                Yes (matching `site_owner_*` scope)                                                 |
+| Ticket management (`/api/adty/tickets*`)                                                                                     |      **No**      |      —       | Yes (both `profile:read` + `site_owner_customer:read` for reads, or both `profile:write` + `site_owner_customer:write` for writes) |
 
 ---
 

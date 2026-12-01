@@ -27,15 +27,21 @@ describe('formatTaskFailureReason', () => {
     'Task timed out (a task left by the old system is not refunded; contact the administrator)',
     '任务超时（旧系统遗留任务，不进行退款，请联系管理员）',
   ])('retains timeout guidance for a stored legacy failure: %s', (reason) => {
-    expect(formatTaskFailureReason(t, reason)).toBe('Legacy task timed out. Contact the administrator.')
+    expect(formatTaskFailureReason(t, reason)).toBe(
+      'Legacy task timed out. Contact the administrator.'
+    )
   })
 
   it('preserves ordinary upstream diagnostics verbatim', () => {
-    expect(formatTaskFailureReason(t, 'Upstream decoder rejected frame 41')).toBe('Upstream decoder rejected frame 41')
+    expect(
+      formatTaskFailureReason(t, 'Upstream decoder rejected frame 41')
+    ).toBe('Upstream decoder rejected frame 41')
   })
 
   it('keeps public diagnostic sentences from a mixed failure message', () => {
-    expect(formatTaskFailureReason(t, 'Renderer 1.2 failed. Quota refunded.')).toBe('Renderer 1.2 failed.')
+    expect(
+      formatTaskFailureReason(t, 'Renderer 1.2 failed. Quota refunded.')
+    ).toBe('Renderer 1.2 failed.')
     expect(formatTaskFailureReason(t, 'Quota refunded')).toBe('Task failed')
   })
 })

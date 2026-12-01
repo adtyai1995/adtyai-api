@@ -107,9 +107,17 @@ describe('adty-voucher export and batch calculation', () => {
     expect(formatVoucherBatchTxt(normalized)).toBe('ADTY-AAA1\nADTY-BBB2')
 
     const csv = formatVoucherBatchCsv(normalized)
-    expect(csv.startsWith('\uFEFFcode,amount_usd,purpose,batch_no,reason,created_at\r\n')).toBe(true)
-    expect(csv).toContain('ADTY-AAA1,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",')
-    expect(csv).toContain('ADTY-BBB2,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",')
+    expect(
+      csv.startsWith(
+        '\uFEFFcode,amount_usd,purpose,batch_no,reason,created_at\r\n'
+      )
+    ).toBe(true)
+    expect(csv).toContain(
+      'ADTY-AAA1,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",'
+    )
+    expect(csv).toContain(
+      'ADTY-BBB2,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",'
+    )
   })
 
   it('neutralizes spreadsheet formula prefixes before RFC 4180 escaping in CSV export', () => {
@@ -193,7 +201,10 @@ describe('adty-voucher export and batch calculation', () => {
         amount_usd: '50.00',
         quota: 25000000,
       },
-      { fallbackReason: 'Offline transfer', targetSiteLabel: 'alpha.example.com' }
+      {
+        fallbackReason: 'Offline transfer',
+        targetSiteLabel: 'alpha.example.com',
+      }
     )
     expect(normalized?.items).toHaveLength(1)
     expect(normalized?.items[0].code).toBe('ADTY-SINGLE')

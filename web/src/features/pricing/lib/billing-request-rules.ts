@@ -21,6 +21,7 @@ import {
   splitExpressionAtTopLevel,
   unwrapExpressionParens,
 } from '@/lib/billing-engine/structure'
+
 import {
   MATCH_CONTAINS,
   MATCH_EQ,
@@ -278,7 +279,8 @@ function tryParseRequestConditions(
     const entry = timeBounds.get(key) ?? {}
     if (cond.mode === MATCH_GTE) {
       const val = Number(cond.value)
-      entry.maxGte = entry.maxGte === undefined ? val : Math.max(entry.maxGte, val)
+      entry.maxGte =
+        entry.maxGte === undefined ? val : Math.max(entry.maxGte, val)
     } else if (cond.mode === MATCH_LT) {
       const val = Number(cond.value)
       entry.minLt = entry.minLt === undefined ? val : Math.min(entry.minLt, val)

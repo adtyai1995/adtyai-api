@@ -319,7 +319,9 @@ describe('zero-amount filtering and owner self-use collapse helpers', () => {
     const wallet = sections.find((s) => s.id === 'wallet-withdrawals')
     const selfUse = sections.find((s) => s.id === 'owner-self-use')
 
-    expect(topup?.lines.find((l) => l.id === 'partner-referral-earning')).toMatchObject({
+    expect(
+      topup?.lines.find((l) => l.id === 'partner-referral-earning')
+    ).toMatchObject({
       raw: '12.34',
       value: '$12.34',
       hideWhenZero: false,

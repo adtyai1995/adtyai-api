@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -41,6 +40,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { UserLedgerDialog } from '@/features/users/components/user-ledger-dialog'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   EMPTY_PERMISSION_CATALOG,
   normalizeAdminPermissions,
@@ -256,7 +256,11 @@ export function UsersMutateDrawer({
       } else {
         handleServerError(
           result,
-          t(isUpdate ? ERROR_MESSAGES.UPDATE_FAILED : ERROR_MESSAGES.CREATE_FAILED)
+          t(
+            isUpdate
+              ? ERROR_MESSAGES.UPDATE_FAILED
+              : ERROR_MESSAGES.CREATE_FAILED
+          )
         )
       }
     } catch (error) {

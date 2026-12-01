@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /** The gateway resolves these values from the verified request host, before React starts. */
 export function subsiteDocument() {
-  const fields = typeof document !== 'undefined' && document.documentElement.dataset
+  const fields =
+    typeof document !== 'undefined' && document.documentElement.dataset
   if (!fields || !fields.adtySiteId) return undefined
   return {
     id: fields.adtySiteId,

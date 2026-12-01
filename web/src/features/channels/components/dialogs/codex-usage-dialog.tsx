@@ -258,7 +258,9 @@ export function CodexUsageDialog({
         resetLabel: formatResetTime(rateLimit.secondary_window),
       })
     }
-    for (const [idx, item] of (payload?.additional_rate_limits ?? []).entries()) {
+    for (const [idx, item] of (
+      payload?.additional_rate_limits ?? []
+    ).entries()) {
       const scope = item.limit_name || item.metered_feature || `#${idx + 1}`
       const primary = item.rate_limit?.primary_window ?? item.primary_window
       const secondary =
@@ -296,7 +298,10 @@ export function CodexUsageDialog({
         const res = await getCodexResetCredits(channelId)
         if (generation !== generationRef.current) return
         if (!res.success) {
-          throw createServerError(res, t('Failed to fetch reset credit details'))
+          throw createServerError(
+            res,
+            t('Failed to fetch reset credit details')
+          )
         }
         setResetCreditsResponse(res)
       } catch (err) {
@@ -327,7 +332,9 @@ export function CodexUsageDialog({
       if (!res.success) {
         throw createServerError(res, t('Failed to reset usage'))
       }
-      setResetActionMessage(t('Reset completed. Latest usage has been refreshed.'))
+      setResetActionMessage(
+        t('Reset completed. Latest usage has been refreshed.')
+      )
       setResetConfirmOpen(false)
       await Promise.resolve(onRefresh?.())
       if (generation !== generationRef.current) return
@@ -391,7 +398,9 @@ export function CodexUsageDialog({
                 onClick={() => void onRefresh()}
               >
                 <RefreshCw
-                  className={isRefreshing ? 'size-3.5 animate-spin' : 'size-3.5'}
+                  className={
+                    isRefreshing ? 'size-3.5 animate-spin' : 'size-3.5'
+                  }
                   aria-hidden
                 />
                 {t('Refresh')}

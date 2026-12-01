@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -32,10 +31,11 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatUsd } from '@/lib/money-bigint'
 import { SiteCommissionPanel } from '@/features/referral/member/site-commission-panel'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatUsd } from '@/lib/money-bigint'
 import { readReferralEnabledFromStatus } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 

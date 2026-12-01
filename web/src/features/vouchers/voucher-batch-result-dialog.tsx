@@ -119,9 +119,7 @@ export function VoucherBatchResultDialog(props: {
             <dt className='text-muted-foreground text-xs'>
               {t('Unit amount (USD)')}
             </dt>
-            <dd className='font-semibold tabular-nums'>
-              ${batch.amount_usd}
-            </dd>
+            <dd className='font-semibold tabular-nums'>${batch.amount_usd}</dd>
           </div>
           <div className='flex flex-col gap-0.5'>
             <dt className='text-muted-foreground text-xs'>

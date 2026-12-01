@@ -23,6 +23,12 @@ import { useTranslation } from 'react-i18next'
 
 import { PasswordInput } from '@/components/password-input'
 import {
+  SettingsForm,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
+import {
   Form,
   FormControl,
   FormDescription,
@@ -36,13 +42,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
 
-import {
-  SettingsForm,
-  SettingsSwitchContent,
-  SettingsSwitchItem,
-} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import {

@@ -17,10 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -30,9 +30,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { PageSwitcher } from '@/components/data-table'
-import { formatTimestampToDate } from '@/lib/format'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { financialDisplayText } from '@/lib/finance-display'
+import { formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -247,7 +247,10 @@ export function SiteAuditCard(props: { audits: SiteAudit[] }) {
             header: t('Action'),
             cell: (row) => (
               <span className='text-xs'>
-                {financialDisplayText(siteAuditActionLabel(row.action, t), t('Financial adjustment'))}
+                {financialDisplayText(
+                  siteAuditActionLabel(row.action, t),
+                  t('Financial adjustment')
+                )}
               </span>
             ),
           },
@@ -263,7 +266,8 @@ export function SiteAuditCard(props: { audits: SiteAudit[] }) {
             header: t('Change'),
             cell: (row) => (
               <span className='font-mono text-xs break-all'>
-                {financialDisplayText(row.old_value, '-')} → {financialDisplayText(row.new_value, '-')}
+                {financialDisplayText(row.old_value, '-')} →{' '}
+                {financialDisplayText(row.new_value, '-')}
               </span>
             ),
           },

@@ -23,9 +23,9 @@ import { I18nextProvider } from 'react-i18next'
 import en from '@/i18n/locales/en.json'
 import zhCN from '@/i18n/locales/zh.json'
 import type { ContentLang } from '@/lib/adty-lang'
+import { HOME_LANGS } from '@/lib/home-seo/home-langs'
 
 import { LandingSections } from './'
-import { HOME_LANGS } from '@/lib/home-seo/home-langs'
 import { PrerenderHeader } from './components/prerender-header'
 import type { LandingData } from './hooks/use-landing-data'
 

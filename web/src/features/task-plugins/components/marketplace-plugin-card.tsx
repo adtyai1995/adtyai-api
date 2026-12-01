@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -25,9 +24,11 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { PluginIcon } from '@/components/plugin-icon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { getChannelTypeLabel } from '@/features/channels/lib'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
 import {
@@ -38,7 +39,6 @@ import {
 } from '../lib/marketplace'
 import { fetchPluginIconDataUri } from '../lib/plugin-icon-file'
 import type { MarketplacePlugin, TaskPluginListItem } from '../types'
-import { PluginIcon } from '@/components/plugin-icon'
 import { PluginWebsiteLink } from './plugin-website-link'
 
 type MarketplacePluginCardProps = {

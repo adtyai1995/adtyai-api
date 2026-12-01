@@ -24,6 +24,13 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import {
+  SettingsForm,
+  SettingsFormGrid,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
+import {
   Form,
   FormControl,
   FormDescription,
@@ -42,14 +49,7 @@ import {
 } from '@/features/auth/secure-verification'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
-import {
-  SettingsForm,
-  SettingsFormGrid,
-  SettingsSwitchContent,
-  SettingsSwitchItem,
-} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import type { HealthSettings } from './defaults'
@@ -226,7 +226,9 @@ export function ChannelHealthSection({
       scope: 'adty.admin.pricing_policy',
       context: { action: 'request_policy' },
       title: t('Confirm it is you'),
-      description: t('Updating request policies requires a fresh verification.'),
+      description: t(
+        'Updating request policies requires a fresh verification.'
+      ),
     })
     if (!proof?.proof_token) return
 
@@ -248,189 +250,196 @@ export function ChannelHealthSection({
   return (
     <>
       <SettingsSection title={t('Channel health')} bodyClassName='space-y-5'>
-      <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
-        {t('Source: global settings. Changes take effect after saving.')}{' '}
-        {form.watch('AutomaticDisableChannelEnabled')
-          ? t(
-              'Channels must also enable Auto Ban before automatic disabling can take effect.'
-            )
-          : t(
-              'With these settings, automatic disabling is off for all channels.'
-            )}
-      </p>
-      <Form {...form}>
-        <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={form.formState.isSubmitting}
-          />
+        <p className='text-dim max-w-[80ch] text-[13px] leading-relaxed'>
+          {t('Source: global settings. Changes take effect after saving.')}{' '}
+          {form.watch('AutomaticDisableChannelEnabled')
+            ? t(
+                'Channels must also enable Auto Ban before automatic disabling can take effect.'
+              )
+            : t(
+                'With these settings, automatic disabling is off for all channels.'
+              )}
+        </p>
+        <Form {...form}>
+          <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
+            <SettingsPageFormActions
+              onSave={form.handleSubmit(onSubmit)}
+              isSaving={form.formState.isSubmitting}
+            />
 
-          <div className='flex min-w-0 flex-col gap-4'>
-            <h4>{t('Bulk channel tests')}</h4>
-            <SettingsFormGrid>
-              <FormField
-                control={form.control}
-                name='monitor_setting.channel_test_concurrency'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Channel test concurrency')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        min={1}
-                        max={MAX_CHANNEL_TEST_CONCURRENCY}
-                        step={1}
-                        {...safeNumberFieldProps(field)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Maximum channels tested at the same time in a manual bulk test'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='AutomaticEnableChannelEnabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Re-enable on success')}</FormLabel>
+            <div className='flex min-w-0 flex-col gap-4'>
+              <h4>{t('Bulk channel tests')}</h4>
+              <SettingsFormGrid>
+                <FormField
+                  control={form.control}
+                  name='monitor_setting.channel_test_concurrency'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Channel test concurrency')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={1}
+                          max={MAX_CHANNEL_TEST_CONCURRENCY}
+                          step={1}
+                          {...safeNumberFieldProps(field)}
+                        />
+                      </FormControl>
                       <FormDescription>
                         {t(
-                          'Bulk tests can restore automatically disabled channels. Manually disabled channels stay disabled.'
+                          'Maximum channels tested at the same time in a manual bulk test'
                         )}
                       </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-            </SettingsFormGrid>
-          </div>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-          <Separator />
+                <FormField
+                  control={form.control}
+                  name='AutomaticEnableChannelEnabled'
+                  render={({ field }) => (
+                    <SettingsSwitchItem>
+                      <SettingsSwitchContent>
+                        <FormLabel>{t('Re-enable on success')}</FormLabel>
+                        <FormDescription>
+                          {t(
+                            'Bulk tests can restore automatically disabled channels. Manually disabled channels stay disabled.'
+                          )}
+                        </FormDescription>
+                      </SettingsSwitchContent>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </SettingsSwitchItem>
+                  )}
+                />
+              </SettingsFormGrid>
+            </div>
 
-          <div className='flex min-w-0 flex-col gap-4'>
-            <h4>{t('Auto-disable rules')}</h4>
-            <SettingsFormGrid>
-              <FormField
-                control={form.control}
-                name='AutomaticDisableChannelEnabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Disable on failure')}</FormLabel>
+            <Separator />
+
+            <div className='flex min-w-0 flex-col gap-4'>
+              <h4>{t('Auto-disable rules')}</h4>
+              <SettingsFormGrid>
+                <FormField
+                  control={form.control}
+                  name='AutomaticDisableChannelEnabled'
+                  render={({ field }) => (
+                    <SettingsSwitchItem>
+                      <SettingsSwitchContent>
+                        <FormLabel>{t('Disable on failure')}</FormLabel>
+                        <FormDescription>
+                          {t(
+                            'Apply disable rules to upstream request errors and manual bulk tests'
+                          )}
+                        </FormDescription>
+                      </SettingsSwitchContent>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </SettingsSwitchItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name='ChannelDisableThreshold'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        {t('Health check timeout threshold (seconds)')}
+                      </FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={0}
+                          step={1}
+                          value={field.value}
+                          onChange={(event) =>
+                            field.onChange(event.target.value)
+                          }
+                        />
+                      </FormControl>
                       <FormDescription>
                         {t(
-                          'Apply disable rules to upstream request errors and manual bulk tests'
+                          'A bulk test can disable a channel when its response exceeds this duration and both global and channel auto-disable are enabled.'
                         )}
                       </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name='ChannelDisableThreshold'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>
-                      {t('Health check timeout threshold (seconds)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        min={0}
-                        step={1}
-                        value={field.value}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'A bulk test can disable a channel when its response exceeds this duration and both global and channel auto-disable are enabled.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+                <FormField
+                  control={form.control}
+                  name='AutomaticDisableStatusCodes'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Auto-disable status codes')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          placeholder={t('e.g. 401, 403, 429, 500-599')}
+                          className='max-w-md'
+                          value={field.value}
+                          onChange={(event) =>
+                            field.onChange(event.target.value)
+                          }
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Accepts comma-separated status codes and inclusive ranges.'
+                        )}{' '}
+                        {autoDisableParsed.ok &&
+                          autoDisableParsed.normalized &&
+                          autoDisableParsed.normalized !==
+                            field.value.trim() && (
+                            <span className='text-muted-foreground'>
+                              {t('Normalized:')} {autoDisableParsed.normalized}
+                            </span>
+                          )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-              <FormField
-                control={form.control}
-                name='AutomaticDisableStatusCodes'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Auto-disable status codes')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t('e.g. 401, 403, 429, 500-599')}
-                        className='max-w-md'
-                        value={field.value}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Accepts comma-separated status codes and inclusive ranges.'
-                      )}{' '}
-                      {autoDisableParsed.ok &&
-                        autoDisableParsed.normalized &&
-                        autoDisableParsed.normalized !== field.value.trim() && (
-                          <span className='text-muted-foreground'>
-                            {t('Normalized:')} {autoDisableParsed.normalized}
-                          </span>
+                <FormField
+                  control={form.control}
+                  name='AutomaticDisableKeywords'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Failure keywords')}</FormLabel>
+                      <FormControl>
+                        <Textarea
+                          rows={6}
+                          placeholder={t('one keyword per line')}
+                          {...field}
+                          onChange={(event) =>
+                            field.onChange(event.target.value)
+                          }
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'If an upstream error contains any of these keywords (case insensitive), the channel will be disabled automatically.'
                         )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={form.control}
-                name='AutomaticDisableKeywords'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Failure keywords')}</FormLabel>
-                    <FormControl>
-                      <Textarea
-                        rows={6}
-                        placeholder={t('one keyword per line')}
-                        {...field}
-                        onChange={(event) => field.onChange(event.target.value)}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'If an upstream error contains any of these keywords (case insensitive), the channel will be disabled automatically.'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </SettingsFormGrid>
-          </div>
-        </SettingsForm>
-      </Form>
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </SettingsFormGrid>
+            </div>
+          </SettingsForm>
+        </Form>
       </SettingsSection>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

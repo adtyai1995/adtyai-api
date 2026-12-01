@@ -19,11 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
-import {
-  auditSnippet,
-  referralAuditActionLabel,
-} from '@/lib/audit-labels'
 import { api } from '@/lib/api'
+import { auditSnippet, referralAuditActionLabel } from '@/lib/audit-labels'
 import {
   decimalRateToPercentString,
   MAX_SITE_REFERRAL_RATE_PERCENT,

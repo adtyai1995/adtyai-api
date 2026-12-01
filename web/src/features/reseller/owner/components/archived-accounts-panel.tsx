@@ -16,10 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -28,7 +28,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 
 import {
   getArchivedSites,
@@ -90,7 +90,10 @@ function ArchiveLedger({ siteId }: { siteId: number }) {
         )}
         <dl className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
           {summaryItems.map(({ label, value }) => (
-            <div key={label} className='bg-muted/40 rounded-lg border px-4 py-3'>
+            <div
+              key={label}
+              className='bg-muted/40 rounded-lg border px-4 py-3'
+            >
               <dt className='text-muted-foreground text-xs'>{label}</dt>
               <dd className='mt-1 text-base font-semibold tabular-nums'>
                 {value}

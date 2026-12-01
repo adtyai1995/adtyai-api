@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { evaluateBillingExpression } from '@/lib/billing-engine/runtime'
+
 import type {
   BillingUsageExample,
   BillingUsageFieldSchema,
@@ -25,7 +27,6 @@ import {
   parseTaskTiersFromExpr,
   splitBillingExprAndRequestRules,
 } from './billing-expr'
-import { evaluateBillingExpression } from '@/lib/billing-engine/runtime'
 
 export const TASK_TOKEN_PRICE_SCALE = 1_000_000
 

@@ -23,7 +23,9 @@ import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/reseller/admin/sections'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-export const Route = createFileRoute('/_authenticated/site-admin/sites/$siteId')({
+export const Route = createFileRoute(
+  '/_authenticated/site-admin/sites/$siteId'
+)({
   beforeLoad: ({ params }) => {
     const user = useAuthStore.getState().auth.user
     if (!canAdmin(user, ADTY_PERMISSIONS.SITE_READ)) {

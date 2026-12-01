@@ -153,7 +153,9 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
     if (!result) return
     form.reset(emptyPasswordForm)
     if (result.relogin_required) {
-      toast.success(t('Password updated. Sign in again with your new password.'))
+      toast.success(
+        t('Password updated. Sign in again with your new password.')
+      )
       props.onOpenChange(false)
       clearAuthenticatedClientState(queryClient)
       void navigate({ to: '/sign-in', replace: true })

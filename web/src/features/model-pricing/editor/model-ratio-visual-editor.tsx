@@ -57,12 +57,12 @@ import {
   pricingOptions,
   pricingRows,
 } from '@/features/model-pricing/pricing'
+import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   type ModelPricingIssue,
   useModelPricingIssues,
 } from '@/lib/pricing-issues'
-import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
-import { useMediaQuery } from '@/hooks/use-media-query'
 
 import {
   ModelPricingIssueDetails,

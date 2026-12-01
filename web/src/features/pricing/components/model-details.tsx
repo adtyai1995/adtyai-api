@@ -46,12 +46,9 @@ import {
 } from '../hooks/use-pricing-data'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import { hasSimpleTaskPricing } from '../lib/task-price-display'
-import type {
-  PricingModel,
-  PricingUsableGroupValue,
-  TokenUnit,
-} from '../types'
+import type { PricingModel, PricingUsableGroupValue, TokenUnit } from '../types'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
+import { ModelDetailsApi } from './model-details-api'
 import { BasePriceSection } from './model-details/base-price-section'
 import { GroupPricingSection } from './model-details/group-pricing-section'
 import {
@@ -59,7 +56,6 @@ import {
   ModelHeader,
   SectionTitle,
 } from './model-details/model-details-header'
-import { ModelDetailsApi } from './model-details-api'
 
 const MODEL_DETAILS_SKELETON_KEYS = ['first', 'second', 'third', 'fourth']
 

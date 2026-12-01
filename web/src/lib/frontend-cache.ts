@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { HOME_LANG_STORAGE_KEY } from '@/lib/home-langs'
 import { PENDING_PAYMENT_STORAGE_KEY } from '@/lib/constants'
+import { HOME_LANG_STORAGE_KEY } from '@/lib/home-langs'
 import { THEME_STORAGE_KEYS } from '@/lib/theme-storage'
 
 const FRONTEND_CACHE_VERSION = 'default-v1'

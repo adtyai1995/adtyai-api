@@ -67,8 +67,7 @@ export function TicketMessageList(props: {
           const isInternal = message.visibility === 'internal'
           const isUnconfirmed =
             !message.author_role || message.author_role === 'unconfirmed'
-          const isSupport =
-            !isUnconfirmed && message.author_role !== 'customer'
+          const isSupport = !isUnconfirmed && message.author_role !== 'customer'
           const rawRoleKey =
             TICKET_AUTHOR_ROLE_LABELS[message.author_role ?? ''] ??
             'Historical author role unconfirmed'

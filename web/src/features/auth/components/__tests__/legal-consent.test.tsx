@@ -24,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HtmlContent } from '@/components/html-content'
 import { useFAQ } from '@/features/dashboard/hooks/use-status-data'
 import { adtySiteQueryKey } from '@/lib/adty-site'
+
 import { LegalConsent } from '../legal-consent'
 import { TermsFooter } from '../terms-footer'
 
@@ -34,11 +35,13 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({
     loading: false,
-    status: { faq: [
-      { question: 'How do I pay?', answer: 'Open your wallet.' },
-      { question: '如何退款？', answer: '旧政策' },
-      { question: 'Payment support', answer: '[Policy](/refund-policy)' },
-    ] },
+    status: {
+      faq: [
+        { question: 'How do I pay?', answer: 'Open your wallet.' },
+        { question: '如何退款？', answer: '旧政策' },
+        { question: 'Payment support', answer: '[Policy](/refund-policy)' },
+      ],
+    },
   }),
 }))
 
@@ -46,12 +49,21 @@ afterEach(cleanup)
 
 it('keeps ordinary FAQ entries and custom footer links alongside retired content', () => {
   const { result } = renderHook(useFAQ)
-  expect(result.current.items.map((item) => item.question)).toEqual(['How do I pay?'])
-  const { container } = render(<HtmlContent variant='footer' content={
-    '<div><a href="/privacy-policy">Privacy</a><a href="/refund-policy">Policy</a>' +
-    '<a href="/old">Re<strong>fund</strong></a><p>如何退款？</p><span>Support</span></div>'
-  } />)
-  expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/privacy-policy'])
+  expect(result.current.items.map((item) => item.question)).toEqual([
+    'How do I pay?',
+  ])
+  const { container } = render(
+    <HtmlContent
+      variant='footer'
+      content={
+        '<div><a href="/privacy-policy">Privacy</a><a href="/refund-policy">Policy</a>' +
+        '<a href="/old">Re<strong>fund</strong></a><p>如何退款？</p><span>Support</span></div>'
+      }
+    />
+  )
+  expect(
+    screen.getAllByRole('link').map((link) => link.getAttribute('href'))
+  ).toEqual(['/privacy-policy'])
   expect(container.textContent).toBe('PrivacySupport')
 })
 
@@ -61,22 +73,28 @@ describe('registration legal links', () => {
     (location) => {
       const client = new QueryClient()
       client.setQueryData(adtySiteQueryKey, { refund_policy_enabled: true })
-      const status = { user_agreement_enabled: true, privacy_policy_enabled: true }
+      const status = {
+        user_agreement_enabled: true,
+        privacy_policy_enabled: true,
+      }
 
       render(
         <QueryClientProvider client={client}>
           {location === 'checkbox' ? (
-            <LegalConsent status={status} checked={false} onCheckedChange={() => {}} />
+            <LegalConsent
+              status={status}
+              checked={false}
+              onCheckedChange={() => {}}
+            />
           ) : (
             <TermsFooter status={status} variant='sign-up' />
           )}
         </QueryClientProvider>
       )
 
-      expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
-        '/user-agreement',
-        '/privacy-policy',
-      ])
+      expect(
+        screen.getAllByRole('link').map((link) => link.getAttribute('href'))
+      ).toEqual(['/user-agreement', '/privacy-policy'])
     }
   )
 })

@@ -27,9 +27,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { parsePositiveIntId } from '@/lib/url-validation'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { formatDateTimeObject } from '@/lib/time'
+import { parsePositiveIntId } from '@/lib/url-validation'
 
 import { TicketActivityLog } from './ticket-activity-log'
 import { TicketPriorityPill, TicketStatusPill } from './ticket-badges'
@@ -81,8 +81,7 @@ export function TicketDetailView(props: {
   >(null)
 
   const detail = props.detail
-  const allowed = (action: string) =>
-    detail?.actions?.includes(action) === true
+  const allowed = (action: string) => detail?.actions?.includes(action) === true
   const terminal =
     detail?.ticket.status === 'closed' || detail?.ticket.status === 'resolved'
   const parsedAssigneeId = parsePositiveIntId(props.assignee)

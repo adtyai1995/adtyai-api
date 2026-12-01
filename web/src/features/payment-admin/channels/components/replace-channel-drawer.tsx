@@ -43,8 +43,8 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 import { handleServerError } from '@/lib/handle-server-error'
+import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 
 import {
   replaceEpayChannel,
@@ -124,7 +124,9 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
           action: 'replace',
         },
         title: t('Confirm it is you'),
-        description: t('Changing payment channels requires fresh verification.'),
+        description: t(
+          'Changing payment channels requires fresh verification.'
+        ),
       })
       if (!proof?.proof_token) return null
       if (mode === 'existing') {
@@ -196,155 +198,157 @@ export function ReplaceChannelDrawer(props: ReplaceChannelDrawerProps) {
         }}
       >
         <SheetContent className={sideDrawerContentClassName()}>
-        <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
-            {t('Replace payment channel: {{name}}', {
-              name: props.channel?.name ?? '',
-            })}
-          </SheetTitle>
-          <SheetDescription>
-            {t(
-              'Switch payment scene bindings to a replacement Epay channel and disable or delete the old one without losing historical order records.'
+          <SheetHeader className={sideDrawerHeaderClassName()}>
+            <SheetTitle>
+              {t('Replace payment channel: {{name}}', {
+                name: props.channel?.name ?? '',
+              })}
+            </SheetTitle>
+            <SheetDescription>
+              {t(
+                'Switch payment scene bindings to a replacement Epay channel and disable or delete the old one without losing historical order records.'
+              )}
+            </SheetDescription>
+          </SheetHeader>
+          <form
+            className={sideDrawerFormClassName()}
+            onSubmit={(event) => {
+              event.preventDefault()
+              replace.mutate()
+            }}
+          >
+            {sceneNames.length > 0 && (
+              <Alert>
+                <AlertDescription>
+                  {t(
+                    'Referenced payment scenes will be migrated automatically: {{scenes}}',
+                    { scenes: sceneNames.join(', ') }
+                  )}
+                </AlertDescription>
+              </Alert>
             )}
-          </SheetDescription>
-        </SheetHeader>
-        <form
-          className={sideDrawerFormClassName()}
-          onSubmit={(event) => {
-            event.preventDefault()
-            replace.mutate()
-          }}
-        >
-          {sceneNames.length > 0 && (
-            <Alert>
-              <AlertDescription>
-                {t(
-                  'Referenced payment scenes will be migrated automatically: {{scenes}}',
-                  { scenes: sceneNames.join(', ') }
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
 
-          <div className='space-y-2'>
-            <Label>{t('Replacement method')}</Label>
-            <RadioGroup
-              value={mode}
-              onValueChange={(value) => setMode(value as ReplaceMode)}
-              className='grid grid-cols-1 gap-2 sm:grid-cols-2'
-            >
-              <label
-                htmlFor='epay-replace-mode-new'
-                className='flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm font-medium'
-              >
-                <RadioGroupItem value='new' id='epay-replace-mode-new' />
-                {t('Create new channel')}
-              </label>
-              <label
-                htmlFor='epay-replace-mode-existing'
-                className='flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm font-medium aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
-                aria-disabled={candidates.length === 0}
-              >
-                <RadioGroupItem
-                  value='existing'
-                  id='epay-replace-mode-existing'
-                  disabled={candidates.length === 0}
-                />
-                {t('Use existing channel')}
-              </label>
-            </RadioGroup>
-          </div>
-
-          {mode === 'existing' ? (
             <div className='space-y-2'>
-              <Label htmlFor='epay-replace-target'>
-                {t('Replacement channel')}
-              </Label>
-              <NativeSelect
-                id='epay-replace-target'
-                value={targetId}
-                onChange={(e) => setTargetId(e.target.value)}
+              <Label>{t('Replacement method')}</Label>
+              <RadioGroup
+                value={mode}
+                onValueChange={(value) => setMode(value as ReplaceMode)}
+                className='grid grid-cols-1 gap-2 sm:grid-cols-2'
               >
-                {candidates.map((item) => (
-                  <NativeSelectOption key={item.id} value={String(item.id)}>
-                    {item.name} ({item.sign_type === 'RSA' ? 'RSA' : 'MD5'})
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                <label
+                  htmlFor='epay-replace-mode-new'
+                  className='flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm font-medium'
+                >
+                  <RadioGroupItem value='new' id='epay-replace-mode-new' />
+                  {t('Create new channel')}
+                </label>
+                <label
+                  htmlFor='epay-replace-mode-existing'
+                  className='flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm font-medium aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
+                  aria-disabled={candidates.length === 0}
+                >
+                  <RadioGroupItem
+                    value='existing'
+                    id='epay-replace-mode-existing'
+                    disabled={candidates.length === 0}
+                  />
+                  {t('Use existing channel')}
+                </label>
+              </RadioGroup>
             </div>
-          ) : (
-            <ChannelFormFields
-              idPrefix='epay-replace'
-              input={newInput}
-              existingChannel={null}
-              onChange={setNewInput}
-            />
-          )}
 
-          <div className='space-y-3 rounded-lg border p-3'>
-            <label className='flex items-start gap-2 text-sm'>
-              <Checkbox
-                checked={enableTarget}
-                onCheckedChange={(checked) => setEnableTarget(checked === true)}
-                className='mt-0.5'
+            {mode === 'existing' ? (
+              <div className='space-y-2'>
+                <Label htmlFor='epay-replace-target'>
+                  {t('Replacement channel')}
+                </Label>
+                <NativeSelect
+                  id='epay-replace-target'
+                  value={targetId}
+                  onChange={(e) => setTargetId(e.target.value)}
+                >
+                  {candidates.map((item) => (
+                    <NativeSelectOption key={item.id} value={String(item.id)}>
+                      {item.name} ({item.sign_type === 'RSA' ? 'RSA' : 'MD5'})
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : (
+              <ChannelFormFields
+                idPrefix='epay-replace'
+                input={newInput}
+                existingChannel={null}
+                onChange={setNewInput}
               />
-              <span>
-                <span className='block font-medium'>
-                  {t('Enable replacement channel immediately')}
-                </span>
-                <span className='text-muted-foreground block text-xs'>
-                  {t(
-                    'Turn this off if you want to run a test order before enabling the replacement channel.'
-                  )}
-                </span>
-              </span>
-            </label>
-            <label className='flex items-start gap-2 text-sm'>
-              <Checkbox
-                checked={deleteOld}
-                onCheckedChange={(checked) => setDeleteOld(checked === true)}
-                className='mt-0.5'
-              />
-              <span>
-                <span className='block font-medium'>
-                  {t('Delete old channel after replacing')}
-                </span>
-                <span className='text-muted-foreground block text-xs'>
-                  {t(
-                    'When unchecked, the old channel is disabled and kept for pending callbacks. Historical orders always retain the old channel name.'
-                  )}
-                </span>
-              </span>
-            </label>
-          </div>
+            )}
 
-          <div className='flex justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              disabled={replace.isPending || verification.isActive}
-              onClick={() => {
-                if (replace.isPending || verification.isActive) return
-                props.onOpenChange(false)
-              }}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='brand'
-              type='submit'
-              disabled={
-                newChannelInvalid ||
-                existingInvalid ||
-                replace.isPending ||
-                verification.isActive
-              }
-            >
-              {t('Confirm replace')}
-            </Button>
-          </div>
-        </form>
-      </SheetContent>
+            <div className='space-y-3 rounded-lg border p-3'>
+              <label className='flex items-start gap-2 text-sm'>
+                <Checkbox
+                  checked={enableTarget}
+                  onCheckedChange={(checked) =>
+                    setEnableTarget(checked === true)
+                  }
+                  className='mt-0.5'
+                />
+                <span>
+                  <span className='block font-medium'>
+                    {t('Enable replacement channel immediately')}
+                  </span>
+                  <span className='text-muted-foreground block text-xs'>
+                    {t(
+                      'Turn this off if you want to run a test order before enabling the replacement channel.'
+                    )}
+                  </span>
+                </span>
+              </label>
+              <label className='flex items-start gap-2 text-sm'>
+                <Checkbox
+                  checked={deleteOld}
+                  onCheckedChange={(checked) => setDeleteOld(checked === true)}
+                  className='mt-0.5'
+                />
+                <span>
+                  <span className='block font-medium'>
+                    {t('Delete old channel after replacing')}
+                  </span>
+                  <span className='text-muted-foreground block text-xs'>
+                    {t(
+                      'When unchecked, the old channel is disabled and kept for pending callbacks. Historical orders always retain the old channel name.'
+                    )}
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className='flex justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={replace.isPending || verification.isActive}
+                onClick={() => {
+                  if (replace.isPending || verification.isActive) return
+                  props.onOpenChange(false)
+                }}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                variant='brand'
+                type='submit'
+                disabled={
+                  newChannelInvalid ||
+                  existingInvalid ||
+                  replace.isPending ||
+                  verification.isActive
+                }
+              >
+                {t('Confirm replace')}
+              </Button>
+            </div>
+          </form>
+        </SheetContent>
       </Sheet>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

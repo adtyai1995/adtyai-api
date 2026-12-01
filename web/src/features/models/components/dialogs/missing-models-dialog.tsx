@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +33,7 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { createServerError } from '@/lib/server-error-message'

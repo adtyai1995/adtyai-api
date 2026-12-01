@@ -19,16 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { AdminGroup } from '@/features/groups/api'
-import { isKnownPlatform } from '@/features/model-status/lib/channel-status'
-import { api, type ApiResponse } from '@/lib/api'
 import type {
   ModelProbeGroupConfig,
   ModelProbePlatform,
   ModelProbeResponseData,
   ModelProbeType,
 } from '@/features/model-status/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import { isKnownPlatform } from '@/features/model-status/lib/channel-status'
 import { pickContentText, type ContentLang } from '@/lib/adty-lang'
+import { api, type ApiResponse } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 export interface EditableProbeGroup {
   localId: string
@@ -325,8 +325,12 @@ export function sortSelectableModels(
   })
 }
 
-export async function fetchAvailableProbeModels(): Promise<Record<string, string[]>> {
-  const res = await api.get<ApiResponse<Record<string, string[]>>>('/api/uptime/probe/models')
+export async function fetchAvailableProbeModels(): Promise<
+  Record<string, string[]>
+> {
+  const res = await api.get<ApiResponse<Record<string, string[]>>>(
+    '/api/uptime/probe/models'
+  )
   return requireServerSuccess(res.data).data
 }
 

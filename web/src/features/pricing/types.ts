@@ -26,11 +26,7 @@ import type {
   BillingUsageUnit,
 } from '@/lib/billing-engine/types'
 
-export type {
-  BillingUsageFieldSchema,
-  BillingUsageSchema,
-  BillingUsageUnit,
-}
+export type { BillingUsageFieldSchema, BillingUsageSchema, BillingUsageUnit }
 
 export type PricingVendor = {
   id: number

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -35,14 +34,15 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_VARIANTS,
 } from '@/features/wallet/adty/lib/methods'
-import { mentionsRefund } from '@/lib/finance-display'
-import { formatUsd } from '@/lib/money-bigint'
 import type { AdtyOrderStatus } from '@/features/wallet/adty/types'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { formatUsd } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -54,14 +54,18 @@ import {
   type UnifiedOrderType,
 } from './api'
 import { GiftFulfillmentsPanel } from './components/gift-fulfillments-panel'
+import { OrderDetailDialog } from './components/order-detail-dialog'
 import {
   ManualCompleteDialog,
   QueryPaymentDialog,
 } from './components/order-payment-dialogs'
-import { OrderDetailDialog } from './components/order-detail-dialog'
 import { PaymentOrphanPanel } from './components/payment-orphan-panel'
 import { SiteEarningReviewPanel } from './components/site-earning-review-panel'
-import { traceLabelKey, unifiedOrderLabelKey, UNIFIED_ORDER_LABELS } from './trace-labels'
+import {
+  traceLabelKey,
+  unifiedOrderLabelKey,
+  UNIFIED_ORDER_LABELS,
+} from './trace-labels'
 
 const PAGE_SIZE = 20
 const STATUSES: AdtyOrderStatus[] = [
@@ -227,7 +231,9 @@ export function RechargeAudit(props: {
                   }))
                 }
               >
-                <NativeSelectOption value=''>{t('All sites')}</NativeSelectOption>
+                <NativeSelectOption value=''>
+                  {t('All sites')}
+                </NativeSelectOption>
                 {(summaryQuery.data?.site_options ?? []).map((site) => (
                   <NativeSelectOption key={site.site_id} value={site.site_id}>
                     {site.site_name || t('Site')} · {site.site_id}
@@ -248,7 +254,9 @@ export function RechargeAudit(props: {
                 }))
               }
             >
-              <NativeSelectOption value=''>{t('All order types')}</NativeSelectOption>
+              <NativeSelectOption value=''>
+                {t('All order types')}
+              </NativeSelectOption>
               {Object.entries(UNIFIED_ORDER_LABELS).map(([value, label]) => (
                 <NativeSelectOption key={value} value={value}>
                   {t(label)}
@@ -266,7 +274,9 @@ export function RechargeAudit(props: {
                 }))
               }
             >
-              <NativeSelectOption value=''>{t('All statuses')}</NativeSelectOption>
+              <NativeSelectOption value=''>
+                {t('All statuses')}
+              </NativeSelectOption>
               {[
                 ...new Set([
                   ...STATUSES,
@@ -300,10 +310,15 @@ export function RechargeAudit(props: {
                   }))
                 }
               >
-                <NativeSelectOption value=''>{t('All providers')}</NativeSelectOption>
+                <NativeSelectOption value=''>
+                  {t('All providers')}
+                </NativeSelectOption>
                 {(summaryQuery.data?.provider_capabilities ?? []).map(
                   (provider) => (
-                    <NativeSelectOption key={provider.provider} value={provider.provider}>
+                    <NativeSelectOption
+                      key={provider.provider}
+                      value={provider.provider}
+                    >
                       {t(provider.label)}
                     </NativeSelectOption>
                   )
@@ -449,8 +464,7 @@ export function RechargeAudit(props: {
                           label={t(
                             ORDER_STATUS_LABELS[
                               row.status as AdtyOrderStatus
-                            ] ??
-                              traceLabelKey(row.status)
+                            ] ?? traceLabelKey(row.status)
                           )}
                           variant={
                             ORDER_STATUS_VARIANTS[

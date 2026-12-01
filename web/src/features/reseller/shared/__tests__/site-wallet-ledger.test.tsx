@@ -21,8 +21,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { SiteWalletLedger } from '../site-wallet-ledger'
 import type { SiteWalletLedgerPage } from '../site-wallet-labels'
+import { SiteWalletLedger } from '../site-wallet-ledger'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({

@@ -106,8 +106,8 @@ export function usePasswordResetCredentials(
   cleanRoute: '/reset' | '/user/reset'
 ): ResetPasswordSearchParams {
   const navigate = useNavigate()
-  const [credentials, setCredentials] = useState<ResetPasswordSearchParams>(() =>
-    readInitialCredentials(search)
+  const [credentials, setCredentials] = useState<ResetPasswordSearchParams>(
+    () => readInitialCredentials(search)
   )
 
   const { email, token, username } = search

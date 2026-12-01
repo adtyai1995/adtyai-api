@@ -44,7 +44,10 @@ describe('sanitizeAuthRedirect', () => {
       sanitizeAuthRedirect('https://console.example.com//evil.com', ORIGIN)
     ).toBeNull()
     expect(
-      sanitizeAuthRedirect('https://console.example.com///evil.com/path', ORIGIN)
+      sanitizeAuthRedirect(
+        'https://console.example.com///evil.com/path',
+        ORIGIN
+      )
     ).toBeNull()
     expect(sanitizeAuthRedirect('/\\evil.com', ORIGIN)).toBeNull()
     expect(
@@ -71,7 +74,9 @@ describe('sanitizeAuthRedirect', () => {
   })
 
   it('allows non-auth routes that share a prefix', () => {
-    expect(sanitizeAuthRedirect('/sign-in-guide', ORIGIN)).toBe('/sign-in-guide')
+    expect(sanitizeAuthRedirect('/sign-in-guide', ORIGIN)).toBe(
+      '/sign-in-guide'
+    )
     expect(sanitizeAuthRedirect('/reset-guide', ORIGIN)).toBe('/reset-guide')
   })
 })

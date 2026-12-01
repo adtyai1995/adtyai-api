@@ -18,9 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { cn } from '@/lib/utils'
-
 import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
+import { cn } from '@/lib/utils'
 
 export function WithdrawalQrThumbnail(props: {
   url: string | null | undefined

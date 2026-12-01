@@ -19,10 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
   CONTENT_LANG_LABELS,
   CONTENT_LANGS,
@@ -32,8 +34,6 @@ import {
 } from '@/lib/adty-lang'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySeoDefaults } from './adty-seo-defaults'
 

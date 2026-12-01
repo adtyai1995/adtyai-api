@@ -78,11 +78,12 @@ const FONT_SIZE_LEGACY_MAP: Record<string, NotificationFontSize> = {
 }
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
-const RGB_COLOR_RE =
-  /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i
+const RGB_COLOR_RE = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i
 const FONT_SIZE_RE = /^(\d+(?:\.\d+)?)(px|rem|em)$/i
 
-export function sanitizeCssColor(raw: string | null | undefined): string | null {
+export function sanitizeCssColor(
+  raw: string | null | undefined
+): string | null {
   const value = (raw ?? '').trim()
   if (!value) return null
   if (HEX_COLOR_RE.test(value)) {

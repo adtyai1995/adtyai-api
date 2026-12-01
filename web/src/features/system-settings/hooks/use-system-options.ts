@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useAuthQuery } from '@/hooks/use-auth-query'
-
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getSystemOptions } from '../api'

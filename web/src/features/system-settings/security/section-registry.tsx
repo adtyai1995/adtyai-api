@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy } from 'react'
 
-import type { SecuritySettings } from '../types'
 import { createSectionRegistry } from '@/lib/section-registry'
+
+import type { SecuritySettings } from '../types'
 
 const SSRFSection = lazy(() =>
   import('../request-limits/ssrf-section').then((module) => ({

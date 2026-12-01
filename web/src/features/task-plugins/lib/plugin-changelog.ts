@@ -197,9 +197,7 @@ function parseKeySegment(rawKey: string): string {
 }
 
 /** Strict minimal YAML frontmatter parser for plugin CHANGELOG metadata (no aliases/tags/flow). */
-function parseChangelogFrontmatter(
-  lines: string[]
-): Record<string, unknown> {
+function parseChangelogFrontmatter(lines: string[]): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   let currentMapKey: string | null = null
   let currentMapIndent = 0
@@ -280,7 +278,9 @@ export function parsePluginChangelog(
     metadata.version !== identity.version ||
     metadata.locale !== identity.locale
   ) {
-    throw changelogError('Changelog identity does not match the selected version')
+    throw changelogError(
+      'Changelog identity does not match the selected version'
+    )
   }
   if (
     Intl.getCanonicalLocales(metadata.locale)[0] !== metadata.locale ||

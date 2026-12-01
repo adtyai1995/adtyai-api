@@ -18,11 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { sceneBusinessLabels } from '@/features/payment-admin/scenes/schema'
+import { WithdrawalCancellation } from '@/features/referral/shared/withdrawal-cancellation'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
-import { sceneBusinessLabels } from '@/features/payment-admin/scenes/schema'
-import { WithdrawalCancellation } from '@/features/referral/shared/withdrawal-cancellation'
 import type { OrderTrace } from '../api'
 import {
   traceLabelKey,
@@ -91,7 +91,9 @@ export function OrderDetailSummary(props: { detail: OrderTrace }) {
           </div>
         ))}
       </dl>
-      {props.detail.cancellation && <WithdrawalCancellation state={props.detail.cancellation} />}
+      {props.detail.cancellation && (
+        <WithdrawalCancellation state={props.detail.cancellation} />
+      )}
       {order.paid_tx_hash && (
         <p className='text-sm break-all'>
           {t('Payment proof')}: {order.paid_tx_hash}

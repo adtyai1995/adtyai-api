@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -34,14 +34,14 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { PageSwitcher } from '@/components/data-table'
-import { formatUsd } from '@/lib/money-bigint'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   formatNumber,
   formatTimestamp,
   formatTimestampToDate,
 } from '@/lib/format'
+import { formatUsd } from '@/lib/money-bigint'
 import { cn } from '@/lib/utils'
 
 import {

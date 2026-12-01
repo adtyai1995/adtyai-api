@@ -227,7 +227,11 @@ export type OrderTraceEntry = {
 }
 
 export type OrderTrace = PageResponse<OrderTraceEntry> & {
-  cancellation?: {can_cancel:boolean; cancel_deadline:number; cancel_reason:string} | null
+  cancellation?: {
+    can_cancel: boolean
+    cancel_deadline: number
+    cancel_reason: string
+  } | null
   order: RechargeAuditOrder
   section: OrderTraceSection
   sections: OrderTraceSection[]

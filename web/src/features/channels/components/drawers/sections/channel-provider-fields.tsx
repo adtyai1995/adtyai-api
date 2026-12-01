@@ -206,15 +206,20 @@ export function ChannelProviderFields(props: ChannelProviderFieldsProps) {
                       />
                     </FormControl>
                     {props.currentType === 64 && (
-                      <FormDescription>{t('Enter the API root supplied by your GLM provider, including its version path (such as /api/paas/v4 or /v1).')}</FormDescription>
-                    )}
-                    {props.currentType !== 64 && props.currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
                       <FormDescription>
                         {t(
-                          'Custom API base URL. For official channels, the system has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          'Enter the API root supplied by your GLM provider, including its version path (such as /api/paas/v4 or /v1).'
                         )}
                       </FormDescription>
                     )}
+                    {props.currentType !== 64 &&
+                      props.currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                        <FormDescription>
+                          {t(
+                            'Custom API base URL. For official channels, the system has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          )}
+                        </FormDescription>
+                      )}
                     {props.currentType === CHANNEL_TYPE_TASK_PLUGIN &&
                       !props.boundTaskPlugin?.baseUrl && (
                         <FormDescription>

@@ -62,10 +62,7 @@ export function useAuditLogColumns(
           size: 140,
           cell: ({ row }) => (
             <TruncatedCell className='max-w-40'>
-              {formatUserIdentity(
-                row.original.user_id,
-                row.original.username
-              )}
+              {formatUserIdentity(row.original.user_id, row.original.username)}
             </TruncatedCell>
           ),
           meta: { label: t('Username') },

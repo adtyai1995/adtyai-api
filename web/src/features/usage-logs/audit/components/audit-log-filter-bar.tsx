@@ -255,11 +255,9 @@ export function AuditLogFilterBar(props: {
         )}
       </>
     ) : undefined
-  const advancedCount = [
-    tokenRefDraft,
-    requestIdDraft,
-    usernameDraft,
-  ].filter(Boolean).length
+  const advancedCount = [tokenRefDraft, requestIdDraft, usernameDraft].filter(
+    Boolean
+  ).length
   const filterCount =
     advancedCount +
     [

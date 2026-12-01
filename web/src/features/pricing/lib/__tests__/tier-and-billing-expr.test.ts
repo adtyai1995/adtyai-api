@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import {
-  MATCH_RANGE,
-  tryParseRequestRuleExpr,
-} from '../billing-expr'
+import { MATCH_RANGE, tryParseRequestRuleExpr } from '../billing-expr'
 import {
   CACHE_MODE_GENERIC,
   CACHE_MODE_TIMED,

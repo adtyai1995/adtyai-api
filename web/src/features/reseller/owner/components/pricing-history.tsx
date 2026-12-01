@@ -16,16 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ChevronLeft, ChevronRight, History } from 'lucide-react'
 import { useState } from 'react'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -38,32 +38,109 @@ export function PricingHistory(props: { customerId?: number }) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const query = useAuthQuery({
-    queryKey: siteOwnerKeys.list('pricing-history', { customerId: props.customerId ?? 0, page }),
+    queryKey: siteOwnerKeys.list('pricing-history', {
+      customerId: props.customerId ?? 0,
+      page,
+    }),
     queryFn: () => getPricingHistory(page, props.customerId),
     enabled: open,
     meta: { errorToast: false },
   })
-  const labels: Record<string, string> = { immediate: t('Effective immediately'), scheduled: t('Scheduled'), cancelled: t('Cancelled'), deleted: t('Removed'), activated: t('Price activated'), deletion_activated: t('Override removal activated') }
+  const labels: Record<string, string> = {
+    immediate: t('Effective immediately'),
+    scheduled: t('Scheduled'),
+    cancelled: t('Cancelled'),
+    deleted: t('Removed'),
+    activated: t('Price activated'),
+    deletion_activated: t('Override removal activated'),
+  }
   return (
     <section className='space-y-3'>
-      <Button variant='outline' type='button' aria-expanded={open} onClick={() => setOpen(!open)}><History aria-hidden='true' />{t('Price change history')}</Button>
+      <Button
+        variant='outline'
+        type='button'
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <History aria-hidden='true' />
+        {t('Price change history')}
+      </Button>
       {open && query.isPending && <LoadingState />}
-      {open && query.isError && <ErrorState description={getServerErrorMessage(query.error, t('Failed to load data'))} onRetry={() => void query.refetch()} />}
-      {open && query.isSuccess && <>
-        <StaticDataTable data={query.data.items ?? []} getRowKey={(row) => row.id} columns={[
-          { id: 'time', header: t('Time'), cell: (row) => formatTimestamp(row.created_at) },
-          { id: 'actor', header: t('Operator'), cell: (row) => row.actor_id ? formatUserIdentity(row.actor_id, row.actor_username) : t('System') },
-          { id: 'scope', header: t('Scope'), cell: (row) => row.model || (row.group ? name(row.group) : t('Default')) },
-          { id: 'value', header: t('Price change'), cell: (row) => `${row.before} → ${row.after}` },
-          { id: 'action', header: t('Status'), cell: (row) => labels[row.action] ?? row.action },
-          { id: 'effective', header: t('Effective time'), cell: (row) => row.effective_at ? formatTimestamp(row.effective_at) : '-' },
-        ]} />
-        <div className='flex items-center justify-end gap-2'>
-          <Button size='icon' variant='outline' aria-label={t('Previous page')} disabled={page === 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
-          <span className='text-muted-foreground text-sm'>{page}</span>
-          <Button size='icon' variant='outline' aria-label={t('Next page')} disabled={page * OWNER_PAGE_SIZE >= query.data.total} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
-        </div>
-      </>}
+      {open && query.isError && (
+        <ErrorState
+          description={getServerErrorMessage(
+            query.error,
+            t('Failed to load data')
+          )}
+          onRetry={() => void query.refetch()}
+        />
+      )}
+      {open && query.isSuccess && (
+        <>
+          <StaticDataTable
+            data={query.data.items ?? []}
+            getRowKey={(row) => row.id}
+            columns={[
+              {
+                id: 'time',
+                header: t('Time'),
+                cell: (row) => formatTimestamp(row.created_at),
+              },
+              {
+                id: 'actor',
+                header: t('Operator'),
+                cell: (row) =>
+                  row.actor_id
+                    ? formatUserIdentity(row.actor_id, row.actor_username)
+                    : t('System'),
+              },
+              {
+                id: 'scope',
+                header: t('Scope'),
+                cell: (row) =>
+                  row.model || (row.group ? name(row.group) : t('Default')),
+              },
+              {
+                id: 'value',
+                header: t('Price change'),
+                cell: (row) => `${row.before} → ${row.after}`,
+              },
+              {
+                id: 'action',
+                header: t('Status'),
+                cell: (row) => labels[row.action] ?? row.action,
+              },
+              {
+                id: 'effective',
+                header: t('Effective time'),
+                cell: (row) =>
+                  row.effective_at ? formatTimestamp(row.effective_at) : '-',
+              },
+            ]}
+          />
+          <div className='flex items-center justify-end gap-2'>
+            <Button
+              size='icon'
+              variant='outline'
+              aria-label={t('Previous page')}
+              disabled={page === 1}
+              onClick={() => setPage(page - 1)}
+            >
+              <ChevronLeft />
+            </Button>
+            <span className='text-muted-foreground text-sm'>{page}</span>
+            <Button
+              size='icon'
+              variant='outline'
+              aria-label={t('Next page')}
+              disabled={page * OWNER_PAGE_SIZE >= query.data.total}
+              onClick={() => setPage(page + 1)}
+            >
+              <ChevronRight />
+            </Button>
+          </div>
+        </>
+      )}
     </section>
   )
 }

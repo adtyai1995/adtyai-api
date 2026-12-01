@@ -20,7 +20,6 @@ import { api, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { updateServerClockFromResponseHeaders } from './lib/countdown'
-
 import type {
   AdtyOrder,
   AdtyPage,

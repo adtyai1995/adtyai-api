@@ -70,15 +70,18 @@ type ChannelOtherTabSectionProps = {
 export function ChannelOtherTabSection(props: ChannelOtherTabSectionProps) {
   const { t } = useTranslation()
 
-  const [currentHttpProtocol, upstreamModelUpdateCheckEnabled, currentSettings] =
-    useWatch({
-      control: props.control,
-      name: [
-        'http_protocol',
-        'upstream_model_update_check_enabled',
-        'settings',
-      ] as const,
-    })
+  const [
+    currentHttpProtocol,
+    upstreamModelUpdateCheckEnabled,
+    currentSettings,
+  ] = useWatch({
+    control: props.control,
+    name: [
+      'http_protocol',
+      'upstream_model_update_check_enabled',
+      'settings',
+    ] as const,
+  })
 
   const upstreamUpdateMeta = useMemo(
     () => parseUpstreamUpdateMeta(currentSettings),
@@ -118,7 +121,9 @@ export function ChannelOtherTabSection(props: ChannelOtherTabSectionProps) {
                 render={({ field }) => (
                   <FormItem className='flex items-center justify-between px-4 py-3'>
                     <div className='space-y-0.5'>
-                      <FormLabel>{t('Skip async task polling delay')}</FormLabel>
+                      <FormLabel>
+                        {t('Skip async task polling delay')}
+                      </FormLabel>
                       <FormDescription>
                         {t(
                           'Do not wait one second between polling async tasks for this channel'
@@ -178,7 +183,8 @@ export function ChannelOtherTabSection(props: ChannelOtherTabSectionProps) {
                       ]}
                       value={field.value || 'auto'}
                       onValueChange={(value) => {
-                        const nextProtocol = value === 'http1' ? 'http1' : 'auto'
+                        const nextProtocol =
+                          value === 'http1' ? 'http1' : 'auto'
                         field.onChange(nextProtocol)
                         if (nextProtocol === 'http1') {
                           props.setValue('http2_connection_shards', 1, {
@@ -264,7 +270,9 @@ export function ChannelOtherTabSection(props: ChannelOtherTabSectionProps) {
                 render={({ field }) => (
                   <FormItem className='flex items-center justify-between px-4 py-3'>
                     <div className='space-y-0.5'>
-                      <FormLabel>{t('Skip Upstream TLS Verification')}</FormLabel>
+                      <FormLabel>
+                        {t('Skip Upstream TLS Verification')}
+                      </FormLabel>
                       <FormDescription>
                         {t(
                           'Accept upstream certificates that fail validation, such as self-signed ones. Only enable for trusted internal upstreams.'
@@ -336,7 +344,9 @@ export function ChannelOtherTabSection(props: ChannelOtherTabSectionProps) {
                     render={({ field }) => (
                       <FormItem className='flex items-center justify-between px-4 py-3'>
                         <div className='space-y-0.5'>
-                          <FormLabel>{t('Auto Sync Upstream Models')}</FormLabel>
+                          <FormLabel>
+                            {t('Auto Sync Upstream Models')}
+                          </FormLabel>
                           <FormDescription>
                             {t(
                               'Automatically sync model list when upstream changes are detected'

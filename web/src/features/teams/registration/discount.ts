@@ -28,9 +28,7 @@ export function validMainTeamDiscount(input: string): boolean {
   const trimmed = input.trim()
   if (!MAIN_TEAM_DECIMAL_PATTERN.test(trimmed)) return false
   const value = Number(trimmed)
-  return (
-    Number.isFinite(value) && value > 0 && value <= MAIN_TEAM_DISCOUNT_MAX
-  )
+  return Number.isFinite(value) && value > 0 && value <= MAIN_TEAM_DISCOUNT_MAX
 }
 
 /** Subsite team supply price multiplier: 1 <= value <= 10 with up to 4 fractional digits. */

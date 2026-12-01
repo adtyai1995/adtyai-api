@@ -102,9 +102,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 const baseResellerSettings: ResellerSettings = {
@@ -202,7 +200,9 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
         )
       ).toBeTruthy()
     })
-    expect(screen.queryByText(/manual customer\/team balance credits/i)).toBeNull()
+    expect(
+      screen.queryByText(/manual customer\/team balance credits/i)
+    ).toBeNull()
     expect(screen.queryByText(/recharge codes/i)).toBeNull()
   })
 
@@ -306,7 +306,9 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
       expect(screen.getByText('*.adtyai-fz.top')).toBeTruthy()
     })
     expect(screen.getByText('wild.acme.adtyaicf.top')).toBeTruthy()
-    expect(screen.getByText('Custom site certificates: 1 / 2 ready')).toBeTruthy()
+    expect(
+      screen.getByText('Custom site certificates: 1 / 2 ready')
+    ).toBeTruthy()
     expect(screen.getByText('Fail over to Cloudflare')).toBeTruthy()
     expect(screen.queryByText('Healthy')).toBeNull()
     expect(screen.getAllByText('No data').length).toBeGreaterThanOrEqual(2)

@@ -31,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { PaymentChannels } from '..'
 import {
   deleteEpayChannel,
   getEpayChannels,
@@ -40,7 +41,6 @@ import {
   setEpayChannelStatus,
   type EpayChannel,
 } from '../api'
-import { PaymentChannels } from '..'
 
 const { requestVerificationMock } = vi.hoisted(() => ({
   requestVerificationMock: vi.fn(),
@@ -102,9 +102,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 const sampleChannels: EpayChannel[] = [
@@ -424,9 +422,7 @@ describe('Epay PaymentChannels full edit, replace, delete, revoke, status and st
       screen.getAllByRole('button', { name: 'Revoke credentials' })[0]
     )
     await waitFor(() => {
-      expect(
-        screen.getByText(/Revoke credentials for Futong\?/)
-      ).toBeTruthy()
+      expect(screen.getByText(/Revoke credentials for Futong\?/)).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
 

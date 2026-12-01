@@ -200,8 +200,17 @@ describe('task-artifacts whitelist validation', () => {
 
 it('uses neutral labels for both historical and structured financial logs', () => {
   const translate = (key: string) => key
-  expect(renderAuditContent({ op: { action: 'adty.topup.refund.apply' } }, translate)).toBe('Operation audit')
-  expect(renderLogContent(null, translate, '退款已完成')).toBe('Balance adjustment')
-  expect(renderLogContent({ content_parts: [{ key: 'Async task refund' }] }, translate)).toBe('Balance adjustment')
+  expect(
+    renderAuditContent({ op: { action: 'adty.topup.refund.apply' } }, translate)
+  ).toBe('Operation audit')
+  expect(renderLogContent(null, translate, '退款已完成')).toBe(
+    'Balance adjustment'
+  )
+  expect(
+    renderLogContent(
+      { content_parts: [{ key: 'Async task refund' }] },
+      translate
+    )
+  ).toBe('Balance adjustment')
   expect(renderLogContent(null, translate, 'Top-up')).toBe('Top-up')
 })

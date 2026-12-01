@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react'
 import i18next from 'i18next'
-import { I18nextProvider, initReactI18next, useTranslation } from 'react-i18next'
+import {
+  I18nextProvider,
+  initReactI18next,
+  useTranslation,
+} from 'react-i18next'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createI18nOptions } from '../init-options'

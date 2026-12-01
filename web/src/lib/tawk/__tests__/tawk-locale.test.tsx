@@ -20,13 +20,14 @@ For commercial licensing, please contact support@quantumnous.com
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useAdtyUiStore } from '@/stores/adty-ui-store'
+
 import {
   installTawkSettingsLocaleHook,
   isTawkWidgetSettingsUrl,
   TAWK_LOCALE_EN,
   TAWK_LOCALE_ZH_CN,
 } from '../tawk-locale'
-import { useAdtyUiStore } from '@/stores/adty-ui-store'
 import { TawkChatLink, TawkWidget } from '../tawk-widget'
 
 const siteDataRef = vi.hoisted(() => ({
@@ -80,10 +81,15 @@ describe('Tawk widget URL validation and on-demand locale hook', () => {
   it('opens the current site chat from the console and restores the link after payment', () => {
     const view = render(<TawkChatLink />)
     expect(view.queryByRole('link')).toBeNull()
-    siteDataRef.current = { tawk_property_id: 'site_A', tawk_widget_id: 'widget_B' }
+    siteDataRef.current = {
+      tawk_property_id: 'site_A',
+      tawk_widget_id: 'widget_B',
+    }
     view.rerender(<TawkChatLink />)
     const link = () => view.getByRole('link', { name: 'Support' })
-    expect(link().getAttribute('href')).toBe('https://tawk.to/chat/site_A/widget_B')
+    expect(link().getAttribute('href')).toBe(
+      'https://tawk.to/chat/site_A/widget_B'
+    )
     expect(link().getAttribute('target')).toBe('_blank')
     expect(document.querySelector('#adty-tawk-script')).toBeNull()
     act(() => useAdtyUiStore.getState().setPaymentDialogOpen(true))

@@ -56,16 +56,24 @@ export function SiteVisibilityEditor(props: {
               props.onChange({ ...props.value, [key]: event.target.value })
             }
           >
-            <NativeSelectOption value=''>{t('Inherit global default')}</NativeSelectOption>
+            <NativeSelectOption value=''>
+              {t('Inherit global default')}
+            </NativeSelectOption>
             {key === 'customer_email' ? (
               <>
-                <NativeSelectOption value='masked'>{t('Masked')}</NativeSelectOption>
-                <NativeSelectOption value='full'>{t('Full')}</NativeSelectOption>
+                <NativeSelectOption value='masked'>
+                  {t('Masked')}
+                </NativeSelectOption>
+                <NativeSelectOption value='full'>
+                  {t('Full')}
+                </NativeSelectOption>
               </>
             ) : (
               <>
                 <NativeSelectOption value='on'>{t('Shown')}</NativeSelectOption>
-                <NativeSelectOption value='off'>{t('Hidden')}</NativeSelectOption>
+                <NativeSelectOption value='off'>
+                  {t('Hidden')}
+                </NativeSelectOption>
               </>
             )}
           </NativeSelect>

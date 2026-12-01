@@ -17,15 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useId, useState } from 'react'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatTimestamp } from '@/lib/format'
 
 import { savePricing } from '../api'
@@ -46,7 +46,9 @@ function pendingIncreaseGroupLabel(
   t: (key: string) => string,
   groupName: (id: string) => string
 ) {
-  if (!item.model) return item.group ? groupName(item.group) : t('Site-wide retail multiplier')
+  if (!item.model) {
+    return item.group ? groupName(item.group) : t('Site-wide retail multiplier')
+  }
   if (!item.group) return item.model
   return `${item.model} (${groupName(item.group)})`
 }

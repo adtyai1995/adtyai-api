@@ -42,9 +42,7 @@ export const TIME_FUNCTIONS = [
 ] as const
 export type TimeFunction = (typeof TIME_FUNCTIONS)[number]
 export const DEFAULT_BILLING_TIMEZONE = 'Asia/Shanghai'
-export type BillingFunctionArity =
-  | number
-  | readonly [min: number, max: number]
+export type BillingFunctionArity = number | readonly [min: number, max: number]
 export const BILLING_FUNCTIONS: Readonly<Record<string, BillingFunctionArity>> =
   {
     tier: 2,

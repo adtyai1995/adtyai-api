@@ -31,8 +31,7 @@ const serverErrorMessageKeys = {
     'This verification method requires its dedicated verification flow.',
   SECURITY_VERIFICATION_LOCKED:
     'Two-factor authentication is temporarily locked.',
-  SECURITY_PASSWORD_LOCKED:
-    'Too many failed attempts. Please try again later.',
+  SECURITY_PASSWORD_LOCKED: 'Too many failed attempts. Please try again later.',
   TWOFA_CODE_INVALID: 'The authenticator code is incorrect.',
   TWOFA_ALREADY_ENABLED: 'Two-factor authentication is already enabled.',
   TWOFA_NOT_ENABLED: 'Two-factor authentication is not enabled.',
@@ -139,7 +138,9 @@ function messageText(value: unknown): string | undefined {
   }
   // A proxy's HTML error document is not an actionable API error message.
   if (/^\s*(?:<!doctype|<html[\s>])/i.test(value)) return undefined
-  return mentionsRefund(value) ? i18next.t('Please contact support about this order.') : value
+  return mentionsRefund(value)
+    ? i18next.t('Please contact support about this order.')
+    : value
 }
 
 /**
@@ -150,7 +151,10 @@ function messageText(value: unknown): string | undefined {
 export function getServerMessage(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined
   if (typeof value.message_key === 'string' && value.message_key) {
-    const message = i18next.t(value.message_key, isRecord(value.message_params) ? value.message_params : undefined)
+    const message = i18next.t(
+      value.message_key,
+      isRecord(value.message_params) ? value.message_params : undefined
+    )
     return messageText(message)
   }
   return messageText(value.message)

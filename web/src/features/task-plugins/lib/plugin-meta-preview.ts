@@ -22,7 +22,10 @@ import type { PluginMetaPreview, PluginPreviewValues } from '../types'
 import { pluginPreviewSchemas } from './plugin-schemas'
 import { MAX_PLUGIN_SOURCE_BYTES, pluginSourceByteLength } from './plugin-url'
 
-export { pluginProtocolClaimsSchema, resolvePluginMetaPreview } from './plugin-schemas'
+export {
+  pluginProtocolClaimsSchema,
+  resolvePluginMetaPreview,
+} from './plugin-schemas'
 
 const previewSchemas = pluginPreviewSchemas
 

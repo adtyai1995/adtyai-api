@@ -326,6 +326,9 @@ export function linkStableKey(
   return `${link.source}\u0000${link.target}`
 }
 
-export function pathLinkKey(source: FlowPathNode, target: FlowPathNode): string {
+export function pathLinkKey(
+  source: FlowPathNode,
+  target: FlowPathNode
+): string {
   return `${source.id}\u0000${target.id}`
 }

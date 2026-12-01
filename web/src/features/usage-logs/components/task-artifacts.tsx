@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   Download,
   FileText,
@@ -59,6 +58,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -434,7 +434,9 @@ export function TaskArtifactsCell(props: { log: TaskLog }) {
     return (
       <Tooltip>
         <TooltipTrigger
-          render={<span className='text-muted-foreground cursor-help text-xs' />}
+          render={
+            <span className='text-muted-foreground cursor-help text-xs' />
+          }
         >
           {t('Result not retained')}
         </TooltipTrigger>

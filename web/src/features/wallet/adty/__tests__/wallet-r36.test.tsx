@@ -598,7 +598,9 @@ describe('R-36 Items 2, 3, and 4', () => {
 
     rerender(
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
       >
         <OwnerVerificationProvider>
           <BonusPanel site={{ ...baseSite, bonus_methods: [] }} />
@@ -606,7 +608,9 @@ describe('R-36 Items 2, 3, and 4', () => {
       </QueryClientProvider>
     )
     expect(
-      screen.getByText('USDT payment is not currently enabled on the main site.')
+      screen.getByText(
+        'USDT payment is not currently enabled on the main site.'
+      )
     ).toBeTruthy()
   })
 

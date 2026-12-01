@@ -21,9 +21,9 @@ import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
 import { InputGroupInput } from '@/components/ui/input-group'
-import { formatPricingNumber } from './pricing-format'
 
 import { USD_PRICING_CURRENCY, type PricingCurrency } from './currency'
+import { formatPricingNumber } from './pricing-format'
 
 type PricingAmountInputProps = Omit<
   ComponentProps<'input'>,

@@ -17,9 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
 
@@ -149,7 +149,8 @@ export function usePaymentOrderLifecycle(
       : createMutation.data
   const status = order?.status
   const ext = order?.ext
-  const expireAt = ext?.expire_at && ext.expire_at > 0 ? ext.expire_at : undefined
+  const expireAt =
+    ext?.expire_at && ext.expire_at > 0 ? ext.expire_at : undefined
   const now = useNowSeconds(status === 'pending', expireAt)
   const expired = isOrderExpiredAt(order, now)
   const isActivePending = status === 'pending' && !expired

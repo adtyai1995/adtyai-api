@@ -55,8 +55,8 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
     (item): item is AdtyOrder & { ext: NonNullable<AdtyOrder['ext']> } =>
       Boolean(
         item?.ext &&
-          item.status === 'pending' &&
-          (!item.ext.expire_at || item.ext.expire_at > nowSec)
+        item.status === 'pending' &&
+        (!item.ext.expire_at || item.ext.expire_at > nowSec)
       )
   )
   if (list.length === 0) return null
@@ -71,7 +71,8 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
           <span>
             {t('{{method}}, ${{amount}}, order {{tradeNo}}', {
               method:
-                single.ext.method_label || t(methodLabel(single.payment_method)),
+                single.ext.method_label ||
+                t(methodLabel(single.payment_method)),
               amount: single.ext.face_usd,
               tradeNo: single.trade_no,
             })}

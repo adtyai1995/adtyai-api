@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useTranslation } from 'react-i18next'
 
-import type { PolicyEvent } from './api'
 import { policyLabel } from '@/components/settings/policy-label'
+import { useGroupDisplay } from '@/hooks/use-group-display'
+
+import type { PolicyEvent } from './api'
 
 export function PolicyDecisionRecord(props: {
   events: PolicyEvent[] | null

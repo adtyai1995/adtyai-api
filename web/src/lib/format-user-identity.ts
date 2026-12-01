@@ -26,7 +26,10 @@ export function formatUserIdentity(
   username?: string | null
 ): string {
   const idText =
-    userId !== undefined && userId !== null && String(userId).trim() !== '' && Number(userId) !== 0
+    userId !== undefined &&
+    userId !== null &&
+    String(userId).trim() !== '' &&
+    Number(userId) !== 0
       ? String(userId).trim()
       : ''
   const nameText = username?.trim() ?? ''

@@ -138,7 +138,11 @@ function renderStaticSvgIcon(
     typeof iconProps.className === 'string' ? iconProps.className : undefined
   const color =
     typeof iconProps.color === 'string' ? iconProps.color : undefined
-  const ariaHidden = resolveAriaHidden(iconProps['aria-hidden'], role, ariaLabel)
+  const ariaHidden = resolveAriaHidden(
+    iconProps['aria-hidden'],
+    role,
+    ariaLabel
+  )
 
   if (isColor) {
     const imgClassName = className
@@ -241,7 +245,9 @@ export function getLobeIcon(
   if (!entry) return fallback
 
   const wantsColor =
-    segments.length > 1 && COLOR_VARIANTS.has(segments[1]) && Boolean(entry.color)
+    segments.length > 1 &&
+    COLOR_VARIANTS.has(segments[1]) &&
+    Boolean(entry.color)
   const isColor = wantsColor || (!entry.mono && Boolean(entry.color))
   const fileName = isColor ? `${entry.slug}-color` : entry.slug
   const propStartIndex =

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   type RefObject,
   useCallback,
@@ -27,13 +26,14 @@ import {
 } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { compareGroupNames } from '@/lib/group-name-order'
 import { toast } from 'sonner'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   parseChannelConnectionInfo,
   type ChannelConnectionInfo,
 } from '@/lib/channel-connection-info'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
@@ -204,7 +204,10 @@ export function useChannelMutateLifecycle(
   }, [allModelsList, currentType])
 
   const prefillGroups = useMemo(
-    () => [...(prefillGroupsData?.data ?? [])].sort((a, b) => compareGroupNames(a.name, b.name)),
+    () =>
+      [...(prefillGroupsData?.data ?? [])].sort((a, b) =>
+        compareGroupNames(a.name, b.name)
+      ),
     [prefillGroupsData]
   )
 

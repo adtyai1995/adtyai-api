@@ -170,7 +170,8 @@ export function ChannelConfigurationBlockCard(props: {
       className={cn(
         'border-border/60 rounded-lg border p-4 transition-colors',
         status === 'configured' && 'border-primary/35 ring-primary/20 ring-1',
-        status === 'error' && 'border-destructive/50 ring-destructive/20 ring-1',
+        status === 'error' &&
+          'border-destructive/50 ring-destructive/20 ring-1',
         props.className
       )}
     >

@@ -132,11 +132,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
               className='hidden size-7 p-0 sm:inline-flex'
               title={t('Open in New Tab')}
               render={
-                <a
-                  href={item.url}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                />
+                <a href={item.url} target='_blank' rel='noopener noreferrer' />
               }
             >
               <ExternalLink className='size-3.5' />

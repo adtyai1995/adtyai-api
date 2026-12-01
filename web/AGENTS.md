@@ -8,19 +8,19 @@
 
 ### 技术栈
 
-| 类别       | 技术                                                              |
-| ---------- | ----------------------------------------------------------------- |
-| 包管理     | Bun                                                               |
-| 框架       | React 19、TypeScript                                              |
-| 数据与请求 | @tanstack/react-query、axios、Zustand                             |
-| 路由       | @tanstack/react-router                                            |
-| 表格与列表 | @tanstack/react-table、@tanstack/react-virtual                    |
-| 国际化     | i18next、react-i18next、项目内语言检测                              |
-| 日期       | Day.js                                                            |
+| 类别       | 技术                                                                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 包管理     | Bun                                                                                                                                                                    |
+| 框架       | React 19、TypeScript                                                                                                                                                   |
+| 数据与请求 | @tanstack/react-query、axios、Zustand                                                                                                                                  |
+| 路由       | @tanstack/react-router                                                                                                                                                 |
+| 表格与列表 | @tanstack/react-table、@tanstack/react-virtual                                                                                                                         |
+| 国际化     | i18next、react-i18next、项目内语言检测                                                                                                                                 |
+| 日期       | Day.js                                                                                                                                                                 |
 | UI 与样式  | Base UI、`lucide-react`、`@/lib/lobe-icon-assets.ts`（Top 82 静态品牌 SVG）、Tailwind CSS 4、`tailwind-merge` / `class-variance-authority`（仅官方 Light/Dark 双主题） |
-| 表单       | React Hook Form、Zod                                              |
-| 图表       | `@visactor/vchart`（经 `@/lib/vchart-core` `<VChartCore />` 按需注册 5 图型；禁用 `@visactor/react-vchart` 与全量导入） |
-| 工具       | `qrcode.react`、WebCrypto（`crypto.subtle`）、`oxfmt`、`oxlint`、`vitest` |
+| 表单       | React Hook Form、Zod                                                                                                                                                   |
+| 图表       | `@visactor/vchart`（经 `@/lib/vchart-core` `<VChartCore />` 按需注册 5 图型；禁用 `@visactor/react-vchart` 与全量导入）                                                |
+| 工具       | `qrcode.react`、WebCrypto（`crypto.subtle`）、`oxfmt`、`oxlint`、`vitest`                                                                                              |
 
 优先复用项目已有组件与能力（见 [3.3 组件](#33-组件)）；项目内无合适实现时，再评估已安装依赖及成熟、维护良好的开源库。仅在复用、组合或合理扩展仍无法满足需求时自行实现，并说明具体能力缺口。
 
@@ -164,7 +164,7 @@
   - 账号与公开入口：`auth`、`legal`、`marketing`（公开首页、站内文档、分站合作与推广介绍）、`pricing`、`profile`、`security`、`setup`、`errors`
   - 核心控制台与运营：`dashboard`、`keys`、`models`、`model-pricing`、`model-status`、`channels`、`groups`、`task-plugins`、`usage-logs`、`users`、`system-info`、`system-settings`
   - 商业化与租户：`wallet`、`vouchers`、`payment-admin`（支付通道、支付场景与充值对账）、`referral`（按角色拆分为 `admin/`、`member/`、`public/`、`subsite-admin/`、`shared/`）、`reseller`（按角色拆分为 `admin/`、`owner/`、`staff/`、`shared/`）、`teams`、`tickets`、`notifications`
-  各域内按需组织 `components/`、`lib/`、`hooks/`、`__tests__/`、`api.ts`、`types.ts`、`constants.ts` 与入口组件，不再新增平铺的 `adty-*` 顶级功能目录。
+    各域内按需组织 `components/`、`lib/`、`hooks/`、`__tests__/`、`api.ts`、`types.ts`、`constants.ts` 与入口组件，不再新增平铺的 `adty-*` 顶级功能目录。
 - **严禁循环依赖与反向耦合**：禁止跨 `src/features/*` 形成循环导入（共享资金/类型/标签/校验/查询键统一收口至纯叶子目录如 `src/features/reseller/shared/`、`src/features/referral/shared/`、`src/features/model-pricing/` 或 `src/lib/`）；禁止 `src/components/layout/` 或 `src/routes/` 反向导入重型 `src/features/*` 注册表（系统设置分区元数据统一收口在 `src/lib/system-settings-sections.ts`，通用分区注册表在 `src/lib/section-registry.ts`）。
 - **组件文件导出**：导出 React 组件的 `.tsx` 文件只导出组件。纯函数和常量放在同模块的 `.ts` 文件，避免 `react/only-export-components`。
 - **通用**：通用组件放 `src/components/`，通用工具与类型放 `src/lib/`；组件文件 PascalCase，工具/类型文件 kebab-case 或 `types.ts`，类型使用 PascalCase 命名并 `export type`。`localStorage` 读写统一使用 `try/catch` 保护。

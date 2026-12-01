@@ -49,9 +49,9 @@ describe('task-plugins external fetch hardening', () => {
   })
 
   it('sends omit credentials, no-referrer, and timeout signal when fetching plugin source', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response('export default {}', { status: 200 })
-    )
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('export default {}', { status: 200 }))
 
     const source = await fetchPluginSourceText(
       'https://example.com/plugin.js',

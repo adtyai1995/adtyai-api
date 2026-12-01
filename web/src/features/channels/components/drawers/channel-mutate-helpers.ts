@@ -294,7 +294,9 @@ export function computeTaskExtendPluginModels(
         .filter((plugin) => bound.includes(plugin.key))
         .flatMap((plugin) => plugin.models)
     )
-  const added = declaredBy(nextKeys.filter((key) => !previousKeys.includes(key)))
+  const added = declaredBy(
+    nextKeys.filter((key) => !previousKeys.includes(key))
+  )
   const kept = declaredBy(nextKeys)
   const dropped = declaredBy(
     previousKeys.filter((key) => !nextKeys.includes(key))

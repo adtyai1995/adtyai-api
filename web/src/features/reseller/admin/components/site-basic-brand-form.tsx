@@ -22,16 +22,21 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { SettingsSection } from '@/components/settings/settings-section'
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import {
+  BRAND_LIMITS,
+  EDITABLE_BRAND_KEYS,
+  type EditableBrandKey,
+} from '@/features/reseller/shared/brand-fields'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
@@ -58,12 +63,6 @@ import {
   parseSiteBrand,
   siteNotice,
 } from '../lib/sites'
-import {
-  BRAND_LIMITS,
-  EDITABLE_BRAND_KEYS,
-  type EditableBrandKey,
-} from '@/features/reseller/shared/brand-fields'
-
 import type { AdminSite, AdminSiteBrand } from '../types'
 import { SiteHomeAndOperationsSections } from './site-basic-brand-operations-section'
 
@@ -377,290 +376,289 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           save.mutate()
         }}
       >
-      {(site.settle_hold_reason ?? '') !== '' && (
-        <Alert className='border-warning/40 bg-warning/5'>
-          <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-sm'>
-            <span>
-              {t('Settlement is on hold: {{reason}}', {
-                reason: site.settle_hold_reason,
-              })}
-            </span>
-            {canAdjust && !isClosedOrDeleting && (
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={busy || isClosedOrDeleting}
-                onClick={() => settlement.mutate()}
-              >
-                {t('Resume settlement')}
-              </Button>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {isRoot && site.status === 'pending' && (
-        <SettingsSection
-          title={t('Pending site application')}
-          description={t(
-            'Approve or reject this pending site application. Optionally enter a review note.'
-          )}
-        >
-          <div className='flex flex-wrap gap-2'>
-            <Button
-              type='button'
-              variant='brand'
-              disabled={busy}
-              onClick={() => review.mutate(true)}
-            >
-              {t('Approve')}
-            </Button>
-            <Button
-              type='button'
-              variant='outline'
-              disabled={busy}
-              onClick={() => review.mutate(false)}
-            >
-              {t('Reject')}
-            </Button>
-          </div>
-        </SettingsSection>
-      )}
-
-      <SettingsSection
-        title={t('Brand & Customer Display')}
-        description={t(
-          'Configure public brand identity, wallet notice, voucher purchase link, and live chat widget.'
-        )}
-      >
-        <div className='grid gap-5'>
-          <div className='grid max-w-3xl gap-4 sm:grid-cols-2'>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${fieldId}-name`}>{t('Site name')}</Label>
-              <Input
-                id={`${fieldId}-name`}
-                maxLength={BRAND_LIMITS.name}
-                disabled={!editable || busy}
-                value={brand.name}
-                onChange={(event) =>
-                  setBrand((prev) => ({ ...prev, name: event.target.value }))
-                }
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${fieldId}-title`}>{t('Website title')}</Label>
-              <Input
-                id={`${fieldId}-title`}
-                maxLength={BRAND_LIMITS.title}
-                disabled={!editable || busy}
-                value={brand.title}
-                onChange={(event) =>
-                  setBrand((prev) => ({ ...prev, title: event.target.value }))
-                }
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${fieldId}-support-contact`}>
-                {t('Support contact')}
-              </Label>
-              <Input
-                id={`${fieldId}-support-contact`}
-                maxLength={BRAND_LIMITS.support_contact}
-                disabled={!editable || busy}
-                value={brand.support_contact}
-                onChange={(event) =>
-                  setBrand((prev) => ({
-                    ...prev,
-                    support_contact: event.target.value,
-                  }))
-                }
-              />
-            </div>
-          </div>
-
-          <div className='space-y-1.5'>
-            <div className='flex items-center justify-between gap-2'>
-              <Label htmlFor={`${fieldId}-notice`}>{t('Notice')}</Label>
-              {canDelete && !isClosedOrDeleting && savedNoticeText && (
+        {(site.settle_hold_reason ?? '') !== '' && (
+          <Alert className='border-warning/40 bg-warning/5'>
+            <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-sm'>
+              <span>
+                {t('Settlement is on hold: {{reason}}', {
+                  reason: site.settle_hold_reason,
+                })}
+              </span>
+              {canAdjust && !isClosedOrDeleting && (
                 <Button
                   type='button'
                   size='sm'
                   variant='outline'
                   disabled={busy || isClosedOrDeleting}
-                  onClick={() => setTakingDown(true)}
+                  onClick={() => settlement.mutate()}
                 >
-                  {t('Take down notice')}
+                  {t('Resume settlement')}
                 </Button>
               )}
-            </div>
-            <Textarea
-              id={`${fieldId}-notice`}
-              rows={3}
-              maxLength={BRAND_LIMITS.notice}
-              disabled={!editable || busy}
-              value={brand.notice}
-              onChange={(event) =>
-                setBrand((prev) => ({ ...prev, notice: event.target.value }))
-              }
-            />
-          </div>
+            </AlertDescription>
+          </Alert>
+        )}
 
-          <div className='space-y-1.5'>
-            <Label htmlFor={`${fieldId}-wallet-notice`}>
-              {t('Wallet notice')}
-            </Label>
-            <Textarea
-              id={`${fieldId}-wallet-notice`}
-              rows={3}
-              maxLength={BRAND_LIMITS.wallet_notice}
-              disabled={!editable || busy}
-              value={brand.wallet_notice}
-              placeholder={t(
-                'Optional announcement displayed on the customer wallet page'
+        {isRoot && site.status === 'pending' && (
+          <SettingsSection
+            title={t('Pending site application')}
+            description={t(
+              'Approve or reject this pending site application. Optionally enter a review note.'
+            )}
+          >
+            <div className='flex flex-wrap gap-2'>
+              <Button
+                type='button'
+                variant='brand'
+                disabled={busy}
+                onClick={() => review.mutate(true)}
+              >
+                {t('Approve')}
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={busy}
+                onClick={() => review.mutate(false)}
+              >
+                {t('Reject')}
+              </Button>
+            </div>
+          </SettingsSection>
+        )}
+
+        <SettingsSection
+          title={t('Brand & Customer Display')}
+          description={t(
+            'Configure public brand identity, wallet notice, voucher purchase link, and live chat widget.'
+          )}
+        >
+          <div className='grid gap-5'>
+            <div className='grid max-w-3xl gap-4 sm:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${fieldId}-name`}>{t('Site name')}</Label>
+                <Input
+                  id={`${fieldId}-name`}
+                  maxLength={BRAND_LIMITS.name}
+                  disabled={!editable || busy}
+                  value={brand.name}
+                  onChange={(event) =>
+                    setBrand((prev) => ({ ...prev, name: event.target.value }))
+                  }
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${fieldId}-title`}>{t('Website title')}</Label>
+                <Input
+                  id={`${fieldId}-title`}
+                  maxLength={BRAND_LIMITS.title}
+                  disabled={!editable || busy}
+                  value={brand.title}
+                  onChange={(event) =>
+                    setBrand((prev) => ({ ...prev, title: event.target.value }))
+                  }
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${fieldId}-support-contact`}>
+                  {t('Support contact')}
+                </Label>
+                <Input
+                  id={`${fieldId}-support-contact`}
+                  maxLength={BRAND_LIMITS.support_contact}
+                  disabled={!editable || busy}
+                  value={brand.support_contact}
+                  onChange={(event) =>
+                    setBrand((prev) => ({
+                      ...prev,
+                      support_contact: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+            </div>
+
+            <div className='space-y-1.5'>
+              <div className='flex items-center justify-between gap-2'>
+                <Label htmlFor={`${fieldId}-notice`}>{t('Notice')}</Label>
+                {canDelete && !isClosedOrDeleting && savedNoticeText && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={busy || isClosedOrDeleting}
+                    onClick={() => setTakingDown(true)}
+                  >
+                    {t('Take down notice')}
+                  </Button>
+                )}
+              </div>
+              <Textarea
+                id={`${fieldId}-notice`}
+                rows={3}
+                maxLength={BRAND_LIMITS.notice}
+                disabled={!editable || busy}
+                value={brand.notice}
+                onChange={(event) =>
+                  setBrand((prev) => ({ ...prev, notice: event.target.value }))
+                }
+              />
+            </div>
+
+            <div className='space-y-1.5'>
+              <Label htmlFor={`${fieldId}-wallet-notice`}>
+                {t('Wallet notice')}
+              </Label>
+              <Textarea
+                id={`${fieldId}-wallet-notice`}
+                rows={3}
+                maxLength={BRAND_LIMITS.wallet_notice}
+                disabled={!editable || busy}
+                value={brand.wallet_notice}
+                placeholder={t(
+                  'Optional announcement displayed on the customer wallet page'
+                )}
+                onChange={(event) =>
+                  setBrand((prev) => ({
+                    ...prev,
+                    wallet_notice: event.target.value,
+                  }))
+                }
+              />
+              <p className='text-muted-foreground text-xs'>
+                {t('{{count}} / {{max}} characters', {
+                  count: [...brand.wallet_notice].length,
+                  max: BRAND_LIMITS.wallet_notice,
+                })}
+              </p>
+            </div>
+
+            <div className='max-w-xl space-y-1.5'>
+              <Label htmlFor={`${fieldId}-voucher-url`}>
+                {t('Voucher purchase link')}
+              </Label>
+              <Input
+                id={`${fieldId}-voucher-url`}
+                type='url'
+                maxLength={BRAND_LIMITS.voucher_purchase_url}
+                disabled={!editable || busy}
+                placeholder='https://...'
+                aria-invalid={voucherUrlInvalid}
+                value={brand.voucher_purchase_url}
+                onChange={(event) =>
+                  setBrand((prev) => ({
+                    ...prev,
+                    voucher_purchase_url: event.target.value,
+                  }))
+                }
+              />
+              {voucherUrlInvalid ? (
+                <p className='text-destructive text-xs'>
+                  {t('Enter a valid http:// or https:// URL')}
+                </p>
+              ) : (
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Optional external link shown to customers on the wallet page for purchasing redemption codes.'
+                  )}
+                </p>
               )}
-              onChange={(event) =>
-                setBrand((prev) => ({
-                  ...prev,
-                  wallet_notice: event.target.value,
-                }))
-              }
-            />
-            <p className='text-muted-foreground text-xs'>
-              {t('{{count}} / {{max}} characters', {
-                count: [...brand.wallet_notice].length,
-                max: BRAND_LIMITS.wallet_notice,
-              })}
-            </p>
-          </div>
+            </div>
 
-          <div className='max-w-xl space-y-1.5'>
-            <Label htmlFor={`${fieldId}-voucher-url`}>
-              {t('Voucher purchase link')}
-            </Label>
-            <Input
-              id={`${fieldId}-voucher-url`}
-              type='url'
-              maxLength={BRAND_LIMITS.voucher_purchase_url}
-              disabled={!editable || busy}
-              placeholder='https://...'
-              aria-invalid={voucherUrlInvalid}
-              value={brand.voucher_purchase_url}
-              onChange={(event) =>
-                setBrand((prev) => ({
-                  ...prev,
-                  voucher_purchase_url: event.target.value,
-                }))
-              }
-            />
-            {voucherUrlInvalid ? (
-              <p className='text-destructive text-xs'>
-                {t('Enter a valid http:// or https:// URL')}
-              </p>
-            ) : (
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Optional external link shown to customers on the wallet page for purchasing redemption codes.'
-                )}
-              </p>
-            )}
-          </div>
-
-          <div className='max-w-xl space-y-1.5'>
-            <Label htmlFor={`${fieldId}-docs-url`}>
-              {t('Documentation link')}
-            </Label>
-            <Input
-              id={`${fieldId}-docs-url`}
-              type='url'
-              maxLength={BRAND_LIMITS.docs_url}
-              disabled={!editable || busy}
-              placeholder='https://...'
-              aria-invalid={docsUrlInvalid}
-              value={brand.docs_url}
-              onChange={(event) =>
-                setBrand((prev) => ({
-                  ...prev,
-                  docs_url: event.target.value,
-                }))
-              }
-            />
-            {docsUrlInvalid ? (
-              <p className='text-destructive text-xs'>
-                {t('Enter a valid http:// or https:// URL')}
-              </p>
-            ) : (
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Optional external http(s) documentation link; leave empty to use the built-in same-domain /docs/ documentation'
-                )}
-              </p>
-            )}
-          </div>
-
-          <div className='grid max-w-3xl gap-4 sm:grid-cols-2'>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${fieldId}-tawk-property`}>
-                {t('Tawk.to property ID')}
+            <div className='max-w-xl space-y-1.5'>
+              <Label htmlFor={`${fieldId}-docs-url`}>
+                {t('Documentation link')}
               </Label>
               <Input
-                id={`${fieldId}-tawk-property`}
-                maxLength={BRAND_LIMITS.tawk_property_id}
+                id={`${fieldId}-docs-url`}
+                type='url'
+                maxLength={BRAND_LIMITS.docs_url}
                 disabled={!editable || busy}
-                value={brand.tawk_property_id}
+                placeholder='https://...'
+                aria-invalid={docsUrlInvalid}
+                value={brand.docs_url}
                 onChange={(event) =>
                   setBrand((prev) => ({
                     ...prev,
-                    tawk_property_id: event.target.value,
+                    docs_url: event.target.value,
                   }))
                 }
               />
+              {docsUrlInvalid ? (
+                <p className='text-destructive text-xs'>
+                  {t('Enter a valid http:// or https:// URL')}
+                </p>
+              ) : (
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Optional external http(s) documentation link; leave empty to use the built-in same-domain /docs/ documentation'
+                  )}
+                </p>
+              )}
             </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${fieldId}-tawk-widget`}>
-                {t('Tawk.to widget ID')}
-              </Label>
-              <Input
-                id={`${fieldId}-tawk-widget`}
-                maxLength={BRAND_LIMITS.tawk_widget_id}
-                disabled={!editable || busy}
-                value={brand.tawk_widget_id}
-                onChange={(event) =>
-                  setBrand((prev) => ({
-                    ...prev,
-                    tawk_widget_id: event.target.value,
-                  }))
-                }
-              />
+
+            <div className='grid max-w-3xl gap-4 sm:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${fieldId}-tawk-property`}>
+                  {t('Tawk.to property ID')}
+                </Label>
+                <Input
+                  id={`${fieldId}-tawk-property`}
+                  maxLength={BRAND_LIMITS.tawk_property_id}
+                  disabled={!editable || busy}
+                  value={brand.tawk_property_id}
+                  onChange={(event) =>
+                    setBrand((prev) => ({
+                      ...prev,
+                      tawk_property_id: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${fieldId}-tawk-widget`}>
+                  {t('Tawk.to widget ID')}
+                </Label>
+                <Input
+                  id={`${fieldId}-tawk-widget`}
+                  maxLength={BRAND_LIMITS.tawk_widget_id}
+                  disabled={!editable || busy}
+                  value={brand.tawk_widget_id}
+                  onChange={(event) =>
+                    setBrand((prev) => ({
+                      ...prev,
+                      tawk_widget_id: event.target.value,
+                    }))
+                  }
+                />
+              </div>
             </div>
           </div>
-        </div>
-      </SettingsSection>
+        </SettingsSection>
 
-      <SiteHomeAndOperationsSections
-        fieldId={fieldId}
-        editable={editable}
-        busy={busy}
-        hasChanges={hasChanges}
-        dirty={dirty}
-        voucherUrlInvalid={voucherUrlInvalid}
-        docsUrlInvalid={docsUrlInvalid}
-        visibilityValid={visibilityValid}
-        homePageContent={homePageContent}
-        contactInfo={contactInfo}
-        allowedGroups={allowedGroups}
-        seoIndex={seoIndex}
-        visibility={visibility}
-        reason={reason}
-        onHomePageChange={setHomePageContent}
-        onContactChange={setContactInfo}
-        onAllowedGroupsChange={setAllowedGroups}
-        onSeoIndexChange={setSeoIndex}
-        onVisibilityChange={setVisibility}
-        onReasonChange={setReason}
-        onReset={handleReset}
-      />
-
+        <SiteHomeAndOperationsSections
+          fieldId={fieldId}
+          editable={editable}
+          busy={busy}
+          hasChanges={hasChanges}
+          dirty={dirty}
+          voucherUrlInvalid={voucherUrlInvalid}
+          docsUrlInvalid={docsUrlInvalid}
+          visibilityValid={visibilityValid}
+          homePageContent={homePageContent}
+          contactInfo={contactInfo}
+          allowedGroups={allowedGroups}
+          seoIndex={seoIndex}
+          visibility={visibility}
+          reason={reason}
+          onHomePageChange={setHomePageContent}
+          onContactChange={setContactInfo}
+          onAllowedGroupsChange={setAllowedGroups}
+          onSeoIndexChange={setSeoIndex}
+          onVisibilityChange={setVisibility}
+          onReasonChange={setReason}
+          onReset={handleReset}
+        />
       </form>
 
       <ConfirmDialog

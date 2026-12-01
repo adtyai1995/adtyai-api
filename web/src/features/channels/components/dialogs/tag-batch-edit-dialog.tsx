@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2, AlertCircle } from 'lucide-react'
 import { type ReactNode, useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -32,6 +31,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'

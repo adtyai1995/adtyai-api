@@ -34,7 +34,9 @@ describe('channel type catalog alignment (P1-13)', () => {
 
   it('removes retired MjProxyPlus (5) from channel types, options, and labels', () => {
     expect(5 in CHANNEL_TYPES).toBe(false)
-    expect(CHANNEL_TYPE_OPTIONS.some((option) => option.value === 5)).toBe(false)
+    expect(CHANNEL_TYPE_OPTIONS.some((option) => option.value === 5)).toBe(
+      false
+    )
     expect(CHANNEL_PROVIDER_PRESENTATION[5]).toBeUndefined()
     expect(getChannelTypeLabel(5)).toBe('Unknown')
   })
@@ -55,7 +57,9 @@ describe('channel type catalog alignment (P1-13)', () => {
         value: item.id,
         label: item.label,
       })
-      expect(CHANNEL_PROVIDER_PRESENTATION[item.id]?.descriptionKey).toBeTruthy()
+      expect(
+        CHANNEL_PROVIDER_PRESENTATION[item.id]?.descriptionKey
+      ).toBeTruthy()
       expect(getChannelTypeLabel(item.id)).toBe(item.label)
       expect(getChannelTypeIcon(item.id)).toBe(item.icon)
     }

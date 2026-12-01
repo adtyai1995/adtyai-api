@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { mentionsRefund } from '@/lib/finance-display'
+
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
@@ -57,7 +58,8 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'user.create': 'Created user {{username}} (role {{role}})',
   'user.update': 'Updated user {{username}} (ID: {{id}})',
   'user.delete': 'Deleted user {{username}} (ID: {{id}})',
-  'admin.user.password_reset': 'Reset password for user {{username}} (ID: {{id}})',
+  'admin.user.password_reset':
+    'Reset password for user {{username}} (ID: {{id}})',
   'user.account_delete': 'Account deletion',
   'user.manage': 'Performed {{action}} on user {{username}} (ID: {{id}})',
   'user.quota_add': 'Increased user quota by {{quota}}',
@@ -323,7 +325,9 @@ export function renderAuditContent(
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
-  if (mentionsRefund(op.action) || mentionsRefund(other?.audit_info?.route)) return t('Operation audit')
+  if (mentionsRefund(op.action) || mentionsRefund(other?.audit_info?.route)) {
+    return t('Operation audit')
+  }
   const template = AUDIT_TEMPLATES[op.action]
   if (!template) return null
   const quotaOperation = buildQuotaAuditOperation(

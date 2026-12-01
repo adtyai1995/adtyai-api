@@ -28,21 +28,6 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
-import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
-import { isDynamicPricingModel } from '@/features/pricing/lib/dynamic-price'
-import {
-  buildPreviewRows,
-  createInitialLaneState,
-} from '@/features/model-pricing/model-pricing-core'
-import {
-  ModelPricingEditorPanel,
-  type ModelPricingEditorPanelHandle,
-} from './model-pricing-sheet'
-import { handleServerError } from '@/lib/handle-server-error'
-import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
-import { useSystemConfigStore } from '@/stores/system-config-store'
-
 import {
   useCanEditModelPricing,
   useModelPricing,
@@ -54,7 +39,26 @@ import {
   isValidPricingCurrency,
   USD_PRICING_CURRENCY,
 } from '@/features/model-pricing/currency'
-import { modelPricingDisplay, pricingFromDraft, pricingRow } from '@/features/model-pricing/pricing'
+import {
+  buildPreviewRows,
+  createInitialLaneState,
+} from '@/features/model-pricing/model-pricing-core'
+import {
+  modelPricingDisplay,
+  pricingFromDraft,
+  pricingRow,
+} from '@/features/model-pricing/pricing'
+import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
+import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
+import { isDynamicPricingModel } from '@/features/pricing/lib/dynamic-price'
+import { handleServerError } from '@/lib/handle-server-error'
+import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
+
+import {
+  ModelPricingEditorPanel,
+  type ModelPricingEditorPanelHandle,
+} from './model-pricing-sheet'
 
 export function ModelPricingPanel(props: {
   modelName: string

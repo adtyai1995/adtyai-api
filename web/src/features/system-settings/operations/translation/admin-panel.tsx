@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,6 +25,7 @@ import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
@@ -104,16 +104,26 @@ export function TranslationAdminPanel() {
   const ready = isTranslationDraftReady(draft, config.data?.token_mask)
   const refreshConfig = () =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'config'] }),
-      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'usage'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['adty-translation', 'config'],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ['adty-translation', 'usage'],
+      }),
     ])
   const refreshTasks = () =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'tasks'] }),
-      queryClient.invalidateQueries({ queryKey: ['adty-translation', 'usage'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['adty-translation', 'tasks'],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ['adty-translation', 'usage'],
+      }),
     ])
   const refreshGlossary = () =>
-    queryClient.invalidateQueries({ queryKey: ['adty-translation', 'glossary'] })
+    queryClient.invalidateQueries({
+      queryKey: ['adty-translation', 'glossary'],
+    })
 
   const save = async () => {
     const proof = await verification.requestVerification({

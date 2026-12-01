@@ -315,10 +315,7 @@ export function ChannelCloudProviderFields(
                 <FormItem>
                   <FormLabel>{t('Vertex AI Project ID')}</FormLabel>
                   <FormControl>
-                    <Input
-                      placeholder={t('e.g., my-project-123')}
-                      {...field}
-                    />
+                    <Input placeholder={t('e.g., my-project-123')} {...field} />
                   </FormControl>
                   <FormDescription>
                     {t(

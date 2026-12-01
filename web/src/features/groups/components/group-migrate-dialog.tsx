@@ -25,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Label } from '@/components/ui/label'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -33,7 +34,6 @@ import {
   migrateAdminGroup,
   type AdminGroup,
 } from '../api'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 
 type GroupMigrateDialogProps = {
   group: AdminGroup | null

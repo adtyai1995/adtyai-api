@@ -251,10 +251,7 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         </p>
         <ul>
           {requirementRule && (
-            <PasswordRuleItem
-              rule={requirementRule}
-              label={requirementLabel}
-            />
+            <PasswordRuleItem rule={requirementRule} label={requirementLabel} />
           )}
         </ul>
       </div>

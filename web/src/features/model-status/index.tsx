@@ -26,9 +26,9 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import type { ModelProbePlatform } from '@/features/model-status/api'
 import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -146,7 +146,9 @@ export function ModelStatusPage() {
         ? cards
         : cards.filter((card) => card.platform === activePlatform)
     if (!sortKey) {
-      return [...filtered].sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? ''))
+      return [...filtered].sort((a, b) =>
+        groupDisplay.compare(a.groupId ?? '', b.groupId ?? '')
+      )
     }
     return sortChannelCards(filtered, sortKey, sortDirection)
   }, [activePlatform, cards, groupDisplay, sortDirection, sortKey])

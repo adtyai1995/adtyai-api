@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { RotateCcw, X } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,6 +25,7 @@ import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { PluginIcon } from '@/components/plugin-icon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
@@ -50,22 +50,22 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { resolveLocalizedText } from '@/lib/localized-text'
+import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import {
   activateTaskPlugin,
   getTaskPlugin,
   getTaskPluginVersions,
 } from '../api'
+import { usePluginDryRun } from '../hooks/use-plugin-dry-run'
 import { toastPluginChange } from '../lib/plugin-change-toast'
 import type { TaskPluginListItem } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
-import { PluginIcon } from '@/components/plugin-icon'
 import { PluginMetadataCard } from './plugin-metadata-card'
 import { PluginModelList } from './plugin-model-list'
-import { usePluginDryRun } from '../hooks/use-plugin-dry-run'
 import { PluginSandbox } from './plugin-sandbox'
 import { SourceDiff } from './source-diff'
 import { UsageSchemaTable } from './usage-schema-table'

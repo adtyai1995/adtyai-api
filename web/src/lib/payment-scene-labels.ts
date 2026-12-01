@@ -37,8 +37,7 @@ export const sceneBusinessLabels: Record<string, string> = {
 }
 
 export const sceneBusinessDescriptions: Record<ActiveSceneBusiness, string> = {
-  wallet_topup:
-    'Covers main-site users, subsite users, and subsite teams.',
+  wallet_topup: 'Covers main-site users, subsite users, and subsite teams.',
   team_topup: 'Applies to main-site teams only.',
   owner_margin_topup: 'Applies to subsite owner margin deposits.',
 }

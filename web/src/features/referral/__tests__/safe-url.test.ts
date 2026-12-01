@@ -23,7 +23,9 @@ import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 describe('isSafeAssetOrHttpUrl', () => {
   it('accepts referral asset paths and standard http(s) URLs', () => {
     expect(isSafeAssetOrHttpUrl('/api/referral-assets/qr-123.png')).toBe(true)
-    expect(isSafeAssetOrHttpUrl('https://cdn.example.com/proof.webp')).toBe(true)
+    expect(isSafeAssetOrHttpUrl('https://cdn.example.com/proof.webp')).toBe(
+      true
+    )
     expect(isSafeAssetOrHttpUrl('http://assets.example.com/a.jpg')).toBe(true)
   })
 
@@ -35,7 +37,9 @@ describe('isSafeAssetOrHttpUrl', () => {
     expect(isSafeAssetOrHttpUrl('//evil.example/qr.png')).toBe(false)
     expect(isSafeAssetOrHttpUrl('/api/referral-assets/')).toBe(false)
     expect(isSafeAssetOrHttpUrl('/api/referral-assets/../secret')).toBe(false)
-    expect(isSafeAssetOrHttpUrl('/api/referral-assets/%2e%2e/secret')).toBe(false)
+    expect(isSafeAssetOrHttpUrl('/api/referral-assets/%2e%2e/secret')).toBe(
+      false
+    )
     expect(isSafeAssetOrHttpUrl('/api/referral-assets/a\\b.png')).toBe(false)
     expect(isSafeAssetOrHttpUrl('https://example.com/a\\b.png')).toBe(false)
   })

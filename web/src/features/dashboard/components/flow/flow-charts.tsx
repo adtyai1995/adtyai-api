@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { CircleAlert, Route } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -53,6 +52,7 @@ import type {
   FlowOverflowMode,
   FlowRole,
 } from '@/features/dashboard/types'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { canViewAllLogs } from '@/lib/adty-permissions'
 import { useChartPalette } from '@/lib/chart-theme'
 import { formatQuota } from '@/lib/format'
@@ -61,8 +61,8 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useThemeColor } from '@/lib/theme-color'
 import { computeTimeRange } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
-import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore, type IVChart } from '@/lib/vchart-core'
+import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 

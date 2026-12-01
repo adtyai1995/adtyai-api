@@ -108,8 +108,8 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
 >
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
-  1, 14, 24, 33, 43, 64, 48, 3, 41, 17, 45, 25, 35, 20, 62, 63, 60, 58, 59, 61, 57,
-  8, 2,
+  1, 14, 24, 33, 43, 64, 48, 3, 41, 17, 45, 25, 35, 20, 62, 63, 60, 58, 59, 61,
+  57, 8, 2,
 ]
 
 export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
@@ -349,23 +349,7 @@ export const FIELD_DESCRIPTIONS = {
 // ============================================================================
 
 export const MODEL_FETCHABLE_TYPES = new Set([
-  1,
-  14,
-  17,
-  20,
-  24,
-  25,
-  35,
-  43,
-  45,
-  48,
-  57,
-  58,
-  59,
-  60,
-  62,
-  63,
-  64,
+  1, 14, 17, 20, 24, 25, 35, 43, 45, 48, 57, 58, 59, 60, 62, 63, 64,
 ])
 
 export const FIELD_PASSTHROUGH_TYPES = new Set([

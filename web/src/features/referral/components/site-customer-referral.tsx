@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import type { TFunction } from 'i18next'
 import { QRCodeSVG } from 'qrcode.react'
 import { useState } from 'react'
@@ -36,16 +35,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatUsd } from '@/lib/money-bigint'
 import {
   SiteCommissionPanel,
   type SiteCommission,
 } from '@/features/referral/member/site-commission-panel'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -173,10 +173,9 @@ export function SiteCustomerReferral() {
   const profile = profileQuery.data
   if (!profile) return null
 
-  const inviteLink =
-    profile.invite_url.startsWith('http')
-      ? profile.invite_url
-      : `${window.location.origin}${profile.invite_url}`
+  const inviteLink = profile.invite_url.startsWith('http')
+    ? profile.invite_url
+    : `${window.location.origin}${profile.invite_url}`
   const invites = Array.isArray(profile.invites) ? profile.invites : []
   const commissions = Array.isArray(commissionsQuery.data)
     ? commissionsQuery.data
@@ -256,7 +255,9 @@ export function SiteCustomerReferral() {
                   ? t(
                       'Your affiliate account has been disabled by the site administrator.'
                     )
-                  : t('The referral program is currently disabled on this site.')}
+                  : t(
+                      'The referral program is currently disabled on this site.'
+                    )}
               </p>
             )}
             <dl className='grid grid-cols-2 gap-4 text-sm sm:grid-cols-3'>
@@ -310,9 +311,7 @@ export function SiteCustomerReferral() {
             {t('Withdrawable')}
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
-            {commissionsQuery.isSuccess
-              ? formatUsd(availableUsd, locale)
-              : '—'}
+            {commissionsQuery.isSuccess ? formatUsd(availableUsd, locale) : '—'}
           </span>
         </div>
         <div className='bg-card flex flex-col gap-1 px-5 py-4'>
@@ -373,7 +372,9 @@ export function SiteCustomerReferral() {
 
       <Tabs defaultValue='commissions'>
         <TabsList>
-          <TabsTrigger value='commissions'>{t('Commission details')}</TabsTrigger>
+          <TabsTrigger value='commissions'>
+            {t('Commission details')}
+          </TabsTrigger>
           <TabsTrigger value='invitees'>{t('Invited users')}</TabsTrigger>
           <TabsTrigger value='rules'>{t('Program rules')}</TabsTrigger>
         </TabsList>
@@ -470,10 +471,7 @@ export function SiteCustomerReferral() {
                     id: 'invitee',
                     header: t('User'),
                     cell: (row) =>
-                      formatUserIdentity(
-                        row.invitee_id,
-                        row.invitee_username
-                      ),
+                      formatUserIdentity(row.invitee_id, row.invitee_username),
                   },
                   {
                     id: 'rate',

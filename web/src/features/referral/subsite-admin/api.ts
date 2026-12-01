@@ -235,7 +235,9 @@ type SiteMarketingField = Exclude<
   'rate_configured' | 'enabled' | 'withdraw_methods' | 'withdraw_usdt_networks'
 >
 
-export type SiteMarketingUpdate = Partial<Record<SiteMarketingField, string>> & {
+export type SiteMarketingUpdate = Partial<
+  Record<SiteMarketingField, string>
+> & {
   enabled?: boolean
   withdraw_methods?: string[]
   withdraw_usdt_networks?: string[]

@@ -48,9 +48,9 @@ describe('markdown sanitize', () => {
     expect(
       sanitizeMarkdownImageSrc('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')
     ).toBeNull()
-    expect(
-      sanitizeMarkdownImageSrc('data:image/png;base64,iVBORw0KGgo=')
-    ).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(sanitizeMarkdownImageSrc('data:image/png;base64,iVBORw0KGgo=')).toBe(
+      'data:image/png;base64,iVBORw0KGgo='
+    )
     expect(sanitizeMarkdownImageSrc('file:///etc/passwd')).toBeNull()
 
     const browserHtml = sanitizeParsedMarkdownHtml(
@@ -58,7 +58,9 @@ describe('markdown sanitize', () => {
       'https://cdn.example.com/docs/page'
     )
     expect(browserHtml).not.toContain('javascript:')
-    expect(browserHtml).toContain('src="https://cdn.example.com/docs/img/a.png"')
+    expect(browserHtml).toContain(
+      'src="https://cdn.example.com/docs/img/a.png"'
+    )
   })
 
   it('fails closed by escaping all HTML when DOMPurify is unsupported', () => {

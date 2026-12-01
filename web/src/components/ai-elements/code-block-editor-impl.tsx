@@ -158,7 +158,10 @@ function getCodeMirrorExtensions(options: {
   ]
 
   if (options.readOnly) {
-    extensions.push(EditorState.readOnly.of(true), EditorView.editable.of(false))
+    extensions.push(
+      EditorState.readOnly.of(true),
+      EditorView.editable.of(false)
+    )
   } else if (options.onKeyDown) {
     const onKeyDown = options.onKeyDown
     extensions.push(

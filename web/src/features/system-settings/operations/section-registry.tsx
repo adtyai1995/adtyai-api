@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy } from 'react'
 
-import type { OperationsSettings } from '../types'
 import { createSectionRegistry } from '@/lib/section-registry'
+
+import type { OperationsSettings } from '../types'
 
 const NoticeTemplatesEditor = lazy(() =>
   import('@/features/reseller/admin/components/notice-templates-editor').then(
@@ -27,9 +28,11 @@ const NoticeTemplatesEditor = lazy(() =>
   )
 )
 const TranslationAdminPanel = lazy(() =>
-  import('@/features/system-settings/operations/translation/admin-panel').then((module) => ({
-    default: module.TranslationAdminPanel,
-  }))
+  import('@/features/system-settings/operations/translation/admin-panel').then(
+    (module) => ({
+      default: module.TranslationAdminPanel,
+    })
+  )
 )
 const EmailSettingsSection = lazy(() =>
   import('../integrations/email-settings-section').then((module) => ({

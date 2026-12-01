@@ -276,7 +276,9 @@ export function formatSettlementSources(
 ): string {
   if (!sources?.length) return t('None')
   return sources
-    .map((source) => mentionsRefund(source) ? t('Financial adjustment') : source)
+    .map((source) =>
+      mentionsRefund(source) ? t('Financial adjustment') : source
+    )
     .join(', ')
 }
 
@@ -390,7 +392,9 @@ export function buildSettlementSheetCsv(
   return `\uFEFF${rows.join('\r\n')}\r\n`
 }
 
-export function getEarningsTextTone(raw: string | undefined): string | undefined {
+export function getEarningsTextTone(
+  raw: string | undefined
+): string | undefined {
   if (isNegativeAmount(raw)) return 'text-destructive'
   if (isPositiveDecimalUsd(raw)) return 'text-emerald-600 dark:text-emerald-400'
   return undefined

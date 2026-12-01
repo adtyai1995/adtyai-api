@@ -16,20 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Puzzle, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { PluginIcon } from '@/components/plugin-icon'
 import { ProviderBadge } from '@/components/provider-badge'
 import { StatusBadge } from '@/components/status-badge'
-import { PluginIcon } from '@/components/plugin-icon'
-import type { PluginIconInput } from '@/lib/plugin-icon'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import type { PluginIconInput } from '@/lib/plugin-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'

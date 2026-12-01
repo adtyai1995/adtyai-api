@@ -23,7 +23,10 @@ import { formatTimestamp } from '@/lib/format'
 import { escapeHtml } from '@/lib/html-escape'
 import { isNegativeAmount, isPositiveDecimalUsd } from '@/lib/money-bigint'
 
-import type { SettlementSection, SettlementPrintHtmlOptions } from './settlement-sheet'
+import type {
+  SettlementSection,
+  SettlementPrintHtmlOptions,
+} from './settlement-sheet'
 import type { SettlementSheet } from './settlement-types'
 
 function getEarningsPrintTone(raw: string | undefined): string {

@@ -69,11 +69,7 @@ export const LEGACY_NOTIFICATION_AUDIENCES = [
 export type LegacyNotificationAudience =
   (typeof LEGACY_NOTIFICATION_AUDIENCES)[number]
 
-export const PRESERVED_LEGACY_AUDIENCES = [
-  'user',
-  'team',
-  'all_users',
-] as const
+export const PRESERVED_LEGACY_AUDIENCES = ['user', 'team', 'all_users'] as const
 
 export type PreservedLegacyAudience =
   (typeof PRESERVED_LEGACY_AUDIENCES)[number]
@@ -98,7 +94,8 @@ const baseNotificationObject = z.object({
   content: z
     .string()
     .refine(
-      (val) => new TextEncoder().encode(val).length <= MAX_NOTIFICATION_RAW_BYTES,
+      (val) =>
+        new TextEncoder().encode(val).length <= MAX_NOTIFICATION_RAW_BYTES,
       'Notification content exceeds 32KB limit'
     ),
   content_format: z.enum(NOTIFICATION_CONTENT_FORMATS),
@@ -360,7 +357,9 @@ export function resolveInitialTargets(
     return {
       target_audiences: ['site_users'],
       target_site_ids:
-        row.target_site_id && row.target_site_id > 0 ? [row.target_site_id] : [],
+        row.target_site_id && row.target_site_id > 0
+          ? [row.target_site_id]
+          : [],
     }
   }
   if (row.audience === 'team') {

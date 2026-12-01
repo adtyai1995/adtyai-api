@@ -22,10 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
-import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { SystemOptionVerificationProvider } from './option-verification-provider'
 import { SettingsPageProvider } from './settings-page-context'
 import { SettingsPageSkeleton } from './settings-page-skeleton'

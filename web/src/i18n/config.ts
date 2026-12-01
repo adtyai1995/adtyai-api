@@ -69,12 +69,7 @@ const PUBLIC_PATH_EXACT = new Set([
   '/503',
 ])
 
-const PUBLIC_PATH_PREFIXES = [
-  '/pricing',
-  '/docs',
-  '/r/',
-  '/team-register/',
-]
+const PUBLIC_PATH_PREFIXES = ['/pricing', '/docs', '/r/', '/team-register/']
 
 function isPublicPathname(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '') || '/'

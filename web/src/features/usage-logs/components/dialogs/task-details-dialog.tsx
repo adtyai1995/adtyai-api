@@ -24,7 +24,10 @@ import { StatusBadge } from '@/components/status-badge'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
-import { formatTaskFailureReason, resolveTaskDetailAccess } from '../../lib/task-details'
+import {
+  formatTaskFailureReason,
+  resolveTaskDetailAccess,
+} from '../../lib/task-details'
 import type { TaskLog } from '../../types'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { DetailRow, DetailSection } from './log-detail-layout'

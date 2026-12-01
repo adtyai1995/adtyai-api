@@ -42,7 +42,9 @@ export function getDashboardChartColors(domainLength: number): string[] {
 }
 
 export function resolveChartHoverStroke(strokeColor?: string): string {
-  return strokeColor ?? resolveThemeColor('--foreground') ?? DEFAULT_HOVER_STROKE
+  return (
+    strokeColor ?? resolveThemeColor('--foreground') ?? DEFAULT_HOVER_STROKE
+  )
 }
 
 export function renderQuotaCompat(rawQuota: number, digits = 4): string {

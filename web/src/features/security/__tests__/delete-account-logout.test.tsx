@@ -124,11 +124,7 @@ describe('DeleteAccountDialog logout cleanup and email cooldown', () => {
 
     render(
       <QueryClientProvider client={queryClient}>
-        <DeleteAccountDialog
-          open
-          onOpenChange={vi.fn()}
-          username='alice'
-        />
+        <DeleteAccountDialog open onOpenChange={vi.fn()} username='alice' />
       </QueryClientProvider>
     )
 

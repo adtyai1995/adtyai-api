@@ -27,7 +27,6 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-
 import { SettingsPageContext } from '@/hooks/use-settings-page-context'
 
 type SettingsPageProviderProps = {

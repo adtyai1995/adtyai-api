@@ -118,10 +118,7 @@ export function SettingsSwitchItem({
   )
 }
 
-function SettingsSwitchRow({
-  className,
-  ...props
-}: SettingsSwitchRowProps) {
+function SettingsSwitchRow({ className, ...props }: SettingsSwitchRowProps) {
   return (
     <div
       data-settings-form-span='full'

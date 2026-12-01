@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 
 import { CodeBlockEditor } from '@/components/ai-elements/code-block'
 import { Dialog } from '@/components/dialog'
+import { PluginIcon } from '@/components/plugin-icon'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -53,7 +54,6 @@ import {
 import { sha256Hex } from '../lib/sha256'
 import type { TaskPluginDetail, TaskPluginPricingNotice } from '../types'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
-import { PluginIcon } from '@/components/plugin-icon'
 import { PluginSourcePicker } from './plugin-source-picker'
 import { PluginUrlImportField } from './plugin-url-import-field'
 import { PricingIssueList } from './pricing-issue-list'

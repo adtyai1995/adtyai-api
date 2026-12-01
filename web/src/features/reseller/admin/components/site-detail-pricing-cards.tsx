@@ -17,22 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { SettingsSection } from '@/components/settings/settings-section'
 import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -351,7 +351,9 @@ export function SiteMarginPoliciesCard(props: {
                 'After earnings, the open margin cycle can cover the rest. No amount is set here.'
               )}
               checked={commissionMargin.data?.allowed === true}
-              disabled={marginPoliciesReadOnly || saveCommissionMargin.isPending}
+              disabled={
+                marginPoliciesReadOnly || saveCommissionMargin.isPending
+              }
               onCheckedChange={(allowed) => {
                 if (!marginPoliciesReadOnly) {
                   saveCommissionMargin.mutate(allowed)

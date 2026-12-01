@@ -16,15 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { financialDisplayText } from '@/lib/finance-display'
 import { formatQuota, formatTimestamp } from '@/lib/format'
@@ -131,7 +131,8 @@ export function UserLedgerDialog(props: {
             {
               id: 'type',
               header: t('Type'),
-              cell: (row) => typeLabels[row.type] ??
+              cell: (row) =>
+                typeLabels[row.type] ??
                 financialDisplayText(row.type, t('Financial adjustment')),
             },
             {
@@ -151,7 +152,8 @@ export function UserLedgerDialog(props: {
               header: t('Reason'),
               cell: (row) => (
                 <span className='text-sm break-words'>
-                  {financialDisplayText(row.reason) || financialDisplayText(row.ref_id, '-')}
+                  {financialDisplayText(row.reason) ||
+                    financialDisplayText(row.ref_id, '-')}
                 </span>
               ),
             },

@@ -16,13 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { mentionsRefund } from '@/lib/finance-display'
 import type { TFunction } from 'i18next'
 
-import { loginMethodLabel } from '@/lib/login-session-utils'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { loginMethodLabel } from '@/lib/login-session-utils'
 
 import { renderAuditContent } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
@@ -170,14 +170,20 @@ function buildAuditOperationAndSummary(entry: AuditLog, t: TFunction) {
     tokenOperation,
     quotaOperation,
     operation,
-    summary: operation?.summary ?? (mentionsRefund(renderedSummary) ? t('Operation audit') : renderedSummary),
+    summary:
+      operation?.summary ??
+      (mentionsRefund(renderedSummary)
+        ? t('Operation audit')
+        : renderedSummary),
   }
 }
 
 interface AuditRowSummary {
   summary: string
   searchText: string
-  operation: ReturnType<typeof buildTokenAuditOperation> | ReturnType<typeof buildQuotaAuditOperation>
+  operation:
+    | ReturnType<typeof buildTokenAuditOperation>
+    | ReturnType<typeof buildQuotaAuditOperation>
 }
 
 const rowSummaryCache = new WeakMap<
@@ -390,7 +396,12 @@ export function buildAuditDetails(
     delete params.total
   }
   for (const [key, value] of Object.entries(params)) {
-    if (mentionsRefund(key) || (typeof value === 'string' && mentionsRefund(value))) continue
+    if (
+      mentionsRefund(key) ||
+      (typeof value === 'string' && mentionsRefund(value))
+    ) {
+      continue
+    }
     fields.push({ label: auditFieldLabel(key, t), value })
   }
   if (

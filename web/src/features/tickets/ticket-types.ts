@@ -189,10 +189,7 @@ export function formatTicketShortTime(timestamp?: number): string {
   return dayjs(timestamp * 1000).format('YYYY-MM-DD HH:mm')
 }
 
-export function ticketDisplayStatusKey(
-  status: string,
-  assigneeId = 0
-): string {
+export function ticketDisplayStatusKey(status: string, assigneeId = 0): string {
   const normalized = normalizeTicketStatus(status, assigneeId)
   switch (normalized) {
     case 'new':
@@ -213,10 +210,7 @@ export function ticketDisplayStatusKey(
   }
 }
 
-export function ticketStatusPillClass(
-  status: string,
-  assigneeId = 0
-): string {
+export function ticketStatusPillClass(status: string, assigneeId = 0): string {
   const normalized = normalizeTicketStatus(status, assigneeId)
   switch (normalized) {
     case 'new':

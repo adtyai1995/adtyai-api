@@ -16,11 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type {
-  EpayChannel,
-  EpayChannelInput,
-  EpayMethodConfig,
-} from './api'
+import type { EpayChannel, EpayChannelInput, EpayMethodConfig } from './api'
 
 export const EPAY_METHODS: readonly EpayMethodConfig['method'][] = [
   'alipay',

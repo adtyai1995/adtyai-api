@@ -269,7 +269,9 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
   const [invalid, setInvalid] = useState(false)
   const [saving, setSaving] = useState(false)
   const saved = channel.supply_cost_multiplier ?? null
-  const invalidMessage = t('Enter a non-negative multiplier with up to three decimal places.')
+  const invalidMessage = t(
+    'Enter a non-negative multiplier with up to three decimal places.'
+  )
   const discard = () => {
     setDraft(null)
     setInvalid(false)
@@ -280,7 +282,8 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
     const value = raw === '' ? null : Number(raw.replace(/x$/i, ''))
     if (
       value !== null &&
-      (!/^(?:\d+(?:\.\d{0,3})?|\.\d{1,3})x?$/i.test(raw) || !Number.isFinite(value))
+      (!/^(?:\d+(?:\.\d{0,3})?|\.\d{1,3})x?$/i.test(raw) ||
+        !Number.isFinite(value))
     ) {
       setInvalid(true)
       toast.error(invalidMessage)

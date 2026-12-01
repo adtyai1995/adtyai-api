@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { MultiSelect, type Option } from '@/components/multi-select'
+import { PluginIcon } from '@/components/plugin-icon'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -37,7 +38,6 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useGroupDisplay } from '@/hooks/use-group-display'
-import { PluginIcon } from '@/components/plugin-icon'
 
 import type { TaskPluginOption } from '../../../api'
 import {

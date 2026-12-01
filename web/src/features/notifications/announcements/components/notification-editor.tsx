@@ -18,13 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useId, useMemo, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
+import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -36,10 +36,16 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import {
+  getNotificationPlainLength,
+  MAX_NOTIFICATION_PLAIN_LENGTH,
+  sanitizeNotificationHtml,
+  toInitialEditorHtml,
+} from '@/lib/notification-rich-text'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
@@ -51,12 +57,6 @@ import {
   type NotificationMode,
   type Publication,
 } from '../api'
-import {
-  getNotificationPlainLength,
-  MAX_NOTIFICATION_PLAIN_LENGTH,
-  sanitizeNotificationHtml,
-  toInitialEditorHtml,
-} from '@/lib/notification-rich-text'
 import {
   createNotificationSchema,
   deriveLegacyAudience,

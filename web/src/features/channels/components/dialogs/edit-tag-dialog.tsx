@@ -17,11 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
@@ -35,6 +33,8 @@ import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { AdminGroupBadge } from '@/features/groups/components/admin-group-badge'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 

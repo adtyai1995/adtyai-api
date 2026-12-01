@@ -109,7 +109,12 @@ function normalizeChainKey(chain?: string): ChainKey | null {
   ) {
     return 'erc20'
   }
-  if (value === 'bep20' || value === 'usdt.bep20' || value === 'bsc' || value === 'bnb') {
+  if (
+    value === 'bep20' ||
+    value === 'usdt.bep20' ||
+    value === 'bsc' ||
+    value === 'bnb'
+  ) {
     return 'bep20'
   }
   if (value === 'polygon' || value === 'usdt.polygon' || value === 'matic') {
@@ -148,12 +153,28 @@ export function ChainBadgeLogo({
     return (
       <svg viewBox='0 0 24 24' className={sizeClass} aria-hidden='true'>
         <circle cx='12' cy='12' r='11.5' fill='#627EEA' />
-        <path fill='#FFFFFF' fillOpacity='0.7' d='M12 4.6v5.45l4.6 2.05L12 4.6Z' />
+        <path
+          fill='#FFFFFF'
+          fillOpacity='0.7'
+          d='M12 4.6v5.45l4.6 2.05L12 4.6Z'
+        />
         <path fill='#FFFFFF' d='M12 4.6 7.4 12.1l4.6-2.05V4.6Z' />
-        <path fill='#FFFFFF' fillOpacity='0.7' d='M12 15.7v3.7l4.6-6.38L12 15.7Z' />
+        <path
+          fill='#FFFFFF'
+          fillOpacity='0.7'
+          d='M12 15.7v3.7l4.6-6.38L12 15.7Z'
+        />
         <path fill='#FFFFFF' d='M12 19.4v-3.7l-4.6-2.68L12 19.4Z' />
-        <path fill='#FFFFFF' fillOpacity='0.5' d='M12 14.82l4.6-2.72L12 10.05v4.77Z' />
-        <path fill='#FFFFFF' fillOpacity='0.85' d='M7.4 12.1 12 14.82v-4.77L7.4 12.1Z' />
+        <path
+          fill='#FFFFFF'
+          fillOpacity='0.5'
+          d='M12 14.82l4.6-2.72L12 10.05v4.77Z'
+        />
+        <path
+          fill='#FFFFFF'
+          fillOpacity='0.85'
+          d='M7.4 12.1 12 14.82v-4.77L7.4 12.1Z'
+        />
       </svg>
     )
   }
@@ -193,11 +214,46 @@ export function ChainBadgeLogo({
           stroke='rgba(255,255,255,0.22)'
           strokeWidth='0.8'
         />
-        <rect x='6.6' y='6.6' width='3.6' height='3.6' rx='0.55' fill='#FFFFFF' />
-        <rect x='13.8' y='6.6' width='3.6' height='3.6' rx='0.55' fill='#FFFFFF' />
-        <rect x='10.2' y='10.2' width='3.6' height='3.6' rx='0.55' fill='#FFFFFF' />
-        <rect x='6.6' y='13.8' width='3.6' height='3.6' rx='0.55' fill='#FFFFFF' />
-        <rect x='13.8' y='13.8' width='3.6' height='3.6' rx='0.55' fill='#FFFFFF' />
+        <rect
+          x='6.6'
+          y='6.6'
+          width='3.6'
+          height='3.6'
+          rx='0.55'
+          fill='#FFFFFF'
+        />
+        <rect
+          x='13.8'
+          y='6.6'
+          width='3.6'
+          height='3.6'
+          rx='0.55'
+          fill='#FFFFFF'
+        />
+        <rect
+          x='10.2'
+          y='10.2'
+          width='3.6'
+          height='3.6'
+          rx='0.55'
+          fill='#FFFFFF'
+        />
+        <rect
+          x='6.6'
+          y='13.8'
+          width='3.6'
+          height='3.6'
+          rx='0.55'
+          fill='#FFFFFF'
+        />
+        <rect
+          x='13.8'
+          y='13.8'
+          width='3.6'
+          height='3.6'
+          rx='0.55'
+          fill='#FFFFFF'
+        />
       </svg>
     )
   }

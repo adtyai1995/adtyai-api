@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -172,7 +176,8 @@ export function CommissionsPanel(props: {
       id: 'time',
       header: t('Time'),
       cellClassName: 'tabular-nums whitespace-nowrap',
-      cell: (row) => (row.created_at > 0 ? formatTimestamp(row.created_at) : '-'),
+      cell: (row) =>
+        row.created_at > 0 ? formatTimestamp(row.created_at) : '-',
     },
     {
       id: 'affiliate',

@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -24,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { useModelPricing } from '@/features/model-pricing/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import {
@@ -131,41 +131,43 @@ export function ModelsTable() {
 
   // Fetch models data
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery({
-    queryKey: modelsQueryKeys.list({
-      include_channel_models: true,
-      keyword: globalFilter,
-      vendor: activeVendorFilter,
-      status: statusFilterValue,
-      square_state: squareState,
-      sync_official: syncFilterValue,
-      p: pagination.pageIndex + 1,
-      page_size: pagination.pageSize,
-    }),
-    queryFn: async () => {
-      if (shouldSearch) {
+  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery(
+    {
+      queryKey: modelsQueryKeys.list({
+        include_channel_models: true,
+        keyword: globalFilter,
+        vendor: activeVendorFilter,
+        status: statusFilterValue,
+        square_state: squareState,
+        sync_official: syncFilterValue,
+        p: pagination.pageIndex + 1,
+        page_size: pagination.pageSize,
+      }),
+      queryFn: async () => {
+        if (shouldSearch) {
+          return requireServerSuccess(
+            await searchModels({
+              include_channel_models: true,
+              keyword: globalFilter,
+              vendor: activeVendorFilter,
+              status: statusFilterValue,
+              square_state: squareState,
+              sync_official: syncFilterValue,
+              p: pagination.pageIndex + 1,
+              page_size: pagination.pageSize,
+            })
+          )
+        }
         return requireServerSuccess(
-          await searchModels({
+          await getModels({
             include_channel_models: true,
-            keyword: globalFilter,
-            vendor: activeVendorFilter,
-            status: statusFilterValue,
-            square_state: squareState,
-            sync_official: syncFilterValue,
             p: pagination.pageIndex + 1,
             page_size: pagination.pageSize,
           })
         )
-      }
-      return requireServerSuccess(
-        await getModels({
-          include_channel_models: true,
-          p: pagination.pageIndex + 1,
-          page_size: pagination.pageSize,
-        })
-      )
-    },
-  })
+      },
+    }
+  )
 
   const models = data?.data?.items || []
   const totalCount = data?.data?.total || 0

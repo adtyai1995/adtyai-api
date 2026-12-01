@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -26,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { MultiSelect } from '@/components/multi-select'
+import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Field,
@@ -44,16 +44,16 @@ import {
   getEpayChannels,
   epayChannelsQueryKey,
 } from '@/features/payment-admin/channels/api'
-import { methodLabel } from '@/lib/payment-scene-labels'
-import { POSITIVE_INT_ID_RE } from '@/lib/url-validation'
-import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { getUserSites } from '@/features/users/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
+import { methodLabel } from '@/lib/payment-scene-labels'
 import { ROLE } from '@/lib/roles'
 import {
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { POSITIVE_INT_ID_RE } from '@/lib/url-validation'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -398,10 +398,14 @@ export function PaymentSceneEditor(props: {
                       }
                     })}
                     onChange={(values) =>
-                      form.setValue('channel_ids', parseStrictPositiveIds(values), {
-                        shouldDirty: true,
-                        shouldValidate: true,
-                      })
+                      form.setValue(
+                        'channel_ids',
+                        parseStrictPositiveIds(values),
+                        {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        }
+                      )
                     }
                   />
                   <FieldError>
@@ -423,7 +427,8 @@ export function PaymentSceneEditor(props: {
                   onChange={(event) => {
                     form.setValue(
                       'site_scope',
-                      event.target.value as PaymentSceneFormValues['site_scope'],
+                      event.target
+                        .value as PaymentSceneFormValues['site_scope'],
                       { shouldDirty: true, shouldValidate: true }
                     )
                     form.setValue('site_ids', [], { shouldDirty: true })
@@ -459,10 +464,14 @@ export function PaymentSceneEditor(props: {
                     options={[]}
                     selected={(form.watch('team_ids') ?? []).map(String)}
                     onChange={(values) =>
-                      form.setValue('team_ids', parseStrictPositiveIds(values), {
-                        shouldDirty: true,
-                        shouldValidate: true,
-                      })
+                      form.setValue(
+                        'team_ids',
+                        parseStrictPositiveIds(values),
+                        {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        }
+                      )
                     }
                   />
                   <FieldError>
@@ -487,10 +496,14 @@ export function PaymentSceneEditor(props: {
                         label: `${site.site_name} (#${site.site_id})`,
                       }))}
                     onChange={(values) =>
-                      form.setValue('site_ids', parseStrictPositiveIds(values), {
-                        shouldDirty: true,
-                        shouldValidate: true,
-                      })
+                      form.setValue(
+                        'site_ids',
+                        parseStrictPositiveIds(values),
+                        {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        }
+                      )
                     }
                   />
                   <FieldError>

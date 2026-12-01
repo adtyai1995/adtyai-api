@@ -19,13 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { AdtySiteDefaults } from './adty-site-defaults'
 
@@ -149,7 +149,9 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     }
   }
 
-  const isDirty = TEXT_FIELDS.some((item) => values[item.field] !== saved[item.field])
+  const isDirty = TEXT_FIELDS.some(
+    (item) => values[item.field] !== saved[item.field]
+  )
   useDraftNavigation(isDirty)
 
   const save = async () => {

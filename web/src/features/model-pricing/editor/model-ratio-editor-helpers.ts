@@ -164,17 +164,19 @@ export function buildModelRows(
           ...issueModelNames,
         ])
 
-  return [...modelNames]
-    .map((name) =>
-      buildModelRow(name, savedByName.get(name), draftByName.get(name))
-    )
-    // A pending deletion stays listed with its undo action until saved.
-    .filter(
-      (row) =>
-        filterMode !== 'unset' ||
-        (!row.isDraftDeleted && isBasePricingUnset(row.saved))
-    )
-    .sort((a, b) => a.name.localeCompare(b.name))
+  return (
+    [...modelNames]
+      .map((name) =>
+        buildModelRow(name, savedByName.get(name), draftByName.get(name))
+      )
+      // A pending deletion stays listed with its undo action until saved.
+      .filter(
+        (row) =>
+          filterMode !== 'unset' ||
+          (!row.isDraftDeleted && isBasePricingUnset(row.saved))
+      )
+      .sort((a, b) => a.name.localeCompare(b.name))
+  )
 }
 
 export function countModelModes(
@@ -240,10 +242,7 @@ export function deleteModelFromPricingOptions(
       delete pluginExprMap[variant]
     }
   }
-  onChange(
-    'billing_setting.plugin_billing_expr',
-    JSON.stringify(pluginExprMap)
-  )
+  onChange('billing_setting.plugin_billing_expr', JSON.stringify(pluginExprMap))
 
   for (const [key, raw] of fields) {
     const map = parseJsonRecord(raw)

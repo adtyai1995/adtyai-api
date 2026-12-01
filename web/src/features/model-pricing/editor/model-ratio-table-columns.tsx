@@ -24,8 +24,6 @@ import { StaticRowActions } from '@/components/data-table/static/static-row-acti
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { cn } from '@/lib/utils'
-
 import {
   getModeLabel,
   getPriceChangeKind,
@@ -33,11 +31,13 @@ import {
   getPriceSummary,
   type ModelRow,
 } from '@/features/model-pricing/model-pricing-snapshots'
-import { PriceChangeBadge, PriceChangeSummary } from './price-change-diff'
 import {
   PRICING_ISSUE_REASONS,
   type ModelPricingIssue,
 } from '@/lib/pricing-issues'
+import { cn } from '@/lib/utils'
+
+import { PriceChangeBadge, PriceChangeSummary } from './price-change-diff'
 
 export const TASK_PRICING_MODE_FILTER = 'tiered_expr_task'
 export const PRICE_ATTENTION_FILTER = 'needs-attention'

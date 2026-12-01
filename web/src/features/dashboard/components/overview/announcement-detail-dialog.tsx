@@ -21,11 +21,11 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { RichContent } from '@/components/rich-content'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { resolveLocalizedAnnouncement } from '@/lib/dashboard-text'
 import {
   isHtmlNotificationContent,
   sanitizeNotificationHtml,
 } from '@/lib/notification-rich-text'
-import { resolveLocalizedAnnouncement } from '@/lib/dashboard-text'
 import { formatDateTimeObject } from '@/lib/time'
 
 interface AnnouncementDetailModalProps {

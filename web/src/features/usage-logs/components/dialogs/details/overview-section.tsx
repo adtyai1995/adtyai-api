@@ -50,15 +50,8 @@ export function LogOverviewSection(props: {
   channelChain?: string
 }) {
   const { t } = useTranslation()
-  const {
-    log,
-    other,
-    userId,
-    isAdmin,
-    showAdminIp,
-    showTiming,
-    channelChain,
-  } = props
+  const { log, other, userId, isAdmin, showAdminIp, showTiming, channelChain } =
+    props
 
   return (
     <div className='min-w-0 space-y-1'>

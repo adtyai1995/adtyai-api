@@ -118,7 +118,9 @@ export function CloseSiteDialog(props: {
   })
 
   const domainAction = (domain: AdminSiteDomain) => {
-    if (domain.close_action === 'redirect_only') return t('Redirect to main site')
+    if (domain.close_action === 'redirect_only') {
+      return t('Redirect to main site')
+    }
     if (domain.role === 'base_url') return t('API access ends')
     return t('Domain removal')
   }
@@ -132,69 +134,96 @@ export function CloseSiteDialog(props: {
           if (close.isPending || verification.isActive) return
           props.onOpenChange(nextOpen)
         }}
-      title={revising?t('Reschedule closure'):t('Close {{site}}', { site: props.site.host })}
-      description={t(
-        'Customers move to the main site. Retained website domains redirect there. API domains stop accepting requests and enter cleanup. Closing the site preserves its earnings.'
-      )}
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={close.isPending || verification.isActive}
-            onClick={() => {
-              if (close.isPending || verification.isActive) return
-              props.onOpenChange(false)
-            }}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            variant='destructive'
-            disabled={
-              close.isPending ||
-              verification.isActive ||
-              reason.trim() === '' ||
-              (revising && !executeAtValid)
-            }
-            onClick={() => close.mutate()}
-          >
-            {revising?t('Reschedule closure'):t('Close site')}
-          </Button>
-        </>
-      }
-    >
-      <div className='flex flex-col gap-4'>
-        <p className='text-muted-foreground text-sm'>
-          {t('All customers of this site will be inherited by the main site.')}
-        </p>
-        <ul className='space-y-1 text-sm'>
-          {!props.domains.some(domain => domain.hostname === props.site.host) && <li>{props.site.host} · {t('Redirect to main site')}</li>}
-          {props.domains.filter(domain => domain.status !== 'removed').map(domain => (
-            <li key={domain.id}>{domain.hostname} · {domainAction(domain)}</li>
-          ))}
-        </ul>
-        {revising ? <Label>{t('Closes on')} <input type='datetime-local' value={deadline} onChange={event=>setDeadline(event.target.value)} /></Label> : <div className='flex items-center gap-2'>
-          <Checkbox
-            id={`${id}-now`}
-            checked={immediate}
-            onCheckedChange={(value) => setImmediate(value === true)}
-          />
-          <Label htmlFor={`${id}-now`}>
-            {t('Close now without the notice period')}
-          </Label>
-        </div>}
-        <div className='space-y-1'>
-          <Label htmlFor={`${id}-reason`}>{t('Reason')}</Label>
-          <Textarea
-            id={`${id}-reason`}
-            rows={3}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
+        title={
+          revising
+            ? t('Reschedule closure')
+            : t('Close {{site}}', { site: props.site.host })
+        }
+        description={t(
+          'Customers move to the main site. Retained website domains redirect there. API domains stop accepting requests and enter cleanup. Closing the site preserves its earnings.'
+        )}
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={close.isPending || verification.isActive}
+              onClick={() => {
+                if (close.isPending || verification.isActive) return
+                props.onOpenChange(false)
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              variant='destructive'
+              disabled={
+                close.isPending ||
+                verification.isActive ||
+                reason.trim() === '' ||
+                (revising && !executeAtValid)
+              }
+              onClick={() => close.mutate()}
+            >
+              {revising ? t('Reschedule closure') : t('Close site')}
+            </Button>
+          </>
+        }
+      >
+        <div className='flex flex-col gap-4'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'All customers of this site will be inherited by the main site.'
+            )}
+          </p>
+          <ul className='space-y-1 text-sm'>
+            {!props.domains.some(
+              (domain) => domain.hostname === props.site.host
+            ) && (
+              <li>
+                {props.site.host} · {t('Redirect to main site')}
+              </li>
+            )}
+            {props.domains
+              .filter((domain) => domain.status !== 'removed')
+              .map((domain) => (
+                <li key={domain.id}>
+                  {domain.hostname} · {domainAction(domain)}
+                </li>
+              ))}
+          </ul>
+          {revising ? (
+            <Label>
+              {t('Closes on')}{' '}
+              <input
+                type='datetime-local'
+                value={deadline}
+                onChange={(event) => setDeadline(event.target.value)}
+              />
+            </Label>
+          ) : (
+            <div className='flex items-center gap-2'>
+              <Checkbox
+                id={`${id}-now`}
+                checked={immediate}
+                onCheckedChange={(value) => setImmediate(value === true)}
+              />
+              <Label htmlFor={`${id}-now`}>
+                {t('Close now without the notice period')}
+              </Label>
+            </div>
+          )}
+          <div className='space-y-1'>
+            <Label htmlFor={`${id}-reason`}>{t('Reason')}</Label>
+            <Textarea
+              id={`${id}-reason`}
+              rows={3}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </div>
         </div>
-      </div>
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

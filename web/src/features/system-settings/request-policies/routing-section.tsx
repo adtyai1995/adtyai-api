@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useMemo } from 'react'
 import { useForm, useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -25,6 +24,11 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { policyLabel } from '@/components/settings/policy-label'
+import {
+  SettingsControlChildren,
+  SettingsSwitchField,
+} from '@/components/settings/settings-form-layout'
 import { Accordion } from '@/components/ui/accordion'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -43,20 +47,16 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
 import { SettingsAccordion } from '../components/settings-accordion'
 import { SettingsCard } from '../components/settings-card'
-import {
-  SettingsControlChildren,
-  SettingsSwitchField,
-} from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { ChannelAffinitySection } from '../general/channel-affinity'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { getPolicyConfig, type PolicyConfig } from './api'
-import { policyLabel } from '@/components/settings/policy-label'
 import { RetrySection } from './retry-section'
 import {
   createRoutingPolicySchema,
@@ -136,7 +136,9 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
       scope: 'adty.admin.pricing_policy',
       context: { action: 'request_policy' },
       title: t('Confirm it is you'),
-      description: t('Updating request policies requires a fresh verification.'),
+      description: t(
+        'Updating request policies requires a fresh verification.'
+      ),
     })
     if (!proof?.proof_token) return
     try {
@@ -165,46 +167,46 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
   return (
     <>
       <Form {...form}>
-      <div className='min-w-0 space-y-5'>
-        <SettingsPageFormActions
-          onSave={submit}
-          isSaving={mutation.isPending || verification.isActive}
-        />
-        <div className='flex min-w-0 flex-col gap-8'>
-          <AffinitySettings />
-          <FormField
-            control={form.control}
-            name='channel_affinity_setting.rules'
-            render={({ field }) => (
-              <FormItem>
-                <ChannelAffinitySection
-                  rulesJson={field.value}
-                  onRulesChange={field.onChange}
-                  enabled={values.channel_affinity_setting.enabled}
-                  globalSessionMode={
-                    values.channel_affinity_setting.session_mode
-                  }
-                />
-                <FormMessage />
-              </FormItem>
-            )}
+        <div className='min-w-0 space-y-5'>
+          <SettingsPageFormActions
+            onSave={submit}
+            isSaving={mutation.isPending || verification.isActive}
           />
-          <RetrySection />
-          {mutation.isError ? (
-            <p role='alert' className='text-destructive text-sm'>
-              {mutation.error.message}
-            </p>
-          ) : null}
-          {Object.keys(dirtyFields).length > 0 &&
-          !schema.safeParse(values).success ? (
-            <Alert>
-              <AlertDescription>
-                {t('Correct the invalid settings before saving.')}
-              </AlertDescription>
-            </Alert>
-          ) : null}
+          <div className='flex min-w-0 flex-col gap-8'>
+            <AffinitySettings />
+            <FormField
+              control={form.control}
+              name='channel_affinity_setting.rules'
+              render={({ field }) => (
+                <FormItem>
+                  <ChannelAffinitySection
+                    rulesJson={field.value}
+                    onRulesChange={field.onChange}
+                    enabled={values.channel_affinity_setting.enabled}
+                    globalSessionMode={
+                      values.channel_affinity_setting.session_mode
+                    }
+                  />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <RetrySection />
+            {mutation.isError ? (
+              <p role='alert' className='text-destructive text-sm'>
+                {mutation.error.message}
+              </p>
+            ) : null}
+            {Object.keys(dirtyFields).length > 0 &&
+            !schema.safeParse(values).success ? (
+              <Alert>
+                <AlertDescription>
+                  {t('Correct the invalid settings before saving.')}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+          </div>
         </div>
-      </div>
       </Form>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

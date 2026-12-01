@@ -268,7 +268,14 @@ function ChannelTestDialogContent({
     } finally {
       setIsDeletingFailed(false)
     }
-  }, [currentRow.id, models, refreshChannelLists, setTestResults, t, testResults])
+  }, [
+    currentRow.id,
+    models,
+    refreshChannelLists,
+    setTestResults,
+    t,
+    testResults,
+  ])
 
   const handleClose = useCallback(() => {
     resetState()

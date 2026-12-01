@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Info } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,30 +24,31 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { referralQueryKeys } from '@/features/referral/api'
+import {
+  ReferralRuleFieldsGrid,
+  ReferralWithdrawMethodsFields,
+} from '@/features/referral/shared/referral-policy-fields'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
+import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
+import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { adtySiteQueryKey } from '@/lib/adty-site'
+import { getSelf } from '@/lib/api'
+import { handleServerError } from '@/lib/handle-server-error'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
   type CashWithdrawMethod,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
-import { referralQueryKeys } from '@/features/referral/api'
-import {
-  ReferralRuleFieldsGrid,
-  ReferralWithdrawMethodsFields,
-} from '@/features/referral/shared/referral-policy-fields'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
-import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
-import { siteOwnerKeys } from '@/lib/adty-query-keys'
-import { getSelf } from '@/lib/api'
-import { handleServerError } from '@/lib/handle-server-error'
-import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import {

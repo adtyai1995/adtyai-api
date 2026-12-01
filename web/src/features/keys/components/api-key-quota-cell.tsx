@@ -27,8 +27,8 @@ import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { API_KEY_STATUS } from '../constants'
-import type { ApiKey } from '../types'
 import { useKeysClock } from '../hooks/use-keys-clock'
+import type { ApiKey } from '../types'
 
 const PERCENTAGE_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
   maximumFractionDigits: 1,

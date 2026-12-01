@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { ExternalLink, History } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -24,6 +23,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Markdown } from '@/components/ui/markdown'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 
 import { findMarketplaceVersion } from '../lib/marketplace'
 import { changelogLocale, fetchPluginChangelog } from '../lib/plugin-changelog'

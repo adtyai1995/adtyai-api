@@ -21,13 +21,13 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import type { UpdateOptionRequest } from '../types'
 
@@ -68,15 +68,16 @@ const OPTION_KEY_TO_FIELD = Object.fromEntries(
   Object.entries(OPTION_KEYS).map(([field, optionKey]) => [optionKey, field])
 ) as Record<string, keyof AdtyEpaySettingsDefaults>
 
-const NUMBER_FIELDS: Array<{ field: NumberField; min: number; max?: number }> = [
-  { field: 'orderMinutes', min: 1, max: 120 },
-  { field: 'channelTimeoutSeconds', min: 1, max: 30 },
-  { field: 'totalTimeoutSeconds', min: 1, max: 30 },
-  { field: 'queryAfterSeconds', min: 10, max: 86400 },
-  { field: 'expiredQuerySeconds', min: 0, max: 604800 },
-  { field: 'unpaidThreshold', min: 0, max: 1000 },
-  { field: 'probeIntervalMinutes', min: 1, max: 1440 },
-]
+const NUMBER_FIELDS: Array<{ field: NumberField; min: number; max?: number }> =
+  [
+    { field: 'orderMinutes', min: 1, max: 120 },
+    { field: 'channelTimeoutSeconds', min: 1, max: 30 },
+    { field: 'totalTimeoutSeconds', min: 1, max: 30 },
+    { field: 'queryAfterSeconds', min: 10, max: 86400 },
+    { field: 'expiredQuerySeconds', min: 0, max: 604800 },
+    { field: 'unpaidThreshold', min: 0, max: 1000 },
+    { field: 'probeIntervalMinutes', min: 1, max: 1440 },
+  ]
 
 function toDrafts(values: AdtyEpaySettingsDefaults) {
   const drafts = {} as Record<NumberField, string>
@@ -211,7 +212,8 @@ export function AdtyEpaySettingsSection(props: {
       if (!field) return
       savedRef.current = {
         ...savedRef.current,
-        [field]: field === 'probeEnabled' ? Boolean(entry.value) : Number(entry.value),
+        [field]:
+          field === 'probeEnabled' ? Boolean(entry.value) : Number(entry.value),
       }
     }
 

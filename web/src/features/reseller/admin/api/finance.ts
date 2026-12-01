@@ -18,11 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
 
-import type { SiteWalletLedgerPage } from '@/features/reseller/shared/site-wallet-labels'
 import type {
   SettlementPage,
   SettlementSheet,
 } from '@/features/reseller/shared/settlement-types'
+import type { SiteWalletLedgerPage } from '@/features/reseller/shared/site-wallet-labels'
 import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 

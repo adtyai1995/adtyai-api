@@ -115,7 +115,13 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
           : undefined,
       }
     })
-  }, [allModelsList, currentModelsArray, pluginExtensions, modelMappingEntries, t])
+  }, [
+    allModelsList,
+    currentModelsArray,
+    pluginExtensions,
+    modelMappingEntries,
+    t,
+  ])
 
   const modelOptionValues = useMemo(
     () => modelOptions.map((option) => option.value),

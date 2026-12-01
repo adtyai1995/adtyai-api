@@ -16,12 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  parseUsdUnits,
-  USD_SCALE,
-  USD_SCALE_FACTOR,
-} from '@/lib/money-bigint'
 import dayjs from '@/lib/dayjs'
+import { parseUsdUnits, USD_SCALE, USD_SCALE_FACTOR } from '@/lib/money-bigint'
 
 import type { VoucherBatchIssued, VoucherBatchItem } from './api'
 
@@ -29,7 +25,8 @@ const DECIMAL_PATTERN = /^\d+(?:\.\d{1,2})?$/
 const STORED_DECIMAL_PATTERN = /^\d+(?:\.\d{1,8})?$/
 
 export const VOUCHER_MAX_AMOUNT_USD = 100_000
-const MAX_VOUCHER_AMOUNT_UNITS = BigInt(VOUCHER_MAX_AMOUNT_USD) * USD_SCALE_FACTOR
+const MAX_VOUCHER_AMOUNT_UNITS =
+  BigInt(VOUCHER_MAX_AMOUNT_USD) * USD_SCALE_FACTOR
 export const VOUCHER_BATCH_MIN_COUNT = 1
 export const VOUCHER_BATCH_MAX_COUNT = 100
 
@@ -119,7 +116,8 @@ export function computeVoucherBatchTotal(
     valid: validAmount && validCount,
     count,
     unitAmountUsd: validAmount ? formatUnits(unitUnits) : '0.00',
-    totalAmountUsd: validAmount && validCount ? formatUnits(totalUnits) : '0.00',
+    totalAmountUsd:
+      validAmount && validCount ? formatUnits(totalUnits) : '0.00',
   }
 }
 
@@ -177,7 +175,9 @@ export function normalizeVoucherBatchResult(
   const unitAmount = items[0].amount_usd || issued.amount_usd
   const unitUnits = parseUnits(unitAmount, STORED_DECIMAL_PATTERN)
   const fallbackTotal =
-    unitUnits !== null ? formatUnits(unitUnits * BigInt(items.length)) : unitAmount
+    unitUnits !== null
+      ? formatUnits(unitUnits * BigInt(items.length))
+      : unitAmount
 
   return {
     batch_no: issued.batch_no || items[0].batch_no || '',

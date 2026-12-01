@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -56,14 +56,14 @@ import {
   TEAM_DISCOUNT_MAX,
   validTeamDiscount,
 } from '@/features/teams/registration/discount'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { financialDisplayText } from '@/lib/finance-display'
 import {
   formatQuota,
   formatTimestamp,
   formatTimestampToDate,
 } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
-import { financialDisplayText } from '@/lib/finance-display'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -478,7 +478,9 @@ function LedgerTable(props: { scope: TeamAdminScope; team: TeamAdminDetail }) {
                 <TableCell className='whitespace-nowrap'>
                   {formatTimestamp(row.created_at)}
                 </TableCell>
-                <TableCell>{labelOf(t, LEDGER_TYPE_LABELS, row.type)}</TableCell>
+                <TableCell>
+                  {labelOf(t, LEDGER_TYPE_LABELS, row.type)}
+                </TableCell>
                 <TableCell className='text-right tabular-nums'>
                   {row.delta_quota > 0 ? '+' : ''}
                   {formatQuota(row.delta_quota)}
@@ -493,8 +495,7 @@ function LedgerTable(props: { scope: TeamAdminScope; team: TeamAdminDetail }) {
                   {row.actor_user_id > 0
                     ? formatUserIdentity(
                         row.actor_user_id,
-                        row.actor_username ||
-                          memberNames.get(row.actor_user_id)
+                        row.actor_username || memberNames.get(row.actor_user_id)
                       )
                     : '-'}
                 </TableCell>

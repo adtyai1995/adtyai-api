@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { create } from 'zustand'
 
-import type { LoginChallenge } from '@/lib/secure-verification-types'
 import type { AdminCapabilities } from '@/lib/admin-permissions'
+import type { LoginChallenge } from '@/lib/secure-verification-types'
 
 export type UserPermissions = {
   sidebar_settings?: boolean

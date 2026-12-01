@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,26 +24,28 @@ import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import {
-  NativeSelect,
-  NativeSelectOption,
-} from '@/components/ui/native-select'
+  adtyTopupQueryKeys,
+  getAdtyTopupInfo,
+  quoteAdtyTopup,
+} from '@/features/wallet/adty/api'
+import { PaymentMethodButtons } from '@/features/wallet/adty/components/payment-method-buttons'
+import { updateServerClockFromResponseHeaders } from '@/features/wallet/adty/lib/countdown'
+import { detectPayDevice } from '@/features/wallet/adty/lib/device'
+import { paymentMethodKey } from '@/features/wallet/adty/lib/methods'
+import { formatPaymentAmount } from '@/features/wallet/adty/lib/money'
+import type { AdtyOrderExt } from '@/features/wallet/adty/types'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { formatFixedPayAmount, formatUsd } from '@/lib/money-bigint'
 import {
   createServerError,
   getServerErrorMessage,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { adtyTopupQueryKeys, getAdtyTopupInfo, quoteAdtyTopup } from '@/features/wallet/adty/api'
-import { PaymentMethodButtons } from '@/features/wallet/adty/components/payment-method-buttons'
-import { updateServerClockFromResponseHeaders } from '@/features/wallet/adty/lib/countdown'
-import { detectPayDevice } from '@/features/wallet/adty/lib/device'
-import { paymentMethodKey } from '@/features/wallet/adty/lib/methods'
-import { formatPaymentAmount } from '@/features/wallet/adty/lib/money'
-import { formatFixedPayAmount, formatUsd } from '@/lib/money-bigint'
-import type { AdtyOrderExt } from '@/features/wallet/adty/types'
 import {
   canResumeTeamOrder,
   type TeamActionRunner,
@@ -136,8 +137,7 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
         'team_topup',
         props.team.team_id
       ),
-    enabled:
-      validTopupAmount && topupMethod !== null && topupMethod.available,
+    enabled: validTopupAmount && topupMethod !== null && topupMethod.available,
     meta: { errorToast: false },
   })
 
@@ -168,9 +168,7 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
     teamQuoteAvailable &&
     !teamQuoteQuery.isError
 
-  let teamPayAmountText = isTeamUsdtChannel
-    ? '0.00 USDT'
-    : formatUsd(0, locale)
+  let teamPayAmountText = isTeamUsdtChannel ? '0.00 USDT' : formatUsd(0, locale)
   let teamPayRateHint = ''
   if (hasEstimatedTeamPay && teamQuote) {
     if (teamQuote.pay_currency === 'USDT') {

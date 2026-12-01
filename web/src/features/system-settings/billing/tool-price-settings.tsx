@@ -146,8 +146,8 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
     JSON.stringify(parseInitialPrices(defaultValue), null, 2)
   )
   const [jsonError, setJsonError] = useState('')
-  const [nextRowId, setNextRowId] = useState(() =>
-    Object.keys(parseInitialPrices(defaultValue)).length + 1
+  const [nextRowId, setNextRowId] = useState(
+    () => Object.keys(parseInitialPrices(defaultValue)).length + 1
   )
   const isDirtyRef = useRef(false)
   const savedPricesJsonRef = useRef(

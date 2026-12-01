@@ -401,7 +401,9 @@ export function PublicHeader(props: PublicHeaderProps) {
                 />
               )}
               {showAuthButtons && !loading && isAuthenticated && (
-                <Suspense fallback={<Skeleton className='size-9 rounded-full' />}>
+                <Suspense
+                  fallback={<Skeleton className='size-9 rounded-full' />}
+                >
                   <LazyProfileDropdown />
                 </Suspense>
               )}

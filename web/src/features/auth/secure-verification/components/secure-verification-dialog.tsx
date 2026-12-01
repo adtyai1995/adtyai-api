@@ -27,13 +27,13 @@ import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useCountdown } from '@/hooks/use-countdown'
 import { AuthOperationError } from '@/lib/secure-verification'
-
-import { requestSecurityEmailCode } from '../api'
 import type {
   SecureVerificationState,
   VerificationInput,
   VerificationMethod,
 } from '@/lib/secure-verification-types'
+
+import { requestSecurityEmailCode } from '../api'
 
 interface SecureVerificationDialogProps {
   state: SecureVerificationState

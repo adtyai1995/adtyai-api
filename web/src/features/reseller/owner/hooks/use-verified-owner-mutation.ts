@@ -21,7 +21,10 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import type { SiteOwnerAction } from '@/features/auth/secure-verification'
-import { submitStaffRequest, type StaffInput } from '@/features/reseller/staff/api'
+import {
+  submitStaffRequest,
+  type StaffInput,
+} from '@/features/reseller/staff/api'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
 

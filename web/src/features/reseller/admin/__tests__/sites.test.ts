@@ -18,13 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
+import { buildResellerUpdate, toResellerDrafts } from '../lib/settings'
 import {
   generateOwnerPassword,
   isValidOptionalHttpUrl,
   parseSiteBrand,
   siteNotice,
 } from '../lib/sites'
-import { buildResellerUpdate, toResellerDrafts } from '../lib/settings'
 import type { ResellerSettings } from '../types'
 
 describe('adty-site-admin/lib/sites', () => {

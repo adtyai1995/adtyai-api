@@ -26,8 +26,8 @@ import type {
   ResolvedSidebarView,
   SidebarBadges,
 } from '@/components/layout/types'
-import { useModelPricingIssueBadge } from '@/lib/pricing-issues'
 import { canAdmin } from '@/lib/adty-permissions'
+import { useModelPricingIssueBadge } from '@/lib/pricing-issues'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 

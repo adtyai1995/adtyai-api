@@ -16,19 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { getLobeIcon } from '@/lib/lobe-icon'
-import { cn } from '@/lib/utils'
-
 import {
   pluginIconUrl,
   resolvePluginIcon,
   textAvatarClass,
   type PluginIconInput,
 } from '@/lib/plugin-icon'
+import { cn } from '@/lib/utils'
 
 type PluginIconProps = {
   plugin: PluginIconInput

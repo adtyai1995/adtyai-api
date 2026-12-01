@@ -169,7 +169,9 @@ describe('EpayPayDialog official payment logos', () => {
     expect(openLink.rel).toContain('noopener')
     expect(openLink.rel).toContain('noreferrer')
     expect(screen.queryByTestId('epay-qr')).toBeNull()
-    expect(screen.getAllByRole('button', { name: 'Cancel order' })).toHaveLength(1)
+    expect(
+      screen.getAllByRole('button', { name: 'Cancel order' })
+    ).toHaveLength(1)
   })
 
   it('renders a manual Open payment app button on mobile return so users never hit a dead end', async () => {
@@ -198,7 +200,9 @@ describe('EpayPayDialog official payment logos', () => {
     const btn = await screen.findByRole('button', { name: 'Open payment app' })
     expect(navigateMock).not.toHaveBeenCalled()
     fireEvent.click(btn)
-    expect(navigateMock).toHaveBeenCalledWith('https://pay.example.com/mobile-pay')
+    expect(navigateMock).toHaveBeenCalledWith(
+      'https://pay.example.com/mobile-pay'
+    )
   })
 
   it.each([
@@ -278,7 +282,9 @@ describe('EpayPayDialog official payment logos', () => {
     renderDialog('alipay')
 
     expect(
-      await screen.findByText('This order has expired. Please create a new one.')
+      await screen.findByText(
+        'This order has expired. Please create a new one.'
+      )
     ).toBeTruthy()
     expect(screen.queryByTestId('epay-qr')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull()

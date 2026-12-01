@@ -22,7 +22,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth-store'
 
-import { parseSavedIntent, useWithdrawalIntent } from '../shared/use-withdrawal-intent'
+import {
+  parseSavedIntent,
+  useWithdrawalIntent,
+} from '../shared/use-withdrawal-intent'
 
 function IntentProbe() {
   const { saved } = useWithdrawalIntent('/api/site/withdrawals', 42)
@@ -51,9 +54,21 @@ describe('parseSavedIntent & useWithdrawalIntent corrupt storage handling', () =
     expect(parseSavedIntent('{bad json')).toBeNull()
     expect(parseSavedIntent('[]')).toBeNull()
     expect(parseSavedIntent('"str"')).toBeNull()
-    expect(parseSavedIntent(JSON.stringify({ key: 123, amount: '10', method: 'usdt' }))).toBeNull()
-    expect(parseSavedIntent(JSON.stringify({ key: '', amount: '10', method: 'usdt' }))).toBeNull()
-    expect(parseSavedIntent(JSON.stringify({ key: 'abc', amount: 10, method: 'usdt' }))).toBeNull()
+    expect(
+      parseSavedIntent(
+        JSON.stringify({ key: 123, amount: '10', method: 'usdt' })
+      )
+    ).toBeNull()
+    expect(
+      parseSavedIntent(
+        JSON.stringify({ key: '', amount: '10', method: 'usdt' })
+      )
+    ).toBeNull()
+    expect(
+      parseSavedIntent(
+        JSON.stringify({ key: 'abc', amount: 10, method: 'usdt' })
+      )
+    ).toBeNull()
     expect(
       parseSavedIntent(
         JSON.stringify({

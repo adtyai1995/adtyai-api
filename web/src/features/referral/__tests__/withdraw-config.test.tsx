@@ -18,21 +18,27 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { WithdrawalPanel } from '@/features/referral/admin/components/withdrawal-panel'
+import { payoutText } from '@/features/referral/admin/lib/payout'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
 } from '@/features/referral/admin/lib/settings'
-import { WithdrawalPanel } from '@/features/referral/admin/components/withdrawal-panel'
-import { payoutText } from '@/features/referral/admin/lib/payout'
 import { SiteInviteWithdrawPanel } from '@/features/referral/member/site-invite-withdraw-panel'
 import { api } from '@/lib/api'
+import { formatUsdtAmount, usdtNetAmount } from '@/lib/withdrawal-shared'
 
 import { WithdrawDrawer } from '../components/withdraw-drawer'
-import { formatUsdtAmount, usdtNetAmount } from '@/lib/withdrawal-shared'
 import {
   clearSiteInviteCookie,
   ensureDeviceCookie,
@@ -91,10 +97,14 @@ vi.mock('@/components/dialog', () => ({
 vi.mock('@/components/ui/sheet', () => ({
   Sheet: (props: { open?: boolean; children?: ReactNode }) =>
     props.open ? <div>{props.children}</div> : null,
-  SheetContent: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  SheetContent: (props: { children?: ReactNode }) => (
+    <div>{props.children}</div>
+  ),
   SheetHeader: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   SheetTitle: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
-  SheetDescription: (props: { children?: ReactNode }) => <p>{props.children}</p>,
+  SheetDescription: (props: { children?: ReactNode }) => (
+    <p>{props.children}</p>
+  ),
 }))
 
 vi.mock('@/components/confirm-dialog', () => ({
@@ -128,7 +138,9 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-function makeProfile(overrides: Partial<ReferralProfile> = {}): ReferralProfile {
+function makeProfile(
+  overrides: Partial<ReferralProfile> = {}
+): ReferralProfile {
   return {
     affiliate: {
       id: 1,
@@ -369,9 +381,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     // Alipay is disabled -> button must not be rendered at all.
     expect(screen.queryByRole('button', { name: 'Alipay' })).toBeNull()
     // Rules summary shows min & USDT fee, NOT CNY rate.
-    expect(
-      screen.getByText('Minimum 10 USD · USDT fee 1 USD')
-    ).toBeTruthy()
+    expect(screen.getByText('Minimum 10 USD · USDT fee 1 USD')).toBeTruthy()
     // History shows Alipay account_name + account_no cleanly.
     expect(screen.getByText(/Alice · alice@example\.com/)).toBeTruthy()
 
@@ -509,7 +519,9 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
 
     const payButtons = screen.getAllByRole('button', { name: 'Mark as paid' })
     fireEvent.click(payButtons[0])
-    const txnInput = screen.getByLabelText('Transaction hash') as HTMLInputElement
+    const txnInput = screen.getByLabelText(
+      'Transaction hash'
+    ) as HTMLInputElement
     fireEvent.change(txnInput, { target: { value: '0xstale-hash' } })
     expect(txnInput.value).toBe('0xstale-hash')
 

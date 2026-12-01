@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -27,8 +26,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { adtySiteQueryKey } from '@/lib/adty-site'
+import { BRAND_LIMITS } from '@/features/reseller/shared/brand-fields'
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
+import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import { toSquareIconFile } from '@/lib/square-icon'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -36,7 +37,6 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { saveOwnerSite, siteOwnerKeys, uploadLogo } from '../api'
 import { isValidOptionalHttpUrl } from '../lib/site-owner'
 import type { OwnerSite, SiteBrand } from '../types'
-import { BRAND_LIMITS } from '@/features/reseller/shared/brand-fields'
 
 function BrandTextField(props: {
   fieldKey: keyof typeof BRAND_LIMITS
@@ -67,7 +67,11 @@ function BrandTextField(props: {
   return (
     <div className='space-y-2'>
       <Label htmlFor={id}>{props.label}</Label>
-      {props.multiline ? <Textarea {...inputProps} /> : <Input {...inputProps} />}
+      {props.multiline ? (
+        <Textarea {...inputProps} />
+      ) : (
+        <Input {...inputProps} />
+      )}
       {isUrlInvalid ? (
         <p role='alert' className='text-destructive text-xs'>
           {t('Enter a valid http:// or https:// URL')}

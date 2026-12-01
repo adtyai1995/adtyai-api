@@ -84,7 +84,9 @@ describe('public Footer AGPLv3 §7(b) attribution', () => {
     render(<Footer />)
 
     expect(
-      screen.getByText(/Frontend design and development by New API contributors\./)
+      screen.getByText(
+        /Frontend design and development by New API contributors\./
+      )
     ).toBeTruthy()
     const link = screen.getByRole('link', {
       name: 'https://github.com/QuantumNous/new-api',
@@ -110,7 +112,9 @@ describe('public Footer AGPLv3 §7(b) attribution', () => {
     render(<Footer />)
 
     expect(
-      screen.getByText(/Frontend design and development by New API contributors\./)
+      screen.getByText(
+        /Frontend design and development by New API contributors\./
+      )
     ).toBeTruthy()
     expect(
       screen.getByRole('link', {

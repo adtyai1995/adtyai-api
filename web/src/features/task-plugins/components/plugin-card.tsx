@@ -20,12 +20,12 @@ import { flexRender, type Row } from '@tanstack/react-table'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PluginIcon } from '@/components/plugin-icon'
 import { Badge } from '@/components/ui/badge'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
 import { isStaleFactoryOverride } from '../lib/marketplace'
 import type { TaskPluginListItem } from '../types'
-import { PluginIcon } from '@/components/plugin-icon'
 import { PluginWebsiteLink } from './plugin-website-link'
 
 /**

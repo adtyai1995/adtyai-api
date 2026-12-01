@@ -65,9 +65,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 describe('CommissionWithdrawalPanel closed-site audit actor display', () => {
@@ -117,7 +115,9 @@ describe('CommissionWithdrawalPanel closed-site audit actor display', () => {
     renderWithQuery(<CommissionWithdrawalPanel closed />)
 
     await waitFor(() => {
-      expect(screen.getByText(/Withdrawal reviewer 3 \/ reviewerA/)).toBeTruthy()
+      expect(
+        screen.getByText(/Withdrawal reviewer 3 \/ reviewerA/)
+      ).toBeTruthy()
       expect(screen.getByText(/Payment recorded by 4 \/ -/)).toBeTruthy()
       expect(screen.getByText(/Legacy decision record Unknown/)).toBeTruthy()
     })

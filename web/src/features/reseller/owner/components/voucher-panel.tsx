@@ -198,10 +198,13 @@ export function VoucherPanel(props: { siteId: number; closing?: boolean }) {
       )}
       {!unitPreview.exceedsMax && preview.valid && (
         <p className='font-medium tabular-nums'>
-          {t('Funding split: Earnings ${{earnings}} + Excess margin ${{margin}}', {
-            earnings: formatFundingUsd(preview.fromEarnings),
-            margin: formatFundingUsd(preview.fromMargin),
-          })}
+          {t(
+            'Funding split: Earnings ${{earnings}} + Excess margin ${{margin}}',
+            {
+              earnings: formatFundingUsd(preview.fromEarnings),
+              margin: formatFundingUsd(preview.fromMargin),
+            }
+          )}
         </p>
       )}
       {!unitPreview.exceedsMax && preview.valid && !preview.sufficient && (
@@ -215,10 +218,7 @@ export function VoucherPanel(props: { siteId: number; closing?: boolean }) {
   )
   if (wallets.isError) {
     fundingPreviewSlot = (
-      <ErrorState
-        className='min-h-36'
-        onRetry={() => void wallets.refetch()}
-      />
+      <ErrorState className='min-h-36' onRetry={() => void wallets.refetch()} />
     )
   } else if (wallets.isPending) {
     fundingPreviewSlot = (

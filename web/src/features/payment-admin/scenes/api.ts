@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AdtyTopupBusiness } from '@/lib/payment-scene-labels'
 import { PAYMENT_SCENES_QUERY_KEY } from '@/lib/adty-query-keys'
 import { api, securityProofConfig } from '@/lib/api'
+import type { AdtyTopupBusiness } from '@/lib/payment-scene-labels'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export type PaymentScene = {

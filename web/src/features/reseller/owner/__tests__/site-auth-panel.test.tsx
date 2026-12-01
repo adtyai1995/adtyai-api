@@ -77,9 +77,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 function makeOwnerSite(): OwnerSite {
@@ -134,9 +132,7 @@ describe('SiteAuthPanel', () => {
 
     expect(screen.getByText('Email not configured')).toBeTruthy()
     expect(screen.getByText('Go to email configuration')).toBeTruthy()
-    expect(
-      screen.queryByRole('switch', { name: 'Password Login' })
-    ).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Password Login' })).toBeNull()
 
     const emailSwitch = screen.getByRole('switch', {
       name: 'Email Verification',

@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -29,7 +30,6 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
-import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -238,7 +238,8 @@ export function PaymentOrphanReviewDialog(props: {
                 onChange={(event) =>
                   setDraft({
                     ...draft,
-                    status: event.target.value as PaymentOrphanReviewRequest['status'],
+                    status: event.target
+                      .value as PaymentOrphanReviewRequest['status'],
                   })
                 }
               >
@@ -273,7 +274,9 @@ export function PaymentOrphanReviewDialog(props: {
                       })
                     }
                   >
-                    <NativeSelectOption value=''>{t('Select a reason')}</NativeSelectOption>
+                    <NativeSelectOption value=''>
+                      {t('Select a reason')}
+                    </NativeSelectOption>
                     {Object.entries(dismissalReasons).map(([reason, label]) => (
                       <NativeSelectOption key={reason} value={reason}>
                         {t(label)}

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import {
   ArrowRightLeft,
   Info,
@@ -55,6 +54,7 @@ import {
 } from '@/features/groups/api'
 import { GroupMigrateDialog } from '@/features/groups/components/group-migrate-dialog'
 import { GroupTextDialog } from '@/features/groups/components/group-text-dialog'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -186,13 +186,15 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
   })
 
   const query = search.trim().toLowerCase()
-  const visibleRows = rows.filter(
-    (row) =>
-      !query ||
-      row.id.toLowerCase().includes(query) ||
-      display.name(row.id).toLowerCase().includes(query) ||
-      row.description.toLowerCase().includes(query)
-  ).sort((a, b) => display.compare(a.id, b.id))
+  const visibleRows = rows
+    .filter(
+      (row) =>
+        !query ||
+        row.id.toLowerCase().includes(query) ||
+        display.name(row.id).toLowerCase().includes(query) ||
+        row.description.toLowerCase().includes(query)
+    )
+    .sort((a, b) => display.compare(a.id, b.id))
 
   const refsText = (id: string) => {
     const refs = adminById.get(id)?.refs

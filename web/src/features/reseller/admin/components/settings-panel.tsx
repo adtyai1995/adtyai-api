@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -29,6 +28,7 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -265,123 +265,123 @@ export function SettingsPanel(props: {
           save.mutate(buildResellerUpdate(baseline, drafts))
         }}
       >
-      {conflicts.length > 0 && (
-        <div
-          role='alert'
-          className='border-warning/50 bg-warning/10 flex flex-col gap-2 rounded-[14px] border px-5 py-4 text-sm'
-        >
-          <p className='font-medium'>
-            {t('These settings have changed')} ·{' '}
-            {conflicts.map((key) => resellerFieldLabel(key, t)).join(', ')}
+        {conflicts.length > 0 && (
+          <div
+            role='alert'
+            className='border-warning/50 bg-warning/10 flex flex-col gap-2 rounded-[14px] border px-5 py-4 text-sm'
+          >
+            <p className='font-medium'>
+              {t('These settings have changed')} ·{' '}
+              {conflicts.map((key) => resellerFieldLabel(key, t)).join(', ')}
+            </p>
+            {conflicts
+              .filter(
+                (key) =>
+                  key in saved &&
+                  !key.toLowerCase().includes('secret') &&
+                  !key.toLowerCase().includes('token')
+              )
+              .map((key) => (
+                <p key={key} className='text-dim text-[13px] break-all'>
+                  {resellerFieldLabel(key, t)} · {t('Current value')}{' '}
+                  {JSON.stringify(saved[key as keyof typeof saved])}
+                </p>
+              ))}
+            <div className='flex flex-wrap gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => {
+                  setDrafts(mergeResellerDrafts(baseline, drafts, saved))
+                  setBaseline(saved)
+                }}
+              >
+                {t('Keep my changes')}
+              </Button>
+              <Button
+                type='button'
+                variant='ghost'
+                onClick={() => {
+                  edited.current = false
+                  setBaseline(saved)
+                  setDrafts(toResellerDrafts(saved))
+                }}
+              >
+                {t('Discard changes')}
+              </Button>
+            </div>
+          </div>
+        )}
+        {(saved.settings_warnings ?? []).map((warning) => (
+          <p key={warning} role='status' className='text-warning text-sm'>
+            {resellerWarningText(warning, t)}
           </p>
-          {conflicts
-            .filter(
-              (key) =>
-                key in saved &&
-                !key.toLowerCase().includes('secret') &&
-                !key.toLowerCase().includes('token')
-            )
-            .map((key) => (
-              <p key={key} className='text-dim text-[13px] break-all'>
-                {resellerFieldLabel(key, t)} · {t('Current value')}{' '}
-                {JSON.stringify(saved[key as keyof typeof saved])}
-              </p>
-            ))}
-          <div className='flex flex-wrap gap-2'>
+        ))}
+
+        {props.section === 'supply' && (
+          <SettingsSupplySection
+            drafts={drafts}
+            disabled={disabled}
+            secretsDisabled={secretsDisabled}
+            canEnable={canEnable}
+            rootsSet={rootsSet}
+            enableHint={enableHint}
+            partnerRateError={partnerRateError}
+            canWriteSecrets={canWriteSecrets}
+            runningSettlement={runSettlement.isPending}
+            onRunSettlement={() => runSettlement.mutate()}
+            onNavigateSection={props.onNavigateSection}
+            onSet={set}
+          />
+        )}
+
+        {props.section === 'domains' && (
+          <SettingsDomainsSection
+            saved={saved}
+            drafts={drafts}
+            disabled={disabled}
+            secretsDisabled={secretsDisabled}
+            rootsSet={rootsSet}
+            cfReady={cfReady}
+            edgeReady={edgeReady}
+            canManageEdge={canManageEdge}
+            checkingProvider={checkProvider.isPending}
+            onCheckProvider={(provider) => checkProvider.mutate(provider)}
+            onSet={set}
+          />
+        )}
+
+        {props.section === 'policies' && (
+          <SettingsPoliciesSection
+            drafts={drafts}
+            disabled={disabled}
+            onSet={set}
+          />
+        )}
+
+        <SettingsAdvancedSection
+          section={props.section}
+          drafts={drafts}
+          disabled={disabled}
+          onSet={set}
+        />
+
+        {canWrite && (
+          <div>
             <Button
-              type='button'
-              variant='outline'
-              onClick={() => {
-                setDrafts(mergeResellerDrafts(baseline, drafts, saved))
-                setBaseline(saved)
-              }}
+              variant='brand'
+              type='submit'
+              disabled={
+                save.isPending ||
+                conflicts.length > 0 ||
+                partnerRateError !== '' ||
+                Object.keys(buildResellerUpdate(baseline, drafts)).length === 0
+              }
             >
-              {t('Keep my changes')}
-            </Button>
-            <Button
-              type='button'
-              variant='ghost'
-              onClick={() => {
-                edited.current = false
-                setBaseline(saved)
-                setDrafts(toResellerDrafts(saved))
-              }}
-            >
-              {t('Discard changes')}
+              {t('Save')}
             </Button>
           </div>
-        </div>
-      )}
-      {(saved.settings_warnings ?? []).map((warning) => (
-        <p key={warning} role='status' className='text-warning text-sm'>
-          {resellerWarningText(warning, t)}
-        </p>
-      ))}
-
-      {props.section === 'supply' && (
-        <SettingsSupplySection
-          drafts={drafts}
-          disabled={disabled}
-          secretsDisabled={secretsDisabled}
-          canEnable={canEnable}
-          rootsSet={rootsSet}
-          enableHint={enableHint}
-          partnerRateError={partnerRateError}
-          canWriteSecrets={canWriteSecrets}
-          runningSettlement={runSettlement.isPending}
-          onRunSettlement={() => runSettlement.mutate()}
-          onNavigateSection={props.onNavigateSection}
-          onSet={set}
-        />
-      )}
-
-      {props.section === 'domains' && (
-        <SettingsDomainsSection
-          saved={saved}
-          drafts={drafts}
-          disabled={disabled}
-          secretsDisabled={secretsDisabled}
-          rootsSet={rootsSet}
-          cfReady={cfReady}
-          edgeReady={edgeReady}
-          canManageEdge={canManageEdge}
-          checkingProvider={checkProvider.isPending}
-          onCheckProvider={(provider) => checkProvider.mutate(provider)}
-          onSet={set}
-        />
-      )}
-
-      {props.section === 'policies' && (
-        <SettingsPoliciesSection
-          drafts={drafts}
-          disabled={disabled}
-          onSet={set}
-        />
-      )}
-
-      <SettingsAdvancedSection
-        section={props.section}
-        drafts={drafts}
-        disabled={disabled}
-        onSet={set}
-      />
-
-      {canWrite && (
-        <div>
-          <Button
-            variant='brand'
-            type='submit'
-            disabled={
-              save.isPending ||
-              conflicts.length > 0 ||
-              partnerRateError !== '' ||
-              Object.keys(buildResellerUpdate(baseline, drafts)).length === 0
-            }
-          >
-            {t('Save')}
-          </Button>
-        </div>
-      )}
+        )}
       </form>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

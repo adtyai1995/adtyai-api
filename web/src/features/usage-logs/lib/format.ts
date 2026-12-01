@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { mentionsRefund } from '@/lib/finance-display'
 import type { StatusBadgeProps } from '@/components/status-badge'
 import {
   BILLING_PRICING_VARS,
@@ -25,6 +24,7 @@ import {
   splitBillingExprAndRequestRules,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import { mentionsRefund } from '@/lib/finance-display'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
@@ -242,9 +242,7 @@ export function getReasoningEffortVariant(
 /**
  * Get time color based on duration (in seconds)
  */
-function getTimeColor(
-  seconds: number
-): 'success' | 'warning' | 'danger' {
+function getTimeColor(seconds: number): 'success' | 'warning' | 'danger' {
   if (seconds < 10) return 'success'
   if (seconds < 30) return 'warning'
   return 'danger'
@@ -500,10 +498,11 @@ export function renderLogContent(
   fallback?: string | null
 ): string | null {
   const parts = other?.content_parts
-  const text = Array.isArray(parts) && parts.length
-    ? parts.map((part) => t(part.key, part.params)).join(', ')
-    : fallback
-  return mentionsRefund(text) ? t('Balance adjustment') : text ?? null
+  const text =
+    Array.isArray(parts) && parts.length
+      ? parts.map((part) => t(part.key, part.params)).join(', ')
+      : fallback
+  return mentionsRefund(text) ? t('Balance adjustment') : (text ?? null)
 }
 
 /**

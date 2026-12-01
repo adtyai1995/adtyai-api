@@ -31,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { redeemOwnerMarginVoucher } from '@/features/reseller/owner/api'
 import { BEpusdtSettingsSection } from '@/features/system-settings/integrations/bepusdt-settings-section'
+import { TeamPanel } from '@/features/teams/workspace/team-panel'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { ADTY_PERMISSIONS } from '@/lib/adty-permissions'
 import { ROLE } from '@/lib/roles'
@@ -43,7 +44,6 @@ import { AdtyPendingBanner } from '../components/adty-pending-banner'
 import { AdtyRechargeCard } from '../components/adty-recharge-card'
 import { AdtyTopupHistory } from '../components/adty-topup-history'
 import { UsdtPayDialog } from '../components/usdt-pay-dialog'
-import { TeamPanel } from '@/features/teams/workspace/team-panel'
 import type { AdtyOrder } from '../types'
 
 const {
@@ -206,9 +206,7 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 function makeOrder(overrides: Partial<AdtyOrder> = {}): AdtyOrder {
@@ -396,7 +394,9 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
     expect(screen.getByText('Submit ticket')).toBeTruthy()
     expect(screen.queryByRole('option', { name: /refund/i })).toBeNull()
     expect(document.body.textContent).not.toMatch(/refund/i)
-    expect(screen.queryByRole('button', { name: 'Continue payment' })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Continue payment' })
+    ).toBeNull()
   })
 
   it('renders replaced filter and unexpired pending Continue/Cancel actions in AdtyTopupHistory', async () => {
@@ -771,7 +771,9 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
     const heading = screen.getByRole('heading', { name: 'Pay with USDT' })
     expect(heading.querySelector('svg')).toBeTruthy()
     expect(
-      await screen.findByText('This order has expired. Please create a new one.')
+      await screen.findByText(
+        'This order has expired. Please create a new one.'
+      )
     ).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Change network' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull()

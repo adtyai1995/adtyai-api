@@ -97,7 +97,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const operationText = renderAuditContent(other, t)
   const details =
     (isTopup ? operationText : null) ??
-    renderLogContent(other, t, props.log.content) ?? ''
+    renderLogContent(other, t, props.log.content) ??
+    ''
   const useChannel = other?.admin_info?.use_channel
   const channelChain =
     useChannel && useChannel.length > 0 ? useChannel.join(' → ') : undefined

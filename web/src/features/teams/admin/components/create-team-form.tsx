@@ -17,28 +17,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import type {
-  OwnerCustomer,
-  OwnerPage,
-} from '@/lib/site-types'
 import { validTeamDiscount } from '@/features/teams/registration/discount'
-import { PageSwitcher } from '@/components/data-table'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { searchUsers } from '@/features/users/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type { OwnerCustomer, OwnerPage } from '@/lib/site-types'
 
 import { teamAdminKeys, type TeamAdminScope } from '../api'
 
@@ -194,9 +191,7 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
       if (props.onSubmitTeam) {
         return props.onSubmitTeam(params, attempt.current.key)
       }
-      const endpoint = isRoot
-        ? '/api/adty/admin/teams'
-        : '/api/adty/site/teams'
+      const endpoint = isRoot ? '/api/adty/admin/teams' : '/api/adty/site/teams'
       const { data } = await api.post<{
         success: boolean
         data: { Team: { id: number; name: string } }

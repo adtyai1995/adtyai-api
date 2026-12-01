@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -65,6 +64,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ModelPricingPanel } from '@/features/model-pricing/editor/model-pricing-panel'
+import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import {
   requireServerSuccess,
@@ -221,7 +221,8 @@ export function ModelMutateDrawer(props: {
         if (!currentRow?.id) {
           setCreatedModel({ source: props.currentRow, model: response.data })
         }
-        setAuthQueryData(queryClient, 
+        setAuthQueryData(
+          queryClient,
           modelsQueryKeys.detail(response.data.id),
           response.data
         )

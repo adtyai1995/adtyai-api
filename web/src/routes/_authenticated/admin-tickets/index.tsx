@@ -38,7 +38,9 @@ function AdminTicketsPage() {
   const { t } = useTranslation()
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Ticket management')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {t('Ticket management')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Description>
         {t(
           'Claim, assign, reply to and close support tickets within your authorized scope.'

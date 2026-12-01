@@ -192,10 +192,7 @@ export function useTicketActions(input: TicketActionsInput) {
           priority: nextPriority,
           headers:
             status === 'reopen'
-              ? idempotencyHeaders(
-                  `reopen:${input.selected}`,
-                  String(closure)
-                )
+              ? idempotencyHeaders(`reopen:${input.selected}`, String(closure))
               : undefined,
         },
         t
@@ -325,7 +322,9 @@ export function useTicketActions(input: TicketActionsInput) {
         )
       }
     } catch (cause) {
-      input.setError(getServerErrorMessage(cause, t('Only images are accepted')))
+      input.setError(
+        getServerErrorMessage(cause, t('Only images are accepted'))
+      )
     } finally {
       await refresh()
       input.setPending(false)

@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy } from 'react'
 
-import type { ContentSettings } from '../types'
 import { createSectionRegistry } from '@/lib/section-registry'
+
+import type { ContentSettings } from '../types'
 
 const AdtyLegalSection = lazy(() =>
   import('./adty-legal-section').then((module) => ({

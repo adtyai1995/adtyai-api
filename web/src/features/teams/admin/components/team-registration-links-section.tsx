@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +26,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -40,7 +40,7 @@ import {
   type TeamRegistrationActor,
   type TeamRegistrationView,
 } from '@/features/teams/registration/api'
-import { SettingsSection } from '@/components/settings/settings-section'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatTimestamp } from '@/lib/format'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { getServerErrorMessage } from '@/lib/server-error-message'

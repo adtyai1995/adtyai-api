@@ -33,12 +33,7 @@ import type {
   SiteMailConfigUpdate,
   SiteStats,
 } from '../types'
-import {
-  BASE,
-  OWNER_PAGE_SIZE,
-  proofHeaders,
-  type ApiResponse,
-} from './shared'
+import { BASE, OWNER_PAGE_SIZE, proofHeaders, type ApiResponse } from './shared'
 
 type PriceRevision = {
   id: number
@@ -305,7 +300,10 @@ export async function downloadExport(kind: ExportKind): Promise<void> {
   const contentType = String(
     res.headers?.['content-type'] ?? res.data?.type ?? ''
   ).toLowerCase()
-  if (contentType.includes('application/json') || contentType.includes('+json')) {
+  if (
+    contentType.includes('application/json') ||
+    contentType.includes('+json')
+  ) {
     const rawText = await res.data.text()
     let parsed: unknown = null
     try {

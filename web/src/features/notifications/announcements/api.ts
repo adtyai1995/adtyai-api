@@ -24,7 +24,11 @@ import type { NotificationInput } from './lib/schema'
 export type NotificationMode = 'root' | 'owner'
 export type Publication = Omit<
   NotificationInput,
-  'target_team_id' | 'target_user_id' | 'target_audiences' | 'target_site_ids' | 'content_format'
+  | 'target_team_id'
+  | 'target_user_id'
+  | 'target_audiences'
+  | 'target_site_ids'
+  | 'content_format'
 > & {
   id: number
   revision: number

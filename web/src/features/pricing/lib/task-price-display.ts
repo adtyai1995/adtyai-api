@@ -16,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { visitExpression } from '@/lib/billing-engine/types'
 import {
   resolveLocalizedText,
   type LocalizedTextValue,
@@ -31,9 +34,6 @@ import {
   type ParsedTaskTier,
   type TaskTierCondition,
 } from './billing-expr'
-import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
-import { compileBillingExpression } from '@/lib/billing-engine/parser'
-import { visitExpression } from '@/lib/billing-engine/types'
 import { getTaskPricingDisplayTiers } from './task-matrix-display'
 
 export function taskPriceLabel(

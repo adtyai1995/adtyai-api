@@ -20,10 +20,13 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
   CONTENT_LANG_LABELS,
   CONTENT_LANGS,
@@ -32,10 +35,7 @@ import {
 } from '@/lib/adty-lang'
 import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 
-import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
 export type AdtyLegalField = 'user_agreement' | 'privacy_policy'
@@ -126,7 +126,9 @@ function LegalEditor(props: { defaultValues: AdtyLegalDefaults }) {
       field: key,
       key: `adty_legal_setting.${key}`,
       value: normalizeValue(editor.values[key]),
-    })).filter(({ field: fieldKey, value }) => value !== editor.baseline[fieldKey])
+    })).filter(
+      ({ field: fieldKey, value }) => value !== editor.baseline[fieldKey]
+    )
 
     let shouldInvalidateStatus = false
     await updateBatch(

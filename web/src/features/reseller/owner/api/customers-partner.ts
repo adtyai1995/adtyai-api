@@ -29,12 +29,7 @@ import type {
   OwnerPartnerSiteItem,
   OwnerTopUp,
 } from '../types'
-import {
-  BASE,
-  OWNER_PAGE_SIZE,
-  proofHeaders,
-  type ApiResponse,
-} from './shared'
+import { BASE, OWNER_PAGE_SIZE, proofHeaders, type ApiResponse } from './shared'
 
 export async function getOwnerCustomers(
   p: number

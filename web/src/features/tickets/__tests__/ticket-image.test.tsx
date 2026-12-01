@@ -136,9 +136,9 @@ describe('TicketImage', () => {
 
     const getSpy = vi.spyOn(api, 'get').mockImplementation((_url, config) => {
       const params = config?.params as { action?: string } | undefined
-      const grantHeader = (config?.headers as Record<string, string> | undefined)?.[
-        'X-Ticket-Image-Grant'
-      ]
+      const grantHeader = (
+        config?.headers as Record<string, string> | undefined
+      )?.['X-Ticket-Image-Grant']
       if (params?.action === 'grant') {
         return Promise.resolve({
           data: {

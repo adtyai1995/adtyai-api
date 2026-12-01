@@ -128,9 +128,9 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
   const target = ext ? mobileTarget(ext) : ''
   const hasRawPaymentLink = Boolean(
     ext?.qr_code?.trim() ||
-      ext?.pay_url?.trim() ||
-      ext?.url_scheme?.trim() ||
-      ext?.submit_form?.action?.trim()
+    ext?.pay_url?.trim() ||
+    ext?.url_scheme?.trim() ||
+    ext?.submit_form?.action?.trim()
   )
   const hasSafePaymentAction = Boolean(
     directQr || payLink || submitForm || qr || target
@@ -284,20 +284,22 @@ export function EpayPayDialog(props: EpayPayDialogProps) {
               </p>
             </div>
           )}
-          {!desktopOpenLinkMode && (device === 'pc' || !mobileHasTarget) && qr && (
-            <>
-              <div
-                className='rounded-lg bg-white p-3'
-                data-testid='epay-qr'
-                data-value={qr}
-              >
-                <QRCodeSVG value={qr} size={200} />
-              </div>
-              <p className='text-sm'>
-                {t('Scan with {{app}}', { app: appName })}
-              </p>
-            </>
-          )}
+          {!desktopOpenLinkMode &&
+            (device === 'pc' || !mobileHasTarget) &&
+            qr && (
+              <>
+                <div
+                  className='rounded-lg bg-white p-3'
+                  data-testid='epay-qr'
+                  data-value={qr}
+                >
+                  <QRCodeSVG value={qr} size={200} />
+                </div>
+                <p className='text-sm'>
+                  {t('Scan with {{app}}', { app: appName })}
+                </p>
+              </>
+            )}
           {device === 'mobile' && mobileHasTarget && (
             <div className='flex flex-col items-center gap-2'>
               <p className='text-center text-sm'>

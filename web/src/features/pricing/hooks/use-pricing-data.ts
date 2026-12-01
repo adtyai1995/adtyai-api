@@ -74,12 +74,14 @@ export function usePricingData(enabled = true, displayGroup?: string) {
   const { status } = useStatus()
   const groupParam = pricingDisplayGroupParam(displayGroup)
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery({
-    queryKey: groupParam ? ['pricing', groupParam] : ['pricing'],
-    queryFn: async () => requireServerSuccess(await getPricing(groupParam)),
-    staleTime: 5 * 60 * 1000,
-    enabled,
-  })
+  const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery(
+    {
+      queryKey: groupParam ? ['pricing', groupParam] : ['pricing'],
+      queryFn: async () => requireServerSuccess(await getPricing(groupParam)),
+      staleTime: 5 * 60 * 1000,
+      enabled,
+    }
+  )
   const hasData = Array.isArray(data?.data)
 
   // Ensure rates never reach zero to prevent division errors

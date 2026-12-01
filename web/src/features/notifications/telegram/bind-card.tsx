@@ -17,22 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { parsePositiveIntId } from '@/lib/url-validation'
-import { SettingsSection } from '@/components/settings/settings-section'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import {
   createServerError,
   getServerErrorMessage,
 } from '@/lib/server-error-message'
+import { parsePositiveIntId } from '@/lib/url-validation'
 
 type BindView = {
   status: string

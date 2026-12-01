@@ -18,7 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -35,8 +42,9 @@ vi.mock('@/lib/api', () => ({
 }))
 
 vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: (selector: (s: { auth: { user: { id: number; role: number } } }) => unknown) =>
-    selector({ auth: { user: { id: 7, role: 100 } } }),
+  useAuthStore: (
+    selector: (s: { auth: { user: { id: number; role: number } } }) => unknown
+  ) => selector({ auth: { user: { id: 7, role: 100 } } }),
 }))
 
 vi.mock('@/hooks/use-sidebar-badges', () => ({

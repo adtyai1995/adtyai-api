@@ -57,7 +57,10 @@ import {
   type CodeBlockLanguage,
 } from './code-block-types'
 
-export type { CodeBlockEditorProps, CodeBlockLanguage } from './code-block-types'
+export type {
+  CodeBlockEditorProps,
+  CodeBlockLanguage,
+} from './code-block-types'
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string
@@ -258,7 +261,7 @@ export const CodeBlock = ({
                   <span key={lineNumber} className='contents'>
                     <span
                       aria-hidden='true'
-                      className='text-muted-foreground min-w-[2ch] text-right select-none tabular-nums'
+                      className='text-muted-foreground min-w-[2ch] text-right tabular-nums select-none'
                     >
                       {lineNumber}
                     </span>

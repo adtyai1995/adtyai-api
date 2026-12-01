@@ -90,7 +90,8 @@ export function metadataSyncPermissions(
       const statusField = candidate?.fields.find(
         (field) => field.field === 'status'
       )
-      const upstreamStatus = candidate?.upstream?.status ?? statusField?.upstream
+      const upstreamStatus =
+        candidate?.upstream?.status ?? statusField?.upstream
       if (upstreamStatus !== 0) {
         return false
       }

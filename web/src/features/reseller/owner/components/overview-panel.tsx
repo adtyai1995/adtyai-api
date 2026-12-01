@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRight } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -27,15 +26,16 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { formatUsd } from '@/lib/money-bigint'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { useChartPalette } from '@/lib/chart-theme'
 import { formatNumber } from '@/lib/format'
+import { formatUsd } from '@/lib/money-bigint'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
-import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore } from '@/lib/vchart-core'
+import { VCHART_OPTION } from '@/lib/vchart-runtime'
 
 import {
   getOwnerEarnings,
@@ -88,7 +88,9 @@ export function OverviewPanel() {
   ]
   const balances = earnings.data?.balances
   const total = stats.data?.total
-  const marginBalance = wallets.data?.find((wallet) => wallet.kind === 'margin')?.balance
+  const marginBalance = wallets.data?.find(
+    (wallet) => wallet.kind === 'margin'
+  )?.balance
   const money = (value: string | undefined) =>
     value == null || value === '' ? '—' : formatUsd(Number(value), locale)
   const revenueLabel = t('Customer spend')

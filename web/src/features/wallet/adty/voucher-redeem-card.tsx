@@ -38,7 +38,9 @@ export function VoucherRedeemCard(props: { onRedeemed: () => void }) {
   const siteQuery = useAdtySite()
   const rawPurchaseUrl = siteQuery.data?.voucher_purchase_url?.trim() ?? ''
   const purchaseUrl =
-    rawPurchaseUrl && !rawPurchaseUrl.includes('\\') && isHttpUrl(rawPurchaseUrl)
+    rawPurchaseUrl &&
+    !rawPurchaseUrl.includes('\\') &&
+    isHttpUrl(rawPurchaseUrl)
       ? rawPurchaseUrl
       : ''
   const [code, setCode] = useState('')

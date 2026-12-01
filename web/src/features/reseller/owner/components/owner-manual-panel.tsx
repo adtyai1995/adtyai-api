@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Lock } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,6 +24,7 @@ import { LoadingState } from '@/components/loading-state'
 import { RichContent } from '@/components/rich-content'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Card, CardContent } from '@/components/ui/card'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toContentLang, type ContentLang } from '@/lib/adty-lang'
 
 async function loadOwnerManual(lang: ContentLang): Promise<string> {

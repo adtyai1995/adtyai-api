@@ -66,7 +66,9 @@ export function NavigationProgress() {
     >
       <div
         className='bg-muted-foreground h-full origin-left shadow-[0_0_8px_var(--muted-foreground)] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out'
-        style={{ transform: `scaleX(${Math.min(100, Math.max(0, progress)) / 100})` }}
+        style={{
+          transform: `scaleX(${Math.min(100, Math.max(0, progress)) / 100})`,
+        }}
       />
     </div>
   )

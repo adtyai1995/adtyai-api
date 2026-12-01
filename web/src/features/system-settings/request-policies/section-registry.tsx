@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { lazy } from 'react'
 
 import { createSectionRegistry } from '@/lib/section-registry'
+
 import type { RequestPolicySettings } from './defaults'
 
 const ChannelHealthSection = lazy(() =>

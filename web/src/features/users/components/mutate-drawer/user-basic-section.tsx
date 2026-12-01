@@ -167,7 +167,9 @@ export function UserBasicSection({
             <FormControl>
               <Input {...field} placeholder={t('Enter display name')} />
             </FormControl>
-            <FormDescription>{t('Leave empty to use username')}</FormDescription>
+            <FormDescription>
+              {t('Leave empty to use username')}
+            </FormDescription>
             <FormMessage />
           </FormItem>
         )}

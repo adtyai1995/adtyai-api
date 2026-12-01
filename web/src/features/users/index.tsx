@@ -99,7 +99,9 @@ function UsersContent() {
       <UsersDeleteDialog />
       <UsersResetPasswordDialog />
       <ConfirmDialog
-        open={open === 'reset-2fa' && Boolean(currentRow) && !verificationActive}
+        open={
+          open === 'reset-2fa' && Boolean(currentRow) && !verificationActive
+        }
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         title={t('Reset Two-Factor Authentication')}
         desc={t(

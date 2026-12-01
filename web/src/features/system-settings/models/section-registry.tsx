@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { lazy } from 'react'
 
+import { createSectionRegistry } from '@/lib/section-registry'
+
 import type { ModelSettings } from '../types'
 import { formatJsonForEditor } from '../utils/json-parser'
-import { createSectionRegistry } from '@/lib/section-registry'
 
 const ClaudeSettingsCard = lazy(() =>
   import('./claude-settings-card').then((module) => ({

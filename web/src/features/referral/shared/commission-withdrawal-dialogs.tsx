@@ -27,8 +27,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 
 import {
   formatCommissionPayoutDisplay,
@@ -76,7 +76,9 @@ export function CommissionWithdrawalDialogs(
 ) {
   const { t } = useTranslation()
   const safePayingQrUrl = toSafeAssetOrHttpUrl(props.paying?.qr_image_url)
-  const safeProofAssetUrl = props.proof.trim().startsWith('/api/referral-assets/')
+  const safeProofAssetUrl = props.proof
+    .trim()
+    .startsWith('/api/referral-assets/')
     ? toSafeAssetOrHttpUrl(props.proof)
     : null
 
@@ -128,7 +130,9 @@ export function CommissionWithdrawalDialogs(
               id='commission-approve-note'
               rows={2}
               value={props.approveNote}
-              onChange={(event) => props.onApproveNoteChange(event.target.value)}
+              onChange={(event) =>
+                props.onApproveNoteChange(event.target.value)
+              }
             />
           </div>
         </div>

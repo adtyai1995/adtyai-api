@@ -16,13 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { visitExpression } from '@/lib/billing-engine/types'
+
 import type {
   BillingPluginVariant,
   BillingUsageSchema,
   PricingModel,
 } from '../types'
-import { compileBillingExpression } from '@/lib/billing-engine/parser'
-import { visitExpression } from '@/lib/billing-engine/types'
 
 export function splitPluginBillingExprKey(
   key: string

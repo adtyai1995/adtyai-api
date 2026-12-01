@@ -35,10 +35,10 @@ import { ContentSection } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Switch } from '@/components/ui/switch'
 import {
   CHANNEL_PLATFORMS,
@@ -105,14 +105,21 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   const { t } = useTranslation()
   const groupKey = props.group.groupId || props.group.categoryName.trim()
   const options = useMemo(
-    () => sortSelectableModels(props.modelsByGroup, groupKey, props.group.probeModel)
-      .map((modelName) => ({ value: modelName, label: modelName })),
+    () =>
+      sortSelectableModels(
+        props.modelsByGroup,
+        groupKey,
+        props.group.probeModel
+      ).map((modelName) => ({ value: modelName, label: modelName })),
     [groupKey, props.modelsByGroup, props.group.probeModel]
   )
-  const selectedModel = options.some((option) => option.value === props.group.probeModel)
+  const selectedModel = options.some(
+    (option) => option.value === props.group.probeModel
+  )
     ? props.group.probeModel
     : ''
-  const staleModel = props.modelsLoaded && props.group.probeModel && !selectedModel
+  const staleModel =
+    props.modelsLoaded && props.group.probeModel && !selectedModel
 
   const updateField = <K extends keyof EditableProbeGroup>(
     key: K,
@@ -122,9 +129,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   }
 
   const headerTitle =
-    props.group.categoryName.trim() ||
-    props.displayName ||
-    t('Untitled Group')
+    props.group.categoryName.trim() || props.displayName || t('Untitled Group')
 
   const platformLabelKey = props.group.platform
     ? CHANNEL_PLATFORMS.find((p) => p.id === props.group.platform)?.labelKey
@@ -169,12 +174,18 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               {props.group.probeModel}
             </Badge>
           ) : (
-            <Badge variant='outline' className='text-muted-foreground text-[11px]'>
+            <Badge
+              variant='outline'
+              className='text-muted-foreground text-[11px]'
+            >
               {t('No probe model')}
             </Badge>
           )}
           {!props.group.enabled && (
-            <Badge variant='outline' className='text-muted-foreground text-[11px]'>
+            <Badge
+              variant='outline'
+              className='text-muted-foreground text-[11px]'
+            >
               {t('Disabled')}
             </Badge>
           )}
@@ -194,7 +205,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             size='sm'
             onClick={props.onProbeGroup}
             disabled={
-              props.isProbing || !props.group.groupId || !selectedModel || props.hasUnsavedChanges
+              props.isProbing ||
+              !props.group.groupId ||
+              !selectedModel ||
+              props.hasUnsavedChanges
             }
             title={
               props.hasUnsavedChanges
@@ -227,7 +241,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
         <CardContent className='border-border space-y-5 border-t px-4 py-4'>
           <div className='grid gap-4 md:grid-cols-2'>
             <div className='space-y-1.5'>
-              <Label htmlFor={`${props.group.localId}-name`} className='text-xs font-medium'>
+              <Label
+                htmlFor={`${props.group.localId}-name`}
+                className='text-xs font-medium'
+              >
                 {t('Display Name (optional)')}
               </Label>
               <Input
@@ -240,7 +257,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             </div>
 
             <div className='space-y-1.5'>
-              <Label htmlFor={`${props.group.localId}-description`} className='text-xs font-medium'>
+              <Label
+                htmlFor={`${props.group.localId}-description`}
+                className='text-xs font-medium'
+              >
                 {t('Description (optional)')}
               </Label>
               <Input
@@ -253,7 +273,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             </div>
 
             <div className='space-y-1.5'>
-              <Label htmlFor={`${props.group.localId}-platform`} className='text-xs font-medium'>
+              <Label
+                htmlFor={`${props.group.localId}-platform`}
+                className='text-xs font-medium'
+              >
                 {t('Platform')}
               </Label>
               <NativeSelect
@@ -277,7 +300,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             </div>
 
             <div className='space-y-1.5'>
-              <Label htmlFor={`${props.group.localId}-probe-type`} className='text-xs font-medium'>
+              <Label
+                htmlFor={`${props.group.localId}-probe-type`}
+                className='text-xs font-medium'
+              >
                 {t('Probe Type')}
               </Label>
               <NativeSelect
@@ -289,8 +315,12 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
                 className='w-full'
               >
                 <NativeSelectOption value=''>{t('Auto')}</NativeSelectOption>
-                <NativeSelectOption value='text'>{t('Text')}</NativeSelectOption>
-                <NativeSelectOption value='image'>{t('Image')}</NativeSelectOption>
+                <NativeSelectOption value='text'>
+                  {t('Text')}
+                </NativeSelectOption>
+                <NativeSelectOption value='image'>
+                  {t('Image')}
+                </NativeSelectOption>
               </NativeSelect>
             </div>
           </div>
@@ -298,7 +328,10 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
           <div className='space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div>
-                <Label htmlFor={`${props.group.localId}-probe-model`} className='text-xs font-semibold'>
+                <Label
+                  htmlFor={`${props.group.localId}-probe-model`}
+                  className='text-xs font-semibold'
+                >
                   {t('Primary Probe Model')}
                 </Label>
                 <p className='text-muted-foreground text-xs'>
@@ -309,8 +342,14 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               </div>
               {props.group.probeModel && (
                 <div className='flex items-center gap-1.5'>
-                  <Badge variant='secondary' className='gap-1 pr-1 font-mono text-xs'>
-                    <span className='max-w-56 truncate' title={props.group.probeModel}>
+                  <Badge
+                    variant='secondary'
+                    className='gap-1 pr-1 font-mono text-xs'
+                  >
+                    <span
+                      className='max-w-56 truncate'
+                      title={props.group.probeModel}
+                    >
                       {props.group.probeModel}
                     </span>
                     <button
@@ -337,7 +376,9 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             />
             {staleModel && (
               <p className='text-destructive text-xs' role='alert'>
-                {t('The selected model is no longer supported by this group. Select another model to resume probing.')}
+                {t(
+                  'The selected model is no longer supported by this group. Select another model to resume probing.'
+                )}
               </p>
             )}
           </div>

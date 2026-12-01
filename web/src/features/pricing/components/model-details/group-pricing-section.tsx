@@ -21,12 +21,12 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
+import { PluginIcon } from '@/components/plugin-icon'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useGroupDisplay } from '@/hooks/use-group-display'
-import { PluginIcon } from '@/components/plugin-icon'
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
 
 import type { ParsedTaskTier } from '../../lib/billing-expr'
-import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
 import {
   formatTaskUsageUnitPrice,
   getDynamicPriceEntries,

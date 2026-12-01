@@ -82,7 +82,9 @@ function classifyCustomHomePageContent(
     return { kind: 'default' }
   }
 
-  const compactLower = trimmed.replaceAll(/[\s\p{Cc}\p{Cf}]+/gu, '').toLowerCase()
+  const compactLower = trimmed
+    .replaceAll(/[\s\p{Cc}\p{Cf}]+/gu, '')
+    .toLowerCase()
   if (
     compactLower.startsWith('//') ||
     DANGEROUS_URI_PREFIXES.some((prefix) => compactLower.startsWith(prefix))

@@ -16,14 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ISpec } from '@/lib/vchart-core'
-
 import type {
   DashboardFlowGraph,
   DashboardFlowLink,
   FlowNodeFilter,
 } from '@/features/dashboard/types'
 import { formatInteger } from '@/lib/format'
+import type { ISpec } from '@/lib/vchart-core'
 
 import {
   colorAt,

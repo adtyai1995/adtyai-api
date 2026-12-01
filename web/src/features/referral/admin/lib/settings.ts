@@ -25,10 +25,7 @@ export {
   type CashWithdrawMethod,
 } from '@/lib/withdrawal-shared'
 
-export type MoneyKey =
-  | 'default_rate'
-  | 'min_withdraw_usd'
-  | 'usdt_withdraw_fee'
+export type MoneyKey = 'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
 export type RuleKey =
   | 'cookie_ttl_days'
   | 'cancel_window_minutes'

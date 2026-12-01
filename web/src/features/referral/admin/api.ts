@@ -222,13 +222,19 @@ export const releaseAdminReferralCommission = (
   id: number,
   reason: string | undefined,
   proofToken: string
-) => post(`/commissions/${id}/release`, { reason: reason?.trim() || '' }, proofToken)
+) =>
+  post(
+    `/commissions/${id}/release`,
+    { reason: reason?.trim() || '' },
+    proofToken
+  )
 
 export const voidAdminReferralCommission = (
   id: number,
   reason: string | undefined,
   proofToken: string
-) => post(`/commissions/${id}/void`, { reason: reason?.trim() || '' }, proofToken)
+) =>
+  post(`/commissions/${id}/void`, { reason: reason?.trim() || '' }, proofToken)
 
 export const runSettlement = () => post('/settlements/run', {})
 

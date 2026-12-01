@@ -157,7 +157,9 @@ export function ModelCatalogDetailsSection(props: {
   const { t } = useTranslation()
   const groupDisplay = useGroupDisplay()
   const model = props.model
-  const groups = normalizeCatalogItems(model.enable_groups).sort(groupDisplay.compare)
+  const groups = normalizeCatalogItems(model.enable_groups).sort(
+    groupDisplay.compare
+  )
   const endpoints = normalizeCatalogItems(model.supported_endpoint_types)
   const tags = parseTags(model.tags)
   const cells: React.ReactNode[] = []

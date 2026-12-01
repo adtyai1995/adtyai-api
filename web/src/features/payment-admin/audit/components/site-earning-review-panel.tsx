@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -34,7 +34,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification/components/secure-verification-dialog'
 import { useSecureVerification } from '@/features/auth/secure-verification/hooks/use-secure-verification'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -80,81 +80,81 @@ export function SiteEarningReviewPanel(props: { canResolve: boolean }) {
           query.data && (
             <>
               <StaticDataTable
-                  tableClassName='min-w-[760px]'
-                  tableProps={{
-                    'aria-label': t('Site earnings needing review'),
-                  }}
-                  data={rows}
-                  getRowKey={(row) => row.operation_key}
-                  emptyContent={
-                    <EmptyState
-                      className='min-h-24'
-                      title={t('Nothing to review')}
-                    />
-                  }
-                  columns={[
-                    {
-                      id: 'time',
-                      header: t('Time'),
-                      cell: (row) => formatTimestamp(row.created_at),
-                    },
-                    {
-                      id: 'site',
-                      header: t('Site ID'),
-                      cell: (row) => row.site_id,
-                    },
-                    {
-                      id: 'customer',
-                      header: t('Customer'),
-                      cellClassName: 'tabular-nums',
-                      cell: (row) =>
-                        formatUserIdentity(
-                          row.user_id,
-                          (row as SiteEarningReviewRow).username
-                        ),
-                    },
-                    {
-                      id: 'task',
-                      header: t('Task'),
-                      cell: (row) => (
-                        <code className='font-mono text-xs break-all'>
-                          {row.root_operation_key}
-                        </code>
+                tableClassName='min-w-[760px]'
+                tableProps={{
+                  'aria-label': t('Site earnings needing review'),
+                }}
+                data={rows}
+                getRowKey={(row) => row.operation_key}
+                emptyContent={
+                  <EmptyState
+                    className='min-h-24'
+                    title={t('Nothing to review')}
+                  />
+                }
+                columns={[
+                  {
+                    id: 'time',
+                    header: t('Time'),
+                    cell: (row) => formatTimestamp(row.created_at),
+                  },
+                  {
+                    id: 'site',
+                    header: t('Site ID'),
+                    cell: (row) => row.site_id,
+                  },
+                  {
+                    id: 'customer',
+                    header: t('Customer'),
+                    cellClassName: 'tabular-nums',
+                    cell: (row) =>
+                      formatUserIdentity(
+                        row.user_id,
+                        (row as SiteEarningReviewRow).username
                       ),
-                    },
-                    {
-                      id: 'amount',
-                      header: t('Site earnings'),
-                      cellClassName: 'tabular-nums',
-                      cell: (row) => formatQuota(row.quota),
-                    },
-                    {
-                      id: 'actions',
-                      header: t('Actions'),
-                      className: 'text-right',
-                      cellClassName: 'text-right',
-                      cell: (row) =>
-                        props.canResolve ? (
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setReviewing(row)}
-                          >
-                            {t('Review')}
-                          </Button>
-                        ) : null,
-                    },
-                  ]}
-                />
-                <PageSwitcher
-                  page={page}
-                  total={Number(query.data.total) || 0}
-                  pageSize={PAGE_SIZE}
-                  onPageChange={setPage}
-                />
-              </>
-            )
-          )}
+                  },
+                  {
+                    id: 'task',
+                    header: t('Task'),
+                    cell: (row) => (
+                      <code className='font-mono text-xs break-all'>
+                        {row.root_operation_key}
+                      </code>
+                    ),
+                  },
+                  {
+                    id: 'amount',
+                    header: t('Site earnings'),
+                    cellClassName: 'tabular-nums',
+                    cell: (row) => formatQuota(row.quota),
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-right',
+                    cellClassName: 'text-right',
+                    cell: (row) =>
+                      props.canResolve ? (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          onClick={() => setReviewing(row)}
+                        >
+                          {t('Review')}
+                        </Button>
+                      ) : null,
+                  },
+                ]}
+              />
+              <PageSwitcher
+                page={page}
+                total={Number(query.data.total) || 0}
+                pageSize={PAGE_SIZE}
+                onPageChange={setPage}
+              />
+            </>
+          )
+        )}
       </ContentSection>
       {reviewing && (
         <SiteEarningReviewDialog

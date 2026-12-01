@@ -27,7 +27,6 @@ For commercial licensing, please contact support@quantumnous.com
  * stay intact; executable custom expressions do not imply fixed unit prices.
  */
 
-import type { BillingUsageSchema } from '../types'
 import {
   readTaskTierChain,
   readTimeTokenPricing,
@@ -35,6 +34,8 @@ import {
   type TokenTier,
 } from '@/lib/billing-engine/display'
 import { compileBillingExpression } from '@/lib/billing-engine/parser'
+
+import type { BillingUsageSchema } from '../types'
 import {
   BILLING_VAR_KEY_TO_FIELD,
   type ParsedTaskTier,

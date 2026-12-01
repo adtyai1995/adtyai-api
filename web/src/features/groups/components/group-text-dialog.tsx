@@ -92,7 +92,9 @@ export function GroupTextDialog(props: GroupTextDialogProps) {
         props.onOpenChange(open)
       }}
       title={t('Edit group names')}
-      description={t('Users see the group name in their language, or English when it is empty.')}
+      description={t(
+        'Users see the group name in their language, or English when it is empty.'
+      )}
       contentHeight='auto'
       footer={
         <>

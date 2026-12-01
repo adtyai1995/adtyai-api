@@ -18,9 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { LogOtherData } from '../types'
 
-type ResponseModelObservation = NonNullable<
-  LogOtherData['response_model']
->
+type ResponseModelObservation = NonNullable<LogOtherData['response_model']>
 
 /**
  * Decide whether an upstream response model deserves a mismatch warning.

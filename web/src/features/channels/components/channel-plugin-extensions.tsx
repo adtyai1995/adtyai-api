@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
 import { PluginIcon } from '@/components/plugin-icon'
+import { Button } from '@/components/ui/button'
 import { resolveLocalizedText } from '@/lib/localized-text'
 
 import type { TaskPluginOption } from '../api'

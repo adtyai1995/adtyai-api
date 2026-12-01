@@ -19,10 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { ChevronRight, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { SettingsSection } from '@/components/settings/settings-section'
 
 import {
   RULE_KEYS,

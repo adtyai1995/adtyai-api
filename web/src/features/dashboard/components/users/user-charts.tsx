@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Loader2, Users } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -47,13 +46,14 @@ import type {
   ProcessedUserChartData,
   UserChartsFilters,
 } from '@/features/dashboard/types'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useChartPalette } from '@/lib/chart-theme'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useThemeColor } from '@/lib/theme-color'
 import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
-import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { VChartCore } from '@/lib/vchart-core'
+import { VCHART_OPTION } from '@/lib/vchart-runtime'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -315,7 +315,9 @@ export function UserCharts(props: UserChartsProps) {
                   </div>
                 </div>
 
-                <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>{chartBody}</div>
+                <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
+                  {chartBody}
+                </div>
               </div>
             )
           })}

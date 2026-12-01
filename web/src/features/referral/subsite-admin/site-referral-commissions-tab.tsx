@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -96,7 +100,8 @@ export function SiteCommissionsTab(props: {
       id: number
       action: CommissionRiskActionKind
       reason: string
-    }) => postOwnerSiteCommissionRiskAction(input.id, input.action, input.reason),
+    }) =>
+      postOwnerSiteCommissionRiskAction(input.id, input.action, input.reason),
     onSuccess: (_data, variables) => {
       toast.success(
         variables.action === 'release'

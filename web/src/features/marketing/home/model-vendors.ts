@@ -37,7 +37,12 @@ export const MODEL_VENDORS: ModelVendor[] = [
   { id: 'openai', en: 'OpenAI', zh: 'OpenAI', lobeIcon: 'OpenAI' },
   { id: 'claude', en: 'Claude', zh: 'Claude', lobeIcon: 'Claude.Color' },
   { id: 'gemini', en: 'Gemini', zh: 'Gemini', lobeIcon: 'Gemini.Color' },
-  { id: 'deepseek', en: 'DeepSeek', zh: 'DeepSeek', lobeIcon: 'DeepSeek.Color' },
+  {
+    id: 'deepseek',
+    en: 'DeepSeek',
+    zh: 'DeepSeek',
+    lobeIcon: 'DeepSeek.Color',
+  },
   { id: 'grok', en: 'Grok', zh: 'Grok', lobeIcon: 'Grok' },
   { id: 'qwen', en: 'Qwen', zh: '通义千问', lobeIcon: 'Qwen.Color' },
   { id: 'doubao', en: 'Doubao', zh: '豆包', lobeIcon: 'Doubao.Color' },

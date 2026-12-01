@@ -109,10 +109,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
             props.contentClassName
           )}
         >
-          <AlertCircle
-            className='text-destructive size-6'
-            aria-hidden='true'
-          />
+          <AlertCircle className='text-destructive size-6' aria-hidden='true' />
           <p className='text-[14px] font-semibold'>{props.error}</p>
           {props.onRetry && (
             <Button variant='outline' size='sm' onClick={props.onRetry}>

@@ -106,7 +106,7 @@ export function Wallet(props: WalletProps) {
               <Megaphone aria-hidden='true' />
               <AlertTitle>{t('Wallet Announcement')}</AlertTitle>
               <AlertDescription className='mt-1'>
-                <p className='whitespace-pre-wrap break-words text-sm'>
+                <p className='text-sm break-words whitespace-pre-wrap'>
                   {walletNotice}
                 </p>
               </AlertDescription>

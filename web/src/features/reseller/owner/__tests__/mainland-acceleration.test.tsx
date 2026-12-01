@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -72,7 +78,10 @@ function renderWithQuery(ui: ReactNode) {
   )
 }
 
-function makeOwnerSite(domains: SiteDomain[], overrides: Partial<OwnerSite> = {}): OwnerSite {
+function makeOwnerSite(
+  domains: SiteDomain[],
+  overrides: Partial<OwnerSite> = {}
+): OwnerSite {
   return {
     id: 1,
     status: 'active',
@@ -154,10 +163,14 @@ describe('owner custom domain streamlined flow and optional mainland acceleratio
     // Redundant top CNAME banner and duplicate platform domain card are gone.
     expect(screen.queryByText('Default CNAME target')).toBeNull()
     expect(screen.queryByText('DNS CNAME target')).toBeNull()
-    expect(screen.queryByText('Platform domains are managed by the platform')).toBeNull()
+    expect(
+      screen.queryByText('Platform domains are managed by the platform')
+    ).toBeNull()
 
     // Mainland acceleration starts collapsed with calm "Not configured" status and no raw error text.
-    expect(screen.getByText('Mainland China acceleration (optional)')).toBeTruthy()
+    expect(
+      screen.getByText('Mainland China acceleration (optional)')
+    ).toBeTruthy()
     expect(screen.getByText('Not configured')).toBeTruthy()
     expect(screen.queryByText('_acme-challenge.www.shop.example')).toBeNull()
     expect(screen.queryByText(/add CNAME/)).toBeNull()
@@ -167,7 +180,9 @@ describe('owner custom domain streamlined flow and optional mainland acceleratio
     fireEvent.click(screen.getByRole('button', { name: 'Configure' }))
     expect(screen.getByText('_acme-challenge.www.shop.example')).toBeTruthy()
     expect(screen.getByText('d10-aabbccdd.acme.adtyaicf.top')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Check certificate' })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: 'Check certificate' })
+    ).toBeTruthy()
     expect(
       screen.getByText(
         'Step 2 will appear automatically once the domain is active and the edge certificate is ready.'

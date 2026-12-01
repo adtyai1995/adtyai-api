@@ -17,13 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
@@ -41,19 +41,19 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { uploadReferralAsset } from '@/features/referral/api'
-import { PageSwitcher } from '@/components/data-table'
-import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_STATUS_VARIANTS,
 } from '@/features/referral/lib/labels'
 import { CommissionWithdrawalPayeeCell } from '@/features/referral/shared/commission-withdrawal-payee-cell'
-import { formatUsd } from '@/lib/money-bigint'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
+import { isSafeAssetOrHttpUrl } from '@/lib/url-validation'
 
 import {
   ADMIN_REFERRAL_PAGE_SIZE,
@@ -603,7 +603,9 @@ export function WithdrawalPanel(props: {
             )}
             {paying?.account_type === 'alipay' && (
               <p className='text-muted-foreground text-xs'>
-                {t('Enter a transfer reference or upload a payment proof image.')}
+                {t(
+                  'Enter a transfer reference or upload a payment proof image.'
+                )}
               </p>
             )}
           </div>

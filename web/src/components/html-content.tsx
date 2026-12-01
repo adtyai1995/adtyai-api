@@ -22,7 +22,11 @@ import { useEffect, useMemo, useRef } from 'react'
 import { mentionsRefund } from '@/lib/finance-display'
 import { cn } from '@/lib/utils'
 
-export type HtmlContentVariant = 'inline' | 'footer' | 'isolated' | 'subsite-isolated'
+export type HtmlContentVariant =
+  | 'inline'
+  | 'footer'
+  | 'isolated'
+  | 'subsite-isolated'
 
 interface HtmlContentProps {
   content: string
@@ -185,9 +189,16 @@ function isHttpsUrl(value: string): boolean {
 }
 
 function hideRetiredFooterContent(fragment: DocumentFragment) {
-  for (const element of fragment.querySelectorAll('a, [title], [alt], [aria-label]')) {
-    const labels = ['href', 'title', 'alt', 'aria-label'].map((name) => element.getAttribute(name))
-    if (labels.some(mentionsRefund) || (element.tagName === 'A' && mentionsRefund(element.textContent))) {
+  for (const element of fragment.querySelectorAll(
+    'a, [title], [alt], [aria-label]'
+  )) {
+    const labels = ['href', 'title', 'alt', 'aria-label'].map((name) =>
+      element.getAttribute(name)
+    )
+    if (
+      labels.some(mentionsRefund) ||
+      (element.tagName === 'A' && mentionsRefund(element.textContent))
+    ) {
       element.remove()
     }
   }
@@ -196,7 +207,12 @@ function hideRetiredFooterContent(fragment: DocumentFragment) {
   for (const parent of [...elements, fragment]) {
     for (let i = parent.childNodes.length - 1; i >= 0; i--) {
       const child = parent.childNodes[i]
-      if (child.nodeType === Node.TEXT_NODE && mentionsRefund(child.textContent)) child.remove()
+      if (
+        child.nodeType === Node.TEXT_NODE &&
+        mentionsRefund(child.textContent)
+      ) {
+        child.remove()
+      }
     }
     if ('remove' in parent && mentionsRefund(parent.textContent)) {
       parent.remove()

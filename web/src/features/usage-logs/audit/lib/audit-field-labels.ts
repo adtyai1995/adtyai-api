@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { mentionsRefund } from '@/lib/finance-display'
 import type { TFunction } from 'i18next'
 
+import { mentionsRefund } from '@/lib/finance-display'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { ROLE } from '@/lib/roles'
 

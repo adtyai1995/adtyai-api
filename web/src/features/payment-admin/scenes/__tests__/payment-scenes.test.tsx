@@ -31,12 +31,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { PaymentSceneManager } from '..'
 import {
   getPaymentScenes,
   savePaymentScenes,
   type PaymentSceneConfig,
 } from '../api'
-import { PaymentSceneManager } from '..'
 
 const { requestVerificationMock } = vi.hoisted(() => ({
   requestVerificationMock: vi.fn(),
@@ -88,16 +88,19 @@ function renderWithQuery(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <QueryClientProvider client={client}>{ui}</QueryClientProvider>
-  )
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
 const sampleSceneConfig: PaymentSceneConfig = {
   version: 7,
   provider_options: [{ provider: 'adty_bepusdt', label: 'BEpusdt' }],
   method_options: [
-    { id: 'usdt.trc20', label: 'USDT · TRC20', currency: 'USDT', available: true },
+    {
+      id: 'usdt.trc20',
+      label: 'USDT · TRC20',
+      currency: 'USDT',
+      available: true,
+    },
   ],
   scenes: [
     {
@@ -194,7 +197,9 @@ describe('PaymentSceneManager step-up verification', () => {
     })
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Delete payment scene Wallet Default' })
+      screen.getByRole('button', {
+        name: 'Delete payment scene Wallet Default',
+      })
     )
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy()
@@ -227,7 +232,9 @@ describe('PaymentSceneManager step-up verification', () => {
     })
 
     fireEvent.click(
-      screen.getByRole('button', { name: 'Delete payment scene Wallet Default' })
+      screen.getByRole('button', {
+        name: 'Delete payment scene Wallet Default',
+      })
     )
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy()

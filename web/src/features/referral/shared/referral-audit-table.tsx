@@ -91,7 +91,11 @@ export function ReferralAuditTable({
               {
                 id: 'action',
                 header: t('Action'),
-                cell: (row) => financialDisplayText(formatAction(row.action), t('Financial adjustment')),
+                cell: (row) =>
+                  financialDisplayText(
+                    formatAction(row.action),
+                    t('Financial adjustment')
+                  ),
               },
               {
                 id: 'operator',

@@ -40,9 +40,7 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
 
   const group = props.group?.trim() || ''
   if (!group) {
-    return (
-      <span className='text-muted-foreground text-xs'>{t('Not set')}</span>
-    )
+    return <span className='text-muted-foreground text-xs'>{t('Not set')}</span>
   }
 
   const displayName = groupDisplay.name(group)

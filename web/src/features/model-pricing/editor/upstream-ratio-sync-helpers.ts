@@ -23,6 +23,7 @@ import {
   USD_PRICING_CURRENCY,
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
+import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import {
   BILLING_PRICING_VARS,
   splitBillingExprAndRequestRules,
@@ -36,7 +37,6 @@ import type {
   PricingSyncValues,
 } from '../types'
 import { MODELS_DEV_PRESET_ID, MODELS_DEV_PRESET_NAME } from './constants'
-import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import type {
   PriceAdjustment,
   AdjustedSyncPrice,

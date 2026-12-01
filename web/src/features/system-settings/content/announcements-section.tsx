@@ -19,10 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { NotificationManager } from '@/features/notifications/announcements/components/notification-manager'
-
 import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { SettingsSection } from '@/components/settings/settings-section'
+import { NotificationManager } from '@/features/notifications/announcements/components/notification-manager'
+
 import { useUpdateOption } from '../hooks/use-update-option'
 
 type AnnouncementsSectionProps = {

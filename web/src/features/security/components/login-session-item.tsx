@@ -24,9 +24,8 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
-import type { LoginSession } from '@/stores/auth-store'
-
 import { loginMethodLabel, sessionDevice } from '@/lib/login-session-utils'
+import type { LoginSession } from '@/stores/auth-store'
 
 interface LoginSessionItemProps {
   session: LoginSession

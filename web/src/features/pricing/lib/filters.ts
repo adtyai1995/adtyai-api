@@ -16,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { compileBillingExpression } from '@/lib/billing-engine/parser'
+import { visitExpression } from '@/lib/billing-engine/types'
+
 import {
   SORT_OPTIONS,
   FILTER_ALL,
@@ -26,8 +29,6 @@ import {
   type SortOption,
 } from '../constants'
 import type { PricingModel } from '../types'
-import { compileBillingExpression } from '@/lib/billing-engine/parser'
-import { visitExpression } from '@/lib/billing-engine/types'
 import {
   getCardExamplePrice,
   getDynamicPricingSummary,

@@ -17,13 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { AlertTriangle, Download } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
+import { PluginIcon } from '@/components/plugin-icon'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
@@ -33,6 +33,7 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { MODEL_PRICING_ISSUES_QUERY_KEY } from '@/lib/pricing-issues'
 
 import {
@@ -57,7 +58,6 @@ import type { MarketplacePlugin, MarketplaceSource } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
 import { PluginChangelogPanel } from './plugin-changelog-panel'
-import { PluginIcon } from '@/components/plugin-icon'
 import { PluginIntegrityCheck } from './plugin-integrity-check'
 import { SourceDiff } from './source-diff'
 
@@ -304,223 +304,227 @@ function MarketplaceInstallContent(
           if (installMutation.isPending || verification.isActive) return
           props.onOpenChange(nextOpen)
         }}
-      contentClassName='sm:max-w-3xl'
-      headerClassName='gap-1.5 pr-6'
-      bodyClassName='space-y-3'
-      descriptionClassName='pl-12 text-xs break-words'
-      title={
-        <span className='flex min-w-0 items-center gap-3'>
-          <PluginIcon
-            plugin={{
-              ...target.plugin,
-              iconSrc: sourceQuery.data?.icon ?? undefined,
-            }}
-            size={36}
-          />
-          <span className='min-w-0 text-lg font-semibold break-words'>
-            {t('Install {{name}}', { name: target.plugin.name })}
-          </span>
-        </span>
-      }
-      description={t('{{key}} · from {{source}}', {
-        key: pluginKey,
-        source: target.source.name,
-      })}
-      footer={
-        <>
-          <Button
-            variant='outline'
-            disabled={installMutation.isPending || verification.isActive}
-            onClick={() => props.onOpenChange(false)}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            disabled={
-              !entry ||
-              !sourceQuery.data ||
-              sourceQuery.isFetching ||
-              sourceQuery.isError ||
-              digestMismatch ||
-              digestUnavailable ||
-              installMutation.isPending
-            }
-            onClick={() => installMutation.mutate()}
-          >
-            <Download />
-            {confirmLabel}
-          </Button>
-        </>
-      }
-    >
-      <div className='space-y-2'>
-        <Combobox
-          aria-label={t('Select version')}
-          value={selectedVersion}
-          disabled={
-            target.plugin.versions.length <= 1 || installMutation.isPending
-          }
-          options={target.plugin.versions.map((version) => {
-            const labels = [version.version]
-            if (version.version === target.plugin.latest) {
-              labels.push(t('Latest version'))
-            }
-            if (
-              target.installState.status !== 'not_installed' &&
-              version.version === target.installState.installedVersion
-            ) {
-              labels.push(t('Active version'))
-            }
-            return { value: version.version, label: labels.join(' · ') }
-          })}
-          onValueChange={(version) => {
-            if (
-              !version ||
-              version === selectedVersion ||
-              installMutation.isPending
-            ) {
-              return
-            }
-            installMutation.reset()
-            setSelectedVersion(version)
-            if (
-              target.installState.status !== 'not_installed' &&
-              reviewTab !== 'changelog'
-            ) {
-              setReviewTab(
-                version === target.installState.installedVersion
-                  ? 'details'
-                  : 'diff'
-              )
-            }
-          }}
-        />
-        {target.installState.status !== 'not_installed' && (
-          <p className='text-muted-foreground text-xs'>
-            {t('Current v{{from}} → install v{{to}}', {
-              from: target.installState.installedVersion,
-              to: selectedVersion,
-            })}
-          </p>
-        )}
-      </div>
-      <Tabs
-        value={reviewTab}
-        onValueChange={setReviewTab}
-        className='min-w-0 gap-3'
-      >
-        <div className='min-w-0 overflow-x-auto'>
-          <TabsList
-            className='w-full min-w-max'
-            aria-label={t('Plugin details')}
-          >
-            <TabsTrigger value='details'>{t('Plugin details')}</TabsTrigger>
-            {hasInstalledPlugin && (
-              <TabsTrigger value='diff'>{t('Version differences')}</TabsTrigger>
-            )}
-            <TabsTrigger value='source'>{t('Full source')}</TabsTrigger>
-            <TabsTrigger value='changelog'>{t('Changelog')}</TabsTrigger>
-          </TabsList>
-        </div>
-        {hasInstalledPlugin && (
-          <TabsContent value='diff' className='min-w-0 space-y-2'>
-            {sourceStatus}
-            {installedQuery.isLoading && (
-              <div className='flex items-center gap-2 text-sm'>
-                <Spinner />
-                {t('Loading installed source...')}
-              </div>
-            )}
-            {installedQuery.error && (
-              <p role='alert' className='text-destructive text-sm'>
-                {installedQuery.error.message}
-              </p>
-            )}
-            {sourceQuery.data &&
-              !sourceQuery.isError &&
-              installedQuery.data &&
-              !installedQuery.isError && (
-                <SourceDiff
-                  before={installedQuery.data.source}
-                  after={sourceQuery.data.text}
-                  className='bg-muted/30 max-h-[min(22rem,35vh)]'
-                />
-              )}
-          </TabsContent>
-        )}
-        <TabsContent value='details' className='min-w-0 space-y-2'>
-          {sourceStatus}
-          <MarketplaceCapabilities
-            plugin={target.plugin}
-            version={entry}
-            source={sourceQuery.data?.text}
-            onRetry={() => {
-              void sourceQuery.refetch()
-            }}
-          />
-        </TabsContent>
-        <TabsContent value='changelog' className='min-w-0 space-y-2'>
-          {reviewTab === 'changelog' && (
-            <PluginChangelogPanel
-              indexUrl={target.source.index_url}
-              plugin={target.plugin}
-              version={selectedVersion}
+        contentClassName='sm:max-w-3xl'
+        headerClassName='gap-1.5 pr-6'
+        bodyClassName='space-y-3'
+        descriptionClassName='pl-12 text-xs break-words'
+        title={
+          <span className='flex min-w-0 items-center gap-3'>
+            <PluginIcon
+              plugin={{
+                ...target.plugin,
+                iconSrc: sourceQuery.data?.icon ?? undefined,
+              }}
+              size={36}
             />
-          )}
-        </TabsContent>
-        <TabsContent value='source' className='min-w-0 space-y-2'>
-          {sourceStatus}
-          {!sourceQuery.isError && sourcePreview}
-        </TabsContent>
-      </Tabs>
-
-      <Alert className='border-amber-500/20 bg-warning/5 py-2 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400'>
-        <AlertTriangle />
-        <AlertDescription className='text-foreground/80 text-xs leading-relaxed'>
-          {t(
-            'Plugins can access channel credentials. Review the source and differences before installing.'
-          )}
-        </AlertDescription>
-      </Alert>
-      <PluginIntegrityCheck
-        compact
-        sourceAvailable={Boolean(sourceQuery.data)}
-        expected={entry?.sha256}
-        digest={sourceQuery.data?.digest}
-        isLoading={sourceQuery.isFetching}
-      />
-
-      {target.installState.status === 'diverged' && (
-        <Alert>
-          <AlertTitle>{t('Installed version is not in this index')}</AlertTitle>
-          <AlertDescription>
-            {t(
-              'v{{installed}} is installed but this source does not list it. Installing replaces it with v{{target}}.',
-              {
-                installed: target.installState.installedVersion,
-                target: selectedVersion,
+            <span className='min-w-0 text-lg font-semibold break-words'>
+              {t('Install {{name}}', { name: target.plugin.name })}
+            </span>
+          </span>
+        }
+        description={t('{{key}} · from {{source}}', {
+          key: pluginKey,
+          source: target.source.name,
+        })}
+        footer={
+          <>
+            <Button
+              variant='outline'
+              disabled={installMutation.isPending || verification.isActive}
+              onClick={() => props.onOpenChange(false)}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              disabled={
+                !entry ||
+                !sourceQuery.data ||
+                sourceQuery.isFetching ||
+                sourceQuery.isError ||
+                digestMismatch ||
+                digestUnavailable ||
+                installMutation.isPending
               }
+              onClick={() => installMutation.mutate()}
+            >
+              <Download />
+              {confirmLabel}
+            </Button>
+          </>
+        }
+      >
+        <div className='space-y-2'>
+          <Combobox
+            aria-label={t('Select version')}
+            value={selectedVersion}
+            disabled={
+              target.plugin.versions.length <= 1 || installMutation.isPending
+            }
+            options={target.plugin.versions.map((version) => {
+              const labels = [version.version]
+              if (version.version === target.plugin.latest) {
+                labels.push(t('Latest version'))
+              }
+              if (
+                target.installState.status !== 'not_installed' &&
+                version.version === target.installState.installedVersion
+              ) {
+                labels.push(t('Active version'))
+              }
+              return { value: version.version, label: labels.join(' · ') }
+            })}
+            onValueChange={(version) => {
+              if (
+                !version ||
+                version === selectedVersion ||
+                installMutation.isPending
+              ) {
+                return
+              }
+              installMutation.reset()
+              setSelectedVersion(version)
+              if (
+                target.installState.status !== 'not_installed' &&
+                reviewTab !== 'changelog'
+              ) {
+                setReviewTab(
+                  version === target.installState.installedVersion
+                    ? 'details'
+                    : 'diff'
+                )
+              }
+            }}
+          />
+          {target.installState.status !== 'not_installed' && (
+            <p className='text-muted-foreground text-xs'>
+              {t('Current v{{from}} → install v{{to}}', {
+                from: target.installState.installedVersion,
+                to: selectedVersion,
+              })}
+            </p>
+          )}
+        </div>
+        <Tabs
+          value={reviewTab}
+          onValueChange={setReviewTab}
+          className='min-w-0 gap-3'
+        >
+          <div className='min-w-0 overflow-x-auto'>
+            <TabsList
+              className='w-full min-w-max'
+              aria-label={t('Plugin details')}
+            >
+              <TabsTrigger value='details'>{t('Plugin details')}</TabsTrigger>
+              {hasInstalledPlugin && (
+                <TabsTrigger value='diff'>
+                  {t('Version differences')}
+                </TabsTrigger>
+              )}
+              <TabsTrigger value='source'>{t('Full source')}</TabsTrigger>
+              <TabsTrigger value='changelog'>{t('Changelog')}</TabsTrigger>
+            </TabsList>
+          </div>
+          {hasInstalledPlugin && (
+            <TabsContent value='diff' className='min-w-0 space-y-2'>
+              {sourceStatus}
+              {installedQuery.isLoading && (
+                <div className='flex items-center gap-2 text-sm'>
+                  <Spinner />
+                  {t('Loading installed source...')}
+                </div>
+              )}
+              {installedQuery.error && (
+                <p role='alert' className='text-destructive text-sm'>
+                  {installedQuery.error.message}
+                </p>
+              )}
+              {sourceQuery.data &&
+                !sourceQuery.isError &&
+                installedQuery.data &&
+                !installedQuery.isError && (
+                  <SourceDiff
+                    before={installedQuery.data.source}
+                    after={sourceQuery.data.text}
+                    className='bg-muted/30 max-h-[min(22rem,35vh)]'
+                  />
+                )}
+            </TabsContent>
+          )}
+          <TabsContent value='details' className='min-w-0 space-y-2'>
+            {sourceStatus}
+            <MarketplaceCapabilities
+              plugin={target.plugin}
+              version={entry}
+              source={sourceQuery.data?.text}
+              onRetry={() => {
+                void sourceQuery.refetch()
+              }}
+            />
+          </TabsContent>
+          <TabsContent value='changelog' className='min-w-0 space-y-2'>
+            {reviewTab === 'changelog' && (
+              <PluginChangelogPanel
+                indexUrl={target.source.index_url}
+                plugin={target.plugin}
+                version={selectedVersion}
+              />
+            )}
+          </TabsContent>
+          <TabsContent value='source' className='min-w-0 space-y-2'>
+            {sourceStatus}
+            {!sourceQuery.isError && sourcePreview}
+          </TabsContent>
+        </Tabs>
+
+        <Alert className='bg-warning/5 border-amber-500/20 py-2 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400'>
+          <AlertTriangle />
+          <AlertDescription className='text-foreground/80 text-xs leading-relaxed'>
+            {t(
+              'Plugins can access channel credentials. Review the source and differences before installing.'
             )}
           </AlertDescription>
         </Alert>
-      )}
+        <PluginIntegrityCheck
+          compact
+          sourceAvailable={Boolean(sourceQuery.data)}
+          expected={entry?.sha256}
+          digest={sourceQuery.data?.digest}
+          isLoading={sourceQuery.isFetching}
+        />
 
-      {installMutation.error && (
-        <div className='space-y-1'>
-          <p className='text-destructive text-sm font-medium'>
-            {t('Plugin installation failed')}
-          </p>
-          {/* Verbatim: preflight rejections name the conflicting plugin. */}
-          <p className='text-destructive text-sm whitespace-pre-wrap'>
-            {installMutation.error.message}
-          </p>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'Marketplace installs never force past a conflict. Resolve it on the task plugins page, then install again.'
-            )}
-          </p>
-        </div>
-      )}
+        {target.installState.status === 'diverged' && (
+          <Alert>
+            <AlertTitle>
+              {t('Installed version is not in this index')}
+            </AlertTitle>
+            <AlertDescription>
+              {t(
+                'v{{installed}} is installed but this source does not list it. Installing replaces it with v{{target}}.',
+                {
+                  installed: target.installState.installedVersion,
+                  target: selectedVersion,
+                }
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {installMutation.error && (
+          <div className='space-y-1'>
+            <p className='text-destructive text-sm font-medium'>
+              {t('Plugin installation failed')}
+            </p>
+            {/* Verbatim: preflight rejections name the conflicting plugin. */}
+            <p className='text-destructive text-sm whitespace-pre-wrap'>
+              {installMutation.error.message}
+            </p>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Marketplace installs never force past a conflict. Resolve it on the task plugins page, then install again.'
+              )}
+            </p>
+          </div>
+        )}
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
     </>

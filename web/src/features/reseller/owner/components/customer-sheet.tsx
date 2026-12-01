@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -30,6 +29,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { PasswordInput } from '@/components/password-input'
+import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -44,17 +44,17 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import type { SiteOwnerAction } from '@/features/auth/secure-verification'
-import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
-import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { formatBonusRateFraction } from '@/features/wallet/adty/api'
 import { ORDER_STATUS_LABELS } from '@/features/wallet/adty/lib/methods'
-import { formatUsd } from '@/lib/money-bigint'
 import type { AdtyOrderStatus } from '@/features/wallet/adty/types'
 import { WalletLotProjectionLines } from '@/features/wallet/components/wallet-lot-projection'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuota, formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsd } from '@/lib/money-bigint'
 import { accountPasswordSchema } from '@/lib/password-policy'
 
 import {
@@ -360,7 +360,10 @@ export function CustomerSheet(props: {
               aria-labelledby='customer-password-title'
             >
               <div className='space-y-1'>
-                <h3 id='customer-password-title' className='text-sm font-medium'>
+                <h3
+                  id='customer-password-title'
+                  className='text-sm font-medium'
+                >
                   {t('Password Management')}
                 </h3>
                 <p className='text-muted-foreground text-xs'>

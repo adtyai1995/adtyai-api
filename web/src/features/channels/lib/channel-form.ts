@@ -140,7 +140,8 @@ export function transformChannelToFormDefaults(
     try {
       const parsed: unknown = JSON.parse(channel.settings)
       if (isJsonObjectValue(parsed)) {
-        vertexKeyType = parsed.vertex_key_type === 'api_key' ? 'api_key' : 'json'
+        vertexKeyType =
+          parsed.vertex_key_type === 'api_key' ? 'api_key' : 'json'
         vertexProjectId =
           typeof parsed.vertex_project_id === 'string'
             ? parsed.vertex_project_id

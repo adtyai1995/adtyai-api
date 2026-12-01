@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -252,7 +256,9 @@ export function SiteMarginVoucherPanel(
         title: t('Confirm it is you'),
         description:
           input.kind === 'freeze'
-            ? t('Freezing a margin recharge code requires a fresh verification.')
+            ? t(
+                'Freezing a margin recharge code requires a fresh verification.'
+              )
             : t(
                 'Cancelling a margin recharge code requires a fresh verification.'
               ),

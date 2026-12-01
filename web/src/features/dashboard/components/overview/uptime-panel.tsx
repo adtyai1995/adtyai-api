@@ -23,12 +23,12 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useGroupDisplay } from '@/hooks/use-group-display'
-import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
 import type {
   ModelProbeGroupResult,
   ModelProbeHeartbeat,
 } from '@/features/model-status/api'
+import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -226,7 +226,10 @@ export function UptimePanel() {
 
   const uptimeQuery = useModelProbeStatus()
   const groups = useMemo(
-    () => [...uptimeQuery.groups].sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? '')),
+    () =>
+      [...uptimeQuery.groups].sort((a, b) =>
+        groupDisplay.compare(a.groupId ?? '', b.groupId ?? '')
+      ),
     [uptimeQuery.groups, groupDisplay]
   )
   const errorMessage = uptimeQuery.isError

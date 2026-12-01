@@ -126,7 +126,10 @@ export function StaffDialog(props: {
     target: () => props.staff?.id ?? props.siteId,
     staffRequest: (values) => {
       if (props.mode === 'password' && props.staff) {
-        return { password: values.password, expected_version: props.staff.version }
+        return {
+          password: values.password,
+          expected_version: props.staff.version,
+        }
       }
       const input = {
         display_name: values.display_name,
@@ -136,7 +139,11 @@ export function StaffDialog(props: {
         expected_version: props.staff?.version,
       }
       if (props.mode === 'create') {
-        return { ...input, username:values.username,password:values.password }
+        return {
+          ...input,
+          username: values.username,
+          password: values.password,
+        }
       }
       return input
     },

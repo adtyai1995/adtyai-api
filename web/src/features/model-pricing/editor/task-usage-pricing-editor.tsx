@@ -42,6 +42,7 @@ import {
   type PricingCurrency,
 } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
+import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import {
   combineBillingExpr,
   splitBillingExprAndRequestRules,
@@ -74,7 +75,6 @@ import type {
   BillingUsageSchema,
 } from '@/features/pricing/types'
 
-import { formatPricingNumber } from '@/features/model-pricing/pricing-format'
 import { RequestSimulation } from './request-simulation'
 import { TaskPricingMatrix } from './task-pricing-matrix'
 

@@ -24,13 +24,13 @@ import {
   sidebarBadgeText,
 } from '@/hooks/use-sidebar-badges'
 
+import { computeOwnerFundingPreview } from '../lib/funding-preview'
 import {
   canonicalReferralAssetUrl,
   isValidOptionalHttpUrl,
   validRetailMarkup,
   validSiteReferralRate,
 } from '../lib/site-owner'
-import { computeOwnerFundingPreview } from '../lib/funding-preview'
 import { isSiteOwnerSection, SITE_OWNER_SECTIONS } from '../sections'
 
 describe('adty-site-owner/lib/site-owner', () => {
@@ -86,7 +86,12 @@ describe('adty-site-owner/lib/site-owner', () => {
   it('caps owner funding preview at 2 decimal places and 100,000 USD', () => {
     const wallets = [
       { kind: 'earnings', balance: '200000.00', frozen_balance: '0' },
-      { kind: 'margin', balance: '50000.00', frozen_balance: '0', required_balance: '1000.00' },
+      {
+        kind: 'margin',
+        balance: '50000.00',
+        frozen_balance: '0',
+        required_balance: '1000.00',
+      },
     ] as never
     expect(computeOwnerFundingPreview(wallets, '10.25').valid).toBe(true)
     expect(computeOwnerFundingPreview(wallets, '100000').valid).toBe(true)

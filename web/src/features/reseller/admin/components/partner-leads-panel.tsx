@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, RefreshCw } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -25,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -42,7 +42,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { PageSwitcher } from '@/components/data-table'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -303,7 +303,9 @@ export function PartnerLeadsPanel(props: {
                     <LeadStatusBadge status={lead.status} />
                   </TableCell>
                   <TableCell className='text-xs tabular-nums'>
-                    {lead.created_at > 0 ? formatTimestamp(lead.created_at) : '—'}
+                    {lead.created_at > 0
+                      ? formatTimestamp(lead.created_at)
+                      : '—'}
                   </TableCell>
                   <TableCell className='text-right whitespace-normal'>
                     {lead.status === 'pending' && (
@@ -336,7 +338,7 @@ export function PartnerLeadsPanel(props: {
                         <Button
                           variant='outline'
                           size='sm'
-                          className='h-7 gap-1 px-2 text-xs font-mono'
+                          className='h-7 gap-1 px-2 font-mono text-xs'
                           render={
                             <Link
                               to='/site-admin/sites/$siteId'

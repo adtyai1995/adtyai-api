@@ -60,7 +60,12 @@ export function StepNavigation({
         )}
 
         {isLastStep && (
-          <Button type='button' variant='brand' onClick={onSubmit} disabled={isSubmitting}>
+          <Button
+            type='button'
+            variant='brand'
+            onClick={onSubmit}
+            disabled={isSubmitting}
+          >
             {isSubmitting ? (
               <>
                 <Loader2 className='mr-2 size-4 animate-spin' />

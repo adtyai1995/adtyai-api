@@ -17,12 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import i18next from 'i18next'
 import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 
 import { siteAdminKeys } from '@/features/reseller/admin/api'
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import type { SecurityProof } from '@/lib/secure-verification-types'
@@ -175,7 +175,8 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
     },
     onSuccess: (_data, variables) => {
       const stringValue = String(variables.value)
-      setAuthQueryData<SystemOptionsResponse>(queryClient, 
+      setAuthQueryData<SystemOptionsResponse>(
+        queryClient,
         ['system-options'],
         (current) => {
           if (!current || !Array.isArray(current.data)) return current

@@ -19,14 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useCallback, useEffect, useReducer, useRef } from 'react'
 
 import { AuthOperationError } from '@/lib/secure-verification'
-import type { AuthBundle } from '@/stores/auth-store'
-
-import {
-  checkVerificationMethods,
-  getLoginVerificationRequirements,
-  verify,
-  verifyLogin,
-} from '../api'
 import type {
   RequestVerificationOptions,
   RequestLoginVerificationOptions,
@@ -37,6 +29,14 @@ import type {
   VerificationInput,
   VerificationRequirements,
 } from '@/lib/secure-verification-types'
+import type { AuthBundle } from '@/stores/auth-store'
+
+import {
+  checkVerificationMethods,
+  getLoginVerificationRequirements,
+  verify,
+  verifyLogin,
+} from '../api'
 
 const UI_SUPPORTED_VERIFICATION_METHODS = new Set<string>([
   '2fa',

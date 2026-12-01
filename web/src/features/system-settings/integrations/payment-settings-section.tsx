@@ -26,6 +26,8 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { SettingsForm } from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -42,9 +44,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PaymentChannels } from '@/features/payment-admin/channels'
 import { PaymentSceneManager } from '@/features/payment-admin/scenes'
 
-import { SettingsForm } from '@/components/settings/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
-import { SettingsSection } from '@/components/settings/settings-section'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import {
@@ -248,10 +248,7 @@ export function PaymentSettingsSection({
       return
     }
 
-    const combinedUpdates = [
-      ...tabUpdates,
-      ...(epayCollected?.entries ?? []),
-    ]
+    const combinedUpdates = [...tabUpdates, ...(epayCollected?.entries ?? [])]
 
     const { succeeded } = await updateBatch(combinedUpdates, {
       notifyNoChanges: true,

@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAuthQuery } from '@/hooks/use-auth-query'
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -32,10 +31,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 
 import {
   adtyTopupQueryKeys,
@@ -59,9 +59,9 @@ import type {
 } from '../types'
 
 const PAGE_SIZE = 10
-const STATUS_OPTIONS = (Object.keys(ORDER_STATUS_LABELS) as AdtyOrderStatus[]).filter(
-  (status) => status !== 'refunded'
-)
+const STATUS_OPTIONS = (
+  Object.keys(ORDER_STATUS_LABELS) as AdtyOrderStatus[]
+).filter((status) => status !== 'refunded')
 const METHOD_OPTIONS = Object.keys(METHOD_LABELS)
 
 function dateInputToUnixSeconds(
@@ -312,10 +312,7 @@ export function AdtyTopupHistory(props: {
               cellClassName: 'text-right tabular-nums',
               cell: (row) => {
                 if (!row.ext) return '—'
-                const bonusAmount = formatUsd(
-                  Number(row.ext.bonus_usd),
-                  locale
-                )
+                const bonusAmount = formatUsd(Number(row.ext.bonus_usd), locale)
                 const labelKey = giftFulfillmentStatusLabelKey(
                   row.ext.gift_fulfillment_status
                 )
@@ -368,7 +365,9 @@ export function AdtyTopupHistory(props: {
                     label={t(
                       ORDER_STATUS_LABELS[effectiveStatus] ?? effectiveStatus
                     )}
-                    variant={ORDER_STATUS_VARIANTS[effectiveStatus] ?? 'neutral'}
+                    variant={
+                      ORDER_STATUS_VARIANTS[effectiveStatus] ?? 'neutral'
+                    }
                     copyable={false}
                   />
                 )

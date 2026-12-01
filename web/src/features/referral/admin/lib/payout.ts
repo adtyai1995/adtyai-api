@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatUsdtAmount } from '@/lib/withdrawal-shared'
 import type { ReferralWithdrawal } from '@/features/referral/types'
+import { formatUsdtAmount } from '@/lib/withdrawal-shared'
 
 /** What the admin must pay: USDT net of the fee, CNY at the locked rate, or nothing for balance. */
 export function payoutText(row: ReferralWithdrawal, usd: string): string {

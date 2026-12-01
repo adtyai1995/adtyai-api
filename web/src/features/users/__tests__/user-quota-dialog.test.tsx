@@ -89,9 +89,12 @@ describe('UserQuotaDialog idempotency key binding and rotation (P2-26)', () => {
   })
 
   function fillAddForm() {
-    fireEvent.change(screen.getByPlaceholderText('Enter amount in {{currency}}'), {
-      target: { value: '10' },
-    })
+    fireEvent.change(
+      screen.getByPlaceholderText('Enter amount in {{currency}}'),
+      {
+        target: { value: '10' },
+      }
+    )
     fireEvent.change(screen.getByLabelText('Original order'), {
       target: { value: 'ORD-001' },
     })
@@ -181,9 +184,12 @@ describe('UserQuotaDialog idempotency key binding and rotation (P2-26)', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Subtract' }))
-    fireEvent.change(screen.getByPlaceholderText('Enter amount in {{currency}}'), {
-      target: { value: '2' },
-    })
+    fireEvent.change(
+      screen.getByPlaceholderText('Enter amount in {{currency}}'),
+      {
+        target: { value: '2' },
+      }
+    )
     fireEvent.change(screen.getByLabelText('Original order'), {
       target: { value: 'ORD-SUB-1' },
     })

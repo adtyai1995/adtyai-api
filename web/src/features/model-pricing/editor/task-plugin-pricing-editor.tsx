@@ -25,6 +25,8 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { PluginIcon } from '@/components/plugin-icon'
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -39,9 +41,7 @@ import {
   createDefaultTaskVisualConfig,
   generateTaskExprFromConfig,
 } from '@/features/pricing/lib/task-expr'
-import { PluginIcon } from '@/components/plugin-icon'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 
 type TaskPluginPricingEditorProps = {

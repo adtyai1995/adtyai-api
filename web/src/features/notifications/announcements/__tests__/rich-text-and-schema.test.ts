@@ -26,6 +26,7 @@ import {
   MAX_NOTIFICATION_PLAIN_LENGTH,
   sanitizeNotificationHtml,
 } from '@/lib/notification-rich-text'
+
 import {
   createNotificationSchema,
   formatNotificationRecipients,
@@ -104,7 +105,12 @@ describe('notification multi-recipient schema validation', () => {
 
     const validCombination = rootSchema.safeParse({
       ...baseValid,
-      target_audiences: ['main_users', 'all_site_owners', 'site_users', 'main_teams'],
+      target_audiences: [
+        'main_users',
+        'all_site_owners',
+        'site_users',
+        'main_teams',
+      ],
       target_site_ids: [2, 5],
     })
     expect(validCombination.success).toBe(true)

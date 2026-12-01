@@ -58,9 +58,7 @@ function formatGroupValues(values: GroupFormValues): GroupFormValues {
   }
 }
 
-export function GroupPricingSection(props: {
-  groupDefaults: GroupFormValues
-}) {
+export function GroupPricingSection(props: { groupDefaults: GroupFormValues }) {
   const { t } = useTranslation()
   const { updateBatch, isPending } = useBatchUpdateOptions()
   const groupSchema = useMemo(() => createGroupSchema(t), [t])

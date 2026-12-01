@@ -22,12 +22,6 @@ import {
   authRequestOptions,
   authResult,
 } from '@/lib/secure-verification'
-import type { AuthBundle } from '@/stores/auth-store'
-
-import {
-  clearPasswordEncryptionCache,
-  encryptPassword,
-} from '../lib/password-encryption'
 import type {
   SecurityProof,
   LoginChallenge,
@@ -36,6 +30,12 @@ import type {
   VerificationOperation,
   VerificationRequirements,
 } from '@/lib/secure-verification-types'
+import type { AuthBundle } from '@/stores/auth-store'
+
+import {
+  clearPasswordEncryptionCache,
+  encryptPassword,
+} from '../lib/password-encryption'
 
 export async function checkVerificationMethods(
   scope: SecurityProofScope,

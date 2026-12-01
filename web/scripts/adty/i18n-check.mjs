@@ -35,10 +35,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
-import {
-  BRAND_AND_LITERAL_KEYS,
-  isLikelyUntranslated,
-} from '../sync-i18n.mjs'
+import { BRAND_AND_LITERAL_KEYS, isLikelyUntranslated } from '../sync-i18n.mjs'
 
 const webDir = resolve(import.meta.dirname, '../..')
 const repoRoot = resolve(webDir, '..')
@@ -201,7 +198,9 @@ function unescapeStr(raw, quote) {
       } else if (nx === 'u' && raw[i + 2] === '{') {
         const close = raw.indexOf('}', i + 3)
         if (close > i + 3) {
-          out += String.fromCodePoint(Number.parseInt(raw.slice(i + 3, close), 16))
+          out += String.fromCodePoint(
+            Number.parseInt(raw.slice(i + 3, close), 16)
+          )
           i = close
         } else {
           out += nx
@@ -417,16 +416,56 @@ for (const file of tsFiles) {
 }
 
 const dynamicSources = [
-  ['web/src/features/usage-logs/lib/audit-templates.ts', /:\s*(?=['"`])/g, 'AUDIT_TEMPLATES'],
-  ['web/src/features/usage-logs/audit/lib/audit-field-labels.ts', /:\s*(?=['"`])/g, 'AUDIT_FIELD_LABEL_KEYS'],
-  ['web/src/features/usage-logs/audit/lib/token-audit-operation.ts', /\b(?:key|namedKey)\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/channels/lib/advanced-custom-presets.ts', /\blabel\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/pricing/lib/billing-expr-vars.ts', /\blabel\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/channels/components/dialogs/channel-test-helpers.ts', /\blabel\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/channels/constants.ts', /\d+\s*:\s*(?=['"`])/g, 'TYPE_TO_KEY_PROMPT'],
-  ['web/src/features/referral/member/commission-states.ts', /\blabel\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/channels/components/dialogs/param-override-presets.ts', /\b(?:label|description)\s*:\s*(?=['"`])/g, null],
-  ['web/src/features/payment-admin/scenes/scene-editor.tsx', /\blabel\s*:\s*(?=['"`])/g, null],
+  [
+    'web/src/features/usage-logs/lib/audit-templates.ts',
+    /:\s*(?=['"`])/g,
+    'AUDIT_TEMPLATES',
+  ],
+  [
+    'web/src/features/usage-logs/audit/lib/audit-field-labels.ts',
+    /:\s*(?=['"`])/g,
+    'AUDIT_FIELD_LABEL_KEYS',
+  ],
+  [
+    'web/src/features/usage-logs/audit/lib/token-audit-operation.ts',
+    /\b(?:key|namedKey)\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/lib/advanced-custom-presets.ts',
+    /\blabel\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/pricing/lib/billing-expr-vars.ts',
+    /\blabel\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/components/dialogs/channel-test-helpers.ts',
+    /\blabel\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/constants.ts',
+    /\d+\s*:\s*(?=['"`])/g,
+    'TYPE_TO_KEY_PROMPT',
+  ],
+  [
+    'web/src/features/referral/member/commission-states.ts',
+    /\blabel\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/components/dialogs/param-override-presets.ts',
+    /\b(?:label|description)\s*:\s*(?=['"`])/g,
+    null,
+  ],
+  [
+    'web/src/features/payment-admin/scenes/scene-editor.tsx',
+    /\blabel\s*:\s*(?=['"`])/g,
+    null,
+  ],
   ['web/src/lib/billing-engine/visual.ts', /\bmessage\s*:\s*(?=['"`])/g, null],
 ]
 

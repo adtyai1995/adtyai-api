@@ -26,12 +26,12 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import { SettingsSection } from '@/components/settings/settings-section'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
-import { SettingsSection } from '@/components/settings/settings-section'
 import {
   MAX_IMAGE_INTERVAL_MINUTES,
   MAX_INTERVAL_MINUTES,
