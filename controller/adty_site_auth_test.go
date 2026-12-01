@@ -393,6 +393,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 		Methods:     []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
 	}
 	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
+	assert.Equal(t, int64(1), ch.ConfigVersion)
 	require.NoError(t, pgDB.Create(&model.PaymentOrder{
 		TradeNo:     "PG_EPY_1",
 		UserId:      1,
@@ -416,7 +417,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.NoError(t, model.SaveAdtyEpayChannelWithOptions(ch, model.AdtyEpayChannelSaveOptions{}))
 	reloadedCh, err := model.GetAdtyEpayChannel(ch.Id)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), reloadedCh.ConfigVersion)
+	assert.Equal(t, int64(2), reloadedCh.ConfigVersion)
 
 	// Replace with new channel and delete old on PG18.
 	rep, err := model.ReplaceAdtyEpayChannel(ch.Id, model.AdtyEpayChannelReplaceOptions{
