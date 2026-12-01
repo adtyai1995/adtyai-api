@@ -585,6 +585,13 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		option.Value = normalized
+	case adty_setting.TopupSettingKeyMaxBonusPendingOrders:
+		normalized, valErr := adty_setting.ValidateMaxBonusPendingOrders(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
 	case setting.BEpusdtOptionKeyBaseURL:
 		normalized, valErr := setting.ValidateBEpusdtBaseURL(option.Value.(string))
 		if valErr != nil {

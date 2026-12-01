@@ -207,6 +207,13 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 							Update("required_balance", input.DepositUSD).Error; err != nil {
 							return err
 						}
+						// GAP-P1-08: On tier deposit downgrade, immediately lower cycle_tier_usd
+						// without resetting cycle_used_usd.
+						if err := tx.Model(&model.AdtySiteWallet{}).
+							Where("kind = ? AND site_id IN ? AND cycle_tier_usd > ?", model.AdtySiteWalletMargin, batchIDs, input.DepositUSD).
+							Update("cycle_tier_usd", input.DepositUSD).Error; err != nil {
+							return err
+						}
 					}
 				}
 			}
@@ -428,12 +435,12 @@ func ComputeAdtySiteTierStats(siteID int) (AdtySiteTierStats, error) {
 	return loadAdtySiteTierStatsTx(model.DB, siteID)
 }
 
-// AdtySiteTierPeriodID is the idempotent period for a statistic timestamp.
+// AdtySiteTierPeriodID is the idempotent period for a statistic timestamp (Asia/Shanghai, GAP-P1-09).
 func AdtySiteTierPeriodID(now int64) string {
 	if now < 0 {
 		now = 0
 	}
-	return time.Unix(now, 0).UTC().Format("2006-01-02")
+	return time.Unix(now, 0).In(adtyFixedBusinessLocation()).Format("2006-01-02")
 }
 
 func applyAdtySiteTierAssignmentTx(tx *gorm.DB, siteID int, selected *model.AdtySiteTier, now int64) error {
@@ -454,6 +461,10 @@ func applyAdtySiteTierAssignmentTx(tx *gorm.DB, siteID int, selected *model.Adty
 	}
 	if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).
 		Update("required_balance", required).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ? AND cycle_tier_usd > ?", siteID, model.AdtySiteWalletMargin, required).
+		Update("cycle_tier_usd", required).Error; err != nil {
 		return err
 	}
 	return tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error
@@ -722,6 +733,10 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		}
 		if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).
 			Update("required_balance", selected.DepositUSD).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ? AND cycle_tier_usd > ?", siteID, model.AdtySiteWalletMargin, selected.DepositUSD).
+			Update("cycle_tier_usd", selected.DepositUSD).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error; err != nil {

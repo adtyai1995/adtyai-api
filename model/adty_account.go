@@ -33,10 +33,11 @@ type AdtyAccount struct {
 	WithdrawnUSD        decimal.Decimal  `json:"-" gorm:"type:decimal(28,8);not null;default:0"`
 	ExcessFrozenUSD     decimal.Decimal  `json:"excess_frozen_usd" gorm:"type:decimal(28,8);not null;default:0"`
 	RequiredBalance     decimal.Decimal  `json:"required_balance" gorm:"type:decimal(28,8);not null;default:0"`
-	CycleTierUSD        decimal.Decimal  `json:"cycle_tier_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleUsedUSD        decimal.Decimal  `json:"cycle_used_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleCarryFrozenUSD decimal.Decimal  `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
-	CycleNumber         int64            `json:"cycle_number" gorm:"not null;default:0"`
+	CycleTierUSD               decimal.Decimal  `json:"cycle_tier_usd" gorm:"type:decimal(20,8);not null;default:0"`
+	CycleUsedUSD               decimal.Decimal  `json:"cycle_used_usd" gorm:"type:decimal(20,8);not null;default:0"`
+	CycleCarryFrozenUSD        decimal.Decimal  `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	CycleExternalTopupAccumUSD decimal.Decimal  `json:"cycle_external_topup_accum_usd" gorm:"column:cycle_external_topup_accum_usd;type:decimal(20,8);not null;default:0"`
+	CycleNumber                int64            `json:"cycle_number" gorm:"not null;default:0"`
 	CycleStartedAt      int64            `json:"cycle_started_at" gorm:"not null;default:0"`
 	CycleInitialUSD     *decimal.Decimal `json:"cycle_initial_usd" gorm:"type:decimal(28,8)"`
 	CreatedAt           int64            `json:"created_at" gorm:"autoCreateTime"`

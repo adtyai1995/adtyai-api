@@ -620,6 +620,20 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 	if len(pendingList) >= maxActivePendingAdtyTopUps {
 		return nil, model.ErrAdtyTooManyPendingOrders
 	}
+	if filter.quote != nil && filter.quote.BonusUSD.IsPositive() {
+		maxBonusPending := adty_setting.GetTopupSetting().MaxBonusPendingOrders
+		if maxBonusPending > 0 {
+			bonusPending := 0
+			for i := range pendingList {
+				if pendingList[i].BonusUSD.IsPositive() {
+					bonusPending++
+				}
+			}
+			if bonusPending >= maxBonusPending {
+				return nil, model.ErrAdtyTooManyBonusPendingOrders
+			}
+		}
+	}
 	return nil, nil
 }
 
@@ -651,10 +665,11 @@ func createAdtyOrder(c *gin.Context, draft adtyOrderDraft) (*model.PaymentOrder,
 		PriceSnapshot:        quote.PriceCNYPerUSD,
 		TopupGroupRatio:      quote.TopupGroupRatio,
 		ExpireAt:             draft.expireAt,
-		ChannelId:            draft.channelID,
-		MethodLabel:          draft.methodLabel,
-		MaxActivePending:     maxActivePendingAdtyTopUps,
-		EnforceQuoteSnapshot: true,
+		ChannelId:             draft.channelID,
+		MethodLabel:           draft.methodLabel,
+		MaxActivePending:      maxActivePendingAdtyTopUps,
+		MaxActiveBonusPending: adty_setting.GetTopupSetting().MaxBonusPendingOrders,
+		EnforceQuoteSnapshot:  true,
 	}
 	if draft.provider == model.PaymentProviderAdtyBEpusdt {
 		order.CheckoutGateway = strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")

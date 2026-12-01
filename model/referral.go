@@ -533,6 +533,7 @@ type ReferralWithdrawal struct {
 	SubmittedAt        int64           `json:"submitted_at"`
 	ApprovedAt         int64           `json:"approved_at"`
 	PayoutDeadlineAt   int64           `json:"payout_deadline_at"`
+	CancelDeadline     int64           `json:"cancel_deadline"`
 	PaidAt             int64           `json:"paid_at"`
 	RejectedAt         int64           `json:"rejected_at"`
 	CanceledAt         int64           `json:"canceled_at"`

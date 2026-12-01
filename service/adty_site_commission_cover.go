@@ -3,7 +3,6 @@ package service
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -16,39 +15,28 @@ import (
 
 const (
 	adtySiteCommissionCapKey  = "adty_site_referral.pending_coverage_cap"
-	adtySiteCommissionDaysKey = "adty_site_referral.observation_days"
 	adtySiteBatchThresholdKey = "adty_site_referral.batch_register_threshold"
 	adtySiteBatchWindowKey    = "adty_site_referral.batch_register_window_hours"
 )
 
-type adtySiteCommissionPolicy struct {
-	Cap  decimal.Decimal
-	Days int64
-}
-
-func loadLegacySiteCommissionPolicyTx(tx *gorm.DB) (adtySiteCommissionPolicy, error) {
-	var rows []model.Option
-	if err := tx.Where(map[string]any{"key": []string{adtySiteCommissionCapKey, adtySiteCommissionDaysKey}}).Find(&rows).Error; err != nil {
-		return adtySiteCommissionPolicy{}, err
+func loadLegacySiteCommissionCapTx(tx *gorm.DB) (*decimal.Decimal, error) {
+	var row model.Option
+	res := tx.Where(map[string]any{"key": adtySiteCommissionCapKey}).Limit(1).Find(&row)
+	if res.Error != nil {
+		return nil, res.Error
 	}
-	values := make(map[string]string, len(rows))
-	for _, r := range rows {
-		values[r.Key] = strings.TrimSpace(r.Value)
+	if res.RowsAffected == 0 {
+		return nil, nil
 	}
-	capRaw, capOK := values[adtySiteCommissionCapKey]
-	daysRaw, daysOK := values[adtySiteCommissionDaysKey]
-	if !capOK || !daysOK || capRaw == "" || daysRaw == "" {
-		return adtySiteCommissionPolicy{}, ErrAdtySiteReferralUnset
+	capRaw := strings.TrimSpace(row.Value)
+	if capRaw == "" {
+		return nil, nil
 	}
 	capVal, err := decimal.NewFromString(capRaw)
 	if err != nil || !capVal.IsPositive() {
-		return adtySiteCommissionPolicy{}, ErrAdtySiteReferralUnset
+		return nil, nil
 	}
-	days, err := decimal.NewFromString(daysRaw)
-	if err != nil || !days.IsInteger() || !days.IsPositive() || days.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
-		return adtySiteCommissionPolicy{}, ErrAdtySiteReferralUnset
-	}
-	return adtySiteCommissionPolicy{Cap: capVal, Days: days.IntPart()}, nil
+	return &capVal, nil
 }
 
 // isActiveSiteReferrerUserTx verifies that inviterID is a live, enabled,
@@ -303,31 +291,36 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	if row.Status != model.AdtySiteCommissionPendingCoverage {
 		return nil
 	}
+	// GAP-P1-10: Subsite invite commissions settle immediately upon coverage
+	// with 0 observation days; an unset pending_coverage_cap means uncapped
+	// FIFO coverage (never stalling rows forever in pending_coverage).
 	cap := row.PendingCoverageCap
-	days := row.ObservationDays
 	if cap == nil {
-		legacy, err := loadLegacySiteCommissionPolicyTx(tx)
-		if err == nil {
-			cap = &legacy.Cap
-			if days == 0 {
-				days = legacy.Days
-			}
-		} else if errors.Is(err, ErrAdtySiteReferralUnset) {
+		if site.MarketingPolicy.PendingCoverageCap != nil && site.MarketingPolicy.PendingCoverageCap.IsPositive() {
 			cap = site.MarketingPolicy.PendingCoverageCap
-			if cap == nil {
-				return nil
-			}
-			if days == 0 && site.MarketingPolicy.ObservationDays != nil {
-				days = *site.MarketingPolicy.ObservationDays
-			}
 		} else {
-			return err
+			legacyCap, err := loadLegacySiteCommissionCapTx(tx)
+			if err != nil {
+				return err
+			}
+			cap = legacyCap
 		}
-		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{"pending_coverage_cap": cap, "observation_days": days}).Error; err != nil {
+		if cap != nil || row.ObservationDays != 0 {
+			updates := map[string]any{"observation_days": int64(0)}
+			if cap != nil {
+				updates["pending_coverage_cap"] = cap
+			}
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+	} else if row.ObservationDays != 0 {
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Update("observation_days", int64(0)).Error; err != nil {
 			return err
 		}
 	}
-	if !resume {
+	const days int64 = 0
+	if !resume && cap != nil && cap.IsPositive() {
 		var pending decimal.Decimal
 		if err := tx.Model(&model.ReferralCommission{}).
 			Where("program_kind = ? AND site_id = ? AND status = ? AND id <> ?", model.ReferralProgramSiteInvite, row.SiteId, model.AdtySiteCommissionPendingCoverage, row.Id).
@@ -484,22 +477,21 @@ func applySiteCommissionFreezeTx(tx *gorm.DB, siteID int, kind, tradeNo string, 
 	return take, nil
 }
 
-func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission, now time.Time, days int64) error {
+func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission, now time.Time, _ int64) error {
 	row.Status = model.AdtySiteCommissionCovered
-	if days == 0 {
-		aff, found, err := loadSiteReferralAffiliateTx(tx, row.SiteId, row.InviterId)
-		if err != nil {
-			return err
-		}
-		if !found || aff.SettlementEnabled {
-			row.Status = model.AdtySiteCommissionAvailable
-		}
+	aff, found, err := loadSiteReferralAffiliateTx(tx, row.SiteId, row.InviterId)
+	if err != nil {
+		return err
 	}
+	if !found || aff.SettlementEnabled {
+		row.Status = model.AdtySiteCommissionAvailable
+	}
+	row.ObservationDays = 0
 	row.CoveredAt = now.Unix()
-	row.AvailableAt = now.Unix() + days*86400
+	row.AvailableAt = now.Unix()
 	row.CoveredUSD = siteCommissionNetTargetUSD(row)
 	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-		"status": row.Status, "covered_at": row.CoveredAt, "available_at": row.AvailableAt, "covered_usd": row.CoveredUSD,
+		"status": row.Status, "observation_days": int64(0), "covered_at": row.CoveredAt, "available_at": row.AvailableAt, "covered_usd": row.CoveredUSD,
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 	}).Error
 }

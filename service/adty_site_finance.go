@@ -338,7 +338,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				return nil, ErrAdtySiteWalletInsufficient
 			}
 			if !change.AllowOverdraft {
-				floor, err := adtyMarginRequiredFloorTx(tx, siteID, &wallet)
+				floor, err := adtyMarginExcessFloorTx(tx, siteID, &wallet)
 				if err != nil {
 					return nil, err
 				}
@@ -393,6 +393,8 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		}
 	}
+	cycleAccum := wallet.CycleExternalTopupAccumUSD
+	openedNewCycle := false
 	var backfillRequired *decimal.Decimal
 	if kind == model.AdtySiteWalletMargin && delta.IsPositive() && change.OpenMarginCycle {
 		// RequiredBalance is updated by tier assignment/configuration under
@@ -400,21 +402,48 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		// For legacy sites whose wallet row was just created with required_balance=0,
 		// backfill from the site's current tier deposit floor so the new cycle tier
 		// is never silently opened at $0 (R6-18).
-		cycleTier = wallet.RequiredBalance
+		targetTier := wallet.RequiredBalance
 		if change.CycleTier.IsPositive() {
-			cycleTier = change.CycleTier
+			targetTier = change.CycleTier
 		}
-		if !cycleTier.IsPositive() {
+		if !targetTier.IsPositive() {
 			floor, err := adtyMarginRequiredFloorTx(tx, siteID, &wallet)
 			if err != nil {
 				return nil, err
 			}
 			if floor.IsPositive() {
-				cycleTier = floor
+				targetTier = floor
 				backfillRequired = &floor
 			}
 		}
-		cycleUsed = decimal.Zero
+		if wallet.CycleTierUSD.IsPositive() {
+			// GAP-P1-08: Accumulate qualified margin top-ups within the cycle and only
+			// reset CycleUsedUSD / open a new cycle once cumulative top-ups reach >= 0.1*T.
+			cycleAccum = cycleAccum.Add(delta)
+			threshold := wallet.CycleTierUSD.Mul(decimal.RequireFromString("0.1"))
+			if cycleAccum.GreaterThanOrEqual(threshold) {
+				openedNewCycle = true
+				cycleTier = targetTier
+				cycleUsed = decimal.Zero
+				cycleAccum = decimal.Zero
+			}
+		} else if targetTier.IsPositive() {
+			// GAP-P1-08: Zero-tier (or initial) upgrade into a positive tier opens a cycle
+			// once cumulative qualified top-ups reach >= 0.1*T_current OR post-topup free
+			// net balance reaches >= T_current.
+			cycleAccum = cycleAccum.Add(delta)
+			threshold := targetTier.Mul(decimal.RequireFromString("0.1"))
+			netFreeAfter := after.Sub(frozenAfter).Sub(excessFrozenAfter)
+			if cycleAccum.GreaterThanOrEqual(threshold) || netFreeAfter.GreaterThanOrEqual(targetTier) {
+				openedNewCycle = true
+				cycleTier = targetTier
+				cycleUsed = decimal.Zero
+				cycleAccum = decimal.Zero
+			}
+		} else {
+			cycleTier = decimal.Zero
+			cycleAccum = decimal.Zero
+		}
 	}
 	if kind == model.AdtySiteWalletMargin && !change.MarginExcessOnly && !change.OpenMarginCycle {
 		if delta.IsZero() && change.HoldDelta.IsNegative() && cycleCarryFrozen.IsPositive() {
@@ -456,6 +485,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	updates := map[string]any{
 		"balance": after, "frozen_usd": frozenAfter, "excess_frozen_usd": excessFrozenAfter,
 		"cycle_tier_usd": cycleTier, "cycle_used_usd": cycleUsed, "cycle_carry_frozen_usd": cycleCarryFrozen,
+		"cycle_external_topup_accum_usd": cycleAccum,
 	}
 	if backfillRequired != nil {
 		updates["required_balance"] = *backfillRequired
@@ -470,7 +500,8 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		current := wallet
 		current.Balance, current.FrozenUSD, current.ExcessFrozenUSD = after, frozenAfter, excessFrozenAfter
 		current.CycleTierUSD, current.CycleUsedUSD, current.CycleCarryFrozenUSD = cycleTier, cycleUsed, cycleCarryFrozen
-		if delta.IsPositive() && change.OpenMarginCycle {
+		current.CycleExternalTopupAccumUSD = cycleAccum
+		if openedNewCycle {
 			current.CycleNumber++
 			current.CycleStartedAt = time.Now().Unix()
 			current.CycleInitialUSD = &after
@@ -567,11 +598,10 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 			if err := tx.Model(&model.AdtySiteTier{}).Where("code = ? AND enabled = ?", site.TierCode, true).Count(&configured).Error; err != nil {
 				return err
 			}
-			floor, err := adtyMarginRequiredFloorTx(tx, siteID, &margin)
-			if err != nil {
-				return err
-			}
-			if configured == 0 || !floor.IsPositive() {
+			// GAP-P1-08: Allow zero-margin tiers (DepositUSD == 0) to transfer earnings
+			// into margin (for excess-margin / F_voucher funding) whenever the site's
+			// tier exists and is enabled.
+			if configured == 0 {
 				return common.NewMessage("Margin tier is not configured")
 			}
 		}

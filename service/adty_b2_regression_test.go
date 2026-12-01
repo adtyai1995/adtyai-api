@@ -112,6 +112,8 @@ func TestB2P003HourlySiteConsumeBatchHashIdempotency(t *testing.T) {
 		&model.ReferralCommission{},
 		&model.AdtyOperatingPrincipalEvent{},
 		&model.AdtyCommissionOffset{},
+		&model.AdtyAccount{},
+		&model.AdtyAccountLedger{},
 	)
 	now := time.Now().UTC().Unix()
 	slot := "2026-11-28T10"

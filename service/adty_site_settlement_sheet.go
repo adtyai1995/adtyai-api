@@ -50,95 +50,42 @@ func storeAdtyBusinessTimezoneCache(db *gorm.DB, loc *time.Location) {
 	})
 }
 
-// SaveAdtyBusinessTimezone stores the Root business-day timezone.
-// An empty value clears it. An unset value uses the China business day. Invalid names are refused.
+var adtyFixedShanghaiLoc = func() *time.Location {
+	if loc, err := time.LoadLocation(defaultBusinessTimezone); err == nil && loc != nil {
+		return loc
+	}
+	return time.FixedZone(defaultBusinessTimezone, 8*3600)
+}()
+
+// adtyFixedBusinessLocation returns the platform's fixed Asia/Shanghai (UTC+8)
+// location without ever falling back to UTC (GAP-P1-09).
+func adtyFixedBusinessLocation() *time.Location {
+	return adtyFixedShanghaiLoc
+}
+
+// SaveAdtyBusinessTimezone is retired under GAP-P1-09: business timezone is
+// globally locked to Asia/Shanghai (UTC+8) and cannot be mutated.
 func SaveAdtyBusinessTimezone(raw string) error {
 	name := strings.TrimSpace(raw)
-	if name == "" {
-		if err := model.UpdateOption(adtyBusinessTimezoneKey, ""); err != nil {
-			return err
-		}
-		if loc, err := time.LoadLocation(defaultBusinessTimezone); err == nil {
-			storeAdtyBusinessTimezoneCache(model.DB, loc)
-		} else {
-			InvalidateAdtyBusinessTimezoneCache()
-		}
+	if name == "" || name == defaultBusinessTimezone {
+		storeAdtyBusinessTimezoneCache(model.DB, adtyFixedBusinessLocation())
 		return nil
 	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return common.NewMessage("Invalid parameters")
-	}
-	if err := model.UpdateOption(adtyBusinessTimezoneKey, loc.String()); err != nil {
-		return err
-	}
-	storeAdtyBusinessTimezoneCache(model.DB, loc)
-	return nil
+	return common.NewMessage("Business timezone is fixed to Asia/Shanghai")
 }
 
 func loadAdtyBusinessLocationCached(allowMissingTable bool) (*time.Location, string, error) {
-	db := model.DB
-	if cached := adtyBusinessTimezoneCache.Load(); cached != nil && cached.db == db && cached.loc != nil && time.Now().Unix() < cached.expiresAt {
-		return cached.loc, cached.name, nil
-	}
-	name := defaultBusinessTimezone
-	if db != nil {
-		canRead := true
-		if allowMissingTable {
-			hasOptionTable, err := model.AdtyTableExists(db, &model.Option{})
-			if err != nil {
-				return nil, "", err
-			}
-			canRead = hasOptionTable
-		}
-		if canRead {
-			raw, ok, err := model.ReadOptionFromDB(adtyBusinessTimezoneKey)
-			if err != nil {
-				return nil, "", err
-			}
-			if trimmed := strings.TrimSpace(raw); ok && trimmed != "" {
-				name = trimmed
-			}
-		}
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return nil, "", common.NewMessage("Invalid parameters")
-	}
-	storeAdtyBusinessTimezoneCache(db, loc)
-	return loc, loc.String(), nil
+	_ = allowMissingTable
+	return adtyFixedBusinessLocation(), defaultBusinessTimezone, nil
 }
 
 func loadAdtyBusinessLocation() (*time.Location, string, error) {
-	return loadAdtyBusinessLocationCached(false)
+	return adtyFixedBusinessLocation(), defaultBusinessTimezone, nil
 }
 
 func loadAdtyBusinessLocationTx(tx *gorm.DB) (*time.Location, string, error) {
-	if tx == nil {
-		return loadAdtyBusinessLocation()
-	}
-	name := defaultBusinessTimezone
-	hasOptionTable, err := model.AdtyTableExists(tx, &model.Option{})
-	if err != nil {
-		return nil, "", err
-	}
-	if hasOptionTable {
-		var row model.Option
-		res := tx.Where(&model.Option{Key: adtyBusinessTimezoneKey}).Limit(1).Find(&row)
-		if res.Error != nil {
-			return nil, "", res.Error
-		}
-		if res.RowsAffected > 0 {
-			if trimmed := strings.TrimSpace(row.Value); trimmed != "" {
-				name = trimmed
-			}
-		}
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return nil, "", common.NewMessage("Invalid parameters")
-	}
-	return loc, loc.String(), nil
+	_ = tx
+	return adtyFixedBusinessLocation(), defaultBusinessTimezone, nil
 }
 
 // FreezeAdtyBillingClock records the business clock once when quoting an
@@ -148,8 +95,8 @@ func FreezeAdtyBillingClock(input *billingexpr.RequestInput, snapshot *billingex
 		input.AcceptedAt = time.Unix(snapshot.AcceptedAt, 0).UTC()
 		input.BusinessTimezone = snapshot.BusinessTimezone
 		if input.BusinessTimezone == "" {
-			input.BusinessTimezone = "UTC"
-		} // Legacy terms.
+			input.BusinessTimezone = defaultBusinessTimezone
+		}
 	}
 	if input.AcceptedAt.IsZero() {
 		switch {
@@ -163,22 +110,15 @@ func FreezeAdtyBillingClock(input *billingexpr.RequestInput, snapshot *billingex
 	}
 	input.AcceptedUnix = input.AcceptedAt.Unix()
 	var loc *time.Location
-	if input.BusinessTimezone == "" {
-		cachedLoc, zone, err := loadAdtyBusinessLocationCached(true)
-		if err != nil {
-			return "", err
-		}
-		input.BusinessTimezone = zone
-		loc = cachedLoc
-	} else if input.BusinessTimezone == "UTC" {
-		loc = time.UTC
-	} else if cached := adtyBusinessTimezoneCache.Load(); cached != nil && cached.loc != nil && cached.name == input.BusinessTimezone {
-		loc = cached.loc
+	if input.BusinessTimezone == "" || input.BusinessTimezone == defaultBusinessTimezone {
+		input.BusinessTimezone = defaultBusinessTimezone
+		loc = adtyFixedBusinessLocation()
 	} else {
 		var err error
 		loc, err = time.LoadLocation(input.BusinessTimezone)
 		if err != nil {
-			return "", err
+			input.BusinessTimezone = defaultBusinessTimezone
+			loc = adtyFixedBusinessLocation()
 		}
 	}
 	return input.AcceptedAt.In(loc).Format(time.RFC3339), nil
@@ -871,18 +811,9 @@ type AdtyBusinessTimezoneView struct {
 	Timezone   string `json:"timezone"`
 }
 
-// LoadAdtyBusinessTimezone reports the saved business-day timezone.
-// An unset value uses Asia/Shanghai and is not presented as a saved zone.
+// LoadAdtyBusinessTimezone reports the platform's fixed Asia/Shanghai timezone (GAP-P1-09).
 func LoadAdtyBusinessTimezone() (AdtyBusinessTimezoneView, error) {
-	raw, ok, err := model.ReadOptionFromDB(adtyBusinessTimezoneKey)
-	if err != nil {
-		return AdtyBusinessTimezoneView{}, err
-	}
-	name := strings.TrimSpace(raw)
-	if !ok || name == "" {
-		return AdtyBusinessTimezoneView{Timezone: defaultBusinessTimezone}, nil
-	}
-	return AdtyBusinessTimezoneView{Configured: true, Timezone: name}, nil
+	return AdtyBusinessTimezoneView{Configured: true, Timezone: defaultBusinessTimezone}, nil
 }
 
 // ListAdtySiteSettlementSheets returns one site's sheets, newest day first.

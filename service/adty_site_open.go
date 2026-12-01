@@ -496,12 +496,15 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			}
 		}
 		if resolvedReferrerID > 0 {
-			rate := adtyPartnerDefaultRatePercent()
-			if preset.ReferrerRate != nil {
-				rate = *preset.ReferrerRate
-			}
 			site.ReferrerSiteId = resolvedReferrerID
-			site.ReferrerRate = &rate
+			if preset.ReferrerRate != nil {
+				rate := *preset.ReferrerRate
+				site.ReferrerRate = &rate
+			} else {
+				// GAP-P1-07: Keep referrer_rate NULL unless explicitly overridden so the
+				// site dynamically inherits the live global default partner rate.
+				site.ReferrerRate = nil
+			}
 			site.ReferrerBoundAt = now
 		}
 		if err := tx.Create(site).Error; err != nil {

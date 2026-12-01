@@ -535,12 +535,13 @@ type AdtySitePartnerManageInput struct {
 	BindReferrerSiteId int              `json:"bind_referrer_site_id"`
 	BindReferrerCode   string           `json:"bind_referrer_code"`
 	RatePercent        *decimal.Decimal `json:"rate_percent"`
+	ClearRate          bool             `json:"clear_rate"`
 	Stop               bool             `json:"stop"`
 	Reason             string           `json:"reason"`
 }
 
 // ManageAdtySitePartnerReferral executes Root-only partner referral operations
-// on an existing site: 7-day late bind, rate adjustment, or stop referral.
+// on an existing site: 7-day late bind, rate adjustment/reset, or stop referral.
 func ManageAdtySitePartnerReferral(siteID, operatorID int, input AdtySitePartnerManageInput) (*model.AdtySite, error) {
 	site, _, err := ManageAdtySitePartnerReferralWithAudit(siteID, operatorID, input)
 	return site, err
@@ -553,11 +554,15 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 	bindCode := strings.ToUpper(strings.TrimSpace(input.BindReferrerCode))
 	hasBind := input.BindReferrerSiteId > 0 || bindCode != ""
 	hasRate := input.RatePercent != nil
+	hasClearRate := input.ClearRate
 	hasStop := input.Stop
-	if !hasBind && !hasRate && !hasStop {
+	if !hasBind && !hasRate && !hasClearRate && !hasStop {
 		return nil, "", common.NewMessage("Invalid parameters")
 	}
-	if hasStop && (hasBind || hasRate) {
+	if hasStop && (hasBind || hasRate || hasClearRate) {
+		return nil, "", common.NewMessage("Invalid parameters")
+	}
+	if hasRate && hasClearRate {
 		return nil, "", common.NewMessage("Invalid parameters")
 	}
 	if hasRate {
@@ -629,15 +634,19 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			if now-site.CreatedAt > AdtyPartnerLateBindWindowSeconds {
 				return common.NewMessage("Late binding is only allowed within 7 days of site creation")
 			}
-			// S05-P2-02: Walk referrer ancestry inside the transaction to prevent referral cycles (e.g. A <-> B).
+			// S05-P2-02 / GAP-P1-07: Walk referrer ancestry inside the transaction to prevent referral cycles (e.g. A <-> B)
+			// and reject chains exceeding the 64-hop bound instead of silently truncating.
 			seenAncestors := map[int]bool{site.Id: true, refSite.Id: true}
 			cursorRefID := refSite.ReferrerSiteId
-			for hops := 0; cursorRefID > 0 && hops < 64; hops++ {
+			for hops := 0; cursorRefID > 0; hops++ {
+				if hops >= 64 {
+					return common.NewMessage("Partner referral ancestry depth exceeds limit")
+				}
 				if cursorRefID == site.Id {
 					return common.NewMessage("Partner referral cycle is not allowed")
 				}
 				if seenAncestors[cursorRefID] {
-					break
+					return common.NewMessage("Partner referral cycle is not allowed")
 				}
 				seenAncestors[cursorRefID] = true
 				var parent struct {
@@ -648,9 +657,11 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 				}
 				cursorRefID = parent.ReferrerSiteId
 			}
-			rate := adtyPartnerDefaultRatePercent()
+			// GAP-P1-07: Keep referrer_rate NULL on late bind when no explicit rate is given
+			// so the site dynamically inherits the live global default partner rate.
+			var rateVal any = nil
 			if input.RatePercent != nil {
-				rate = *input.RatePercent
+				rateVal = *input.RatePercent
 			}
 			oldSnap := map[string]any{
 				"referrer_site_id":    site.ReferrerSiteId,
@@ -660,7 +671,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			}
 			updates := map[string]any{
 				"referrer_site_id":    refSite.Id,
-				"referrer_rate":       rate,
+				"referrer_rate":       rateVal,
 				"referrer_bound_at":   now,
 				"referrer_late_bound": true,
 			}
@@ -714,8 +725,12 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			"referrer_site_id": site.ReferrerSiteId,
 			"referrer_rate":    site.ReferrerRate,
 		}
+		var newRate any = nil
+		if hasRate {
+			newRate = *input.RatePercent
+		}
 		updates := map[string]any{
-			"referrer_rate": *input.RatePercent,
+			"referrer_rate": newRate,
 		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
 			return err
@@ -792,6 +807,11 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		return false, nil
 	}
 	grossUSD := supplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+	if res.RowsAffected > 0 && existing.RatePercent.Equal(ratePercent) {
+		priorGross := existing.SupplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+		cumGross := existing.SupplyNetUSD.Add(supplyNetUSD).Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+		grossUSD = cumGross.Sub(priorGross)
+	}
 	if grossUSD.IsZero() {
 		return false, nil
 	}

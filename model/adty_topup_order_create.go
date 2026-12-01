@@ -71,6 +71,19 @@ func CreateAdtyTopUpWithPolicy(order *PaymentOrder, prepare, validate func(*gorm
 				return ErrAdtyTooManyPendingOrders
 			}
 		}
+		if order.MaxActiveBonusPending > 0 && order.Status == common.TopUpStatusPending && order.BonusUSD.IsPositive() {
+			ownerSiteID, scopeBusiness := 0, ""
+			if order.IsOwnerBusiness() {
+				ownerSiteID, scopeBusiness = order.SiteId, order.Business
+			}
+			bonusPendingCount, err := CountUserActiveBonusPendingAdtyTopUpsTx(tx, order.UserId, scopeBusiness, ownerSiteID, now)
+			if err != nil {
+				return err
+			}
+			if bonusPendingCount >= int64(order.MaxActiveBonusPending) {
+				return ErrAdtyTooManyBonusPendingOrders
+			}
+		}
 		return tx.Create(order).Error
 	})
 }
@@ -156,6 +169,20 @@ func CountUserActivePendingAdtyTopUpsForBusinessTx(tx *gorm.DB, userID int, busi
 	var count int64
 	query := tx.Model(&PaymentOrder{}).
 		Where("user_id = ? AND status = ? AND expire_at > ?", userID, common.TopUpStatusPending, now)
+	query = adtyPendingBusinessScope(query, siteID, business)
+	err := query.Count(&count).Error
+	return count, err
+}
+
+// CountUserActiveBonusPendingAdtyTopUpsTx counts unexpired pending orders with
+// positive bonus_usd for a user within the business scope (GAP-P1-19 #2).
+func CountUserActiveBonusPendingAdtyTopUpsTx(tx *gorm.DB, userID int, business string, siteID int, now int64) (int64, error) {
+	if tx == nil {
+		tx = DB
+	}
+	var count int64
+	query := tx.Model(&PaymentOrder{}).
+		Where("user_id = ? AND status = ? AND expire_at > ? AND bonus_usd > 0", userID, common.TopUpStatusPending, now)
 	query = adtyPendingBusinessScope(query, siteID, business)
 	err := query.Count(&count).Error
 	return count, err

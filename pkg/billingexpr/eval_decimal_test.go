@@ -527,9 +527,9 @@ func TestBoundedStringAndHasBuiltinsAndTimezoneCache(t *testing.T) {
 	t2 := instantInZone(ts, "Asia/Shanghai", "")
 	require.Equal(t, t1.Hour(), t2.Hour())
 
-	// Invalid timezone is also cached and falls back to UTC.
+	// Invalid timezone is also cached and falls back to Asia/Shanghai (GAP-P1-09).
 	tBad := instantInZone(ts, "No/Such_Zone", "")
-	require.Equal(t, 12, tBad.Hour())
+	require.Equal(t, 20, tBad.Hour())
 	cachedBad, hitBad := tzLocationCache.Get("No/Such_Zone")
 	require.True(t, hitBad)
 	require.False(t, cachedBad.ok)

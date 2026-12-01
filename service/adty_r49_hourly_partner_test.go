@@ -670,22 +670,24 @@ func TestAdtyBusinessTimezoneCacheAndTaskScheduler(t *testing.T) {
 	InvalidateAdtyBusinessTimezoneCache()
 	t.Cleanup(InvalidateAdtyBusinessTimezoneCache)
 
-	require.NoError(t, SaveAdtyBusinessTimezone("America/New_York"))
+	// GAP-P1-09: Business timezone is fixed to Asia/Shanghai; mutations to other zones are rejected
+	// and legacy DB option overrides are ignored.
+	require.Error(t, SaveAdtyBusinessTimezone("America/New_York"))
+	require.NoError(t, SaveAdtyBusinessTimezone("Asia/Shanghai"))
 	in := &billingexpr.RequestInput{}
 	ts := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 	formatted, err := FreezeAdtyBillingClock(in, nil, ts)
 	require.NoError(t, err)
-	assert.Equal(t, "America/New_York", in.BusinessTimezone)
-	assert.Equal(t, "2026-01-15T07:00:00-05:00", formatted)
+	assert.Equal(t, "Asia/Shanghai", in.BusinessTimezone)
+	assert.Equal(t, "2026-01-15T20:00:00+08:00", formatted)
 
-	// Direct DB update takes effect immediately once cache is invalidated.
 	require.NoError(t, model.UpdateOption(adtyBusinessTimezoneKey, "Asia/Tokyo"))
 	InvalidateAdtyBusinessTimezoneCache()
 	in2 := &billingexpr.RequestInput{}
 	formatted2, err := FreezeAdtyBillingClock(in2, nil, ts)
 	require.NoError(t, err)
-	assert.Equal(t, "Asia/Tokyo", in2.BusinessTimezone)
-	assert.Equal(t, "2026-01-15T21:00:00+09:00", formatted2)
+	assert.Equal(t, "Asia/Shanghai", in2.BusinessTimezone)
+	assert.Equal(t, "2026-01-15T20:00:00+08:00", formatted2)
 
 	// Scheduler recovers from panics and stops cleanly.
 	var ticks atomic.Int32

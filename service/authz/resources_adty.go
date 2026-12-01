@@ -14,7 +14,6 @@ const (
 	ResourceAdtySite     = "adty_site"
 
 	ActionGroup        = "group"
-	ActionQuota        = "quota"
 	ActionDelete       = "delete"
 	ActionManualCredit = "manual_credit"
 	ActionReview       = "review"
@@ -33,7 +32,6 @@ var (
 	AdtyUserCreate      = Permission{Resource: ResourceAdtyUser, Action: ActionCreate}
 	AdtyUserWrite       = Permission{Resource: ResourceAdtyUser, Action: ActionWrite}
 	AdtyUserGroup       = Permission{Resource: ResourceAdtyUser, Action: ActionGroup}
-	AdtyUserQuota       = Permission{Resource: ResourceAdtyUser, Action: ActionQuota}
 	AdtyUserDelete      = Permission{Resource: ResourceAdtyUser, Action: ActionDelete}
 
 	AdtyLogRead   = Permission{Resource: ResourceAdtyLog, Action: ActionRead}

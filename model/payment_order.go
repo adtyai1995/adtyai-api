@@ -117,6 +117,9 @@ type PaymentOrder struct {
 	// MaxActivePending enforces the active unexpired pending cap atomically inside
 	// CreateAdtyTopUpWithPolicy when positive; never persisted.
 	MaxActivePending int `json:"-" gorm:"-"`
+	// MaxActiveBonusPending enforces the active unexpired bonus-order pending cap
+	// atomically inside CreateAdtyTopUpWithPolicy when positive (GAP-P1-19 #2).
+	MaxActiveBonusPending int `json:"-" gorm:"-"`
 	// EnforceQuoteSnapshot instructs CreateAdtyPaymentOrder to reject creation if
 	// transactional bonus/pricing recalculation differs from the pre-tx quote snapshot (C-P2-08).
 	EnforceQuoteSnapshot bool `json:"-" gorm:"-"`
@@ -213,6 +216,13 @@ func (order *PaymentOrder) View() PaymentOrderView {
 	}
 	copied := *order
 	copied.PopulateSubmitForm()
+	// GAP-P1-15: External non-admin order views never project internal "refunded"
+	// status (which is reserved for Root payment-reversal reconciliation).
+	if copied.Status == TopUpStatusRefunded {
+		copied.Status = "closed"
+		copied.RefundReason = ""
+		copied.RefundProof = ""
+	}
 	moneyExact := copied.PayAmount
 	if moneyExact.IsZero() && copied.FaceUSD.IsPositive() {
 		moneyExact = copied.FaceUSD
@@ -270,8 +280,9 @@ var (
 	ErrAdtyTopUpNotCancel       = errors.New("adty topup cannot be canceled")
 	ErrAdtyDuplicatePayment     = errors.New("duplicate payment on a completed order")
 	ErrAdtyOwnerTopupReview     = errors.New("owner margin payment requires review for the original closed site")
-	ErrAdtyEpayChannelRevoked   = common.NewMessage("This payment channel's credentials have been revoked")
-	ErrAdtyTooManyPendingOrders = common.NewMessage("Too many pending payment orders. Please complete or cancel an existing order first")
+	ErrAdtyEpayChannelRevoked        = common.NewMessage("This payment channel's credentials have been revoked")
+	ErrAdtyTooManyPendingOrders      = common.NewMessage("Too many pending payment orders. Please complete or cancel an existing order first")
+	ErrAdtyTooManyBonusPendingOrders = common.NewMessage("Too many pending bonus payment orders. Please complete or cancel an existing order first")
 )
 
 func (order *PaymentOrder) Insert() error {

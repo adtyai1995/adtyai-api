@@ -24,25 +24,6 @@ func GetAdtyBusinessTimezone(c *gin.Context) {
 	common.ApiSuccess(c, view)
 }
 
-func PutAdtyBusinessTimezone(c *gin.Context) {
-	if c.GetInt("role") != common.RoleRootUser {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
-		return
-	}
-	var body struct {
-		Timezone string `json:"timezone"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if err := service.SaveAdtyBusinessTimezone(body.Timezone); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, gin.H{"saved": true})
-}
-
 func GetAdtyOwnerSettlementSheets(c *gin.Context) {
 	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {

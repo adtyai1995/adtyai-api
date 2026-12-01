@@ -303,6 +303,9 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 					}
 				}
 			}
+			if batchSiteID > 0 && prov.BatchKind == AdtyFundBatchKindBonus && AdtyAfterBonusReleasedTx == nil {
+				return common.NewMessage("Site gift guarantee release hook is unavailable")
+			}
 			if err := ReduceAdtyAdjustmentBatchTx(tx, userID, batchSiteID, prov.BatchSource, prov.BatchKind, -delta); err != nil {
 				return err
 			}

@@ -48,6 +48,20 @@ func adtyMarginRequiredFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWa
 	return tier.DepositUSD, nil
 }
 
+// adtyMarginExcessFloorTx returns max(cycle_tier_usd, current_required_floor)
+// for excess-margin funding (owner manual balance, staff top-up, and site vouchers),
+// leaving the shared adtyMarginRequiredFloorTx helper untouched (GAP-P1-08).
+func adtyMarginExcessFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWallet) (decimal.Decimal, error) {
+	reqFloor, err := adtyMarginRequiredFloorTx(tx, siteID, margin)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if margin != nil && margin.CycleTierUSD.GreaterThan(reqFloor) {
+		return margin.CycleTierUSD, nil
+	}
+	return reqFloor, nil
+}
+
 // adtyResolveOwnerFundingSplitTx locks earnings -> margin in canonical order
 // and computes the automatic split: available earnings first, then excess
 // margin strictly above the site level's required deposit floor.
@@ -81,7 +95,7 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 	if earnAvail.IsNegative() {
 		earnAvail = decimal.Zero
 	}
-	floor, err := adtyMarginRequiredFloorTx(tx, siteID, &marginWallet)
+	floor, err := adtyMarginExcessFloorTx(tx, siteID, &marginWallet)
 	if err != nil {
 		return AdtyOwnerFundingSplit{}, err
 	}

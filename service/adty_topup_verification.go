@@ -109,6 +109,7 @@ type AdtySitePartnerReferralContext struct {
 	BindReferrerSiteId int    `json:"bind_referrer_site_id,omitempty"`
 	BindReferrerCode   string `json:"bind_referrer_code,omitempty"`
 	RatePercent        string `json:"rate_percent,omitempty"`
+	ClearRate          bool   `json:"clear_rate,omitempty"`
 	Stop               bool   `json:"stop,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 }
@@ -434,7 +435,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		for key := range fields {
 			switch key {
-			case "site_id", "bind_referrer_site_id", "bind_referrer_code", "rate_percent", "stop", "reason":
+			case "site_id", "bind_referrer_site_id", "bind_referrer_code", "rate_percent", "clear_rate", "stop", "reason":
 			default:
 				return nil, false
 			}
@@ -800,12 +801,13 @@ func AdtySiteWithdrawalReviewOperation(id int64, action string, attempt int, rea
 	return VerificationOperation{Scope: VerificationScopeAdtySiteWithdrawalReview, Context: payload}
 }
 
-func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferrerCode, ratePercent string, stop bool, reason string) VerificationOperation {
+func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferrerCode, ratePercent string, clearRate, stop bool, reason string) VerificationOperation {
 	payload, _ := common.Marshal(AdtySitePartnerReferralContext{
 		SiteID:             siteID,
 		BindReferrerSiteId: bindReferrerSiteID,
 		BindReferrerCode:   strings.TrimSpace(bindReferrerCode),
 		RatePercent:        strings.TrimSpace(ratePercent),
+		ClearRate:          clearRate,
 		Stop:               stop,
 		Reason:             strings.TrimSpace(reason),
 	})

@@ -182,7 +182,7 @@ func TestAdtyResourcesDropUserQuotaAndStaleSiteCopy(t *testing.T) {
 		switch res.Resource {
 		case ResourceAdtyUser:
 			for _, act := range res.Actions {
-				assert.NotEqual(t, ActionQuota, act.Action, "manual quota adjustment must be Root-only and not assignable via adty_user catalog")
+				assert.NotEqual(t, "quota", act.Action, "manual quota adjustment must be Root-only and not assignable via adty_user catalog")
 			}
 		case ResourceAdtySite:
 			for _, act := range res.Actions {

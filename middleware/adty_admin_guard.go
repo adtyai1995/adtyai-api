@@ -108,7 +108,7 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 		return can(authz.AdtyModelWrite, authz.AdtyModelDelete)
 	case "POST /api/user/manage":
 		// 动作由 controller 里的 AdtyCheckManageAction 细分。
-		return can(authz.AdtyUserWrite, authz.AdtyUserQuota, authz.AdtyUserDelete)
+		return can(authz.AdtyUserWrite, authz.AdtyUserDelete)
 	case "DELETE /api/user/:id":
 		return can(authz.AdtyUserDelete)
 	case "DELETE /api/models/:id":

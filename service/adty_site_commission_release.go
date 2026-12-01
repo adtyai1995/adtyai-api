@@ -393,7 +393,23 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if existingCount > 0 {
 				return markSettled()
 			}
-			rawComm := netUSD.Mul(rate).Round(8)
+			// GAP-P1-10: Cumulative-base exact rounding (scale=8) within the same
+			// (site, hour_slot, inviter, invitee, rate) group so split batches match
+			// a single combined batch with zero rounding drift.
+			var priorRows []decimal.Decimal
+			if err := tx.Model(&model.ReferralCommission{}).
+				Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND rate = ? AND hour_slot = ?",
+					model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID, rate, hourSlot).
+				Pluck("base_amount", &priorRows).Error; err != nil {
+				return err
+			}
+			priorBase := decimal.Zero
+			for _, b := range priorRows {
+				priorBase = priorBase.Add(b)
+			}
+			priorGross := priorBase.Mul(rate).Round(8)
+			cumGross := priorBase.Add(netUSD).Mul(rate).Round(8)
+			rawComm := cumGross.Sub(priorGross)
 			effective, _, err := applyAdtyCommissionOffsetTx(
 				tx,
 				model.AdtyCommissionOffsetScopeSiteInvite,
@@ -412,7 +428,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					InviterId:          invite.InviterId,
 					InviteeId:          inviteeID,
 					TradeNo:            tradeNo,
-					FaceUSD:            netUSD,
+					FaceUSD:            netUSD.Round(8),
 					Rate:               rate,
 					AmountUSD:          effective,
 					Status:             model.AdtySiteCommissionRiskHeld,
@@ -420,6 +436,8 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					ObservationDays:    0,
 					CreatedAt:          now,
 				})
+				raw.HourSlot = hourSlot
+				raw.SettlementBaseAmount = netUSD.Round(8)
 				if err := tx.Create(&raw).Error; err != nil {
 					return err
 				}
@@ -429,7 +447,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					InviterId:          invite.InviterId,
 					InviteeId:          inviteeID,
 					TradeNo:            tradeNo,
-					FaceUSD:            netUSD,
+					FaceUSD:            netUSD.Round(8),
 					Rate:               rate,
 					AmountUSD:          effective,
 					Status:             model.AdtySiteCommissionPendingCoverage,
@@ -437,6 +455,8 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					ObservationDays:    0,
 					CreatedAt:          now,
 				})
+				raw.HourSlot = hourSlot
+				raw.SettlementBaseAmount = netUSD.Round(8)
 				if err := tx.Create(&raw).Error; err != nil {
 					return err
 				}

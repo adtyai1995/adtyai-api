@@ -323,6 +323,12 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		}
 		withdrawal.AffiliateId = affiliate.Id
 		withdrawal.IdempotencyKey = &scopedKey
+		if withdrawal.AccountType != model.ReferralWithdrawToBalance {
+			// GAP-P2-10: Freeze cancel_deadline per withdrawal order at creation time
+			// so subsequent CancelWindowMinutes config changes do not mutate existing orders.
+			cancelWinSec := int64(max(cfg.CancelWindowMinutes, 0)) * 60
+			withdrawal.CancelDeadline = withdrawal.SubmittedAt + cancelWinSec
+		}
 		rawWithdrawal := model.FromReferralWithdrawal(withdrawal)
 		if err := tx.Create(&rawWithdrawal).Error; err != nil {
 			return err
@@ -453,7 +459,11 @@ func (s *ReferralService) CancelWithdrawal(withdrawalId, userId int, now int64) 
 		if withdrawal.Status != model.ReferralWithdrawalStatusPending {
 			return common.NewMessage("Only pending withdrawals can be canceled")
 		}
-		if now-withdrawal.SubmittedAt > window {
+		if raw.CancelDeadline > 0 {
+			if now > raw.CancelDeadline {
+				return common.NewMessage("The cancel window has passed")
+			}
+		} else if now-withdrawal.SubmittedAt > window {
 			return common.NewMessage("The cancel window has passed")
 		}
 		return s.releaseWithdrawalTx(tx, &withdrawal, model.ReferralWithdrawalStatusCanceled, userId, "user canceled", now)

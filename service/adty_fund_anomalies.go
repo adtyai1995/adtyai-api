@@ -167,7 +167,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 		if wallet.Kind == model.AdtySiteWalletOperating {
 			operating = wallet.Balance
 		}
-		if wallet.Kind == model.AdtySiteWalletMargin && wallet.CycleTierUSD.IsPositive() {
+		if wallet.Kind == model.AdtySiteWalletMargin {
 			ceiling := decimal.Max(AdtyMarginCycleLimit(wallet.CycleTierUSD), wallet.CycleCarryFrozenUSD)
 			over := wallet.CycleUsedUSD.Add(wallet.FrozenUSD).Sub(ceiling)
 			if over.IsPositive() {

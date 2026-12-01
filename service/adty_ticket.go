@@ -344,11 +344,7 @@ func SearchAdtyTicketPageWithFilter(userId int, filter AdtyTicketSearchFilter, b
 	}
 	loc, _, locErr := loadAdtyBusinessLocation()
 	if locErr != nil || loc == nil {
-		if fallback, fallbackErr := time.LoadLocation(defaultBusinessTimezone); fallbackErr == nil {
-			loc = fallback
-		} else {
-			loc = time.UTC
-		}
+		loc = adtyFixedBusinessLocation()
 	}
 	if dateFrom := strings.TrimSpace(filter.DateFrom); dateFrom != "" {
 		t, parseErr := time.ParseInLocation("2006-01-02", dateFrom, loc)

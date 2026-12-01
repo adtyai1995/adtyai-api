@@ -428,7 +428,7 @@ func adtyTeamTopupTerminalStatusError(status string) error {
 	case common.TopUpStatusFailed:
 		return common.NewMessage("Order checkout failed. Please create a new order")
 	case model.TopUpStatusRefunded:
-		return common.NewMessage("Order has been refunded")
+		return common.NewMessage("Order is closed and no longer payable")
 	case common.TopUpStatusSuccess:
 		return common.NewMessage("Order has already been paid")
 	default:

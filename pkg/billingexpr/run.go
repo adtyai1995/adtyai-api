@@ -121,6 +121,15 @@ type cachedTimeLocation struct {
 
 var tzLocationCache = newBoundedFIFOCache[cachedTimeLocation](256)
 
+const defaultBillingTimezone = "Asia/Shanghai"
+
+var defaultBillingLoc = func() *time.Location {
+	if loc, err := time.LoadLocation(defaultBillingTimezone); err == nil && loc != nil {
+		return loc
+	}
+	return time.FixedZone(defaultBillingTimezone, 8*3600)
+}()
+
 func instantInZone(instant time.Time, tz string, defaultTZ string) time.Time {
 	if instant.IsZero() {
 		instant = time.Now().UTC()
@@ -130,18 +139,18 @@ func instantInZone(instant time.Time, tz string, defaultTZ string) time.Time {
 		tz = strings.TrimSpace(defaultTZ)
 	}
 	if tz == "" {
-		return instant.UTC()
+		return instant.In(defaultBillingLoc)
 	}
 	if cached, hit := tzLocationCache.Get(tz); hit {
 		if !cached.ok || cached.loc == nil {
-			return instant.UTC()
+			return instant.In(defaultBillingLoc)
 		}
 		return instant.In(cached.loc)
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		tzLocationCache.Set(tz, cachedTimeLocation{ok: false})
-		return instant.UTC()
+		return instant.In(defaultBillingLoc)
 	}
 	tzLocationCache.Set(tz, cachedTimeLocation{loc: loc, ok: true})
 	return instant.In(loc)

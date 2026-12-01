@@ -235,6 +235,7 @@ func PutAdtyAdminSitePartnerReferral(c *gin.Context) {
 		BindReferrerSiteId int               `json:"bind_referrer_site_id"`
 		BindReferrerCode   string            `json:"bind_referrer_code"`
 		RatePercent        common.RawMessage `json:"rate_percent"`
+		ClearRate          bool              `json:"clear_rate"`
 		Stop               bool              `json:"stop"`
 		Reason             string            `json:"reason"`
 	}
@@ -251,13 +252,14 @@ func PutAdtyAdminSitePartnerReferral(c *gin.Context) {
 	if ratePercent != nil {
 		rateStr = ratePercent.String()
 	}
-	if middleware.RequireSecurityProof(c, service.AdtySitePartnerReferralOperation(id, body.BindReferrerSiteId, body.BindReferrerCode, rateStr, body.Stop, body.Reason)) == nil {
+	if middleware.RequireSecurityProof(c, service.AdtySitePartnerReferralOperation(id, body.BindReferrerSiteId, body.BindReferrerCode, rateStr, body.ClearRate, body.Stop, body.Reason)) == nil {
 		return
 	}
 	site, eventID, err := service.ManageAdtySitePartnerReferralWithAudit(id, c.GetInt("id"), service.AdtySitePartnerManageInput{
 		BindReferrerSiteId: body.BindReferrerSiteId,
 		BindReferrerCode:   body.BindReferrerCode,
 		RatePercent:        ratePercent,
+		ClearRate:          body.ClearRate,
 		Stop:               body.Stop,
 		Reason:             body.Reason,
 	})

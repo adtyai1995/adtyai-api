@@ -851,7 +851,25 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if existingCount > 0 {
 				return markSettled()
 			}
-			rawComm := netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
+			// GAP-P1-10: Cumulative-base exact rounding (scale=6) within the same
+			// (hour_slot, affiliate, invitee, rate) group so split batches match a
+			// single combined batch with zero rounding drift.
+			rateRounded := rate.Round(4)
+			var priorRows []decimal.Decimal
+			tradePrefix := fmt.Sprintf("consume:%s:u%d:", hourSlot, inviteeUserID)
+			if err := tx.Model(&model.ReferralCommission{}).
+				Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND rate = ? AND (hour_slot = ? OR source_trade_no LIKE ?)",
+					model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID, rateRounded, hourSlot, tradePrefix+"%").
+				Pluck("settlement_base_amount", &priorRows).Error; err != nil {
+				return err
+			}
+			priorBase := decimal.Zero
+			for _, b := range priorRows {
+				priorBase = priorBase.Add(b)
+			}
+			priorGross := priorBase.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
+			cumGross := priorBase.Add(netUSD).Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
+			rawComm := cumGross.Sub(priorGross)
 			effective, _, err := applyAdtyCommissionOffsetTx(
 				tx,
 				model.AdtyCommissionOffsetScopeMainReferral,
@@ -876,11 +894,12 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				SourceType:           model.ReferralSourceConsume,
 				SourceTradeNo:        tradeNo,
 				OrderType:            "consume",
-				BaseAmount:           normalizeReferralMoney(netUSD),
+				HourSlot:             hourSlot,
+				BaseAmount:           netUSD.Round(8),
 				SettlementCurrency:   "USD",
 				SettlementFxRate:     decimal.NewFromInt(1),
-				SettlementBaseAmount: normalizeReferralMoney(netUSD),
-				Rate:                 rate.Round(4),
+				SettlementBaseAmount: netUSD.Round(8),
+				Rate:                 rateRounded,
 				CommissionAmount:     effective,
 			}
 			if affiliate.SettlementEnabled {
