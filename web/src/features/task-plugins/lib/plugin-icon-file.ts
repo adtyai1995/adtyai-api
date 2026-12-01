@@ -24,16 +24,14 @@ import {
 /** Mirrors the gateway's cap on an uploaded plugin logo. */
 export const MAX_PLUGIN_ICON_BYTES = 512 * 1024
 
-export type PluginIconMediaType = 'image/png' | 'image/svg+xml'
+type PluginIconMediaType = 'image/png' | 'image/svg+xml'
 
 /**
  * Media type of a sidecar logo file, decided by extension because browsers
  * report an empty or vendor-specific type for SVG files on some platforms.
  * Returns null for anything that is not icon.svg / icon.png material.
  */
-export function pluginIconMediaType(
-  fileName: string
-): PluginIconMediaType | null {
+function pluginIconMediaType(fileName: string): PluginIconMediaType | null {
   const lower = fileName.toLowerCase()
   if (lower.endsWith('.svg')) return 'image/svg+xml'
   if (lower.endsWith('.png')) return 'image/png'

@@ -229,11 +229,24 @@ export function CommissionWithdrawalPanel(
         )
         return { cancelled: false as const }
       }
+      const ownerProof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: {
+          action: 'commission_withdrawal.review',
+          target: input.row.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Reviewing an invite commission withdrawal requires a fresh verification.'
+        ),
+      })
+      if (!ownerProof?.proof_token) return { cancelled: true as const }
       await reviewOwnerCommissionWithdrawal(
         input.row.id,
         input.approve,
         input.reason,
-        false
+        false,
+        ownerProof.proof_token
       )
       return { cancelled: false as const }
     },
@@ -275,7 +288,25 @@ export function CommissionWithdrawalPanel(
         )
         return { cancelled: false as const }
       }
-      await markOwnerCommissionWithdrawalPaid(row.id, txId.trim(), proof.trim())
+      const ownerProof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: {
+          action: 'commission_withdrawal.paid',
+          target: row.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Marking an invite commission withdrawal as paid requires a fresh verification.'
+        ),
+      })
+      if (!ownerProof?.proof_token) return { cancelled: true as const }
+      await markOwnerCommissionWithdrawalPaid(
+        row.id,
+        txId.trim(),
+        proof.trim(),
+        false,
+        ownerProof.proof_token
+      )
       return { cancelled: false as const }
     },
     onSuccess: (outcome) => {

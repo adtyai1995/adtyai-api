@@ -216,6 +216,29 @@ export function SitePartnerReferralCard(props: {
     onError: (err) => handleServerError(err),
   })
 
+  const clearRateMutation = useMutation({
+    mutationFn: () => {
+      const payload: Parameters<typeof updateSitePartnerReferral>[1] = {
+        clear_rate: true,
+      }
+      if (rateReason.trim() !== '') {
+        payload.reason = rateReason.trim()
+      }
+      return runVerifiedPartnerReferralUpdate(payload)
+    },
+    onSuccess: (updated) => {
+      if (!updated) return
+      setRateValue('')
+      setRateReason('')
+      toast.success(t('Partner referral rate reset to platform default'))
+      void queryClient.invalidateQueries({
+        queryKey: siteAdminKeys.site(site.id),
+      })
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (err) => handleServerError(err),
+  })
+
   const stopMutation = useMutation({
     mutationFn: () => {
       return runVerifiedPartnerReferralUpdate({
@@ -477,12 +500,26 @@ export function SitePartnerReferralCard(props: {
                 variant='brand'
                 disabled={
                   rateMutation.isPending ||
+                  clearRateMutation.isPending ||
                   rateValue.trim() === '' ||
                   updateRateError !== ''
                 }
               >
                 {t('Update Rate')}
               </Button>
+              {site.referrer_rate != null && site.referrer_rate !== '' && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={
+                    rateMutation.isPending || clearRateMutation.isPending
+                  }
+                  onClick={() => clearRateMutation.mutate()}
+                >
+                  {t('Reset to default')}
+                </Button>
+              )}
             </form>
           )}
 

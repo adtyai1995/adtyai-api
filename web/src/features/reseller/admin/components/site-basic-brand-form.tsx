@@ -240,7 +240,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   })
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (
         !canAdmin(
           useAuthStore.getState().auth.user,
@@ -285,9 +285,17 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
       if (clear.length > 0) {
         body.clear = clear
       }
-      return adjustSite(site.id, body)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.adjust',
+        context: { site_id: site.id, action: 'adjust' },
+        title: t('Confirm it is you'),
+        description: t('Updating site settings requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
+      return adjustSite(site.id, body, proof.proof_token)
     },
     onSuccess: (updated) => {
+      if (!updated) return
       const nextBrand = brandSnapshot(parseSiteBrand(updated.brand))
       setBrand(nextBrand)
       setHomePageContent(updated.home_page_content ?? '')
@@ -306,7 +314,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   })
 
   const settlement = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (
         !canAdmin(
           useAuthStore.getState().auth.user,
@@ -315,9 +323,21 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return resumeSiteSettlement(site.id)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.adjust',
+        context: { site_id: site.id, action: 'settlement_resume' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Resuming site settlement requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return resumeSiteSettlement(site.id, proof.proof_token)
     },
-    onSuccess: refresh,
+    onSuccess: (updated) => {
+      if (!updated) return
+      refresh()
+    },
     onError: (err) => handleServerError(err),
   })
 

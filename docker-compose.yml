@@ -15,7 +15,7 @@
 
 # Compose derives container, volume, and network names from this project name.
 # Upgrading an existing stack? Look up its Compose project before starting:
-#   docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' new-api
+#   docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' adtyai-api
 # If it differs from adtyai-api, reuse it with -p or COMPOSE_PROJECT_NAME to keep its database volume.
 name: adtyai-api
 
@@ -26,7 +26,7 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  new-api:
+  adtyai-api:
     image: adtyai-api:local
     build: .
     restart: always
@@ -44,21 +44,24 @@ services:
       - ./data:/data
       - ./logs:/app/logs
     environment:
-      - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api
-#      - LOG_SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api-log # OPTIONAL: Separate PostgreSQL 18 log database
+      - SQL_DSN=postgresql://adtyai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/adtyai?sslmode=disable&TimeZone=Asia/Shanghai
+#      - LOG_SQL_DSN=postgresql://adtyai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/adtyai-log?sslmode=disable&TimeZone=Asia/Shanghai # OPTIONAL: Separate PostgreSQL 18 log database
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
+      - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET}
+      - CRYPTO_SECRET=${CRYPTO_SECRET:?set CRYPTO_SECRET}
+      - ADTY_FLUSH_TOKEN=${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN}
       - TZ=Asia/Shanghai
       - TRUSTED_PROXIES=none
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
       - BATCH_UPDATE_ENABLED=true  # 是否启用批量更新 (Whether to enable batch update)
-      - ADTY_TELEGRAM_ALLOW_NETWORK=1  # 允许向 Telegram 发真实消息（通知机器人与公告同步）；不设则一条都发不出去且只在启动日志里报一次 (Allow real Telegram delivery; unset means nothing is sent)
-      - NODE_NAME=new-api-node-1  # 节点名称，用于审计日志中标识节点身份；多节点/容器部署时建议设置 (Node name used in audit logs; recommended when running multiple instances or in containers)
+      - ADTY_TELEGRAM_ALLOW_NETWORK=0  # Telegram 本期暂缓，默认 0 关闭外部投递且不启动空转协程；正式启用期改为 1 (Telegram deferred; default 0 disables outbound delivery)
+      - NODE_NAME=adtyai-node-1  # 节点名称，用于审计日志中标识节点身份；多节点/容器部署时建议设置 (Node name used in audit logs; recommended when running multiple instances or in containers)
+#      - ADTY_ALLOW_PG_NEWER=false  # 仅向 PostgreSQL 19+ 演进时显式放行，默认强校验 PG 18.x (PG 18.x enforced by default; set true only for PG 19+ migration)
 #      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en or zh-CN; en if unset)
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认 300 秒，如果出现空补全可以尝试改为更大值 (Streaming idle timeout in seconds, default is 300s. Increase if experiencing empty completions)
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
-#      - SESSION_SECRET=random_string  # 多机部署时设置，必须修改这个随机字符串！！ （multi-node deployment, set this to a random string!!!!!!!）
 #      - SESSION_COOKIE_SECURE=true  # true：启用 Secure Refresh Cookie 和严格 refresh/logout OriginGuard；false/未配置：关闭 OriginGuard，仅用于本地 HTTP (true: Secure cookie + strict refresh/logout OriginGuard; false/unset: guard disabled for local HTTP only)
-#      - SESSION_COOKIE_TRUSTED_URL=https://example.com,https://admin.example.com  # Secure=true 时必填的精确 HTTPS Origin；不是 relay CORS 白名单，不支持通配符/路径 (Required exact HTTPS origins when Secure=true; not a relay CORS allowlist, no wildcard/path)
+#      - SESSION_COOKIE_TRUSTED_URL=https://www.adtyai.com  # Secure=true 时必填的精确 HTTPS Origin；不是 relay CORS 白名单，不支持通配符/路径 (Required exact HTTPS origins when Secure=true; not a relay CORS allowlist, no wildcard/path)
 #      - TRUSTED_PROXIES=172.20.0.0/16  # 留空或 none 为严格直连模式（不信任任何代理）；private 信任回环/RFC1918/fc00::/7；生产建议填写精确代理 IP/CIDR (Unset/none trusts no proxies; private trusts loopback/RFC 1918/fc00::/7; production should specify exact proxy IPs/CIDRs)
 #      - USER_SESSION_ACTIVE_LIMIT=50
 #      - USER_SESSION_ISSUANCE_LIMIT=100
@@ -76,7 +79,7 @@ services:
       postgres:
         condition: service_healthy
     networks:
-      - new-api-network
+      - adtyai-network
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/ready | grep -o '\"success\":\\s*true' || exit 1"]
       interval: 30s
@@ -113,7 +116,7 @@ services:
       timeout: 3s
       retries: 10
     networks:
-      - new-api-network
+      - adtyai-network
     logging: *default-logging
 
   postgres:
@@ -129,9 +132,9 @@ services:
     environment:
       TZ: Asia/Shanghai
       PGTZ: Asia/Shanghai
-      POSTGRES_USER: root
+      POSTGRES_USER: adtyai
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-      POSTGRES_DB: new-api
+      POSTGRES_DB: adtyai
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
@@ -140,7 +143,7 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql
     networks:
-      - new-api-network
+      - adtyai-network
     logging: *default-logging
 #    ports:
 #      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
@@ -149,5 +152,5 @@ volumes:
   pg_data:
 
 networks:
-  new-api-network:
+  adtyai-network:
     driver: bridge

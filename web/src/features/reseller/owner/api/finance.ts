@@ -105,23 +105,6 @@ export async function getSiteWithdrawals(
   return requireServerSuccess(res.data).data
 }
 
-/** Uploads an Alipay payout QR or payout proof image (PNG, JPEG or WebP, up to 5 MB) and returns a signed URL. */
-export async function uploadOwnerWithdrawalQR(
-  file: File,
-  purpose?: 'withdrawal_qr' | 'payment_proof'
-): Promise<string> {
-  const form = new FormData()
-  form.append('file', file)
-  if (purpose) {
-    form.append('purpose', purpose)
-  }
-  const res = await api.post<ApiResponse<{ url: string }>>(
-    `${BASE}/withdrawals/qr`,
-    form
-  )
-  return requireServerSuccess(res.data).data.url
-}
-
 export async function createSiteWithdrawal(
   body: {
     site_id: number
@@ -165,12 +148,18 @@ export async function createSiteWithdrawal(
 
 export async function transferEarningToMargin(
   amountUsd: string,
-  idempotencyKey: string = createIdempotencyKey()
+  idempotencyKey: string = createIdempotencyKey(),
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ transferred: boolean }>>(
     `${BASE}/wallets/earning-to-margin`,
     { amount_usd: amountUsd },
-    { headers: { 'Idempotency-Key': idempotencyKey } }
+    {
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+        ...(proofToken ? securityProofConfig(proofToken).headers : {}),
+      },
+    }
   )
   requireServerSuccess(res.data)
 }
@@ -180,6 +169,83 @@ export async function getOwnerWallets(): Promise<SiteWallet[]> {
   const res = await api.get<ApiResponse<SiteWallet[]>>(`${BASE}/wallets`)
   const data = requireServerSuccess(res.data).data
   return Array.isArray(data) ? data : []
+}
+
+export async function getArchivedOwnerWallets(
+  siteId: number
+): Promise<SiteWallet[]> {
+  const res = await api.get<ApiResponse<SiteWallet[]>>(`${BASE}/wallets`, {
+    params: archivedQuery(siteId),
+  })
+  const data = requireServerSuccess(res.data).data
+  return Array.isArray(data) ? data : []
+}
+
+export async function getSiteMarginRefunds(
+  siteId?: number,
+  page = 1,
+  status = ''
+) {
+  const res = await api.get<
+    ApiResponse<{ items: SiteWithdrawal[]; total: number }>
+  >(`${BASE}/margin-refunds`, {
+    params: {
+      ...archivedQuery(siteId),
+      p: page,
+      page_size: OWNER_PAGE_SIZE,
+      status,
+    },
+  })
+  return requireServerSuccess(res.data).data
+}
+
+export async function createSiteMarginRefund(
+  body: {
+    site_id: number
+    amount_usd: string
+    method: string
+    network: string
+    account_no: string
+    expected_rate: string
+    expected_payout?: string
+    idempotencyKey: string
+  },
+  siteId?: number,
+  proof?: string
+): Promise<SiteWithdrawal> {
+  const res = await api.post<ApiResponse<SiteWithdrawal>>(
+    `${BASE}/margin-refunds`,
+    {
+      site_id: body.site_id,
+      amount_usd: body.amount_usd,
+      method: body.method,
+      network: body.network,
+      account_no: body.account_no,
+      expected_rate: body.expected_rate,
+      expected_payout: body.expected_payout,
+    },
+    {
+      params: archivedQuery(siteId),
+      ...(proof ? securityProofConfig(proof) : {}),
+      headers: {
+        'Idempotency-Key': body.idempotencyKey,
+        ...(proof ? securityProofConfig(proof).headers : {}),
+      },
+    }
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function cancelSiteMarginRefund(
+  id: number,
+  siteId?: number
+): Promise<void> {
+  const res = await api.post<ApiResponse<unknown>>(
+    `${BASE}/margin-refunds/${id}/cancel`,
+    undefined,
+    { params: archivedQuery(siteId) }
+  )
+  requireServerSuccess(res.data)
 }
 
 export async function getOwnerWalletLedger(

@@ -33,17 +33,13 @@ import { useAuthStore } from '@/stores/auth-store'
 import { pricingValuesByModel } from './pricing'
 import {
   PRICING_KEYS,
-  type CacheWriteMode,
   type FailedModelPricingSync,
   type FetchUpstreamRatiosRequest,
-  type LegacyBillingDetails,
   type ModelPricingChange,
   type ModelPricingConfig,
-  type ModelPricingDescription,
   type ModelPricingEntry,
   type ModelPricingPluginVariant,
   type PricingOptions,
-  type PricingValues,
   type SaveModelPricingOptions,
   type SaveModelPricingResult,
   type UpstreamChannelsResponse,
@@ -54,7 +50,6 @@ export type {
   FailedModelPricingSync,
   ModelPricingChange,
   ModelPricingConfig,
-  ModelPricingDescription,
   ModelPricingEntry,
   ModelPricingPluginVariant,
   SaveModelPricingOptions,
@@ -74,25 +69,6 @@ export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
     request
   )
   return res.data
-}
-
-export async function previewModelPricing(request: {
-  model_name: string
-  pricing: PricingValues
-}): Promise<{
-  effective: PricingValues
-  cacheWriteMode?: CacheWriteMode
-  billingDetails?: LegacyBillingDetails
-}> {
-  const response = await api.post('/api/option/model_pricing/preview', request)
-  if (!response.data.success) {
-    throw createServerError(response.data, t('Failed to load model pricing'))
-  }
-  return {
-    effective: response.data.data.effective,
-    cacheWriteMode: response.data.data.cache_write_mode,
-    billingDetails: response.data.data.billing_details,
-  }
 }
 
 export function useCanEditModelPricing() {

@@ -29,7 +29,7 @@ export type HomeLang = {
 }
 
 /** Official home language URLs: `/` is English; Simplified Chinese is `/zh-cn`. */
-export const HOME_LANGS = [
+const HOME_LANGS = [
   { segment: '', interfaceLang: 'en', contentLang: 'en' },
   { segment: 'zh-cn', interfaceLang: 'zhCN', contentLang: 'zh-CN' },
 ] as const satisfies readonly HomeLang[]
@@ -56,12 +56,6 @@ export function officialHomeLangFor(
 ): HomeLang {
   const official = normalizeInterfaceLanguage(interfaceLang)
   return findHomeLangByInterface(official) ?? HOME_LANGS[0]
-}
-
-/** Path of the official home page in an interface language; `/` for English. */
-export function homePathFor(interfaceLang: string | null | undefined): string {
-  const lang = officialHomeLangFor(interfaceLang)
-  return lang.segment ? `/${lang.segment}` : '/'
 }
 
 /** True for the two official home paths. */

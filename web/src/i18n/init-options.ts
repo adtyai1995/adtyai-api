@@ -28,7 +28,7 @@ import {
  * The only interface languages the product offers (convention E). Anything
  * else on disk is a leftover pack that must never become the running language.
  */
-export const SUPPORTED_INTERFACE_LANGUAGES = ['en', 'zhCN'] as const
+const SUPPORTED_INTERFACE_LANGUAGES = ['en', 'zhCN'] as const
 
 /** Coerce any requested code onto an official interface language. */
 export function toInterfaceLanguage(value?: string): InterfaceLanguageCode {

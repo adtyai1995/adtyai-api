@@ -62,7 +62,7 @@ async function createI18n(interfaceLang: string): Promise<I18n> {
  * static header and the landing blocks. The footer is left out: it needs
  * the router and the status API, and the mounted page has it.
  */
-export async function renderAdtyHome(
+async function renderAdtyHome(
   lang: ContentLang,
   siteTemplate = false
 ): Promise<string> {

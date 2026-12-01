@@ -32,8 +32,6 @@ import {
 import { parseJsonRecord, parseJsonRecordOrNull } from './pricing-format'
 import {
   PRICING_KEYS,
-  type CacheWriteMode,
-  type LegacyBillingDetails,
   type ModelPricingEntry,
   type ModelRatioData,
   type PricingKey,
@@ -42,13 +40,7 @@ import {
 } from './types'
 
 export { PRICING_KEYS }
-export type {
-  CacheWriteMode,
-  LegacyBillingDetails,
-  PricingKey,
-  PricingOptions,
-  PricingValues,
-}
+export type { PricingOptions, PricingValues }
 
 export function modelPricingDisplay(
   entry: Pick<ModelPricingEntry, 'model_name' | 'effective' | 'usage_schema'> &
@@ -115,7 +107,7 @@ export function modelPricingDisplay(
   }
 }
 
-export const pricingFieldMap = {
+const pricingFieldMap = {
   price: 'ModelPrice',
   ratio: 'ModelRatio',
   completionRatio: 'CompletionRatio',

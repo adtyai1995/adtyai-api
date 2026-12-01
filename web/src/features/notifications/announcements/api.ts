@@ -29,6 +29,7 @@ export type Publication = Omit<
   | 'target_audiences'
   | 'target_site_ids'
   | 'content_format'
+  | 'show_on_public'
 > & {
   id: number
   revision: number
@@ -40,6 +41,7 @@ export type Publication = Omit<
   target_audiences?: string[]
   target_site_ids?: number[]
   content_format?: NotificationInput['content_format']
+  show_on_public?: boolean
   target_team_id?: number
   target_user_id?: number
   published_at: number

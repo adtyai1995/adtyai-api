@@ -42,9 +42,7 @@ export function resolvePricingDisplayGroup(
 let pricedModels: PricingModel[] = []
 let pricedFrom: PricingData | undefined
 
-export function modelsFromPricing(
-  data: PricingData | undefined
-): PricingModel[] {
+function modelsFromPricing(data: PricingData | undefined): PricingModel[] {
   if (!Array.isArray(data?.data)) return []
   if (
     pricedFrom?.data === data.data &&

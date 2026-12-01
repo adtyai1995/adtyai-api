@@ -66,13 +66,13 @@ const POLICY_SECTIONS = [
   },
 ] as const
 
-export type PolicySectionId = (typeof POLICY_SECTIONS)[number]['id']
+type PolicySectionId = (typeof POLICY_SECTIONS)[number]['id']
 const registry = createSectionRegistry<PolicySectionId, RequestPolicySettings>({
   sections: POLICY_SECTIONS,
   defaultSection: 'routing',
   basePath: '/system-settings/request-policies',
   urlStyle: 'path',
 })
-export const POLICY_SECTION_IDS = registry.sectionIds
+export const POLICY_DEFAULT_SECTION = registry.defaultSection
 export const getPolicySectionContent = registry.getSectionContent
 export const getPolicySectionMeta = registry.getSectionMeta

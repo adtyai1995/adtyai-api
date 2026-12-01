@@ -23,7 +23,7 @@ type LogoProps = {
 }
 
 /** Alipay official rounded-square vector mark (#1677FF). */
-export function AlipayLogo({ className }: LogoProps) {
+function AlipayLogo({ className }: LogoProps) {
   return (
     <svg
       viewBox='0 0 24 24'
@@ -46,7 +46,7 @@ export function AlipayLogo({ className }: LogoProps) {
 }
 
 /** WeChat Pay official rounded-square speech-bubble & check mark (#07C160). */
-export function WeChatPayLogo({ className }: LogoProps) {
+function WeChatPayLogo({ className }: LogoProps) {
   return (
     <svg
       viewBox='0 0 24 24'
@@ -71,7 +71,7 @@ export function WeChatPayLogo({ className }: LogoProps) {
 }
 
 /** Tether USDT official circular vector mark (#26A17B). */
-export function UsdtLogo({ className }: LogoProps) {
+function UsdtLogo({ className }: LogoProps) {
   return (
     <svg
       viewBox='0 0 24 24'
@@ -127,7 +127,7 @@ function normalizeChainKey(chain?: string): ChainKey | null {
 }
 
 /** Recognizable chain vector badges for TRON (TRC20), Ethereum (ERC20), BNB (BEP20), Polygon, and X Layer (OKX). */
-export function ChainBadgeLogo({
+function ChainBadgeLogo({
   chain,
   className,
 }: {

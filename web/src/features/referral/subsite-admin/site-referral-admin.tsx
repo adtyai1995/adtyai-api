@@ -25,6 +25,10 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { referralQueryKeys } from '@/features/referral/api'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -124,9 +128,13 @@ function SiteReferralKpiStrip(props: { data: SiteReferralOverview }) {
 }
 
 /** Unified subsite Promotion Management workspace matching main-site /admin-referral (R-34 #1, R-37 #1). */
-export function SiteReferralAdmin(props: { closing?: boolean }) {
+export function SiteReferralAdmin(props: {
+  siteId?: number
+  closing?: boolean
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const closing = Boolean(props.closing)
   const [activeTab, setActiveTab] = useState('withdrawals')
   const [commissionAffiliateFilter, setCommissionAffiliateFilter] =
@@ -167,8 +175,21 @@ export function SiteReferralAdmin(props: { closing?: boolean }) {
   }, [referralRules.data?.enabled, queryClient])
 
   const resumeCoverage = useMutation({
-    mutationFn: resumeOwnerSiteCoverage,
-    onSuccess: () => {
+    mutationFn: async () => {
+      const proof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: { action: 'referral.config', target: props.siteId ?? 0 },
+        title: t('Confirm it is you'),
+        description: t(
+          'Resuming pending commission coverage requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await resumeOwnerSiteCoverage(proof.proof_token)
+      return true
+    },
+    onSuccess: (submitted) => {
+      if (!submitted) return
       toast.success(t('Pending commission coverage resumed'))
       void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
       void invalidateSidebarBadges(queryClient)
@@ -243,6 +264,7 @@ export function SiteReferralAdmin(props: { closing?: boolean }) {
         </TabsContent>
         <TabsContent value='affiliates'>
           <SiteAffiliatesTab
+            siteId={props.siteId}
             closing={closing}
             onViewCommissions={(row) => {
               setCommissionAffiliateFilter({
@@ -264,9 +286,10 @@ export function SiteReferralAdmin(props: { closing?: boolean }) {
           <SiteAuditLogTab />
         </TabsContent>
         <TabsContent value='settings' className='pt-4'>
-          <SiteReferralPanel closing={closing} />
+          <SiteReferralPanel siteId={props.siteId} closing={closing} />
         </TabsContent>
       </Tabs>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

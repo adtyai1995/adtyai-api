@@ -23,7 +23,7 @@ import {
 } from '@/lib/money-bigint'
 
 /** Official DEC-025 lifecycle states. A commission row may be split across several. */
-export const OFFICIAL_COMMISSION_STATE_LABELS = {
+const OFFICIAL_COMMISSION_STATE_LABELS = {
   on_hold: 'On hold',
   pending_coverage: 'Pending coverage',
   converted: 'Converted to balance',
@@ -33,7 +33,7 @@ export const OFFICIAL_COMMISSION_STATE_LABELS = {
 } as const
 
 /** White-label customer lifecycle state labels for end-customer /referral views. */
-export const CUSTOMER_COMMISSION_STATE_LABELS = {
+const CUSTOMER_COMMISSION_STATE_LABELS = {
   on_hold: 'Withdrawable',
   pending_coverage: 'Settlement processing',
   converted: 'Converted to balance',
@@ -44,8 +44,7 @@ export const CUSTOMER_COMMISSION_STATE_LABELS = {
 
 export type CommissionStateAudience = 'admin' | 'customer'
 
-export type OfficialCommissionState =
-  keyof typeof OFFICIAL_COMMISSION_STATE_LABELS
+type OfficialCommissionState = keyof typeof OFFICIAL_COMMISSION_STATE_LABELS
 
 export type OfficialCommissionStateAmount = {
   state: string

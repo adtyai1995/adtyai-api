@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api, logout } from '@/lib/api'
+import { api } from '@/lib/api'
 
 import {
   clearPasswordEncryptionCache,
@@ -28,8 +28,6 @@ import type {
   RegisterPayload,
   ApiResponse,
 } from './types'
-
-export { logout }
 
 // ============================================================================
 // Authentication APIs

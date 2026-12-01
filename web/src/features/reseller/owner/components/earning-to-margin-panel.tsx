@@ -30,25 +30,34 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 
 import { siteOwnerKeys, transferEarningToMargin } from '../api'
+import { useOwnerVerification } from './owner-verification-context'
 
 /** Moves typed earnings into margin or tops up margin online. The tier deposit comes from the enabled site tier. */
 export function EarningToMarginPanel(props: {
+  siteId?: number
+  closing?: boolean
   returnTradeNo?: string
   onReturnClosed?: () => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const owner = useOwnerVerification()
+  const closing = Boolean(props.closing)
   const [amount, setAmount] = useState('')
   const intentRef = useRef<{ payload: string; key: string } | null>(null)
   const transfer = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const trimmed = amount.trim()
       if (intentRef.current?.payload !== trimmed) {
         intentRef.current = { payload: trimmed, key: createIdempotencyKey() }
       }
-      return transferEarningToMargin(trimmed, intentRef.current.key)
+      const proof = await owner.verify('earning.to_margin', props.siteId ?? 0)
+      if (!proof) return false
+      await transferEarningToMargin(trimmed, intentRef.current.key, proof)
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (submitted) => {
+      if (!submitted) return
       intentRef.current = null
       setAmount('')
       toast.success(t('Saved successfully'))
@@ -73,13 +82,14 @@ export function EarningToMarginPanel(props: {
               value={amount}
               inputMode='decimal'
               autoComplete='off'
+              disabled={closing || transfer.isPending}
               onChange={(event) => setAmount(event.target.value)}
             />
           </div>
           <Button
             type='button'
             variant='outline'
-            disabled={transfer.isPending || amount.trim() === ''}
+            disabled={closing || transfer.isPending || amount.trim() === ''}
             onClick={() => transfer.mutate()}
           >
             {t('Transfer earnings to margin')}

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
-import { getChannelOps, type ChannelOpsResponse } from '@/lib/channel-ops-api'
+import { getChannelOps } from '@/lib/channel-ops-api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
@@ -41,7 +41,7 @@ import type {
   TagOperationParams,
 } from './types'
 
-export { getChannelOps, type ChannelOpsResponse }
+export { getChannelOps }
 
 const channelActionConfig = (
   config: ApiRequestConfig = {}

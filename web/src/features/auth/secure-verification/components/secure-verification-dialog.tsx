@@ -26,12 +26,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useCountdown } from '@/hooks/use-countdown'
+import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import type {
   SecureVerificationState,
   VerificationInput,
   VerificationMethod,
 } from '@/lib/secure-verification-types'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { requestSecurityEmailCode } from '../api'
 
@@ -52,6 +54,7 @@ const methodLabels: Record<VerificationMethod, string> = {
 export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const { t } = useTranslation()
   const inputId = useId()
+  const isRoot = useAuthStore((s) => s.auth.user?.role) === ROLE.SUPER_ADMIN
   const state = props.state
   if (state.phase === 'idle') return null
   const ready =
@@ -60,7 +63,7 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const verifying = state.phase === 'verifying'
   const login = state.request.scope === 'auth.login'
   const acceptsBackupCode =
-    state.request.scope !== '2fa.backup_codes.regenerate'
+    state.request.scope !== '2fa.backup_codes.regenerate' && (login || !isRoot)
   let canVerify = state.phase === 'ready' && Boolean(input)
   if (input?.method === 'password') {
     canVerify = canVerify && input.password.length > 0

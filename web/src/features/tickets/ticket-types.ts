@@ -63,7 +63,7 @@ export type TicketMessage = {
   body: string
 }
 
-export type TicketImageItem = {
+type TicketImageItem = {
   id: number
   object_id?: string
   ticket_id?: number
@@ -170,12 +170,12 @@ export const TICKET_STATUS_FILTER_OPTIONS = [
 ] as const
 
 export const TICKET_IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp'
-export const ACCEPTED_TICKET_IMAGE_MIMES = new Set([
+const ACCEPTED_TICKET_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
 ])
-export const ACCEPTED_TICKET_IMAGE_EXT = /\.(png|jpe?g|webp)$/i
+const ACCEPTED_TICKET_IMAGE_EXT = /\.(png|jpe?g|webp)$/i
 
 export function formatTicketNumber(
   ticket: Pick<Ticket, 'id' | 'ticket_no'>

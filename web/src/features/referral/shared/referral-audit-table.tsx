@@ -28,7 +28,7 @@ import { financialDisplayText } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
-export type ReferralAuditRow = {
+type ReferralAuditRow = {
   id: number
   created_at: number
   action: string

@@ -17,15 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  useInfiniteQuery,
   useQuery,
   type DefaultError,
-  type InfiniteData,
   type QueryClient,
   type QueryKey,
   type Updater,
-  type UseInfiniteQueryOptions,
-  type UseInfiniteQueryResult,
   type UseQueryOptions,
   type UseQueryResult,
 } from '@tanstack/react-query'
@@ -33,7 +29,7 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 
 /** Returns the active authenticated user ID (or undefined when anonymous). */
-export function useAuthUserId(): number | undefined {
+function useAuthUserId(): number | undefined {
   return useAuthStore((state) => state.auth.user?.id)
 }
 
@@ -42,7 +38,7 @@ export function useAuthUserId(): number | undefined {
  * key prefix untouched so `invalidateQueries({ queryKey: prefix })` keeps
  * working without changes.
  */
-export function withAuthUserScope<TKey extends QueryKey>(
+function withAuthUserScope<TKey extends QueryKey>(
   queryKey: TKey,
   userId: number | undefined
 ): readonly [...TKey, { readonly authUserId: number | null }] {
@@ -81,33 +77,6 @@ export function useAuthQuery<
     userId
   ) as unknown as TQueryKey
   return useQuery<TQueryFnData, TError, TData, TQueryKey>({
-    ...options,
-    queryKey: scopedKey,
-  })
-}
-
-/** User-scoped drop-in replacement for `useInfiniteQuery`. */
-export function useAuthInfiniteQuery<
-  TQueryFnData,
-  TError = DefaultError,
-  TData = InfiniteData<TQueryFnData>,
-  TQueryKey extends QueryKey = QueryKey,
-  TPageParam = unknown,
->(
-  options: UseInfiniteQueryOptions<
-    TQueryFnData,
-    TError,
-    TData,
-    TQueryKey,
-    TPageParam
-  >
-): UseInfiniteQueryResult<TData, TError> {
-  const userId = useAuthUserId()
-  const scopedKey = withAuthUserScope(
-    options.queryKey,
-    userId
-  ) as unknown as TQueryKey
-  return useInfiniteQuery<TQueryFnData, TError, TData, TQueryKey, TPageParam>({
     ...options,
     queryKey: scopedKey,
   })

@@ -36,7 +36,7 @@ export const CLIENT_SNIPPET_LABELS: Record<ClientSnippetId, string> = {
   'cherry-studio': 'Cherry Studio',
 }
 
-export const API_KEY_PLACEHOLDER = '<YOUR_API_KEY>'
+const API_KEY_PLACEHOLDER = '<YOUR_API_KEY>'
 export const DEFAULT_SNIPPET_MODEL = 'gpt-4o-mini'
 
 /** Field names of the Cherry Studio snippet, translated by the caller. */

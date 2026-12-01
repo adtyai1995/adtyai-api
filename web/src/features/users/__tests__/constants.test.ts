@@ -21,10 +21,7 @@ import { describe, expect, it } from 'vitest'
 import { BINDING_FIELDS } from '../constants'
 
 describe('users BINDING_FIELDS', () => {
-  it('contains only email and telegram_id', () => {
-    expect(BINDING_FIELDS.map((field) => field.key)).toEqual([
-      'email',
-      'telegram_id',
-    ])
+  it('contains only email while Telegram is deferred', () => {
+    expect(BINDING_FIELDS.map((field) => field.key)).toEqual(['email'])
   })
 })

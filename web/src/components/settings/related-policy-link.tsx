@@ -27,7 +27,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { policyLabel } from './policy-label'
 
-export function RelatedPolicyLink(props: { section: 'routing' | 'health' }) {
+function RelatedPolicyLink(props: { section: 'routing' | 'health' }) {
   const { t } = useTranslation()
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN

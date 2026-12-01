@@ -34,6 +34,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { requestSiteClose, saveOwnerSite, siteOwnerKeys } from '../api'
 import type { OwnerSite } from '../types'
+import { useOwnerVerification } from './owner-verification-context'
 import { SiteLegalCard } from './site-legal-card'
 import { SiteBrandCard } from './site-settings-brand-card'
 import { SiteDomainsCard } from './site-settings-domains-card'
@@ -73,13 +74,19 @@ function SearchCard(props: { site: OwnerSite }) {
 function CloseRequestCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const owner = useOwnerVerification()
   const [reason, setReason] = useState('')
   useDraftNavigation(reason !== '')
   const requested =
     (props.site.close_requested_at ?? 0) > 0 || props.site.status === 'closing'
   const request = useMutation({
-    mutationFn: () => requestSiteClose(reason.trim()),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const proof = await owner.verify('site.close', props.site.id)
+      if (!proof) return null
+      return requestSiteClose(reason.trim(), proof)
+    },
+    onSuccess: (res) => {
+      if (!res) return
       toast.success(
         t(
           'Close request sent. When the site closes, customer balances and unredeemed redemption codes are automatically inherited by the main site.'
@@ -164,7 +171,7 @@ function HomePageCard(props: { site: OwnerSite }) {
       <CardContent className='grid gap-3'>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Enter Markdown, HTML, or an http:// or https:// URL (embedded as an iframe). Setting custom home page content replaces the default homepage and hides default status info.'
+            'Enter Markdown, HTML, or an https:// URL (embedded as an iframe). Setting custom home page content replaces the default homepage and hides default status info.'
           )}
         </p>
         <div className='space-y-2'>

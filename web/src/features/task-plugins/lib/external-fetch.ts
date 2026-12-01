@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
 
-export const EXTERNAL_FETCH_TIMEOUT_MS = 15_000
+const EXTERNAL_FETCH_TIMEOUT_MS = 15_000
 export const MAX_MARKETPLACE_INDEX_BYTES = 2 * 1024 * 1024
 
 export class ResponseTooLargeError extends Error {

@@ -30,16 +30,9 @@ export type ContentLang = (typeof CONTENT_LANGS)[number]
  * converged on two content languages. They are read back and preserved when
  * saving, but never offered as a tab.
  */
-export const LEGACY_CONTENT_LANGS = [
-  'zh-TW',
-  'fr',
-  'ja',
-  'ko',
-  'ru',
-  'vi',
-] as const
+const LEGACY_CONTENT_LANGS = ['zh-TW', 'fr', 'ja', 'ko', 'ru', 'vi'] as const
 
-export type LegacyContentLang = (typeof LEGACY_CONTENT_LANGS)[number]
+type LegacyContentLang = (typeof LEGACY_CONTENT_LANGS)[number]
 
 /** Every content-language key that can appear in stored texts. */
 export type StoredContentLang = ContentLang | LegacyContentLang

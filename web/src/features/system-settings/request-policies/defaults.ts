@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ChannelAffinitySettings } from '../general/channel-affinity/types'
 
-export type RetrySettings = {
+type RetrySettings = {
   RetryTimes: number
   AutomaticRetryStatusCodes: string
 }
@@ -30,7 +30,7 @@ export type HealthSettings = {
   AutomaticDisableStatusCodes: string
   'monitor_setting.channel_test_concurrency': number
 }
-export type FilteringSettings = {
+type FilteringSettings = {
   CheckSensitiveEnabled: boolean
   CheckSensitiveOnPromptEnabled: boolean
   SensitiveWords: string

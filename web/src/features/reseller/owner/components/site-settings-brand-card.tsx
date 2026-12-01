@@ -35,7 +35,10 @@ import { toSquareIconFile } from '@/lib/square-icon'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { saveOwnerSite, siteOwnerKeys, uploadLogo } from '../api'
-import { isValidOptionalHttpUrl } from '../lib/site-owner'
+import {
+  isValidOptionalHttpUrl,
+  isValidOptionalHttpsUrl,
+} from '../lib/site-owner'
 import type { OwnerSite, SiteBrand } from '../types'
 
 function BrandTextField(props: {
@@ -49,10 +52,12 @@ function BrandTextField(props: {
 }) {
   const { t } = useTranslation()
   const id = `brand-${props.fieldKey}`
-  const isUrlField =
-    props.fieldKey === 'voucher_purchase_url' || props.fieldKey === 'docs_url'
+  const isDocsUrlField = props.fieldKey === 'docs_url'
+  const isUrlField = props.fieldKey === 'voucher_purchase_url' || isDocsUrlField
   const placeholder = isUrlField ? 'https://...' : undefined
-  const isUrlInvalid = isUrlField && !isValidOptionalHttpUrl(props.value)
+  const isUrlInvalid = isDocsUrlField
+    ? !isValidOptionalHttpsUrl(props.value)
+    : isUrlField && !isValidOptionalHttpUrl(props.value)
   const inputProps = {
     id,
     maxLength: BRAND_LIMITS[props.fieldKey],
@@ -74,7 +79,9 @@ function BrandTextField(props: {
       )}
       {isUrlInvalid ? (
         <p role='alert' className='text-destructive text-xs'>
-          {t('Enter a valid http:// or https:// URL')}
+          {isDocsUrlField
+            ? t('Enter a valid https:// URL')
+            : t('Enter a valid http:// or https:// URL')}
         </p>
       ) : (
         <p className='text-muted-foreground text-xs'>
@@ -260,7 +267,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
   const voucherUrlInvalid = !isValidOptionalHttpUrl(
     brand.voucher_purchase_url ?? ''
   )
-  const docsUrlInvalid = !isValidOptionalHttpUrl(brand.docs_url ?? '')
+  const docsUrlInvalid = !isValidOptionalHttpsUrl(brand.docs_url ?? '')
   const inputDisabled = closing || save.isPending
 
   return (
@@ -342,7 +349,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
             label={t('Documentation link')}
             value={brand.docs_url ?? ''}
             extraHint={t(
-              'Optional external http(s) documentation link; leave empty to use the built-in same-domain /docs/ documentation'
+              'Optional external https:// documentation link (cannot point to a platform domain); leave empty to use the built-in same-domain /docs/ documentation'
             )}
             disabled={inputDisabled}
             onChange={(value) => editBrand({ docs_url: value })}

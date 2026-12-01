@@ -68,11 +68,7 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   locale: undefined,
 }
 
-const DISPLAY_TYPE_VALUES = ['USD', 'CNY'] as const
-
-export function isCurrencyDisplayType(
-  value: unknown
-): value is CurrencyDisplayType {
+function isCurrencyDisplayType(value: unknown): value is CurrencyDisplayType {
   return value === 'USD' || value === 'CNY'
 }
 
@@ -137,14 +133,6 @@ function getFractionDigits(
   digitsSmall: number
 ): number {
   return Math.abs(value) >= 1 ? digitsLarge : digitsSmall
-}
-
-export function getCurrencyFractionDigits(
-  value: number,
-  options?: CurrencyFormatOptions
-): number {
-  const merged = mergeOptions(options)
-  return getFractionDigits(value, merged.digitsLarge, merged.digitsSmall)
 }
 
 function adjustForMinimum(
@@ -244,15 +232,3 @@ export function getCurrencyLabel(): string {
 export function isCurrencyDisplayEnabled(): boolean {
   return true
 }
-
-export function formatLocalCurrencyAmount(
-  amount: number | null | undefined,
-  options?: CurrencyFormatOptions
-): string {
-  if (amount == null || Number.isNaN(amount)) return '-'
-  const { meta } = getCurrencyDisplay()
-  const merged = mergeOptions(options)
-  return formatCurrencyValue(amount, merged, meta)
-}
-
-export { DISPLAY_TYPE_VALUES }

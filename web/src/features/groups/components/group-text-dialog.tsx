@@ -26,6 +26,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { CONTENT_LANG_LABELS, CONTENT_LANGS } from '@/lib/adty-lang'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -57,6 +61,7 @@ function pickFormalGroupTexts(texts?: GroupTexts): GroupTexts {
 export function GroupTextDialog(props: GroupTextDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [names, setNames] = useState<GroupTexts>({})
   const [descs, setDescs] = useState<GroupTexts>({})
 
@@ -66,12 +71,27 @@ export function GroupTextDialog(props: GroupTextDialogProps) {
   }, [props.group])
 
   const mutation = useMutation({
-    mutationFn: () =>
-      updateAdminGroup(props.group?.id ?? '', {
-        names: pickFormalGroupTexts(names),
-        descs: pickFormalGroupTexts(descs),
-      }),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'group_update' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating group settings requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return updateAdminGroup(
+        props.group?.id ?? '',
+        {
+          names: pickFormalGroupTexts(names),
+          descs: pickFormalGroupTexts(descs),
+        },
+        proof.proof_token
+      )
+    },
+    onSuccess: async (updated) => {
+      if (!updated) return
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: adminGroupsQueryKey }),
         queryClient.invalidateQueries({ queryKey: groupDisplayQueryKey }),
@@ -85,81 +105,90 @@ export function GroupTextDialog(props: GroupTextDialogProps) {
   const englishName = names.en?.trim() ?? ''
 
   return (
-    <Dialog
-      open={props.group !== null}
-      onOpenChange={(open) => {
-        if (mutation.isPending) return
-        props.onOpenChange(open)
-      }}
-      title={t('Edit group names')}
-      description={t(
-        'Users see the group name in their language, or English when it is empty.'
-      )}
-      contentHeight='auto'
-      footer={
-        <>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={mutation.isPending}
-            onClick={() => {
-              if (mutation.isPending) return
-              props.onOpenChange(false)
-            }}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            variant='brand'
-            onClick={() => mutation.mutate()}
-            disabled={!englishName || mutation.isPending}
-          >
-            {mutation.isPending ? t('Saving...') : t('Save')}
-          </Button>
-        </>
-      }
-    >
-      <Tabs defaultValue='en' className='gap-4'>
-        <div className='overflow-x-auto pb-1'>
-          <TabsList className='w-full min-w-max'>
-            {CONTENT_LANGS.map((lang) => (
-              <TabsTrigger key={lang} value={lang} className='px-2'>
-                {CONTENT_LANG_LABELS[lang]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-        {CONTENT_LANGS.map((lang) => (
-          <TabsContent key={lang} value={lang} className='space-y-4'>
-            <div className='space-y-2'>
-              <Label htmlFor={`group-name-${lang}`}>
-                {lang === 'en'
-                  ? t('Display name (required)')
-                  : t('Display name')}
-              </Label>
-              <Input
-                id={`group-name-${lang}`}
-                value={names[lang] ?? ''}
-                aria-invalid={lang === 'en' && !englishName}
-                onChange={(event) =>
-                  setNames((prev) => ({ ...prev, [lang]: event.target.value }))
-                }
-              />
-            </div>
-            <div className='space-y-2'>
-              <Label htmlFor={`group-desc-${lang}`}>{t('Description')}</Label>
-              <Input
-                id={`group-desc-${lang}`}
-                value={descs[lang] ?? ''}
-                onChange={(event) =>
-                  setDescs((prev) => ({ ...prev, [lang]: event.target.value }))
-                }
-              />
-            </div>
-          </TabsContent>
-        ))}
-      </Tabs>
-    </Dialog>
+    <>
+      <Dialog
+        open={props.group !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (mutation.isPending || verification.isActive) return
+          props.onOpenChange(open)
+        }}
+        title={t('Edit group names')}
+        description={t(
+          'Users see the group name in their language, or English when it is empty.'
+        )}
+        contentHeight='auto'
+        footer={
+          <>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={mutation.isPending}
+              onClick={() => {
+                if (mutation.isPending) return
+                props.onOpenChange(false)
+              }}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              variant='brand'
+              onClick={() => mutation.mutate()}
+              disabled={!englishName || mutation.isPending}
+            >
+              {mutation.isPending ? t('Saving...') : t('Save')}
+            </Button>
+          </>
+        }
+      >
+        <Tabs defaultValue='en' className='gap-4'>
+          <div className='overflow-x-auto pb-1'>
+            <TabsList className='w-full min-w-max'>
+              {CONTENT_LANGS.map((lang) => (
+                <TabsTrigger key={lang} value={lang} className='px-2'>
+                  {CONTENT_LANG_LABELS[lang]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          {CONTENT_LANGS.map((lang) => (
+            <TabsContent key={lang} value={lang} className='space-y-4'>
+              <div className='space-y-2'>
+                <Label htmlFor={`group-name-${lang}`}>
+                  {lang === 'en'
+                    ? t('Display name (required)')
+                    : t('Display name')}
+                </Label>
+                <Input
+                  id={`group-name-${lang}`}
+                  value={names[lang] ?? ''}
+                  aria-invalid={lang === 'en' && !englishName}
+                  onChange={(event) =>
+                    setNames((prev) => ({
+                      ...prev,
+                      [lang]: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+              <div className='space-y-2'>
+                <Label htmlFor={`group-desc-${lang}`}>{t('Description')}</Label>
+                <Input
+                  id={`group-desc-${lang}`}
+                  value={descs[lang] ?? ''}
+                  onChange={(event) =>
+                    setDescs((prev) => ({
+                      ...prev,
+                      [lang]: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+            </TabsContent>
+          ))}
+        </Tabs>
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

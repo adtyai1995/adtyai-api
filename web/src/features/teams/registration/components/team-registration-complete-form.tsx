@@ -18,14 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { Link } from '@tanstack/react-router'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { usernameSchema } from '@/features/auth/constants'
+import { useStatus } from '@/hooks/use-status'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
@@ -49,15 +51,24 @@ export function TeamRegistrationCompleteForm(props: {
   employee?: boolean
 }) {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const code = props.code.trim()
   const invalidLink = code.length < TEAM_REGISTRATION_CODE_MIN_LENGTH
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [name, setName] = useState('')
+  const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
   const [createdName, setCreatedName] = useState<string | null>(null)
+  const requiresLegalConsent = Boolean(
+    status?.user_agreement_enabled || status?.privacy_policy_enabled
+  )
+
+  useEffect(() => {
+    setAgreedToLegal(!requiresLegalConsent)
+  }, [requiresLegalConsent])
 
   const usernameError = useMemo(() => {
     const result = usernameSchema('Please enter your username').safeParse(
@@ -127,6 +138,10 @@ export function TeamRegistrationCompleteForm(props: {
       setError(t("Passwords don't match."))
       return
     }
+    if (requiresLegalConsent && !agreedToLegal) {
+      setError(t('Please agree to the legal terms first'))
+      return
+    }
     setPending(true)
     setError('')
     try {
@@ -135,6 +150,7 @@ export function TeamRegistrationCompleteForm(props: {
           code,
           username: parsedUsername.data,
           password,
+          agreement_accepted: requiresLegalConsent ? true : undefined,
         })
         setPassword('')
         setConfirmPassword('')
@@ -146,6 +162,7 @@ export function TeamRegistrationCompleteForm(props: {
         username: parsedUsername.data,
         password,
         name: name.trim(),
+        agreement_accepted: requiresLegalConsent ? true : undefined,
       })
       setCreatedName(createdTeamName(created))
     } catch (cause) {
@@ -204,11 +221,19 @@ export function TeamRegistrationCompleteForm(props: {
           />
         </div>
       )}
+      <LegalConsent
+        status={status}
+        checked={agreedToLegal}
+        onCheckedChange={setAgreedToLegal}
+      />
       {error && <p className='text-destructive text-sm'>{error}</p>}
       {username !== '' && usernameError && (
         <p className='text-muted-foreground text-sm'>{t(usernameError)}</p>
       )}
-      <Button type='submit' disabled={pending}>
+      <Button
+        type='submit'
+        disabled={pending || (requiresLegalConsent && !agreedToLegal)}
+      >
         {props.employee ? t('Register employee') : t('Register team')}
       </Button>
     </form>

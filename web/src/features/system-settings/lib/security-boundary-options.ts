@@ -25,7 +25,7 @@ import {
  * Security-boundary system options that require `option.security.update`
  * step-up verification on the backend (service/security_verification.go).
  */
-export const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
+const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'EmailProvider',
   'SMTPServer',
   'SMTPPort',

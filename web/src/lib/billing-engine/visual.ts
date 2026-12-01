@@ -34,17 +34,17 @@ export type VisualComparison = Origin & {
   operator: '<' | '<=' | '>' | '>=' | '==' | '!='
   value: string
 }
-export type VisualCondition =
+type VisualCondition =
   | VisualComparison
   | (Origin & { kind: 'all'; children: VisualCondition[] })
   | (Origin & { kind: 'any'; children: VisualCondition[] })
   | (Origin & { kind: 'not'; child: VisualCondition })
-export type VisualPrice = {
+type VisualPrice = {
   variable: Exclude<TokenVariable, 'len'>
   value: string
   origin?: ExpressionNode
 }
-export type VisualPricingNode =
+type VisualPricingNode =
   | (Origin & {
       kind: 'tier'
       label: string
@@ -63,7 +63,7 @@ export type VisualBillingDocument = {
   root: VisualPricingNode
   imageCount?: boolean
 }
-export type VisualBillingIssue = { id: string; message: string }
+type VisualBillingIssue = { id: string; message: string }
 export type VisualBillingSerialization =
   | { ok: true; source: string }
   | { ok: false; issues: VisualBillingIssue[] }
@@ -75,21 +75,6 @@ const TIME_DOMAINS: Record<TimeFunction, [number, number]> = {
   weekday: [0, 6],
   month: [1, 12],
   day: [1, 31],
-}
-let nextId = 0
-export function visualNodeId(): string {
-  return `draft-${++nextId}`
-}
-
-export function createEmptyVisualCondition(): VisualComparison {
-  return {
-    id: visualNodeId(),
-    kind: 'comparison',
-    probe: 'hour',
-    timezone: 'Asia/Shanghai',
-    operator: '>=',
-    value: '',
-  }
 }
 
 function readTimeCallTimezone(node: ExpressionNode): string | null {
@@ -366,15 +351,6 @@ function writeVisualCondition(
     ])
   }
   return `(${probe} ${node.operator} ${node.value})`
-}
-
-export function visualConditionExpression(
-  node: VisualCondition,
-  source: string
-): string | null {
-  const issues: VisualBillingIssue[] = []
-  const expression = writeVisualCondition(node, source, issues)
-  return issues.length === 0 ? expression : null
 }
 
 function writeVisualPricing(

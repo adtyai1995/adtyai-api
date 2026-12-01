@@ -21,7 +21,7 @@ export type ModelRow = {
   model: string
 }
 
-export type TestStatus = 'idle' | 'testing' | 'success' | 'error'
+type TestStatus = 'idle' | 'testing' | 'success' | 'error'
 
 export type TestResult = {
   status: TestStatus

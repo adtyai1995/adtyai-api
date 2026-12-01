@@ -64,7 +64,7 @@ export function isTawkWidgetSettingsUrl(value: unknown): boolean {
   }
 }
 
-export function rewriteTawkWidgetSettings(
+function rewriteTawkWidgetSettings(
   payload: unknown,
   locale: OfficialTawkLocale
 ): unknown {

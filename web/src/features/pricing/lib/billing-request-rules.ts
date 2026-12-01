@@ -411,10 +411,6 @@ export function createEmptyRuleGroup(): RequestRuleGroup {
   return { conditions: [createEmptyCondition()], multiplier: '' }
 }
 
-export function createEmptyTimeRuleGroup(): RequestRuleGroup {
-  return { conditions: [createEmptyTimeCondition()], multiplier: '' }
-}
-
 export function getRequestRuleMatchOptions(source: string): MatchOption[] {
   if (source === SOURCE_TIME) {
     return [
@@ -443,7 +439,7 @@ function isTimeFunc(value: unknown): value is TimeFunc {
   return typeof value === 'string' && TIME_FUNCS.includes(value as TimeFunc)
 }
 
-export function normalizeCondition(
+function normalizeCondition(
   cond: Partial<RequestCondition> | null | undefined
 ): RequestCondition {
   let source: RequestCondition['source'] = 'param'

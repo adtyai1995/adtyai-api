@@ -26,12 +26,6 @@ export {
   saveChartPreferences,
   buildDefaultDashboardFilters,
 } from './filters'
-export {
-  getLatencyColorClass,
-  testUrlLatency,
-  openExternalSpeedTest,
-  getDefaultPingStatus,
-} from './api-info'
 export { processChartData } from './charts/model-charts'
 export { processUserChartData } from './charts/user-charts'
 export {
@@ -42,4 +36,3 @@ export {
   getFlowStages,
 } from './flow'
 export { safeDivide, calculateDashboardStats } from './stats'
-export { getPreviewText } from '@/lib/dashboard-text'

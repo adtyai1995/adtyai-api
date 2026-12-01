@@ -30,29 +30,13 @@ import {
   getAdvancedCustomIncomingPathLabel,
   isAdvancedCustomPassThroughAllowed,
   isConverterPathAllowed,
-  OPEN_AI_CHAT_PATH,
-  type AdvancedCustomAuthMode,
 } from './advanced-custom-presets'
 
 export {
-  ADVANCED_CUSTOM_AUTH_MODE_OPTIONS,
-  ADVANCED_CUSTOM_BALANCE_LABEL,
-  ADVANCED_CUSTOM_BALANCE_PATH,
-  ADVANCED_CUSTOM_CONVERTER_OPTIONS,
-  ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
-  ADVANCED_CUSTOM_MODEL_LIST_LABEL,
-  ADVANCED_CUSTOM_MODEL_LIST_PATH,
   ADVANCED_CUSTOM_TEMPLATE_OPTIONS,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
-  getAdvancedCustomConverterDefaults,
-  getAdvancedCustomConverterOptions,
   getAdvancedCustomIncomingPathLabel,
   getAdvancedCustomTemplateConfig,
-  getAdvancedCustomUpstreamPathPlaceholder,
-  getDefaultAdvancedCustomIncomingPath,
-  isAdvancedCustomIncomingPathAllowed,
-  isAdvancedCustomPassThroughAllowed,
-  type AdvancedCustomAuthMode,
 } from './advanced-custom-presets'
 
 type AdvancedCustomValidationError = {
@@ -64,101 +48,11 @@ const ADVANCED_CUSTOM_MODEL_REGEX_PREFIX = 're:'
 
 type AdvancedCustomModelRuleKind = 'exact' | 'regex'
 
-export function isAdvancedCustomManagementPath(path: string): boolean {
+function isAdvancedCustomManagementPath(path: string): boolean {
   return (
     path === ADVANCED_CUSTOM_MODEL_LIST_PATH ||
     path === ADVANCED_CUSTOM_BALANCE_PATH
   )
-}
-
-export function getAdvancedCustomManagementRoute(
-  config: AdvancedCustomConfig,
-  path: string
-): AdvancedCustomRoute | undefined {
-  return normalizeAdvancedCustomConfig(config).advanced_routes?.find(
-    (route) => route.incoming_path?.trim() === path
-  )
-}
-
-export function replaceAdvancedCustomManagementRoute(
-  config: AdvancedCustomConfig,
-  path: string,
-  route: AdvancedCustomRoute | null
-): AdvancedCustomConfig {
-  const normalized = normalizeAdvancedCustomConfig(config)
-  const routes = [...(normalized.advanced_routes || [])]
-  const index = routes.findIndex(
-    (candidate) => candidate.incoming_path?.trim() === path
-  )
-  if (route === null) {
-    if (index >= 0) routes.splice(index, 1)
-  } else {
-    const managementRoute: AdvancedCustomRoute = {
-      incoming_path: path,
-      upstream_path: route.upstream_path || '',
-      converter: 'none',
-      models: [],
-      auth: route.auth,
-    }
-    if (index >= 0) routes[index] = managementRoute
-    else routes.push(managementRoute)
-  }
-  return { advanced_routes: routes }
-}
-
-export function replaceAdvancedCustomForwardingRoutes(
-  config: AdvancedCustomConfig,
-  forwardingRoutes: AdvancedCustomRoute[]
-): AdvancedCustomConfig {
-  const normalized = normalizeAdvancedCustomConfig(config)
-  const routes = normalized.advanced_routes || []
-  const firstForwardingIndex = routes.findIndex(
-    (route) =>
-      !isAdvancedCustomManagementPath(route.incoming_path?.trim() || '')
-  )
-  const managementRoutes = routes.filter((route) =>
-    isAdvancedCustomManagementPath(route.incoming_path?.trim() || '')
-  )
-  if (firstForwardingIndex < 0) {
-    return { advanced_routes: [...managementRoutes, ...forwardingRoutes] }
-  }
-
-  const before = routes
-    .slice(0, firstForwardingIndex)
-    .filter((route) =>
-      isAdvancedCustomManagementPath(route.incoming_path?.trim() || '')
-    )
-  const after = routes
-    .slice(firstForwardingIndex)
-    .filter((route) =>
-      isAdvancedCustomManagementPath(route.incoming_path?.trim() || '')
-    )
-  return { advanced_routes: [...before, ...forwardingRoutes, ...after] }
-}
-
-export function createAdvancedCustomRoute(): AdvancedCustomRoute {
-  return {
-    incoming_path: OPEN_AI_CHAT_PATH,
-    upstream_path: OPEN_AI_CHAT_PATH,
-    converter: 'none',
-  }
-}
-
-export function createAdvancedCustomConfig(): AdvancedCustomConfig {
-  return {
-    advanced_routes: [createAdvancedCustomRoute()],
-  }
-}
-
-export function createAdvancedCustomManagementRoute(
-  path: string
-): AdvancedCustomRoute {
-  return {
-    incoming_path: path,
-    upstream_path: path,
-    converter: 'none',
-    models: [],
-  }
 }
 
 export function parseAdvancedCustomConfig(
@@ -182,7 +76,7 @@ export function stringifyAdvancedCustomConfig(
   return JSON.stringify(normalizeAdvancedCustomConfig(config), null, 2)
 }
 
-export function normalizeAdvancedCustomConfig(
+function normalizeAdvancedCustomConfig(
   config: AdvancedCustomConfig
 ): AdvancedCustomConfig {
   const routes = Array.isArray(config.advanced_routes)
@@ -194,18 +88,7 @@ export function normalizeAdvancedCustomConfig(
   }
 }
 
-export function parseAdvancedCustomRouteModels(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(',')
-        .map((model) => model.trim())
-        .filter(Boolean)
-    ),
-  ]
-}
-
-export function getAdvancedCustomModelRuleKind(
+function getAdvancedCustomModelRuleKind(
   modelRule: string
 ): AdvancedCustomModelRuleKind {
   return modelRule.startsWith(ADVANCED_CUSTOM_MODEL_REGEX_PREFIX)
@@ -213,7 +96,7 @@ export function getAdvancedCustomModelRuleKind(
     : 'exact'
 }
 
-export function getAdvancedCustomRegexModelPattern(modelRule: string): string {
+function getAdvancedCustomRegexModelPattern(modelRule: string): string {
   return modelRule.slice(ADVANCED_CUSTOM_MODEL_REGEX_PREFIX.length)
 }
 
@@ -397,32 +280,6 @@ export function getAdvancedCustomStats(value: string | undefined): {
     routeCount: routes.length,
     valid: validateAdvancedCustomConfig(normalized) === null,
     routeTypeLabels,
-  }
-}
-
-export function getAdvancedCustomAuthMode(
-  route: AdvancedCustomRoute
-): AdvancedCustomAuthMode {
-  return route.auth?.type || 'default'
-}
-
-export function buildAdvancedCustomAuth(
-  mode: AdvancedCustomAuthMode,
-  previousAuth: AdvancedCustomRouteAuth | undefined
-): AdvancedCustomRouteAuth | undefined {
-  if (mode === 'default') return undefined
-  if (mode === 'none') return { type: 'none' }
-  if (mode === 'header') {
-    return {
-      type: 'header',
-      name: previousAuth?.name || 'Authorization',
-      value: previousAuth?.value || 'Bearer {api_key}',
-    }
-  }
-  return {
-    type: 'query',
-    name: previousAuth?.name || 'api_key',
-    value: previousAuth?.value || '{api_key}',
   }
 }
 

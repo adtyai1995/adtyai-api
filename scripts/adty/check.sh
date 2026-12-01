@@ -169,6 +169,8 @@ if [ "$run_frontend" -eq 1 ]; then
     (cd web && bun run copyright:check)
     step "web：bun run typecheck"
     (cd web && bun run typecheck)
+    step "web：bun run knip"
+    (cd web && bun run knip)
     step "web：bun run build"
     (cd web && bun run build)
     step "web：正式语言键完整性检查（scripts/adty/i18n-check.mjs）"

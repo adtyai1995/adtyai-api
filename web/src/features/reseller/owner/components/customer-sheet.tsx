@@ -84,6 +84,7 @@ export function CustomerSheet(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const id = props.customerId ?? 0
   const [newPassword, setNewPassword] = useState('')
+  const [passwordReason, setPasswordReason] = useState('')
   const [randomLength, setRandomLength] = useState<number>(16)
   const [generatedResult, setGeneratedResult] =
     useState<OwnerCustomerPasswordResult | null>(null)
@@ -91,14 +92,16 @@ export function CustomerSheet(props: {
   const [discarding, setDiscarding] = useState(false)
   useEffect(() => {
     setNewPassword('')
+    setPasswordReason('')
     setRandomLength(16)
     setGeneratedResult(null)
     setReason('')
   }, [props.customerId])
-  const dirty = newPassword !== '' || reason !== ''
+  const dirty = newPassword !== '' || passwordReason !== '' || reason !== ''
   useDraftNavigation(dirty)
   const passwordCheck = accountPasswordSchema.safeParse(newPassword)
   const passwordInvalid = newPassword !== '' && !passwordCheck.success
+  const trimmedPasswordReason = passwordReason.trim()
   const detail = useAuthQuery({
     queryKey: siteOwnerKeys.list('customer', { id }),
     queryFn: () => getOwnerCustomer(id),
@@ -108,11 +111,16 @@ export function CustomerSheet(props: {
     mutationFn: async (password: string) => {
       const proof = await ownerVerification.verify(CUSTOMER_PASSWORD_ACTION, id)
       if (!proof) return null
-      return resetOwnerCustomerPassword(id, { password }, proof)
+      return resetOwnerCustomerPassword(
+        id,
+        { password, reason: trimmedPasswordReason },
+        proof
+      )
     },
     onSuccess: (res) => {
       if (!res) return
       setNewPassword('')
+      setPasswordReason('')
       toast.success(
         t(
           'Password updated. All active customer sessions have been signed out.'
@@ -126,10 +134,15 @@ export function CustomerSheet(props: {
     mutationFn: async (length: number) => {
       const proof = await ownerVerification.verify(CUSTOMER_PASSWORD_ACTION, id)
       if (!proof) return null
-      return resetOwnerCustomerPassword(id, { random: true, length }, proof)
+      return resetOwnerCustomerPassword(
+        id,
+        { random: true, length, reason: trimmedPasswordReason },
+        proof
+      )
     },
     onSuccess: (res) => {
       if (!res) return
+      setPasswordReason('')
       setGeneratedResult(res)
       toast.success(
         t(
@@ -372,11 +385,32 @@ export function CustomerSheet(props: {
                   )}
                 </p>
               </div>
+              <div className='space-y-1'>
+                <Label htmlFor='owner-customer-password-reason'>
+                  {t('Reset reason')}
+                </Label>
+                <Textarea
+                  id='owner-customer-password-reason'
+                  rows={2}
+                  maxLength={500}
+                  value={passwordReason}
+                  placeholder={t(
+                    'Required: explain why this customer password is being reset (recorded in security audit)'
+                  )}
+                  disabled={closing || isPasswordPending}
+                  onChange={(event) => setPasswordReason(event.target.value)}
+                />
+              </div>
               <form
                 className='space-y-2'
                 onSubmit={(event) => {
                   event.preventDefault()
-                  if (closing || !passwordCheck.success || isPasswordPending) {
+                  if (
+                    closing ||
+                    !passwordCheck.success ||
+                    trimmedPasswordReason === '' ||
+                    isPasswordPending
+                  ) {
                     return
                   }
                   setManualPassword.mutate(newPassword)
@@ -405,6 +439,7 @@ export function CustomerSheet(props: {
                         closing ||
                         isPasswordPending ||
                         newPassword === '' ||
+                        trimmedPasswordReason === '' ||
                         !passwordCheck.success
                       }
                     >
@@ -442,9 +477,15 @@ export function CustomerSheet(props: {
                   <Button
                     type='button'
                     variant='outline'
-                    disabled={closing || isPasswordPending}
+                    disabled={
+                      closing ||
+                      isPasswordPending ||
+                      trimmedPasswordReason === ''
+                    }
                     onClick={() => {
-                      if (!closing) resetRandomPassword.mutate(randomLength)
+                      if (!closing && trimmedPasswordReason !== '') {
+                        resetRandomPassword.mutate(randomLength)
+                      }
                     }}
                   >
                     {t('Reset Random Password')}
@@ -536,6 +577,7 @@ export function CustomerSheet(props: {
         onOpenChange={setDiscarding}
         onDiscard={() => {
           setNewPassword('')
+          setPasswordReason('')
           setGeneratedResult(null)
           setReason('')
           props.onOpenChange(false)

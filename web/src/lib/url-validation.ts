@@ -44,6 +44,18 @@ export function isValidOptionalHttpUrl(raw: string): boolean {
   }
 }
 
+/** Validates an optional https:// URL (empty string is allowed). */
+export function isValidOptionalHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed === '') return true
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
 /**
  * Allows only `/api/referral-assets/...` relative paths or standard `http(s):`
  * URLs, rejecting backslashes (`\\`), protocol-relative URLs (`//`), path

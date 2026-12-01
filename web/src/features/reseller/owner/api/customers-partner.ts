@@ -90,7 +90,12 @@ export type OwnerCustomerPasswordResult = {
 /** Proof: action `customer.password`, target = customer id. */
 export async function resetOwnerCustomerPassword(
   customerId: number,
-  payload: { password?: string; random?: boolean; length?: number },
+  payload: {
+    password?: string
+    random?: boolean
+    length?: number
+    reason: string
+  },
   proofToken: string
 ): Promise<OwnerCustomerPasswordResult> {
   const res = await api.post<ApiResponse<OwnerCustomerPasswordResult>>(

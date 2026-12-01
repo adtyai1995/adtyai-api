@@ -24,7 +24,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { subsiteDocument } from '@/lib/subsite-document'
 
 /** Public site settings from GET /api/adty/site (adty task 8.3). */
-export type AdtySite = {
+type AdtySite = {
   api_base_url: string
   support_email: string
   support_contact?: string
@@ -40,11 +40,9 @@ export type AdtySite = {
   voucher_purchase_url?: string
 }
 
-export type AdtySiteConfig = AdtySite
-
 export const adtySiteQueryKey = ['adty', 'site'] as const
 
-export async function getAdtySite(): Promise<AdtySite> {
+async function getAdtySite(): Promise<AdtySite> {
   const res = await api.get<{
     success: boolean
     message?: string

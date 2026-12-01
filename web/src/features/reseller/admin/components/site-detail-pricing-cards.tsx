@@ -87,8 +87,9 @@ export function SiteSupplyDiscountCard(props: { site: AdminSite }) {
     site.status !== 'closing' &&
     site.status !== 'deleting'
 
+  const verification = useSecureVerification()
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
@@ -100,9 +101,19 @@ export function SiteSupplyDiscountCard(props: { site: AdminSite }) {
       } else {
         body.cost_factor = trimmed
       }
-      return adjustSite(site.id, body)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.adjust',
+        context: { site_id: site.id, action: 'adjust' },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating per-site supply discount requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return adjustSite(site.id, body, proof.proof_token)
     },
     onSuccess: (updated) => {
+      if (!updated) return
       setCostFactor(updated.cost_factor ?? '')
       setReason('')
       setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
@@ -221,6 +232,7 @@ export function SiteSupplyDiscountCard(props: { site: AdminSite }) {
           </div>
         )}
       </form>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </SettingsSection>
   )
 }

@@ -43,13 +43,8 @@ import {
   triggerCsvDownload,
   triggerPrintHtml,
 } from './settlement-sheet'
-import {
-  SettlementSheetLines,
-  type SettlementSheetLinesProps,
-} from './settlement-sheet-view'
+import { SettlementSheetLines } from './settlement-sheet-view'
 import type { SettlementPage, SettlementSheet } from './settlement-types'
-
-export { SettlementSheetLines, type SettlementSheetLinesProps }
 
 export type SettlementBrowserProps = {
   scope: readonly unknown[]

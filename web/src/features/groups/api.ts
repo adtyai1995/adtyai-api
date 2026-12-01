@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api, type ApiResponse } from '@/lib/api'
-import type { GroupDisplayItem, GroupTexts } from '@/lib/group-display-types'
+import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
+import type { GroupTexts } from '@/lib/group-display-types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-export type { GroupDisplayItem, GroupTexts }
+export type { GroupTexts }
 
 export type GroupRefs = {
   users: number
@@ -39,54 +39,59 @@ export type AdminGroup = {
 export const groupDisplayQueryKey = ['adty-groups', 'display'] as const
 export const adminGroupsQueryKey = ['adty-groups', 'admin'] as const
 
-export async function getGroupDisplay(): Promise<GroupDisplayItem[]> {
-  const res = await api.get<ApiResponse<GroupDisplayItem[]>>(
-    '/api/adty/groups/display'
-  )
-  return requireServerSuccess(res.data).data ?? []
-}
-
 export async function getAdminGroups(): Promise<AdminGroup[]> {
   const res = await api.get<ApiResponse<AdminGroup[]>>('/api/adty/admin/groups')
   return requireServerSuccess(res.data).data ?? []
 }
 
-export async function createAdminGroup(body: {
-  name: string
-  desc: string
-}): Promise<AdminGroup> {
+export async function createAdminGroup(
+  body: {
+    name: string
+    desc: string
+  },
+  proofToken?: string
+): Promise<AdminGroup> {
   const res = await api.post<ApiResponse<AdminGroup>>(
     '/api/adty/admin/groups',
-    body
+    body,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
 
 export async function updateAdminGroup(
   id: string,
-  body: { names: GroupTexts; descs: GroupTexts }
+  body: { names: GroupTexts; descs: GroupTexts },
+  proofToken?: string
 ): Promise<AdminGroup> {
   const res = await api.put<ApiResponse<AdminGroup>>(
     `/api/adty/admin/groups/${encodeURIComponent(id)}`,
-    body
+    body,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
 
 export async function migrateAdminGroup(
   id: string,
-  to: string
+  to: string,
+  proofToken?: string
 ): Promise<GroupRefs> {
   const res = await api.post<ApiResponse<GroupRefs>>(
     `/api/adty/admin/groups/${encodeURIComponent(id)}/migrate`,
-    { to }
+    { to },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
 
-export async function deleteAdminGroup(id: string): Promise<void> {
+export async function deleteAdminGroup(
+  id: string,
+  proofToken?: string
+): Promise<void> {
   const res = await api.delete<ApiResponse<null>>(
-    `/api/adty/admin/groups/${encodeURIComponent(id)}`
+    `/api/adty/admin/groups/${encodeURIComponent(id)}`,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }

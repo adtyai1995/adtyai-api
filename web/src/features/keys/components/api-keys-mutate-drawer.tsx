@@ -366,13 +366,7 @@ export function ApiKeysMutateDrawer({
   }
 
   const onInvalid: SubmitErrorHandler<ApiKeyFormValues> = (errors) => {
-    if (
-      errors.rate_limit_per_minute ||
-      errors.rate_limit_tpm ||
-      errors.rate_limit_concurrency ||
-      errors.model_limits ||
-      errors.allow_ips
-    ) {
+    if (errors.model_limits || errors.allow_ips) {
       setAdvancedOpen(true)
     }
     toast.error(t('Please fix the highlighted fields before saving'))

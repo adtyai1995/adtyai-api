@@ -28,9 +28,9 @@ import {
   splitBillingExprAndRequestRules,
 } from './billing-expr'
 
-export const TASK_TOKEN_PRICE_SCALE = 1_000_000
+const TASK_TOKEN_PRICE_SCALE = 1_000_000
 
-export type TaskVisualCondition = {
+type TaskVisualCondition = {
   field: string
   value: string
 }
@@ -134,9 +134,7 @@ export function createDefaultTaskMatrixConfig(
   }
 }
 
-export function taskMatrixRowLabel(
-  combination: Record<string, string>
-): string {
+function taskMatrixRowLabel(combination: Record<string, string>): string {
   const values = Object.entries(combination)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([, value]) => value)
@@ -305,7 +303,7 @@ export function evaluateTaskUsageExamples(
   return rows
 }
 
-export function normalizeTaskVisualConfig(
+function normalizeTaskVisualConfig(
   config: TaskVisualConfig | null | undefined,
   schema: BillingUsageSchema
 ): TaskVisualConfig {

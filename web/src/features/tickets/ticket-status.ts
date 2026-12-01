@@ -26,15 +26,6 @@ export const TICKET_STATUS_LABELS: Record<string, string> = {
   closed: 'Ticket status closed',
 }
 
-export type TicketQueueId =
-  | 'pending'
-  | 'waiting_user'
-  | 'in_progress'
-  | 'urgent'
-  | 'waiting_internal'
-  | 'resolved'
-  | 'closed'
-
 export type TicketBadges = {
   resolved: number
   closed: number

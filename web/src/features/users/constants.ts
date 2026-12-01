@@ -100,10 +100,7 @@ export const getUserRoleOptions = (t: (key: string) => string) => [
 // Account Binding Fields
 // ============================================================================
 
-export const BINDING_FIELDS = [
-  { key: 'email', label: 'Email' },
-  { key: 'telegram_id', label: 'Telegram ID' },
-] as const
+export const BINDING_FIELDS = [{ key: 'email', label: 'Email' }] as const
 
 // ============================================================================
 // Error Messages (i18n keys: use t(ERROR_MESSAGES.xxx) when displaying)

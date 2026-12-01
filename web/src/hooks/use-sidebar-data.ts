@@ -158,6 +158,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const referralEnabled =
     (readReferralEnabledFromStatus(status) ?? userReferralEnabled) === true
   const isPureSiteOwner = isSiteOwner && !isAdmin
+  const isArchivedOnlySiteOwner = hasArchivedSite && !isSiteOwner && !isAdmin
   const isStaff = useAuthStore(
     (state) => (state.auth.user?.staff_site_id ?? 0) > 0
   )
@@ -167,6 +168,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const showReferral =
     !isAdmin &&
     !isSiteOwner &&
+    !isArchivedOnlySiteOwner &&
     !isStaff &&
     !isTeamEmployee &&
     (referralEnabled || hasLegacySiteCommissions)
@@ -321,6 +323,30 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                     },
                   ]
                 : []),
+              {
+                title: t('Security & Access'),
+                url: '/security',
+                icon: ShieldCheck,
+              },
+            ],
+          },
+        ],
+      }
+    }
+
+    // GAP-P1-12: Archived-only site owners only get historical billing/withdrawal/margin-refund/domains and account security.
+    if (isArchivedOnlySiteOwner) {
+      return {
+        navGroups: [
+          {
+            id: 'archived-site-owner-account',
+            title: t('Account'),
+            items: [
+              {
+                title: t('Historical site accounts'),
+                url: '/site-owner/history',
+                icon: Store,
+              },
               {
                 title: t('Security & Access'),
                 url: '/security',
@@ -576,6 +602,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
     orderManagementBadge,
     isSiteOwner,
     isPureSiteOwner,
+    isArchivedOnlySiteOwner,
     showReferral,
     hasTeam,
     hasArchivedSite,

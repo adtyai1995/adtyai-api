@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DeleteAccountDialog } from '../components/dialogs/delete-account-dialog'
 
 const navigateMock = vi.fn()
+const getAccountDeletionPrecheckMock = vi.fn()
 const sendAccountDeletionCodeMock = vi.fn()
 const deleteUserAccountMock = vi.fn()
 const verifyMock = vi.fn()
@@ -87,6 +88,8 @@ vi.mock('@/features/auth/secure-verification', () => ({
 }))
 
 vi.mock('@/features/profile/api', () => ({
+  getAccountDeletionPrecheck: (...args: unknown[]) =>
+    getAccountDeletionPrecheckMock(...args),
   sendAccountDeletionCode: (...args: unknown[]) =>
     sendAccountDeletionCodeMock(...args),
   deleteUserAccount: (...args: unknown[]) => deleteUserAccountMock(...args),
@@ -119,6 +122,18 @@ describe('DeleteAccountDialog logout cleanup and email cooldown', () => {
 
   it('starts a 60s cooldown after sending the email confirmation code', async () => {
     vi.useFakeTimers()
+    getAccountDeletionPrecheckMock.mockResolvedValue({
+      can_delete: true,
+      personal_balance_quota: 0,
+      personal_balance_usd: '0',
+      has_forfeitable_assets: false,
+      waiver_required: false,
+      has_active_led_team: false,
+      team_locked_balance_quota: 0,
+      team_locked_balance_usd: '0',
+      verification_mode: 'email_code',
+      twofa_required: false,
+    })
     sendAccountDeletionCodeMock.mockResolvedValue({ success: true })
     const queryClient = new QueryClient()
 
@@ -127,6 +142,10 @@ describe('DeleteAccountDialog logout cleanup and email cooldown', () => {
         <DeleteAccountDialog open onOpenChange={vi.fn()} username='alice' />
       </QueryClientProvider>
     )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
 
     const sendButton = screen.getByRole('button', { name: 'Send code' })
     expect(sendButton.hasAttribute('disabled')).toBe(false)
@@ -153,6 +172,18 @@ describe('DeleteAccountDialog logout cleanup and email cooldown', () => {
 
   it('clears QueryClient cache and replaces history to /sign-in after deletion succeeds', async () => {
     vi.useFakeTimers()
+    getAccountDeletionPrecheckMock.mockResolvedValue({
+      can_delete: true,
+      personal_balance_quota: 0,
+      personal_balance_usd: '0',
+      has_forfeitable_assets: false,
+      waiver_required: false,
+      has_active_led_team: false,
+      team_locked_balance_quota: 0,
+      team_locked_balance_usd: '0',
+      verification_mode: 'email_code',
+      twofa_required: false,
+    })
     verifyMock.mockResolvedValue('proof-token-123')
     deleteUserAccountMock.mockResolvedValue({ success: true })
 

@@ -30,7 +30,7 @@ function setServerClockOffsetSeconds(nextOffset: number): void {
   }
 }
 
-export function subscribeServerClockOffset(listener: () => void): () => void {
+function subscribeServerClockOffset(listener: () => void): () => void {
   clockOffsetListeners.add(listener)
   return () => {
     clockOffsetListeners.delete(listener)
@@ -61,10 +61,6 @@ export function updateServerClockFromResponseHeaders(
   const parsedMs = Date.parse(rawDate)
   if (!Number.isFinite(parsedMs)) return
   setServerClockOffsetSeconds(Math.round(parsedMs / 1000 - clientSec))
-}
-
-export function getServerClockOffsetSeconds(): number {
-  return serverClockOffsetSeconds
 }
 
 /** Current Unix seconds adjusted by the latest known server clock offset. */

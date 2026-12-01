@@ -236,15 +236,25 @@ export async function adjustSite(
     seo_index?: boolean
     clear?: Array<'cost_factor' | 'allowed_groups'>
     reason: string
-  }
+  },
+  proofToken?: string
 ): Promise<AdminSite> {
-  const res = await api.put<ApiResponse<AdminSite>>(`${BASE}/sites/${id}`, body)
+  const res = await api.put<ApiResponse<AdminSite>>(
+    `${BASE}/sites/${id}`,
+    body,
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   return requireServerSuccess(res.data).data
 }
 
-export async function resumeSiteSettlement(id: number): Promise<AdminSite> {
+export async function resumeSiteSettlement(
+  id: number,
+  proofToken?: string
+): Promise<AdminSite> {
   const res = await api.post<ApiResponse<AdminSite>>(
-    `${BASE}/sites/${id}/settlement/resume`
+    `${BASE}/sites/${id}/settlement/resume`,
+    undefined,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }

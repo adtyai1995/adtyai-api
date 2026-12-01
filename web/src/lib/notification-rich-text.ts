@@ -34,7 +34,7 @@ export const NOTIFICATION_FONT_SIZES = [
   '20px',
   '24px',
 ] as const
-export type NotificationFontSize = (typeof NOTIFICATION_FONT_SIZES)[number]
+type NotificationFontSize = (typeof NOTIFICATION_FONT_SIZES)[number]
 
 export const NOTIFICATION_COLOR_PRESETS = [
   { value: '#111827', label: 'Ink' },
@@ -101,9 +101,7 @@ export function sanitizeCssColor(
   return null
 }
 
-export function sanitizeCssFontSize(
-  raw: string | null | undefined
-): string | null {
+function sanitizeCssFontSize(raw: string | null | undefined): string | null {
   const value = (raw ?? '').trim().toLowerCase()
   if (!value) return null
   const match = FONT_SIZE_RE.exec(value)
@@ -154,7 +152,7 @@ function sanitizeInlineStyle(styleValue: string): string {
   return order.map((prop) => `${prop}: ${values.get(prop)}`).join('; ')
 }
 
-export function extractPlainText(html: string): string {
+function extractPlainText(html: string): string {
   if (!html) return ''
   if (typeof document !== 'undefined') {
     const template = document.createElement('template')

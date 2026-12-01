@@ -71,7 +71,7 @@ export function clearHomeLang(): void {
  * Null keeps the visitor on `/`, which is English for search engines and
  * first-time visitors.
  */
-export function resolveRootHomePath(options: {
+function resolveRootHomePath(options: {
   remembered: string | null
   signedIn: boolean
   interfaceLang: string

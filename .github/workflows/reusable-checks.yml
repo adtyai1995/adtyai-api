@@ -159,6 +159,8 @@ jobs:
               "TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/primary",
               "TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/separate",
               "TestChannelSupplyCostMigration",
+              "TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw",
+              "TestAdtyPG18ConcurrencyReferralWithdrawVsOptionUpdates",
           ]
           seen, fails = {k: set() for k in req}, []
           for line in sys.stdin:
@@ -224,6 +226,9 @@ jobs:
 
       - name: Typecheck frontend
         run: bun run typecheck
+
+      - name: Check unused files, exports, and dependencies (knip)
+        run: bun run knip
 
       - name: Build production bundle
         run: bun run build

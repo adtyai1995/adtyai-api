@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TwoFAStatus } from '@/features/profile/types'
-import { getAccessTokenScopes } from '@/lib/access-token-scopes-api'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import {
@@ -25,8 +24,6 @@ import {
   authRequestOptions,
   authResult,
 } from '@/lib/secure-verification'
-
-export { getAccessTokenScopes }
 
 export interface AccessTokenItem {
   id: number

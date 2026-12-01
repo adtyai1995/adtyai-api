@@ -25,11 +25,10 @@ import {
   type ExtendEventParam,
   type IInitOption,
   type ISpec,
-  type ITheme,
   type IVChart,
 } from './vchart-runtime'
 
-export type { ExtendEventParam, IInitOption, ISpec, ITheme, IVChart }
+export type { ExtendEventParam, ISpec, IVChart }
 
 export interface VChartCoreProps {
   spec: ISpec | Record<string, unknown>

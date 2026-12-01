@@ -31,9 +31,7 @@ import { formatInteger } from '@/lib/format'
 
 import {
   colorAt,
-  DEFAULT_FLOW_ROLE,
   DEFAULT_OTHER_FLOW_NODE_LABELS,
-  EMPTY_FLOW_PATH_CONTEXT,
   flowPathForStages,
   metricValue,
   NODE_BUILDERS,
@@ -345,26 +343,4 @@ export function buildNodeFilterOptions(
       a.label.localeCompare(b.label) ||
       a.value.localeCompare(b.value)
   )
-}
-
-export function buildFlowFilterOptions(
-  rows: FlowQuotaDataItem[],
-  metric: FlowMetric = 'quota',
-  palette?: readonly string[],
-  role: FlowRole = DEFAULT_FLOW_ROLE,
-  visibleStages?: FlowNodeKind[],
-  selectedNodes?: readonly FlowNodeFilter[]
-): FlowFilterOptions {
-  return {
-    users: buildUserFilterOptions(rows, metric, palette),
-    nodes: buildNodeFilterOptions(
-      rows,
-      metric,
-      role,
-      visibleStages,
-      palette,
-      EMPTY_FLOW_PATH_CONTEXT,
-      selectedNodes
-    ),
-  }
 }

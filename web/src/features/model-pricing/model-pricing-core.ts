@@ -44,7 +44,6 @@ import type {
 } from './types'
 
 export type { LaneKey, ModelRatioData, PreviewRow, PricingMode }
-export { toNumberOrNull }
 
 export const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
@@ -109,60 +108,7 @@ export const EMPTY_LANE_ENABLED: Record<LaneKey, boolean> = {
   audioOutput: false,
 }
 
-export const ratioFieldByLane: Record<LaneKey, keyof ModelPricingFormValues> = {
-  completion: 'completionRatio',
-  cache: 'cacheRatio',
-  createCache: 'createCacheRatio',
-  image: 'imageRatio',
-  audioInput: 'audioRatio',
-  audioOutput: 'audioCompletionRatio',
-}
-
-export const laneConfigs: Array<{
-  key: LaneKey
-  titleKey: string
-  descriptionKey: string
-  placeholder: string
-}> = [
-  {
-    key: 'completion',
-    titleKey: 'Completion price',
-    descriptionKey: 'Output token price for generated tokens.',
-    placeholder: '15',
-  },
-  {
-    key: 'cache',
-    titleKey: 'Cache read price',
-    descriptionKey: 'Token price for cache reads.',
-    placeholder: '0.3',
-  },
-  {
-    key: 'createCache',
-    titleKey: 'Cache write price',
-    descriptionKey: 'Token price for creating cache entries.',
-    placeholder: '3.75',
-  },
-  {
-    key: 'image',
-    titleKey: 'Image input price',
-    descriptionKey: 'Token price for image input.',
-    placeholder: '2.5',
-  },
-  {
-    key: 'audioInput',
-    titleKey: 'Audio input price',
-    descriptionKey: 'Token price for audio input.',
-    placeholder: '3.81',
-  },
-  {
-    key: 'audioOutput',
-    titleKey: 'Audio output price',
-    descriptionKey: 'Token price for audio output.',
-    placeholder: '15.11',
-  },
-]
-
-export function hasValue(value: unknown): boolean {
+function hasValue(value: unknown): boolean {
   return (
     value !== '' && value !== null && value !== undefined && value !== false
   )
@@ -382,7 +328,7 @@ export function buildPreviewRows(
   ]
 }
 
-export function pricingAdjustmentRows(
+function pricingAdjustmentRows(
   details: LegacyBillingDetails | undefined,
   t: (key: string) => string
 ): PreviewRow[] {

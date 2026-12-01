@@ -58,9 +58,7 @@ function isSafeRelativeApiPath(value: string): boolean {
  * (excluding SVG), or `/api/...` without path traversal.
  * Rejects `javascript:`, protocol-relative `//`, backslashes, and control chars.
  */
-export function isSafeImagePreviewUrl(
-  raw: string | null | undefined
-): raw is string {
+function isSafeImagePreviewUrl(raw: string | null | undefined): raw is string {
   if (typeof raw !== 'string') return false
   const value = raw.trim()
   if (!value || hasControlOrWhitespace(value)) return false

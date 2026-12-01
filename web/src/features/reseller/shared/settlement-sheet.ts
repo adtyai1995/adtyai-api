@@ -46,7 +46,7 @@ export type SettlementLine = {
   tone?: 'default' | 'warning'
 }
 
-export type SettlementSectionId =
+type SettlementSectionId =
   | 'topup-consumption'
   | 'marketing-referral'
   | 'wallet-withdrawals'

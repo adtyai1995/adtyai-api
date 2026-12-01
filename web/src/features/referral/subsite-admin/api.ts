@@ -198,11 +198,13 @@ export async function updateOwnerSiteReferralAffiliate(
     action: SiteReferralAffiliateAction
     rate?: number | null
     reason?: string
-  }
+  },
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ updated: boolean }>>(
     `${BASE}/referral/affiliates/${userId}/update`,
-    body
+    body,
+    proofToken ? { headers: { 'X-Security-Proof': proofToken } } : undefined
   )
   requireServerSuccess(res.data)
 }
@@ -244,11 +246,13 @@ export type SiteMarketingUpdate = Partial<
 }
 
 export async function saveOwnerSiteReferral(
-  fields: SiteMarketingUpdate
+  fields: SiteMarketingUpdate,
+  proofToken?: string
 ): Promise<void> {
   const res = await api.put<ApiResponse<{ saved: boolean }>>(
     `${BASE}/referral`,
-    fields
+    fields,
+    proofToken ? { headers: { 'X-Security-Proof': proofToken } } : undefined
   )
   requireServerSuccess(res.data)
 }
@@ -260,20 +264,26 @@ export async function getOwnerSiteInvites(): Promise<SiteInvite[]> {
   return requireServerSuccess(res.data).data.items ?? []
 }
 
-export async function resumeOwnerSiteCoverage(): Promise<void> {
+export async function resumeOwnerSiteCoverage(
+  proofToken?: string
+): Promise<void> {
   const res = await api.post<ApiResponse<{ resumed: boolean }>>(
-    `${BASE}/referral/cover-pending`
+    `${BASE}/referral/cover-pending`,
+    undefined,
+    proofToken ? { headers: { 'X-Security-Proof': proofToken } } : undefined
   )
   requireServerSuccess(res.data)
 }
 
 export async function bindOwnerSiteInvite(
   inviterId: number,
-  inviteeId: number
+  inviteeId: number,
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ bound: boolean }>>(
     `${BASE}/referral/invites`,
-    { inviter_id: inviterId, invitee_id: inviteeId }
+    { inviter_id: inviterId, invitee_id: inviteeId },
+    proofToken ? { headers: { 'X-Security-Proof': proofToken } } : undefined
   )
   requireServerSuccess(res.data)
 }

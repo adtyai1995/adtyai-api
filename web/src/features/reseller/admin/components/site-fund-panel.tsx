@@ -72,6 +72,8 @@ function fundAnomalyKindLabel(
       return t('Balance and ledger mismatch')
     case 'open_shortfall_hold':
       return t('Open shortfall hold')
+    case 'operating_shortfall':
+      return t('Operating shortfall')
     case 'margin_anomaly':
       return t('Margin cycle anomaly')
     case 'duplicate_refund':
@@ -360,6 +362,7 @@ export function SiteFundPanel(props: {
 export function FundReviewPanel(props: { siteId: number }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot =
     useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const [note, setNote] = useState('')
@@ -377,9 +380,32 @@ export function FundReviewPanel(props: { siteId: number }) {
     enabled: isRoot,
   })
   const review = useMutation({
-    mutationFn: (input: { id: number; status: 'reviewing' | 'closed' }) =>
-      reviewAdminAnomalyDisposition(input.id, input.status, note.trim()),
-    onSuccess: () => {
+    mutationFn: async (input: {
+      id: number
+      status: 'reviewing' | 'closed'
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: {
+          action: 'anomaly_disposition_review',
+          target_id: input.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Reviewing fund anomaly dispositions requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await reviewAdminAnomalyDisposition(
+        input.id,
+        input.status,
+        note.trim(),
+        proof.proof_token
+      )
+      return true
+    },
+    onSuccess: (submitted) => {
+      if (!submitted) return
       setNote('')
       void client.invalidateQueries({ queryKey: siteAdminKeys.all })
       void invalidateSidebarBadges(client)
@@ -534,6 +560,7 @@ export function FundReviewPanel(props: { siteId: number }) {
         total={dispositions.data?.total ?? 0}
         onPageChange={setPage}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

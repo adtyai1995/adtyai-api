@@ -79,8 +79,12 @@ export function WithdrawRulesPanel() {
   const minValid = isValidDecimal(minValue, false)
   const feeValid = isValidDecimal(feeValue, true)
   const rateValid = isValidUsdtRate(rateValue)
+  const minUnits = minValid ? parseUsdUnits(minValue) : null
+  const feeUnits = feeValid ? parseUsdUnits(feeValue) : null
+  const feeNotLessThanMin =
+    minUnits !== null && feeUnits !== null && feeUnits >= minUnits
   const minInvalid = minValue !== '' && !minValid
-  const feeInvalid = feeValue !== '' && !feeValid
+  const feeInvalid = (feeValue !== '' && !feeValid) || feeNotLessThanMin
   const rateInvalid = rateValue !== '' && !rateValid
 
   const save = useMutation({
@@ -90,6 +94,9 @@ export function WithdrawRulesPanel() {
       }
       if (!minValid || !feeValid) {
         throw new Error(t('Enter valid positive withdrawal rule figures'))
+      }
+      if (feeNotLessThanMin) {
+        throw new Error(t('Fee must be less than minimum withdrawal'))
       }
       const proof = await verification.requestVerification({
         scope: 'adty.admin.withdraw.settings',
@@ -124,7 +131,8 @@ export function WithdrawRulesPanel() {
   if (current.isError) {
     return <ErrorState onRetry={() => void current.refetch()} />
   }
-  const ready = current.isSuccess && minValid && feeValid && rateValid
+  const ready =
+    current.isSuccess && minValid && feeValid && !feeNotLessThanMin && rateValid
   return (
     <>
       <SettingsSection
@@ -165,7 +173,9 @@ export function WithdrawRulesPanel() {
               />
               {feeInvalid && (
                 <p className='text-destructive text-xs' role='alert'>
-                  {t('Must be 0 or greater')}
+                  {feeNotLessThanMin
+                    ? t('Fee must be less than minimum withdrawal')
+                    : t('Must be 0 or greater')}
                 </p>
               )}
             </div>

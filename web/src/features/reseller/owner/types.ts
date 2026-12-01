@@ -24,18 +24,9 @@ import type {
   OwnerTopUp,
   SiteDomain,
   SiteDomainRole,
-  WalletLotProjection,
 } from '@/lib/site-types'
 
-export type {
-  OwnerCustomer,
-  OwnerPage,
-  OwnerSiteStatus,
-  OwnerTopUp,
-  SiteDomain,
-  SiteDomainRole,
-  WalletLotProjection,
-}
+export type { OwnerCustomer, OwnerPage, OwnerTopUp, SiteDomain, SiteDomainRole }
 
 /** Brand fields the owner may edit; rendered as plain text everywhere. */
 export type SiteBrand = {
@@ -66,7 +57,7 @@ export type SitePrice = {
 }
 
 /** One payment method the owner may put a gift on (service.AdtySiteBonusMethod). */
-export type OwnerBonusMethod = {
+type OwnerBonusMethod = {
   method: string
   enabled: boolean
   /** Decimal fraction, not a percent and not an amount tier: 0.025 pays 2.5%. */
@@ -80,7 +71,7 @@ export type SiteLegalDocs = {
 }
 
 export type SiteMailSaveProvider = 'smtp' | 'resend'
-export type SiteMailProvider = '' | SiteMailSaveProvider
+type SiteMailProvider = '' | SiteMailSaveProvider
 
 /** GET /api/adty/site/mail-config — secrets are never returned in plaintext. */
 export type SiteMailConfig = {
@@ -172,7 +163,7 @@ export type OwnerSite = {
 }
 
 /** One day (or the total) of GET /api/adty/site/stats. Money fields are USD decimal strings. */
-export type SiteDayStats = {
+type SiteDayStats = {
   day: string
   new_customers: number
   paid_customers: number
@@ -186,7 +177,7 @@ export type SiteDayStats = {
   skipped_usd: string
 }
 
-export type SiteHourEstimate = {
+type SiteHourEstimate = {
   revenue_usd: string
   platform_usd: string
   earning_usd: string
@@ -201,8 +192,6 @@ export type SiteStats = {
   pending_hour_partner_usd?: string
 }
 
-export type OwnerStats = SiteStats
-
 export type EarningKind =
   | 'usage'
   | 'refund'
@@ -211,7 +200,7 @@ export type EarningKind =
   | 'trial'
   | 'skipped'
 
-export type EarningRow = {
+type EarningRow = {
   id: number
   day: string
   user_id: number
@@ -223,7 +212,7 @@ export type EarningRow = {
   settled_at: number
 }
 
-export type SiteBalances = {
+type SiteBalances = {
   requires_review?: boolean
   pending_usd: string
   pending_hour_usd?: string
@@ -233,14 +222,12 @@ export type SiteBalances = {
   withdrawn_usd: string
 }
 
-export type OwnerBalances = SiteBalances
-
 export type OwnerEarnings = {
   balances: SiteBalances
   page: OwnerPage<EarningRow>
 }
 
-export type OwnerToken = {
+type OwnerToken = {
   id: number
   name: string
   status: number
@@ -267,17 +254,6 @@ export type OwnerLog = {
   completion_tokens: number
   use_time: number
   is_stream: boolean
-}
-
-/** One DNS record Resend asks for (service.AdtyResendDomainRecord). */
-export type SenderDnsRecord = {
-  record: string
-  name: string
-  type: string
-  value: string
-  ttl: string
-  status: string
-  priority?: number
 }
 
 /** Result of PUT /api/adty/site/pricing. */

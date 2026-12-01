@@ -127,7 +127,7 @@ export function toQuotedCsvLine(
 }
 
 /** Prepends a UTF-8 BOM to CSV content if not already present. */
-export function withUtf8Bom(content: string): string {
+function withUtf8Bom(content: string): string {
   return content.startsWith('\uFEFF') ? content : `\uFEFF${content}`
 }
 

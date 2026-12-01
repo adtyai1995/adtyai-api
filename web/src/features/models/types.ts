@@ -25,7 +25,7 @@ import { z } from 'zod'
 /**
  * Bound channel information
  */
-export interface BoundChannel {
+interface BoundChannel {
   name: string
   type: number
 }
@@ -176,7 +176,7 @@ export type MetadataSyncField =
   | 'endpoints'
   | 'name_rule'
   | 'status'
-export type MetadataSyncValues = {
+type MetadataSyncValues = {
   description: string
   icon: string
   tags: string
@@ -204,7 +204,7 @@ export type MetadataSyncCandidate = {
   upstream?: MetadataSyncValues
   vendor_to_create?: string
 }
-export type MetadataSyncSource = {
+type MetadataSyncSource = {
   locale: SyncLocale
   models_url: string
   vendors_url: string
@@ -304,11 +304,6 @@ export type PrefillGroupFormValues = z.infer<typeof prefillGroupFormSchema>
  * Name rule type
  */
 export type NameRule = 0 | 1 | 2 | 3 // exact, prefix, contains, suffix
-
-/**
- * Model status type
- */
-export type ModelStatus = 0 | 1 // disabled, enabled
 
 /**
  * Sync locale

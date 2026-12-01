@@ -29,12 +29,12 @@ export type TemplatePresetConfig = {
   payload: Record<string, unknown>
 }
 
-export const LEGACY_TEMPLATE: Record<string, unknown> = {
+const LEGACY_TEMPLATE: Record<string, unknown> = {
   temperature: 0,
   max_tokens: 1000,
 }
 
-export const OPERATION_TEMPLATE: Record<string, unknown> = {
+const OPERATION_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       description: 'Set default temperature for openai/* models.',
@@ -47,7 +47,7 @@ export const OPERATION_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-export const HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
+const HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       description: 'Pass through X-Request-Id header to upstream.',
@@ -58,7 +58,7 @@ export const HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-export const GEMINI_IMAGE_4K_TEMPLATE: Record<string, unknown> = {
+const GEMINI_IMAGE_4K_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       description:
@@ -111,7 +111,7 @@ const CLAUDE_CLI_HEADER_PASSTHROUGH_HEADERS = [
   'Anthropic-Version',
 ]
 
-export const CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
+const CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       mode: 'pass_headers',
@@ -121,7 +121,7 @@ export const CODEX_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-export const CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
+const CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       mode: 'pass_headers',
@@ -131,7 +131,7 @@ export const CLAUDE_CLI_HEADER_PASSTHROUGH_TEMPLATE: Record<string, unknown> = {
   ],
 }
 
-export const AWS_BEDROCK_ANTHROPIC_COMPAT_TEMPLATE: Record<string, unknown> = {
+const AWS_BEDROCK_ANTHROPIC_COMPAT_TEMPLATE: Record<string, unknown> = {
   operations: [
     {
       description:

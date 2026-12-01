@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export type SettlementSummary = Pick<
+type SettlementSummary = Pick<
   SettlementSheet,
   'id' | 'site_id' | 'business_day'
 >

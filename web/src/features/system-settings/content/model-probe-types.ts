@@ -64,13 +64,13 @@ export interface ProbeValidationResult {
 }
 
 export const MAX_GROUPS = 50
-export const DEFAULT_INTERVAL_MINUTES = 10
+const DEFAULT_INTERVAL_MINUTES = 10
 export const MIN_INTERVAL_MINUTES = 1
 export const MAX_INTERVAL_MINUTES = 60
-export const DEFAULT_IMAGE_INTERVAL_MINUTES = 60
+const DEFAULT_IMAGE_INTERVAL_MINUTES = 60
 export const MIN_IMAGE_INTERVAL_MINUTES = 15
 export const MAX_IMAGE_INTERVAL_MINUTES = 360
-export const DEFAULT_TIMEOUT_SECONDS = 15
+const DEFAULT_TIMEOUT_SECONDS = 15
 export const MIN_TIMEOUT_SECONDS = 5
 export const MAX_TIMEOUT_SECONDS = 60
 
@@ -82,7 +82,7 @@ export const MODEL_PROBE_OPTION_KEYS = {
   groups: 'console_setting.uptime_kuma_groups',
 } as const
 
-export function clampInteger(
+function clampInteger(
   value: number | undefined,
   fallback: number,
   min: number,
@@ -212,7 +212,7 @@ export function parseGroups(raw: string): EditableProbeGroup[] {
   }
 }
 
-export function serializeGroups(
+function serializeGroups(
   groups: EditableProbeGroup[],
   groupDisplayNames: Map<string, string>
 ): ModelProbeGroupConfig[] {

@@ -33,7 +33,7 @@ import {
   resolvePluginSourceUrl,
 } from './marketplace'
 
-export const CHANGELOG_CATEGORIES = [
+const CHANGELOG_CATEGORIES = [
   'Added',
   'Changed',
   'Deprecated',
@@ -42,7 +42,7 @@ export const CHANGELOG_CATEGORIES = [
   'Security',
   'Migration',
 ] as const
-export type ChangelogCategory = (typeof CHANGELOG_CATEGORIES)[number]
+type ChangelogCategory = (typeof CHANGELOG_CATEGORIES)[number]
 export type PluginChangelog = {
   plugin: string
   version: string
@@ -76,7 +76,7 @@ export function changelogLocale(language: string): string {
 }
 
 /** Resolve the sidecar for an index-registered version, including the official proxy index. */
-export function resolvePluginChangelogUrl(
+function resolvePluginChangelogUrl(
   indexUrl: string,
   plugin: MarketplacePlugin,
   version: string

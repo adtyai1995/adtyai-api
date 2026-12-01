@@ -24,14 +24,18 @@ import { Trans, useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import {
   deleteUserAccount,
+  getAccountDeletionPrecheck,
   sendAccountDeletionCode,
+  type AccountDeletionPrecheck,
 } from '@/features/profile/api'
 import { useCountdown } from '@/hooks/use-countdown'
 import { clearAuthenticatedClientState } from '@/lib/api'
@@ -54,8 +58,16 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   const queryClient = useQueryClient()
   const confirmationId = useId()
   const codeId = useId()
+  const passwordId = useId()
+  const twofaId = useId()
+  const waiverId = useId()
   const [confirmation, setConfirmation] = useState('')
   const [code, setCode] = useState('')
+  const [password, setPassword] = useState('')
+  const [twofaCode, setTwofaCode] = useState('')
+  const [waiveAssets, setWaiveAssets] = useState(false)
+  const [precheck, setPrecheck] = useState<AccountDeletionPrecheck | null>(null)
+  const [precheckLoading, setPrecheckLoading] = useState(false)
   const [sendingCode, setSendingCode] = useState(false)
   const [countdown, setCountdown] = useState(DELETE_CONFIRM_COUNTDOWN_SECONDS)
   const {
@@ -77,13 +89,36 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   useEffect(() => {
     setConfirmation('')
     setCode('')
+    setPassword('')
+    setTwofaCode('')
+    setWaiveAssets(false)
+    setPrecheck(null)
     resetEmailCooldown()
     if (!props.open) {
+      setPrecheckLoading(false)
       abortCodeRequest()
       cancel()
       setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
       return
     }
+    const precheckController = new AbortController()
+    setPrecheckLoading(true)
+    void getAccountDeletionPrecheck(precheckController.signal)
+      .then((data) => {
+        if (!precheckController.signal.aborted) {
+          setPrecheck(data)
+        }
+      })
+      .catch(() => {
+        if (!precheckController.signal.aborted) {
+          setPrecheck(null)
+        }
+      })
+      .finally(() => {
+        if (!precheckController.signal.aborted) {
+          setPrecheckLoading(false)
+        }
+      })
     setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
     const timer = window.setInterval(() => {
       setCountdown((prev) => {
@@ -95,6 +130,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
       })
     }, 1000)
     return () => {
+      precheckController.abort()
       window.clearInterval(timer)
     }
   }, [
@@ -121,10 +157,30 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
       security.cancel()
       setConfirmation('')
       setCode('')
+      setPassword('')
+      setTwofaCode('')
+      setWaiveAssets(false)
+      setPrecheck(null)
       setCountdown(DELETE_CONFIRM_COUNTDOWN_SECONDS)
     }
     props.onOpenChange(open)
   }
+
+  const isFallbackMode = precheck?.verification_mode === 'password_2fa_fallback'
+  const isBlocked = precheck !== null && !precheck.can_delete
+  const waiverRequired = Boolean(precheck?.waiver_required)
+  const twofaRequired = Boolean(isFallbackMode && precheck?.twofa_required)
+  const verificationReady = isFallbackMode
+    ? password.trim() !== '' && (!twofaRequired || twofaCode.trim().length >= 6)
+    : code.trim() !== ''
+  const canConfirm =
+    !precheckLoading &&
+    !isBlocked &&
+    countdown === 0 &&
+    confirmation === props.username &&
+    verificationReady &&
+    (!waiverRequired || waiveAssets) &&
+    !security.pending
 
   const handleSendCode = () => {
     if (sendingCode || isEmailCooldownActive || security.pending) return
@@ -151,11 +207,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   }
 
   const handleDelete = async () => {
-    if (
-      countdown > 0 ||
-      confirmation !== props.username ||
-      code.trim() === ''
-    ) {
+    if (!canConfirm) {
       return
     }
     const result = await security.run(async (signal) => {
@@ -163,7 +215,19 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         { scope: 'account.delete', title: t('Delete Account') },
         signal
       )
-      return deleteUserAccount(proof, code.trim(), signal)
+      if (!isFallbackMode && !waiverRequired) {
+        return deleteUserAccount(proof, code.trim(), signal)
+      }
+      return deleteUserAccount(
+        proof,
+        {
+          verificationCode: isFallbackMode ? '' : code.trim(),
+          password: isFallbackMode ? password : '',
+          twofaCode: twofaRequired ? twofaCode.trim() : '',
+          waiveAssets: waiverRequired ? waiveAssets : false,
+        },
+        signal
+      )
     })
     if (!result) return
     toast.success(t('Account deleted successfully'))
@@ -179,6 +243,10 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
     confirmText = t('Delete Account ({{seconds}}s)', { seconds: countdown })
   }
 
+  const commissionEntries = Object.entries(
+    precheck?.commissions_by_status ?? {}
+  ).filter(([, amount]) => Number(amount) > 0)
+
   return (
     <>
       <ConfirmDialog
@@ -190,12 +258,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
         )}
         confirmText={confirmText}
         destructive
-        disabled={
-          countdown > 0 ||
-          confirmation !== props.username ||
-          code.trim() === '' ||
-          security.pending
-        }
+        disabled={!canConfirm}
         isLoading={security.pending}
         handleConfirm={handleDelete}
       >
@@ -207,6 +270,58 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             )}
           </AlertDescription>
         </Alert>
+        {isBlocked && (
+          <Alert variant='destructive'>
+            <AlertTriangle className='size-4' />
+            <AlertDescription>
+              {precheck?.block_reason
+                ? t(precheck.block_reason)
+                : t('This account currently cannot be deleted.')}
+            </AlertDescription>
+          </Alert>
+        )}
+        {precheck?.has_active_led_team && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'Closing your team locks remaining team balance ({{amount}} USD) until settled. Close or settle the team before deleting your account.',
+                { amount: precheck.team_locked_balance_usd }
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        {waiverRequired && (
+          <div className='border-destructive/40 bg-destructive/5 space-y-2 rounded-md border p-3 text-sm'>
+            <p className='font-medium'>
+              {t('Remaining balance and commission waiver required')}
+            </p>
+            <p className='text-muted-foreground text-xs'>
+              {t('Personal balance: {{amount}} USD', {
+                amount: precheck?.personal_balance_usd ?? '0',
+              })}
+              {commissionEntries.length > 0 &&
+                ` · ${commissionEntries
+                  .map(([status, amt]) => `${status}: $${amt}`)
+                  .join(', ')}`}
+            </p>
+            <div className='flex items-start gap-2 pt-1'>
+              <Checkbox
+                id={waiverId}
+                checked={waiveAssets}
+                disabled={security.pending}
+                onCheckedChange={(checked) => setWaiveAssets(checked === true)}
+              />
+              <Label
+                htmlFor={waiverId}
+                className='cursor-pointer text-xs leading-snug font-normal'
+              >
+                {t(
+                  'I confirm that I waive all remaining personal balance and unpaid commissions upon deleting this account.'
+                )}
+              </Label>
+            </div>
+          </div>
+        )}
         <div className='space-y-2'>
           <Label htmlFor={confirmationId}>
             <Trans
@@ -220,39 +335,77 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
             type='text'
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
-            disabled={security.pending}
+            disabled={security.pending || isBlocked}
             placeholder={props.username}
             autoComplete='off'
           />
         </div>
-        <div className='space-y-2'>
-          <Label htmlFor={codeId}>{t('Email confirmation code')}</Label>
-          <div className='flex gap-2'>
-            <Input
-              id={codeId}
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              disabled={security.pending}
-              autoComplete='one-time-code'
-              className='min-w-0 flex-1'
-            />
-            <Button
-              type='button'
-              variant='outline'
-              disabled={
-                sendingCode || isEmailCooldownActive || security.pending
-              }
-              onClick={handleSendCode}
-            >
-              {isEmailCooldownActive
-                ? t('Resend ({{seconds}}s)', { seconds: emailCooldownSeconds })
-                : t('Send code')}
-            </Button>
+        {isFallbackMode ? (
+          <div className='space-y-3'>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Email confirmation is unavailable for this account. Confirm with your password and two-factor code if enabled.'
+              )}
+            </p>
+            <div className='space-y-2'>
+              <Label htmlFor={passwordId}>{t('Password')}</Label>
+              <PasswordInput
+                id={passwordId}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={security.pending || isBlocked}
+                autoComplete='current-password'
+              />
+            </div>
+            {twofaRequired && (
+              <div className='space-y-2'>
+                <Label htmlFor={twofaId}>{t('Authenticator code')}</Label>
+                <Input
+                  id={twofaId}
+                  value={twofaCode}
+                  onChange={(event) => setTwofaCode(event.target.value)}
+                  disabled={security.pending || isBlocked}
+                  autoComplete='one-time-code'
+                  maxLength={9}
+                />
+              </div>
+            )}
           </div>
-          <p className='text-muted-foreground text-sm'>
-            {t('Enter the code sent to your email. It can be used once.')}
-          </p>
-        </div>
+        ) : (
+          <div className='space-y-2'>
+            <Label htmlFor={codeId}>{t('Email confirmation code')}</Label>
+            <div className='flex gap-2'>
+              <Input
+                id={codeId}
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                disabled={security.pending || isBlocked}
+                autoComplete='one-time-code'
+                className='min-w-0 flex-1'
+              />
+              <Button
+                type='button'
+                variant='outline'
+                disabled={
+                  sendingCode ||
+                  isEmailCooldownActive ||
+                  security.pending ||
+                  isBlocked
+                }
+                onClick={handleSendCode}
+              >
+                {isEmailCooldownActive
+                  ? t('Resend ({{seconds}}s)', {
+                      seconds: emailCooldownSeconds,
+                    })
+                  : t('Send code')}
+              </Button>
+            </div>
+            <p className='text-muted-foreground text-sm'>
+              {t('Enter the code sent to your email. It can be used once.')}
+            </p>
+          </div>
+        )}
       </ConfirmDialog>
       <SecureVerificationDialog {...security.verificationDialogProps} />
     </>

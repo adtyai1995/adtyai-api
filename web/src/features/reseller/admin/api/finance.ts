@@ -16,12 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import i18next from 'i18next'
 
-import type {
-  SettlementPage,
-  SettlementSheet,
-} from '@/features/reseller/shared/settlement-types'
 import type { SiteWalletLedgerPage } from '@/features/reseller/shared/site-wallet-labels'
 import { api, securityProofConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -162,11 +157,13 @@ export async function getAdminAnomalyDispositions(
 export async function reviewAdminAnomalyDisposition(
   id: number,
   status: 'reviewing' | 'closed',
-  note: string
+  note: string,
+  proofToken: string
 ): Promise<void> {
   const res = await api.post<ApiResponse<{ reviewed: boolean }>>(
     `${BASE}/fund-anomalies/dispositions/${id}/review`,
-    { status, note }
+    { status, note },
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -177,38 +174,6 @@ export async function getAdminFundAnomalies(siteId: number): Promise<string[]> {
     { params: { site_id: siteId } }
   )
   return requireServerSuccess(res.data).data.kinds ?? []
-}
-
-export async function getAdminSettlementSheets(
-  p: number,
-  day: string,
-  siteId?: number
-): Promise<SettlementPage> {
-  const res = await api.get<ApiResponse<SettlementPage>>(
-    `${BASE}/settlement-sheets`,
-    {
-      params: {
-        p,
-        page_size: 20,
-        business_day: day || undefined,
-        site_id: siteId,
-      },
-    }
-  )
-  return requireServerSuccess(res.data).data ?? { items: [], total: 0 }
-}
-
-export async function getAdminSettlementDetail(
-  id: number,
-  siteId?: number
-): Promise<SettlementSheet> {
-  const res = await api.get<ApiResponse<SettlementSheet>>(
-    `${BASE}/settlement-sheets`,
-    { params: { sheet_id: id, site_id: siteId } }
-  )
-  const sheet = requireServerSuccess(res.data).data
-  if (!sheet) throw new Error(i18next.t('Settlement sheet is missing'))
-  return sheet
 }
 
 export async function getAdminSiteCommissionMargin(

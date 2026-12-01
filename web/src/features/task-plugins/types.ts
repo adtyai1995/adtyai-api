@@ -22,7 +22,7 @@ import type {
 } from '@/features/pricing/types'
 import type { ModelPricingIssue } from '@/lib/pricing-issues'
 
-export type TaskPluginProtocolClaim =
+type TaskPluginProtocolClaim =
   | string
   | {
       name: string

@@ -21,18 +21,11 @@ import {
   customerMethodLabel,
   METHOD_LABELS,
   methodLabel,
-  VOUCHER_METHOD_LABELS,
 } from '@/lib/payment-scene-labels'
 
 import type { AdtyMethod, AdtyOrderStatus } from '../types'
 
-export {
-  CHAIN_NAMES,
-  customerMethodLabel,
-  METHOD_LABELS,
-  methodLabel,
-  VOUCHER_METHOD_LABELS,
-}
+export { CHAIN_NAMES, customerMethodLabel, METHOD_LABELS, methodLabel }
 
 /** Epay lists one button per channel, so a method id alone is not unique. */
 export function paymentMethodKey(method: AdtyMethod): string {

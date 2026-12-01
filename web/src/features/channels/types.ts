@@ -124,7 +124,7 @@ export type AdvancedCustomConverter =
   | 'claude_messages_to_openai_responses'
   | 'gemini_generate_content_to_openai_responses'
 
-export type AdvancedCustomAuthType = 'none' | 'header' | 'query'
+type AdvancedCustomAuthType = 'none' | 'header' | 'query'
 
 // ============================================================================
 // API Response Types
@@ -157,8 +157,6 @@ export interface GetChannelResponse {
   message?: string
   data?: Channel
 }
-
-export type { ChannelOpsResponse } from '@/lib/channel-ops-api'
 
 export interface ChannelTestResponse {
   success: boolean

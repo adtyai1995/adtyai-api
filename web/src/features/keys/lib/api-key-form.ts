@@ -36,9 +36,6 @@ export function getApiKeyFormSchema(t: TFunction) {
       unlimited_quota: z.boolean(),
       model_limits: z.array(z.string()),
       allow_ips: z.string().optional(),
-      rate_limit_per_minute: z.number().int().min(0).optional(),
-      rate_limit_tpm: z.number().int().min(0).optional(),
-      rate_limit_concurrency: z.number().int().min(0).optional(),
       allow_user_quota_query: z.boolean(),
       group: z
         .string()
@@ -73,16 +70,13 @@ export type ApiKeyFormValues = z.infer<ReturnType<typeof getApiKeyFormSchema>>
 // Form Defaults
 // ============================================================================
 
-export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
+const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   name: '',
   remain_quota_dollars: 10,
   expired_time: null,
   unlimited_quota: true,
   model_limits: [],
   allow_ips: '',
-  rate_limit_per_minute: 0,
-  rate_limit_tpm: 0,
-  rate_limit_concurrency: 0,
   allow_user_quota_query: true,
   group: '',
   tokenCount: 1,
@@ -125,9 +119,6 @@ export function transformFormDataToPayload(
     model_limits_enabled: data.model_limits.length > 0,
     model_limits: data.model_limits.join(','),
     allow_ips: data.allow_ips || '',
-    rate_limit_per_minute: data.rate_limit_per_minute || 0,
-    rate_limit_tpm: data.rate_limit_tpm || 0,
-    rate_limit_concurrency: data.rate_limit_concurrency || 0,
     allow_user_quota_query: data.allow_user_quota_query,
     group: data.group.trim(),
     auto_groups: [],
@@ -159,9 +150,6 @@ export function transformApiKeyToFormDefaults(
       ? apiKey.model_limits.split(',').filter(Boolean)
       : [],
     allow_ips: apiKey.allow_ips || '',
-    rate_limit_per_minute: apiKey.rate_limit_per_minute || 0,
-    rate_limit_tpm: apiKey.rate_limit_tpm || 0,
-    rate_limit_concurrency: apiKey.rate_limit_concurrency || 0,
     allow_user_quota_query: !!apiKey.allow_user_quota_query,
     group,
     tokenCount: 1,

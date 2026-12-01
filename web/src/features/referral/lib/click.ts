@@ -24,7 +24,7 @@ import { subsiteDocument } from '@/lib/subsite-document'
 import { recordReferralClick, recordSiteReferralClick } from '../api'
 
 const DEVICE_COOKIE = 'adty_did'
-export const SITE_INVITE_COOKIE = 'adty_site_invite'
+const SITE_INVITE_COOKIE = 'adty_site_invite'
 const SITE_INVITE_PREVIEW_STORAGE_KEY = 'adty_site_invite_preview'
 
 export type CapturedSiteInvite = {
@@ -63,7 +63,7 @@ export function ensureDeviceCookie(doc: Document = document): void {
 }
 
 /** Records a subsite invite click so the server issues a signed HttpOnly cookie. */
-export async function trackSiteInvite(code: string): Promise<string | null> {
+async function trackSiteInvite(code: string): Promise<string | null> {
   if (!subsiteDocument()) return null
   const trimmed = code.trim()
   if (!trimmed) return null

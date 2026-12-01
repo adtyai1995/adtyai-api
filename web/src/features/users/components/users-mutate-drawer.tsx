@@ -95,8 +95,8 @@ export function UsersMutateDrawer({
     currentUser,
     isUpdate ? ADTY_PERMISSIONS.USER_WRITE : ADTY_PERMISSIONS.USER_CREATE
   )
-  // adty: balances need "adjust balances"
-  const canAdjustQuota = canAdmin(currentUser, ADTY_PERMISSIONS.USER_QUOTA)
+  // GAP-P1-09: Only Root (SUPER_ADMIN) can directly adjust user balances.
+  const canAdjustQuota = currentUser?.role === ROLE.SUPER_ADMIN
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   // Adjustments use exact quota units, separate from the form display.
@@ -337,10 +337,6 @@ export function UsersMutateDrawer({
                   userId={currentRow?.id}
                   isTargetLoaded={isTargetLoaded}
                   canAdjustQuota={canAdjustQuota}
-                  canEditLimits={canAdmin(
-                    currentUser,
-                    ADTY_PERMISSIONS.USER_WRITE
-                  )}
                   onOpenQuotaDialog={() => setQuotaDialogOpen(true)}
                   onOpenLedgerDialog={() => setLedgerOpen(true)}
                 />

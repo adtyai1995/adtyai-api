@@ -38,7 +38,7 @@ import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
 
-export type AdtyLegalField = 'user_agreement' | 'privacy_policy'
+type AdtyLegalField = 'user_agreement' | 'privacy_policy'
 
 /** Saved option values: each is a JSON object of content language → Markdown. */
 export type AdtyLegalDefaults = Record<AdtyLegalField, string> & {

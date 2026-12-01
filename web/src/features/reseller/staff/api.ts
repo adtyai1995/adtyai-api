@@ -20,7 +20,7 @@ import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import type { OwnerCustomer, OwnerPage, OwnerTopUp } from '@/lib/site-types'
 
-export type StaffRole = 'support' | 'finance' | 'operations' | 'manager'
+export type StaffRole = 'support' | 'finance' | 'operations'
 export type StaffPermission =
   | 'customers.read'
   | 'customers.balance'
@@ -102,7 +102,7 @@ export async function getStaffAudits(
   )
   return requireServerSuccess(response.data).data
 }
-export async function saveStaffAccount(
+async function saveStaffAccount(
   id: number | null,
   input: StaffInput,
   proof: string

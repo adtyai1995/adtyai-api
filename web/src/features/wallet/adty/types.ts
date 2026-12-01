@@ -33,7 +33,7 @@ export type AdtyMethod = {
   channel_id?: number
 }
 
-export type AdtyPaymentScene = {
+type AdtyPaymentScene = {
   key: string
   name: string
   min_usd: string
@@ -41,7 +41,7 @@ export type AdtyPaymentScene = {
   methods: AdtyMethod[]
 }
 
-export type AdtyTier = { amount: number; rate: number }
+type AdtyTier = { amount: number; rate: number }
 
 /** Our order statuses; upstream TopupStatus only has three. */
 export type AdtyOrderStatus =

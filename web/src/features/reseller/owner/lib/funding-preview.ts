@@ -27,7 +27,7 @@ import {
 } from '@/lib/money-bigint'
 
 const TWO_DECIMAL_PATTERN = /^\d+(?:\.\d{1,2})?$/
-export const DEFAULT_MAX_SINGLE_WALLET_USD = 100_000
+const DEFAULT_MAX_SINGLE_WALLET_USD = 100_000
 const MAX_SINGLE_WALLET_USD_UNITS =
   BigInt(DEFAULT_MAX_SINGLE_WALLET_USD) * USD_SCALE_FACTOR
 

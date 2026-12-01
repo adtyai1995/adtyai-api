@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { extractAnnouncementPlainText } from './html-entities'
 
-export const TRANSLATION_NOT_READY_MARKERS = [
+const TRANSLATION_NOT_READY_MARKERS = [
   '英文译文未就绪',
   'English is not ready',
 ] as const

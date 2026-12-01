@@ -32,7 +32,7 @@ import {
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-export type SevereTodo = {
+type SevereTodo = {
   id: number
   key: string
   title: string
@@ -66,7 +66,7 @@ function statusLabel(status: string, t: (key: string) => string): string {
   return status
 }
 
-export function TodoItemCard(props: {
+function TodoItemCard(props: {
   item: SevereTodo
   pending?: boolean
   onProgress: (key: string) => void

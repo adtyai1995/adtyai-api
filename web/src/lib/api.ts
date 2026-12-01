@@ -26,18 +26,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export {
   applyAuthBundle,
-  applyAuthRotation,
-  bootstrapAuthentication,
   clearAuthenticatedClientState,
-  clearAuthentication,
-  getCommonHeaders,
   getFreshAuthHeaders,
   isAuthBundle,
-  refreshAuthentication,
-  resolveAuthentication,
-  AuthRotationError,
 } from '@/lib/auth-session'
-export type { AuthTokenRotation, RefreshOutcome } from '@/lib/auth-session'
 export { api }
 export type { ApiRequestConfig }
 

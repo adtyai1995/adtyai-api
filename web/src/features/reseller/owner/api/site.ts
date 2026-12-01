@@ -66,11 +66,12 @@ export async function getPricingHistory(
 }
 
 export async function requestSiteClose(
-  reason: string
+  reason: string,
+  proofToken: string
 ): Promise<{ id: number; close_requested_at: number }> {
   const res = await api.post<
     ApiResponse<{ id: number; close_requested_at: number }>
-  >(`${BASE}/close`, { reason })
+  >(`${BASE}/close`, { reason }, proofHeaders(proofToken))
   return requireServerSuccess(res.data).data
 }
 

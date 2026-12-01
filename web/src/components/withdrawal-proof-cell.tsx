@@ -49,34 +49,3 @@ export function WithdrawalQrThumbnail(props: {
     </button>
   )
 }
-
-export function WithdrawalProofTrigger(props: {
-  url: string | null | undefined
-  onPreview: (safeUrl: string) => void
-  label?: string
-  className?: string
-}) {
-  const { t } = useTranslation()
-  const safeUrl = toSafeAssetOrHttpUrl(props.url)
-  if (!safeUrl) return null
-  return (
-    <button
-      type='button'
-      onClick={() => props.onPreview(safeUrl)}
-      aria-label={t('Preview payment proof')}
-      className={cn(
-        'inline-flex cursor-zoom-in items-center gap-1.5 rounded-md border bg-white p-1 text-xs transition hover:opacity-80',
-        props.className
-      )}
-    >
-      <img
-        src={safeUrl}
-        alt={t('Payment proof')}
-        className='h-10 w-10 rounded object-contain'
-      />
-      <span className='text-foreground pr-1'>
-        {props.label ?? t('Payment proof')}
-      </span>
-    </button>
-  )
-}

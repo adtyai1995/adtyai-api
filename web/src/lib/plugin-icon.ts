@@ -87,7 +87,7 @@ function deriveTextLabel(input: PluginIconInput): string {
  * Deterministic palette pick: the same plugin key always renders the same
  * color, and every pair meets WCAG AA contrast in both themes.
  */
-export const TEXT_AVATAR_PALETTE = [
+const TEXT_AVATAR_PALETTE = [
   'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-100',
   'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100',
   'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100',

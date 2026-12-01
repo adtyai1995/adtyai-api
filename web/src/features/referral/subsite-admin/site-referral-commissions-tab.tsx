@@ -29,6 +29,10 @@ import type { StaticDataTableColumn } from '@/components/data-table/static/stati
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   ReferralCommissionsShell,
   type CommissionRiskActionKind,
   type CommissionRiskPendingState,
@@ -95,14 +99,39 @@ export function SiteCommissionsTab(props: {
     placeholderData: keepPreviousData,
   })
 
+  const verification = useSecureVerification()
+
   const riskActionMutation = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       id: number
       action: CommissionRiskActionKind
       reason: string
-    }) =>
-      postOwnerSiteCommissionRiskAction(input.id, input.action, input.reason),
-    onSuccess: (_data, variables) => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: {
+          action:
+            input.action === 'release'
+              ? 'commission.release'
+              : 'commission.void',
+          target: input.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating a risk-held commission requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await postOwnerSiteCommissionRiskAction(
+        input.id,
+        input.action,
+        input.reason,
+        proof.proof_token
+      )
+      return true
+    },
+    onSuccess: (submitted, variables) => {
+      if (!submitted) return
       toast.success(
         variables.action === 'release'
           ? t('Risk-held commission released')
@@ -262,36 +291,39 @@ export function SiteCommissionsTab(props: {
   ]
 
   return (
-    <ReferralCommissionsShell
-      className='flex flex-col gap-3 pt-3'
-      tableClassName='min-w-[1060px]'
-      searchPlaceholder={t('Search by trade no, username or ID')}
-      allStatusesLabel={t('All')}
-      statusOptions={COMMISSION_STATUS_OPTIONS.map((value) => ({
-        value,
-        label: siteCommissionStatusLabel(t, value),
-      }))}
-      status={status}
-      search={search}
-      onStatusChange={setStatus}
-      onSearchChange={setSearch}
-      affiliateFilter={props.affiliateFilter}
-      onClearAffiliateFilter={props.onClearAffiliateFilter}
-      rows={query.data?.items ?? []}
-      columns={columns}
-      total={query.data?.total ?? 0}
-      page={page}
-      pageSize={OWNER_PAGE_SIZE}
-      onPageChange={setPage}
-      isPending={query.isPending && !query.data}
-      isError={query.isError}
-      onRetry={() => void query.refetch()}
-      locale={locale}
-      riskReasonInputId='site-commission-risk-reason'
-      pendingRiskAction={pendingAction}
-      riskActionPending={riskActionMutation.isPending}
-      onCloseRiskAction={() => setPendingAction(null)}
-      onConfirmRiskAction={(input) => riskActionMutation.mutate(input)}
-    />
+    <>
+      <ReferralCommissionsShell
+        className='flex flex-col gap-3 pt-3'
+        tableClassName='min-w-[1060px]'
+        searchPlaceholder={t('Search by trade no, username or ID')}
+        allStatusesLabel={t('All')}
+        statusOptions={COMMISSION_STATUS_OPTIONS.map((value) => ({
+          value,
+          label: siteCommissionStatusLabel(t, value),
+        }))}
+        status={status}
+        search={search}
+        onStatusChange={setStatus}
+        onSearchChange={setSearch}
+        affiliateFilter={props.affiliateFilter}
+        onClearAffiliateFilter={props.onClearAffiliateFilter}
+        rows={query.data?.items ?? []}
+        columns={columns}
+        total={query.data?.total ?? 0}
+        page={page}
+        pageSize={OWNER_PAGE_SIZE}
+        onPageChange={setPage}
+        isPending={query.isPending && !query.data}
+        isError={query.isError}
+        onRetry={() => void query.refetch()}
+        locale={locale}
+        riskReasonInputId='site-commission-risk-reason'
+        pendingRiskAction={pendingAction}
+        riskActionPending={riskActionMutation.isPending}
+        onCloseRiskAction={() => setPendingAction(null)}
+        onConfirmRiskAction={(input) => riskActionMutation.mutate(input)}
+      />
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

@@ -123,9 +123,7 @@ export async function loadConsoleLanguagePack(
 }
 
 /** Load one language pack. The other languages stay out of the first page load. */
-export async function loadInterfaceLanguage(
-  value: string | undefined
-): Promise<void> {
+async function loadInterfaceLanguage(value: string | undefined): Promise<void> {
   const code = toInterfaceLanguage(value)
   const needsConsole = code === 'zhCN' && shouldLoadConsolePack()
 
@@ -152,7 +150,7 @@ export async function loadInterfaceLanguage(
   }
 }
 
-export function readStoredInterfaceLanguage(): string {
+function readStoredInterfaceLanguage(): string {
   if (typeof window === 'undefined') return 'en'
   let storedLanguage: string | null = null
   try {

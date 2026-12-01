@@ -28,6 +28,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { validTeamDiscount } from '@/features/teams/registration/discount'
 import { searchUsers } from '@/features/users/api'
 import { useAuthQuery } from '@/hooks/use-auth-query'
@@ -89,6 +93,7 @@ async function defaultLookupOwnerCustomer(
 
 export type CreateTeamFormProps = {
   scope: TeamAdminScope
+  siteId?: number
   closing?: boolean
   ownerPageSize?: number
   loadOwnerCustomers?: (page: number) => Promise<OwnerPage<OwnerCustomer>>
@@ -102,6 +107,7 @@ export type CreateTeamFormProps = {
 export function CreateTeamForm(props: CreateTeamFormProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const isRoot = props.scope === 'root'
   const closing = Boolean(props.closing)
   const ownerPageSize = props.ownerPageSize ?? DEFAULT_OWNER_PAGE_SIZE
@@ -191,16 +197,37 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
       if (props.onSubmitTeam) {
         return props.onSubmitTeam(params, attempt.current.key)
       }
+      const proof = isRoot
+        ? await verification.requestVerification({
+            scope: 'adty.admin.pricing_policy',
+            context: { action: 'team_create' },
+            title: t('Confirm it is you'),
+            description: t('Creating a team requires a fresh verification.'),
+          })
+        : await verification.requestVerification({
+            scope: 'site.owner.manage',
+            context: {
+              action: 'team.manage',
+              target: props.siteId ?? 0,
+            },
+            title: t('Confirm it is you'),
+            description: t('Creating a team requires a fresh verification.'),
+          })
+      if (!proof?.proof_token) return null
       const endpoint = isRoot ? '/api/adty/admin/teams' : '/api/adty/site/teams'
       const { data } = await api.post<{
         success: boolean
         data: { Team: { id: number; name: string } }
       }>(endpoint, params, {
-        headers: { 'Idempotency-Key': attempt.current.key },
+        headers: {
+          'Idempotency-Key': attempt.current.key,
+          'X-Security-Proof': proof.proof_token,
+        },
       })
       return requireServerSuccess(data).data.Team
     },
-    onSuccess: () => {
+    onSuccess: (created) => {
+      if (!created) return
       setName('')
       setLeader('')
       setDiscount('')
@@ -404,6 +431,7 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
           </p>
         )}
       </div>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </SettingsSection>
   )
 }

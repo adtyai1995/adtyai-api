@@ -42,7 +42,7 @@ export const SWITCH_KEYS = [
 export type SwitchKey = (typeof SWITCH_KEYS)[number]
 
 /** Plain Cloudflare fields (the token is a secret and handled separately). */
-export const CLOUDFLARE_KEYS = [
+const CLOUDFLARE_KEYS = [
   'cloudflare_zone_id',
   'cloudflare_account_id',
   'cname_target',
@@ -53,7 +53,7 @@ export const CLOUDFLARE_KEYS = [
   'edge_main_site_host',
   'edge_main_site_origin_sni',
 ] as const
-export type CloudflareKey = (typeof CLOUDFLARE_KEYS)[number]
+type CloudflareKey = (typeof CLOUDFLARE_KEYS)[number]
 
 /** Visibility keys and allowed values (task 11.7). */
 export const VISIBILITY_KEYS = [
@@ -66,7 +66,7 @@ export const VISIBILITY_KEYS = [
 ] as const
 export type VisibilityKey = (typeof VISIBILITY_KEYS)[number]
 
-export type WidgetDraft = TurnstileWidget & {
+type WidgetDraft = TurnstileWidget & {
   /** Stable React key of the row. */
   key: string
   /** New secret; empty keeps the saved one. */

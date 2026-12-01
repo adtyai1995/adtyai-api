@@ -128,6 +128,8 @@ function MarginVoucherRedeemCard() {
  * and wallet ledger.
  */
 export function WalletsPanel(props: {
+  siteId?: number
+  closing?: boolean
   returnTradeNo?: string
   onReturnClosed?: () => void
 }) {
@@ -145,6 +147,8 @@ export function WalletsPanel(props: {
       <MarginVoucherRedeemCard />
       <section id='margin'>
         <EarningToMarginPanel
+          siteId={props.siteId}
+          closing={props.closing}
           returnTradeNo={props.returnTradeNo}
           onReturnClosed={props.onReturnClosed}
         />

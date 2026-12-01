@@ -10,9 +10,9 @@
 
 - **只读实时重算与 `singleflight` 隔离**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标；前端配 `staleTime: 30_000` 节流，后端 `singleflight` 与短缓存键按调用者身份（`user_id`、`site_id`、`role`、`auth_version` 与会话/PAT 有效 scope）隔离，撤权或改权即时隔离。
 - **高优财务 / 风控 / 审批 / 处理人待办状态驱动（不随点开清零）**：`site_withdrawals_pending`、`fund_anomalies_open`、`pending_partner_leads`、`payment_orphans_pending_review`、`referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen`（统计 `risk_held`）、`invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` 及处理人待办工单（`tickets_pending`、`platform_tickets_pending`、`owner_tickets_pending`）均直接按后端真实未处理数驱动，**点击或进入路由绝不通过 `seen_at` 清零**，仅在实际审核、打款、覆盖、释放/作废、结案或工单状态流转后自然减少至 0。
-- **普通提醒类点击即清零（`clear-on-view`）**：仅面向普通提醒类角标（如客户侧 `tickets_waiting_user`）生效；点击菜单或进入路由时前端乐观清零并调用 `POST /api/adty/badges/seen`（`{ "keys": [...] }`），后端在 `adty_badge_seens` 表按 `(user_id, menu_key, seen_at)` 单调递增推进水位线，后续过滤 `<time_col> > seen_at`，直到出现更新记录前保持清零。
+- **普通提醒类点击即清零（`clear-on-view`）**：仅面向普通提醒类角标（如客户侧 `tickets_waiting_user`）生效；点击菜单或进入路由时前端乐观清零并调用 `POST /api/adty/badges/seen`（`{ "keys": [...] }`），后端在 `adty_user_inbox_states` 表（`scope = 'badge'`）按 `(user_id, scope, site_id, item_key)` 单调递增推进 `seen_at` 水位线，后续过滤 `<time_col> > seen_at`，直到出现更新记录前保持清零。
 - **业务写操作刷新**：审批、打款、覆盖、已读、工单状态变更、异常处置复核等写操作完成后，前端调用 `invalidateSidebarBadges` 触发重拉，确保角标与列表/详情一致。
-- **通知未读例外**：顶栏收件箱未读数 `notification_unread` 不走 `adty_badge_seens`，仅通过正式的通知已读/隐藏接口清零。
+- **通知未读例外**：顶栏收件箱未读数 `notification_unread` 不走 `scope = 'badge'` 的 `seen_at` 水位线，仅通过正式的通知已读/隐藏接口在 `adty_user_inbox_states`（`scope = 'read' / 'hide'`）中标记清零。
 - **降级保护**：后端单个子查询异常时记录日志并将该项降级为 `0`，不拖垮整包响应；前端请求失败时静默隐藏角标，不展示过期数字或报错胶囊。
 
 ## 角色与团队权限矩阵（含 `team_id`）
@@ -36,7 +36,7 @@
 ### 1. 通知未读（`notification_unread`）
 
 - **待办定义**：当前账号在当前站点可见的未读官方通知数量（`unread_publications`）；顶栏 Hook 另行汇总原有公告/系统通知未读提示。
-- **数据来源**：`GetAdtyNotificationInbox`（`adty_notification_publications` 与 `adty_notification_reads`，按 `user_id` + 当前 `site_id` 隔离）。
+- **数据来源**：`GetAdtyNotificationInbox`（`adty_notification_publications` 与 `adty_user_inbox_states`（`scope IN ('read', 'hide')`），按 `user_id` + 当前 `site_id` 隔离）。
 - **角色范围**：所有已登录账号（仅本人当前站点，无跨账号泄露）。
 - **计数规则**：`unread_publications` 整数值。
 - **清零条件**：仅通过正式通知已读或隐藏接口标记后减少，不随菜单点击清零。
@@ -177,7 +177,7 @@
 
 | 导航入口 / 路由 | 对应角标键 | 清零机制 |
 | --- | --- | --- |
-| 顶栏通知中心 | `notification_unread` | 不走 `adty_badge_seens`，经通知已读/隐藏接口清零 |
+| 顶栏通知中心 | `notification_unread` | 不走 `scope = 'badge'` 水位线，经通知已读/隐藏接口写入 `adty_user_inbox_states` 清零 |
 | 支持中心（`/support`、`/support/*`） | `tickets_waiting_user` | `clear-on-view`（访问路由发送 `POST /api/adty/badges/seen` 清零 `tickets_waiting_user`） |
 | 平台工单管理（`/admin-tickets`、`/admin-tickets/*`） | `platform_tickets_pending` | **状态驱动**（不随点击清零，工单处置离开待处理后归零） |
 | 站长工单管理（`/site-owner/tickets`、`/site-owner/tickets/*`） | `owner_tickets_pending` | **状态驱动**（不随点击清零，工单处置离开待处理后归零） |

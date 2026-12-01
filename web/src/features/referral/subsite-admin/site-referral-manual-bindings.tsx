@@ -35,6 +35,10 @@ import {
 } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { siteOwnerKeys } from '@/lib/adty-query-keys'
@@ -50,9 +54,13 @@ import {
 } from './api'
 import { formatSiteRate } from './site-referral-helpers'
 
-export function SiteManualBindingsCard(props: { closing?: boolean }) {
+export function SiteManualBindingsCard(props: {
+  siteId?: number
+  closing?: boolean
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const closing = Boolean(props.closing)
   const [open, setOpen] = useState(false)
   const [inviterId, setInviterId] = useState('')
@@ -75,13 +83,28 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
   const inviteeInvalid = inviteeId.trim() !== '' && parsedInviteeId === null
 
   const bind = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (parsedInviterId === null || parsedInviteeId === null) {
         throw new Error(t('Enter a valid positive integer ID'))
       }
-      return bindOwnerSiteInvite(parsedInviterId, parsedInviteeId)
+      const proof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: { action: 'referral.config', target: props.siteId ?? 0 },
+        title: t('Confirm it is you'),
+        description: t(
+          'Creating a manual invite binding requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await bindOwnerSiteInvite(
+        parsedInviterId,
+        parsedInviteeId,
+        proof.proof_token
+      )
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (submitted) => {
+      if (!submitted) return
       setInviterId('')
       setInviteeId('')
       toast.success(t('Saved successfully'))
@@ -218,6 +241,7 @@ export function SiteManualBindingsCard(props: { closing?: boolean }) {
           )}
         </CollapsibleContent>
       </ContentSection>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </Collapsible>
   )
 }

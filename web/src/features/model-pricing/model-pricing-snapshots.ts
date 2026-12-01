@@ -251,7 +251,7 @@ export const buildModelSnapshots = ({
   })
 }
 
-export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
+const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
   if (!snapshot) return ''
   return JSON.stringify({
     price: snapshot.price || '',

@@ -38,7 +38,7 @@ export type TeamMember = {
   independent_employee?: boolean
 }
 
-export type TeamKey = {
+type TeamKey = {
   token_id: number
   name: string
   user_id: number

@@ -113,27 +113,36 @@ export function TeamDetailSheet(props: {
 
   const saveDiscount = useMutation({
     mutationFn: async (input: { teamId: number; discount: string }) => {
-      let proofToken: string | undefined
-      if (props.scope === 'root') {
-        const proof = await verification.requestVerification({
-          scope: 'adty.admin.pricing_policy',
-          context: {
-            action: 'team_agreement_price',
-            target_id: input.teamId,
-          },
-          title: t('Confirm it is you'),
-          description: t(
-            'Updating a team agreement price requires a fresh verification.'
-          ),
-        })
-        if (!proof?.proof_token) return false
-        proofToken = proof.proof_token
-      }
+      const proof =
+        props.scope === 'root'
+          ? await verification.requestVerification({
+              scope: 'adty.admin.pricing_policy',
+              context: {
+                action: 'team_agreement_price',
+                target_id: input.teamId,
+              },
+              title: t('Confirm it is you'),
+              description: t(
+                'Updating a team agreement price requires a fresh verification.'
+              ),
+            })
+          : await verification.requestVerification({
+              scope: 'site.owner.manage',
+              context: {
+                action: 'team.discount',
+                target: input.teamId,
+              },
+              title: t('Confirm it is you'),
+              description: t(
+                'Updating a team discount requires a fresh verification.'
+              ),
+            })
+      if (!proof?.proof_token) return false
       await saveTeamDiscount(
         props.scope,
         input.teamId,
         input.discount,
-        proofToken
+        proof.proof_token
       )
       return true
     },

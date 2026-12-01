@@ -83,6 +83,7 @@ describe('notification multi-recipient schema validation', () => {
     target_team_id: 0,
     target_user_id: 0,
     business: '',
+    show_on_public: false,
     sync_telegram: false,
     telegram_channel: '',
   }

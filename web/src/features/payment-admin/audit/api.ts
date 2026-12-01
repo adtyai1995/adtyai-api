@@ -109,7 +109,7 @@ export type PaymentOrphanEvent = {
   review?: PaymentOrphanReview
 }
 
-export type PaymentOrphanReviewStatus =
+type PaymentOrphanReviewStatus =
   | 'pending_review'
   | 'refunded'
   | 'never_credited'
@@ -340,7 +340,7 @@ export async function resolveSiteEarningReview(
   requireServerSuccess(res.data)
 }
 
-export type GiftFulfillmentStatus =
+type GiftFulfillmentStatus =
   | 'pending_review'
   | 'pending'
   | 'fulfilled'

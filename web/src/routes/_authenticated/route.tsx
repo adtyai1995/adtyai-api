@@ -34,6 +34,19 @@ function isAllowedPureSiteOwnerPath(pathname: string): boolean {
   )
 }
 
+function isAllowedArchivedSiteOwnerPath(pathname: string): boolean {
+  return (
+    pathname === '/site-owner/history' ||
+    pathname === '/security' ||
+    pathname.startsWith('/security/') ||
+    pathname.startsWith('/errors/')
+  )
+}
+
+function isAllowedSecurityRemediationPath(pathname: string): boolean {
+  return pathname === '/security' || pathname.startsWith('/security/')
+}
+
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
     // The root guard may have skipped its refresh because no session hint was
@@ -53,6 +66,14 @@ export const Route = createFileRoute('/_authenticated')({
         search: { redirect: location.href },
       })
     }
+    // GAP-P1-03: Break-glass dual-flag gate forces password rotation / 2FA rebind on /security.
+    if (
+      (auth.user.must_change_password === true ||
+        auth.user.twofa_rebind_required === true) &&
+      !isAllowedSecurityRemediationPath(location.pathname)
+    ) {
+      throw redirect({ to: '/security' })
+    }
     if (
       (auth.user.staff_site_id ?? 0) > 0 &&
       location.pathname !== '/site-staff'
@@ -68,6 +89,19 @@ export const Route = createFileRoute('/_authenticated')({
       throw redirect({
         to: '/site-owner/$section',
         params: { section: 'overview' },
+      })
+    }
+    // GAP-P1-12: Archived-only site owners are restricted to historical billing,
+    // earnings withdrawal, margin refund, domain unbinding, and account security.
+    if (
+      auth.user.adty_archived_site_owner === true &&
+      auth.user.adty_site_owner !== true &&
+      auth.user.role < ROLE.ADMIN &&
+      !isAllowedArchivedSiteOwnerPath(location.pathname)
+    ) {
+      throw redirect({
+        to: '/site-owner/$section',
+        params: { section: 'history' },
       })
     }
   },

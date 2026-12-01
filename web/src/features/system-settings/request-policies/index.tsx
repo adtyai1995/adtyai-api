@@ -21,6 +21,7 @@ import { defaultRequestPolicySettings } from './defaults'
 import {
   getPolicySectionContent,
   getPolicySectionMeta,
+  POLICY_DEFAULT_SECTION,
 } from './section-registry'
 
 export function RequestPolicies() {
@@ -28,7 +29,7 @@ export function RequestPolicies() {
     <SettingsPage
       routePath='/_authenticated/system-settings/request-policies/$section'
       defaultSettings={defaultRequestPolicySettings}
-      defaultSection='routing'
+      defaultSection={POLICY_DEFAULT_SECTION}
       getSectionContent={getPolicySectionContent}
       getSectionMeta={getPolicySectionMeta}
     />

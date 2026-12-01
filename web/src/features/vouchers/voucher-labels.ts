@@ -41,29 +41,6 @@ export type Voucher = {
   redeemed_at: number
 }
 
-export type VoucherPage = {
-  total: number
-  items: Voucher[]
-  page: number
-  page_size: number
-}
-
-/** The response of a successful issue; `code` is shown once and never again. */
-export type VoucherIssued = {
-  id: number
-  code: string
-  code_tail: string
-  purpose: string
-  status?: string
-  source_kind?: string
-  frozen_earnings_usd?: string
-  frozen_margin_usd?: string
-  amount_usd: string
-  quota: number
-  replayed?: boolean
-  intent_key?: string
-}
-
 export const VOUCHER_STATUSES = [
   'pending',
   'frozen',

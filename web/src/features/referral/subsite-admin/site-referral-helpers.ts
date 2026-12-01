@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
-import { api } from '@/lib/api'
-import { auditSnippet, referralAuditActionLabel } from '@/lib/audit-labels'
+import { api, securityProofConfig } from '@/lib/api'
+import { referralAuditActionLabel } from '@/lib/audit-labels'
 import {
   decimalRateToPercentString,
   MAX_SITE_REFERRAL_RATE_PERCENT,
@@ -30,7 +30,6 @@ import {
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export {
-  auditSnippet,
   decimalRateToPercentString,
   MAX_SITE_REFERRAL_RATE_PERCENT,
   percentStringToDecimalRate,
@@ -55,11 +54,13 @@ export type SiteRiskCommissionAction = 'release' | 'void'
 export async function postOwnerSiteCommissionRiskAction(
   id: number,
   action: SiteRiskCommissionAction,
-  reason?: string
+  reason?: string,
+  proofToken?: string
 ): Promise<void> {
   const res = await api.post<{ success: boolean; message?: string }>(
     `/api/adty/site/referral/commissions/${id}/${action}`,
-    { reason: reason?.trim() || '' }
+    { reason: reason?.trim() || '' },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   requireServerSuccess(res.data)
 }

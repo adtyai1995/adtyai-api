@@ -34,6 +34,10 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { ReferralAffiliateStateBadges } from '@/features/referral/shared/referral-affiliate-state'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -54,11 +58,13 @@ import { MAX_SITE_REFERRAL_RATE_PERCENT } from './site-referral-helpers'
 import { SiteManualBindingsCard } from './site-referral-manual-bindings'
 
 export function SiteAffiliatesTab(props: {
+  siteId?: number
   closing?: boolean
   onViewCommissions: (affiliate: SiteReferralAffiliateItem) => void
 }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const closing = Boolean(props.closing)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [page, setPage] = useState(1)
@@ -103,16 +109,32 @@ export function SiteAffiliatesTab(props: {
       ownRate > MAX_SITE_REFERRAL_RATE_PERCENT)
 
   const update = useMutation({
-    mutationFn: (input: {
+    mutationFn: async (input: {
       affiliate: SiteReferralAffiliateItem
       action: SiteReferralAffiliateAction
-    }) =>
-      updateOwnerSiteReferralAffiliate(input.affiliate.user_id, {
-        action: input.action,
-        rate: input.action === 'rate' ? ownRate : undefined,
-        reason: reason.trim(),
-      }),
-    onSuccess: () => {
+    }) => {
+      const proof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: { action: 'referral.config', target: props.siteId ?? 0 },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating subsite affiliate settings requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await updateOwnerSiteReferralAffiliate(
+        input.affiliate.user_id,
+        {
+          action: input.action,
+          rate: input.action === 'rate' ? ownRate : undefined,
+          reason: reason.trim(),
+        },
+        proof.proof_token
+      )
+      return true
+    },
+    onSuccess: (submitted) => {
+      if (!submitted) return
       toast.success(t('Saved successfully'))
       closeEditing()
       void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
@@ -420,7 +442,8 @@ export function SiteAffiliatesTab(props: {
         )}
       </Dialog>
 
-      <SiteManualBindingsCard closing={closing} />
+      <SiteManualBindingsCard siteId={props.siteId} closing={closing} />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

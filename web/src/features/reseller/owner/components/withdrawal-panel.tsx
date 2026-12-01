@@ -238,7 +238,7 @@ export function WithdrawalPanel({
         title={t('Earnings wallet withdrawal')}
         description={[
           t(
-            'This request freezes the site earnings wallet. Referral commission withdrawals stay on the Referral page.'
+            'This request freezes available funds in the site earnings wallet.'
           ),
           t(
             'Customer invite commission withdrawals are reviewed on the Withdrawals tab under Promotion Management.'

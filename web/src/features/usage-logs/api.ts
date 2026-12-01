@@ -31,9 +31,7 @@ import type {
   UserInfo,
 } from './types'
 
-export function buildQueryParams(
-  params: Record<string, unknown>
-): URLSearchParams {
+function buildQueryParams(params: Record<string, unknown>): URLSearchParams {
   const queryParams = new URLSearchParams()
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== '') {

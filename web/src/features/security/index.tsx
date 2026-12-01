@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link2 } from 'lucide-react'
+import { AlertTriangle, Link2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
@@ -81,84 +82,112 @@ export function Security() {
       profile.role < ROLE.SUPER_ADMIN && !isSiteOwner
     const showPrivacyCard = !(isSiteOwner && profile.role < ROLE.ADMIN)
 
+    const mustChangePassword = Boolean(authUser?.must_change_password)
+    const twofaRebindRequired = Boolean(authUser?.twofa_rebind_required)
+    const showRemediationAlert = mustChangePassword || twofaRebindRequired
+    let remediationMessage = t(
+      'You must rebind two-factor authentication before accessing other console pages.'
+    )
+    if (mustChangePassword && twofaRebindRequired) {
+      remediationMessage = t(
+        'You must change your password and rebind two-factor authentication before accessing other console pages.'
+      )
+    } else if (mustChangePassword) {
+      remediationMessage = t(
+        'You must change your password before accessing other console pages.'
+      )
+    }
+
     content = (
-      <div className='grid gap-6 sm:gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)] xl:items-start'>
-        <div className='min-w-0 space-y-8'>
-          <section
-            aria-labelledby='security-authentication'
-            className='space-y-3'
-          >
-            <h3
-              id='security-authentication'
-              className='text-[15px] leading-snug font-semibold tracking-tight'
+      <div className='space-y-6'>
+        {showRemediationAlert && (
+          <Alert variant='destructive'>
+            <AlertTriangle className='size-4' />
+            <AlertTitle>{t('Security action required')}</AlertTitle>
+            <AlertDescription>{remediationMessage}</AlertDescription>
+          </Alert>
+        )}
+        <div className='grid gap-6 sm:gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)] xl:items-start'>
+          <div className='min-w-0 space-y-8'>
+            <section
+              aria-labelledby='security-authentication'
+              className='space-y-3'
             >
-              {t('Login & Authentication')}
-            </h3>
-            <AccountActionCard
-              action='password'
-              username={profile.username}
-              hasPassword={profile.has_password}
-              onUpdate={refreshProfile}
-            />
-            <TitledCard
-              title={t('Account Bindings')}
-              icon={<Link2 className='size-4' />}
-              headerClassName='px-4 py-3 !pb-3 sm:px-5 sm:py-3 sm:!pb-3'
-              contentClassName='px-4 py-3 sm:px-5 sm:py-3.5'
-              titleClassName='text-sm sm:text-sm'
-              iconClassName='size-7 sm:size-7'
-              disableHoverEffect
-            >
-              <AccountBindings profile={profile} onUpdate={refreshProfile} />
-            </TitledCard>
-          </section>
-          <section aria-labelledby='security-access' className='space-y-4'>
-            <h3
-              id='security-access'
-              className='text-[15px] leading-snug font-semibold tracking-tight'
-            >
-              {t('Sessions & Access')}
-            </h3>
-            <LoginSessionsCard />
-            <AccessTokensCard />
-          </section>
-          {showAccountDeleteCard && (
-            <section aria-labelledby='security-account' className='space-y-4'>
               <h3
-                id='security-account'
+                id='security-authentication'
                 className='text-[15px] leading-snug font-semibold tracking-tight'
               >
-                {t('Account Actions')}
+                {t('Login & Authentication')}
               </h3>
-              <AccountActionCard action='delete' username={profile.username} />
+              <AccountActionCard
+                action='password'
+                username={profile.username}
+                hasPassword={profile.has_password}
+                onUpdate={refreshProfile}
+              />
+              <TitledCard
+                title={t('Account Bindings')}
+                icon={<Link2 className='size-4' />}
+                headerClassName='px-4 py-3 !pb-3 sm:px-5 sm:py-3 sm:!pb-3'
+                contentClassName='px-4 py-3 sm:px-5 sm:py-3.5'
+                titleClassName='text-sm sm:text-sm'
+                iconClassName='size-7 sm:size-7'
+                disableHoverEffect
+              >
+                <AccountBindings profile={profile} onUpdate={refreshProfile} />
+              </TitledCard>
             </section>
-          )}
-        </div>
-        <aside
-          aria-labelledby='security-verification'
-          className='min-w-0 space-y-8 xl:sticky xl:top-0'
-        >
-          <div className='space-y-3'>
-            <h3
-              id='security-verification'
-              className='text-[15px] leading-snug font-semibold tracking-tight'
-            >
-              {t('Security verification')}
-            </h3>
-            <TwoFACard loading={loading} />
+            <section aria-labelledby='security-access' className='space-y-4'>
+              <h3
+                id='security-access'
+                className='text-[15px] leading-snug font-semibold tracking-tight'
+              >
+                {t('Sessions & Access')}
+              </h3>
+              <LoginSessionsCard />
+              <AccessTokensCard />
+            </section>
+            {showAccountDeleteCard && (
+              <section aria-labelledby='security-account' className='space-y-4'>
+                <h3
+                  id='security-account'
+                  className='text-[15px] leading-snug font-semibold tracking-tight'
+                >
+                  {t('Account Actions')}
+                </h3>
+                <AccountActionCard
+                  action='delete'
+                  username={profile.username}
+                />
+              </section>
+            )}
           </div>
-          {showPrivacyCard && (
-            <section aria-labelledby='security-privacy' className='space-y-4'>
+          <aside
+            aria-labelledby='security-verification'
+            className='min-w-0 space-y-8 xl:sticky xl:top-0'
+          >
+            <div className='space-y-3'>
               <h3
-                id='security-privacy'
+                id='security-verification'
                 className='text-[15px] leading-snug font-semibold tracking-tight'
               >
-                {t('Privacy')}
+                {t('Security verification')}
               </h3>
-              <PrivacyCard profile={profile} onUpdate={refreshProfile} />
-            </section>
-          )}
-        </aside>
+              <TwoFACard loading={loading} />
+            </div>
+            {showPrivacyCard && (
+              <section aria-labelledby='security-privacy' className='space-y-4'>
+                <h3
+                  id='security-privacy'
+                  className='text-[15px] leading-snug font-semibold tracking-tight'
+                >
+                  {t('Privacy')}
+                </h3>
+                <PrivacyCard profile={profile} onUpdate={refreshProfile} />
+              </section>
+            )}
+          </aside>
+        </div>
       </div>
     )
   }

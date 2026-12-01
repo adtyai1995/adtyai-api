@@ -47,7 +47,7 @@ interface ModelProbeMonitor {
   heartbeats?: ModelProbeHeartbeat[]
 }
 
-export interface ModelProbeModelStatus {
+interface ModelProbeModelStatus {
   model: string
   monitorName?: string
   status: number

@@ -91,8 +91,3 @@ export async function listSystemTasks(
   })
   return res.data
 }
-
-export {
-  fetchUpstreamRatios,
-  getUpstreamChannels,
-} from '@/features/model-pricing/api'

@@ -255,11 +255,13 @@ export async function getPartnerLeads(params: {
 
 export async function rejectPartnerLead(
   id: number,
-  review_note: string
+  review_note: string,
+  proofToken?: string
 ): Promise<PartnerLeadItem> {
   const res = await api.post<ApiResponse<PartnerLeadItem>>(
     `${BASE}/partner-leads/${id}/reject`,
-    { review_note }
+    { review_note },
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
 }
@@ -270,6 +272,7 @@ export async function updateSitePartnerReferral(
     bind_referrer_site_id?: number
     bind_referrer_code?: string
     rate_percent?: string
+    clear_rate?: boolean
     stop?: boolean
     reason?: string
   },

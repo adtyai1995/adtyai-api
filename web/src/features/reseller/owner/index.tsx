@@ -163,6 +163,7 @@ export function SiteOwnerCenter(props: {
                 )}
                 {props.section === 'teams' && (
                   <OwnerTeamAdmin
+                    siteId={site.data.id}
                     closing={site.data.status !== 'active'}
                     siteStatus={site.data.status}
                     siteBaseUrl={
@@ -181,7 +182,7 @@ export function SiteOwnerCenter(props: {
                 )}
                 {props.section === 'bonus' && <BonusPanel site={site.data} />}
                 {props.section === 'commissions' && (
-                  <SiteReferralAdmin closing={closing} />
+                  <SiteReferralAdmin siteId={site.data.id} closing={closing} />
                 )}
                 {props.section === 'partner' && (
                   <SitePartnerPanel closing={closing} />
@@ -200,6 +201,8 @@ export function SiteOwnerCenter(props: {
                 )}
                 {props.section === 'wallets' && (
                   <WalletsPanel
+                    siteId={site.data.id}
+                    closing={closing}
                     returnTradeNo={
                       props.returnBusiness === 'owner_margin_topup'
                         ? props.returnTradeNo

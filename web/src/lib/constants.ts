@@ -25,12 +25,5 @@ import { ADTY_BRAND_NAME } from '@/lib/adty-brand'
 export const DEFAULT_SYSTEM_NAME = ADTY_BRAND_NAME
 export const DEFAULT_LOGO = '/logo.png'
 
-// LocalStorage Keys
-export const STORAGE_KEYS = {
-  SYSTEM_NAME: 'system_name',
-  LOGO: 'logo',
-  FOOTER_HTML: 'footer_html',
-} as const
-
 /** Shared localStorage keys preserved across frontend cache resets. */
 export const PENDING_PAYMENT_STORAGE_KEY = 'adty.pending-payment'

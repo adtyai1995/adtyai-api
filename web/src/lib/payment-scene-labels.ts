@@ -68,7 +68,7 @@ export const METHOD_LABELS: Record<string, string> = {
   wxpay: 'WeChat Pay',
 }
 
-export const VOUCHER_METHOD_LABELS: Record<string, string> = {
+const VOUCHER_METHOD_LABELS: Record<string, string> = {
   voucher: 'Voucher redemption',
   main_user: 'Main-site voucher',
   site_customer: 'Site customer voucher',

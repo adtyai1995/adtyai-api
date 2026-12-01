@@ -18,11 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import dayjs from '@/lib/dayjs'
 
-import {
-  formatCurrencyFromUSD,
-  formatQuotaWithCurrency,
-  getCurrencyDisplay,
-} from './currency'
+import { formatQuotaWithCurrency, getCurrencyDisplay } from './currency'
 
 // ============================================================================
 // Number & Date Formatting (Bounded Intl Caches)
@@ -31,7 +27,6 @@ import {
 const MAX_INTL_CACHE_SIZE = 64
 
 const numberFormatCache = new Map<string, Intl.NumberFormat>()
-const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>()
 const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>()
 
 function localeCacheKey(locales?: Intl.LocalesArgument): string {
@@ -76,22 +71,6 @@ export function getCachedNumberFormat(
   )
 }
 
-export function getCachedDateTimeFormat(
-  locales?: Intl.LocalesArgument,
-  options?: Intl.DateTimeFormatOptions
-): Intl.DateTimeFormat {
-  const key = `${localeCacheKey(locales)}|${stableOptionsKey(
-    options as Record<string, unknown> | undefined
-  )}`
-  const cached = dateTimeFormatCache.get(key)
-  if (cached) return cached
-  return setBounded(
-    dateTimeFormatCache,
-    key,
-    new Intl.DateTimeFormat(locales, options)
-  )
-}
-
 function getCachedRelativeTimeFormat(
   locales?: Intl.LocalesArgument,
   options?: Intl.RelativeTimeFormatOptions
@@ -117,10 +96,6 @@ const NUMBER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
 const COMPACT_NUMBER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
   notation: 'compact',
   maximumFractionDigits: 1,
-}
-const PERCENT_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
-  style: 'percent',
-  maximumFractionDigits: 2,
 }
 const RELATIVE_TIME_FORMAT_OPTIONS: Intl.RelativeTimeFormatOptions = {
   numeric: 'always',
@@ -152,17 +127,6 @@ export function formatCompactNumber(
   return getCachedNumberFormat(locales, COMPACT_NUMBER_FORMAT_OPTIONS).format(
     value as number
   )
-}
-
-export function formatPercent(value: number | null | undefined): string {
-  if (value == null || Number.isNaN(value as number)) return '-'
-  return getCachedNumberFormat(undefined, PERCENT_FORMAT_OPTIONS).format(
-    (value as number) / 100
-  )
-}
-
-export function formatCurrencyUSD(value: number | null | undefined): string {
-  return formatCurrencyFromUSD(value == null ? null : (value as number))
 }
 
 // ============================================================================
@@ -287,16 +251,6 @@ export function formatDateTimeStr(date: Date): string {
   return dayjs(date).format('YYYY-MM-DD HH:mm:ss')
 }
 
-/** Format a Date object to YYYY-MM-DD */
-export function formatDateStr(date: Date): string {
-  return dayjs(date).format('YYYY-MM-DD')
-}
-
-/** Format a Date object to HH:mm:ss */
-export function formatTimeStr(date: Date): string {
-  return dayjs(date).format('HH:mm:ss')
-}
-
 /**
  * Format quota for usage logs with higher precision
  * Uses 6 decimal places to show very small costs accurately
@@ -329,51 +283,6 @@ export function formatUseTime(seconds: number): string {
   return `${minutes}m ${remainingSeconds.toFixed(0)}s`
 }
 
-/**
- * Format timestamp to date input value (YYYY-MM-DDTHH:mm)
- */
-export function formatTimestampForInput(timestamp: number): string {
-  if (timestamp === -1) {
-    return ''
-  }
-  return dayjs(timestamp * 1000).format('YYYY-MM-DDTHH:mm')
-}
-
-/**
- * Parse datetime-local input to Unix timestamp
- */
-export function parseTimestampFromInput(value: string): number {
-  if (!value) {
-    return -1
-  }
-  const date = new Date(value)
-  return Math.floor(date.getTime() / 1000)
-}
-
 // ============================================================================
 // Color Generation
 // ============================================================================
-
-/**
- * Generate a consistent HSL CSS color string from an arbitrary string.
- * Distinct from `stringToColor` in `@/lib/colors` which returns a semantic palette token.
- */
-export function stringToHslColor(str: string): string {
-  if (!str) return 'gray'
-
-  // Generate hash from string
-  let hash = 0
-  for (let i = 0; i < str.length; i++) {
-    hash = str.charCodeAt(i) + ((hash << 5) - hash)
-    hash = hash & hash // Convert to 32-bit integer
-  }
-
-  // Use hash to generate hue (0-360)
-  const hue = Math.abs(hash % 360)
-
-  // Use saturation and lightness that work well for tags
-  const saturation = 65 + (Math.abs(hash) % 10) // 65-75%
-  const lightness = 55 + (Math.abs(hash >> 8) % 10) // 55-65%
-
-  return `hsl(${hue}, ${saturation}%, ${lightness}%)`
-}

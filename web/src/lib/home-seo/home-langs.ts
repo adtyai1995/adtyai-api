@@ -44,7 +44,7 @@ export function findHomeLangBySegment(segment: string): HomeLang | undefined {
   )
 }
 
-export function findHomeLangByInterface(
+function findHomeLangByInterface(
   interfaceLang: string | null | undefined
 ): HomeLang | undefined {
   return HOME_LANGS.find((lang) => lang.interfaceLang === interfaceLang)

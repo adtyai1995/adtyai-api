@@ -78,9 +78,6 @@ describe('api key form group validation and transforms', () => {
       auto_groups: [],
       cross_group_retry: true,
       allow_user_quota_query: false,
-      rate_limit_per_minute: null,
-      rate_limit_tpm: null,
-      rate_limit_concurrency: null,
     } satisfies ApiKey
 
     const defaults = transformApiKeyToFormDefaults(legacyKey, 'default')

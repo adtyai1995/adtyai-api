@@ -76,7 +76,7 @@ export function withPluginPricing(
 }
 
 // The model-level price as ordinary requests pay it: no plugin usage facts.
-export function withOrdinaryPricing(model: PricingModel): PricingModel {
+function withOrdinaryPricing(model: PricingModel): PricingModel {
   return {
     ...model,
     billing_usage_schema: undefined,

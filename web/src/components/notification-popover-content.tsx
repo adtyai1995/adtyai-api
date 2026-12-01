@@ -53,7 +53,7 @@ import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-export interface AnnouncementItem {
+interface AnnouncementItem {
   ticket_path?: string
   id?: number | string
   type?: string

@@ -117,7 +117,7 @@ export type SitesOverview = {
   }>
 }
 
-export type SiteDayStats = {
+type SiteDayStats = {
   day: string
   revenue_usd: string
   platform_usd: string
@@ -278,12 +278,12 @@ export type ResellerEdgeWildcardCert = {
   attempts: number
 }
 
-export type ResellerEdgeNodePull = {
+type ResellerEdgeNodePull = {
   pulled_at: number
   version: string
 }
 
-export type ResellerEdgeManifestPull = {
+type ResellerEdgeManifestPull = {
   pulled_at: number
   client_ip: string
   version: string
@@ -384,26 +384,6 @@ export type ResellerSettingsUpdate = Partial<
     | 'aliyun_access_key_id'
     | 'aliyun_access_key_Secret'
   >
-}
-
-export type InviteCode = {
-  id: number
-  code: string
-  max_uses: number
-  used_count: number
-  expire_at: number
-  cost_factor: string | null
-  note: string
-  created_by: number
-  created_at: number
-}
-
-export type InviteCodeInput = {
-  code?: string
-  max_uses: number
-  expire_at: number
-  cost_factor?: string
-  note: string
 }
 
 export type TierPrincipalAdjustMode = 'delta' | 'set_total'

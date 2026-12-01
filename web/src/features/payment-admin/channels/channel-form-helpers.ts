@@ -18,14 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { EpayChannel, EpayChannelInput, EpayMethodConfig } from './api'
 
-export const EPAY_METHODS: readonly EpayMethodConfig['method'][] = [
-  'alipay',
-  'wxpay',
-]
+const EPAY_METHODS: readonly EpayMethodConfig['method'][] = ['alipay', 'wxpay']
 
-export function emptyEpayMethod(
-  method: EpayMethodConfig['method']
-): EpayMethodConfig {
+function emptyEpayMethod(method: EpayMethodConfig['method']): EpayMethodConfig {
   return {
     method,
     display_name: '',

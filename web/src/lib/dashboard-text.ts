@@ -24,16 +24,13 @@ import {
   extractChineseAnnouncementContent,
   isTranslationNotReadyMarker,
   stripTranslationNotReadyMarkers,
-  TRANSLATION_NOT_READY_MARKERS,
 } from '@/lib/dashboard-text/translation-markers'
 
 export {
   decodeHtmlEntities,
   extractAnnouncementPlainText,
-  extractChineseAnnouncementContent,
   isTranslationNotReadyMarker,
   stripTranslationNotReadyMarkers,
-  TRANSLATION_NOT_READY_MARKERS,
 }
 
 const NON_TEXT_NOTIFICATION_SOURCES = new Set([

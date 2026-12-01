@@ -31,7 +31,7 @@
 - [ ] Logo 设成 `/adty-logo.png`（浅色底字标；留空则用默认 `/logo.png`）。
 - [ ] ServerAddress 设成正式主站 HTTPS Origin（默认 `https://www.adtyai.com`）。
 - [ ] API 地址：核对站点设置里的专用 API 地址（`adty_site_setting.api_base_url`，默认 `https://api.adtyai.com`）已填好（原内容设置里的 API 信息面板 `console_setting.api_info*` 已退役）。
-- [ ] 站点设置里填客服邮箱、Telegram、tawk.to 的 property id 和 widget id。
+- [ ] 站点设置里填客服邮箱、tawk.to 的 property id 和 widget id（Telegram 入口本期暂缓，无需填写）。
 - [ ] tawk.to 挂件核对：前端 `web/src/lib/tawk/tawk-widget.tsx` 会按当前正式界面语言自动切换挂件语言（`en` / `zh_cn`，切换语言时重新挂载挂件），tawk.to 后台仅需保留默认配置即可。填好 id 后用国内网络打开首页，看挂件的加载速度与中英文切换；打开支付窗时挂件应该隐藏，关掉后重新出现。
 - [ ] 顶栏导航关掉 Console（Rankings 排行榜已退役下线，About 覆盖壳已移除）。
 - [ ] `docs_link` 保持为空（默认留空，顶栏的「文档」直接指向同域 `/docs/`）。
@@ -41,7 +41,7 @@
 - [ ] 打开邮箱验证。
 - [ ] 打开注册。
 - [ ] 确认对外登录方式只剩账号密码、邮箱验证和 TOTP；Passkey / WebAuthn（含前后端与 `go-webauthn` 依赖）及第三方登录均已彻底移除，不要再去开 GitHub、Discord、LinuxDO、微信、OIDC、Passkey 或 Telegram 登录。
-- [ ] 关 Turnstile。
+- [ ] 按上线站点安全策略核验 Turnstile 人机验证配置（开启时确认公钥/私钥配对与登录/注册页正常加载）。
 
 ### 额度和运营
 
@@ -59,7 +59,7 @@
 
 ### 支付
 
-- [ ] 充值赠送：没有内置值，且主站与分站统一仅支持 **USDT**（支付宝与微信支付不提供充值赠送）。在独立入口「充值赠送」（`/recharge-bonus`，旧路径 `/system-settings/billing/recharge-bonus` 重定向至此）设主站 USDT 比例（`adty_topup_setting.method_bonus`，`rate` 是 0–1 的小数，如 0.025 = 2.5%）。主站启用 USDT 后，分站站长可在站长中心配置本站 USDT 赠送比例（原逐站授权 `PUT /api/adty/admin/sites/:id/bonus-methods` / `site_method_auth` 已退役返 410）；金额档位已退役，不要再填 `bonus_rates`。
+- [ ] 充值赠送：没有内置值，且主站与分站统一仅支持 **USDT**（支付宝与微信支付不提供充值赠送）。在独立入口「充值赠送」（`/recharge-bonus`，旧路径 `/system-settings/billing/recharge-bonus` 重定向至此）设主站 USDT 比例（`adty_topup_setting.method_bonus`，`rate` 是 0–1 的小数，如 0.025 = 2.5%）。主站启用 USDT 后，分站站长可在站长中心配置本站 USDT 赠送比例（原逐站授权 `PUT /api/adty/admin/sites/:id/bonus-methods` / `site_method_auth` 已移除）；金额档位已退役，不要再填 `bonus_rates`。
 - [ ] 易支付单通道下单超时（`channel_timeout_seconds`）在「支付宝和微信支付」分区里设；所选通道不可用时直接提示切换，不做静默自动切换。
 - [ ] 易支付通道：每个通道的支付宝、微信填好显示名称（如「支付宝1」「微信2」），钱包里按通道平铺成按钮；测试下单通过后再启用通道。
 

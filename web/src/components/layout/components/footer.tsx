@@ -160,12 +160,14 @@ function LegalColumn() {
 
 export function Footer(props: FooterProps) {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const {
     systemName,
     logo: systemLogo,
     footerHtml,
     demoSiteEnabled,
   } = useSystemConfig()
+  const isMainSite = !subsiteDocument() && !status?.adty_site
 
   const displayLogo =
     systemLogo || (subsiteDocument() ? '' : props.logo || '/logo.png')
@@ -265,6 +267,19 @@ export function Footer(props: FooterProps) {
               https://github.com/QuantumNous/new-api
             </a>
           </p>
+          {isMainSite && (
+            <p>
+              {t('Licensed under GNU AGPLv3. Source code:')}{' '}
+              <a
+                href='https://github.com/adtyai1995/adtyai-api'
+                target='_blank'
+                rel='noopener noreferrer'
+                className='hover:text-foreground underline underline-offset-4 transition-colors duration-200'
+              >
+                https://github.com/adtyai1995/adtyai-api
+              </a>
+            </p>
+          )}
         </div>
       </div>
     </footer>

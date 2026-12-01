@@ -22,9 +22,9 @@ import { useLayoutEffect } from 'react'
 import { isHomePath } from './home-langs'
 
 /** Id of the server-inserted, build-time rendered home page body (task 9.3). */
-export const PRERENDER_ELEMENT_ID = 'adty-prerender'
+const PRERENDER_ELEMENT_ID = 'adty-prerender'
 
-export function removePrerenderedHome(): void {
+function removePrerenderedHome(): void {
   document.querySelector(`#${PRERENDER_ELEMENT_ID}`)?.remove()
   document.querySelector('#adty-home-critical')?.remove()
 }

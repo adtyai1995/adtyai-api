@@ -58,15 +58,6 @@ export function getNameRuleConfig(
   }
 }
 
-export function getQuotaTypeConfig(
-  t: TFunction
-): Record<number, { label: string; color: string }> {
-  return {
-    0: { label: t('Usage-based'), color: 'violet' },
-    1: { label: t('Per-call'), color: 'teal' },
-  }
-}
-
 export const ENDPOINT_TEMPLATES: Record<
   string,
   { path: string; method: string }

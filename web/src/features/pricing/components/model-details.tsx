@@ -70,7 +70,7 @@ const TAB_META: Record<
   api: { icon: Code2, labelKey: 'API' },
 }
 
-export interface ModelDetailsContentProps {
+interface ModelDetailsContentProps {
   model: PricingModel
   groupRatio: Record<string, number>
   usableGroup: Record<string, PricingUsableGroupValue>
@@ -82,7 +82,7 @@ export interface ModelDetailsContentProps {
   selectedGroup?: string
 }
 
-export function ModelDetailsContent(props: ModelDetailsContentProps) {
+function ModelDetailsContent(props: ModelDetailsContentProps) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const isSubsite = Boolean(

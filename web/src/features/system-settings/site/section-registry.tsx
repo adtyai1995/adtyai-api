@@ -138,7 +138,7 @@ const SITE_SECTIONS = [
   },
 ] as const
 
-export type SiteSectionId = (typeof SITE_SECTIONS)[number]['id']
+type SiteSectionId = (typeof SITE_SECTIONS)[number]['id']
 
 const siteRegistry = createSectionRegistry<SiteSectionId, SitePageSettings>({
   sections: SITE_SECTIONS,
@@ -147,7 +147,6 @@ const siteRegistry = createSectionRegistry<SiteSectionId, SitePageSettings>({
   urlStyle: 'path',
 })
 
-export const SITE_SECTION_IDS = siteRegistry.sectionIds
 export const SITE_DEFAULT_SECTION = siteRegistry.defaultSection
 export const getSiteSectionContent = siteRegistry.getSectionContent
 export const getSiteSectionMeta = siteRegistry.getSectionMeta

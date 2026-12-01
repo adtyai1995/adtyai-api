@@ -28,7 +28,7 @@ export type SiteSortKey =
   | 'revenue'
   | 'earning'
   | 'growth'
-export type SortDirection = 'asc' | 'desc'
+type SortDirection = 'asc' | 'desc'
 export type SiteSort = { key: SiteSortKey; direction: SortDirection }
 
 export const DEFAULT_SITE_SORT: SiteSort = {

@@ -45,10 +45,8 @@ import { splitBillingExprAndRequestRules } from './billing-request-rules'
 
 export {
   BILLING_CACHE_VAR_MAP,
-  BILLING_CONDITION_VARS,
   BILLING_EXTRA_VARS,
   BILLING_PRICING_VARS,
-  BILLING_VARS,
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   COMMON_TIMEZONES,
   MATCH_CONTAINS,
@@ -65,7 +63,6 @@ export {
   SOURCE_TIME,
   TIME_FUNCS,
   type BillingVar,
-  type MatchOption,
   type ParamHeaderCondition,
   type ParsedTaskTier,
   type ParsedTier,
@@ -84,9 +81,7 @@ export {
   createEmptyCondition,
   createEmptyRuleGroup,
   createEmptyTimeCondition,
-  createEmptyTimeRuleGroup,
   getRequestRuleMatchOptions,
-  normalizeCondition,
   requestRuleGroupsFromTrace,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,

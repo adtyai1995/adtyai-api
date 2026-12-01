@@ -20,11 +20,9 @@ import { z } from 'zod'
 
 import {
   formatNotificationRecipients,
-  notificationAudienceLabels,
   notificationKindLabels,
   parseTargetSiteIdList,
   parseTargetStringList,
-  type FormatNotificationRecipientsOptions,
 } from '@/lib/notification-format'
 import {
   getNotificationPlainLength,
@@ -32,23 +30,18 @@ import {
   MAX_NOTIFICATION_RAW_BYTES,
 } from '@/lib/notification-rich-text'
 
-export {
-  formatNotificationRecipients,
-  notificationAudienceLabels,
-  notificationKindLabels,
-  type FormatNotificationRecipientsOptions,
-}
+export { formatNotificationRecipients, notificationKindLabels }
 
-export const ROOT_TARGET_AUDIENCES = [
+const ROOT_TARGET_AUDIENCES = [
   'main_users',
   'all_site_owners',
   'site_users',
   'main_teams',
 ] as const
 
-export const OWNER_TARGET_AUDIENCES = ['site_users', 'site_teams'] as const
+const OWNER_TARGET_AUDIENCES = ['site_users', 'site_teams'] as const
 
-export const ALL_TARGET_AUDIENCES = [
+const ALL_TARGET_AUDIENCES = [
   'main_users',
   'all_site_owners',
   'site_users',
@@ -58,7 +51,7 @@ export const ALL_TARGET_AUDIENCES = [
 
 export type NotificationTargetAudience = (typeof ALL_TARGET_AUDIENCES)[number]
 
-export const LEGACY_NOTIFICATION_AUDIENCES = [
+const LEGACY_NOTIFICATION_AUDIENCES = [
   'all_users',
   'all_sites',
   'site',
@@ -69,25 +62,14 @@ export const LEGACY_NOTIFICATION_AUDIENCES = [
 export type LegacyNotificationAudience =
   (typeof LEGACY_NOTIFICATION_AUDIENCES)[number]
 
-export const PRESERVED_LEGACY_AUDIENCES = ['user', 'team', 'all_users'] as const
-
-export type PreservedLegacyAudience =
-  (typeof PRESERVED_LEGACY_AUDIENCES)[number]
-
-export const NOTIFICATION_AUDIENCES = [
+const NOTIFICATION_AUDIENCES = [
   ...LEGACY_NOTIFICATION_AUDIENCES,
   ...ALL_TARGET_AUDIENCES,
   'multi',
   'all',
 ] as const
 
-export const NOTIFICATION_CONTENT_FORMATS = [
-  'html',
-  'markdown',
-  'text',
-] as const
-export type NotificationContentFormat =
-  (typeof NOTIFICATION_CONTENT_FORMATS)[number]
+const NOTIFICATION_CONTENT_FORMATS = ['html', 'markdown', 'text'] as const
 
 const baseNotificationObject = z.object({
   title: z.string().trim().max(120, 'Invalid parameters'),
@@ -107,6 +89,7 @@ const baseNotificationObject = z.object({
   target_team_id: z.number().int().nonnegative(),
   target_user_id: z.number().int().nonnegative(),
   business: z.string().trim().max(200, 'Invalid parameters'),
+  show_on_public: z.boolean(),
   sync_telegram: z.boolean(),
   telegram_channel: z.string().trim().max(128, 'Invalid parameters'),
 })
@@ -201,7 +184,7 @@ export function createNotificationSchema(
   )
 }
 
-export const notificationSchema = baseNotificationObject
+const notificationSchema = baseNotificationObject
   .extend({
     title: z
       .string()

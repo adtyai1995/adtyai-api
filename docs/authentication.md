@@ -161,7 +161,7 @@ Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头
 
 邮箱绑定、2FA pending 等临时状态存放在 `auth_flows`。客户端只持有随机 `flow_token`，数据库仅保存 HMAC 摘要；流程具有用途、intent、用户和登录会话绑定，并且只能原子消费一次。
 
-Telegram 绑定不走 `auth_flows`：已登录前端调用 `POST /api/adty/telegram/bind/start` 创建一次性绑定码并保存在 `adty_telegram_challenges` 表；用户向通知机器人发送 `/start <code>` 经由 Telegram webhook 暂存认领信息后，再回到网站调用 `POST /api/adty/telegram/bind/confirm` 校验凭据并完成绑定。一次性凭据只能消费一次，重复回放会被拒绝。
+Telegram 通知绑定功能本期暂缓上线（`ADTY_TELEGRAM_ALLOW_NETWORK=0` 默认关闭外发与前端入口）。当显式启用后，一次性绑定挑战码存放于 Redis（单机无 Redis 时回退进程内存）而非独立 SQL 表；用户向通知机器人发送 `/start <code>` 经由 Telegram webhook 暂存认领信息后，再由本人调用确认接口完成绑定，凭据仅可原子消费一次。
 
 敏感操作使用有效期 1 分钟的 `X-Security-Proof`：
 
@@ -174,7 +174,7 @@ Telegram 绑定不走 `auth_flows`：已登录前端调用 `POST /api/adty/teleg
 - `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 在请求包含新密码或 `admin_permissions` 时要求；仅修改显示名、分组、备注不要求；
 - `admin.user.create`（`{"role"}`）：`POST /api/user/` 创建管理员角色时要求（仅浏览器登录会话，不支持 PAT）；创建普通用户不要求；
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
-- `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email, telegram}`）：`DELETE /api/user/:id/bindings/:binding_type`。
+- `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email}`）：`DELETE /api/user/:id/bindings/:binding_type`。
 
 这些 `admin.user.*` scope 只对管理员及以上角色签发；产品前端的重要操作支持从账户已启用的验证方式（`password`、`email_code`、`2fa`）中任选其一完成二次验证（密码登录始终保持开启且禁止关闭；已移除 `VerificationMethodSession`、`passkey` 与 `root_exempt`）。**Root 启用 2FA 禁降级红线**：Root 账号一旦启用 TOTP 2FA，执行所有高危控制面操作与重新生成恢复码时**强制仅允许实时 `2fa`（TOTP）动态码，严禁回退密码、`email_code` 或备用恢复码**（普通登录仍接受有效 TOTP 或未用备用恢复码）；如 Root 丢失 2FA 设备或密码，仅允许通过服务器本地 Break-Glass CLI 应急重置。此外，所有需要二次验证（Step-Up）的路由及 `/api/verify*` 均强制 `session-only`，**一律拒绝 PAT**。
 
@@ -183,7 +183,7 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 ## 升级注意事项
 
 - 旧 `session` Cookie 不再使用；升级后现有面板登录会失效，用户需要重新登录。
-- 数据库迁移会新增 `user_sessions`、`auth_flows`、`external_identity_claims` 和 `users.auth_version`，并为已有用户初始化鉴权版本、回填 Telegram 账号唯一归属；若历史数据中同一 Telegram ID 已绑定多个用户，迁移会拒绝继续启动，需先消除歧义。
+- 数据库迁移会新增 `user_sessions`、`auth_flows` 和 `users.auth_version`，并为已有用户初始化鉴权版本。
 - 数据库迁移会为 Session 签发计数和分批清理新增索引；已有 `user_sessions` 很大时应为首次启动预留维护窗口。
 - `user_sessions.previous_refresh_hash` 会从定长 `char(64)` 迁移为 `varchar(64)`。应用会兼容读取历史定长字段留下的空格填充；迁移后的目标结构必须保持幂等，连续启动不应反复执行列类型变更。
 - 仅 master 节点定时清理过期登录会话、超过配置保留期的 revoked 会话和已过保留期的 AuthFlow。

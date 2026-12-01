@@ -25,31 +25,23 @@ import {
   parseUsdUnitsOrZero,
 } from '@/lib/money-bigint'
 import {
-  decimalRateToPercentString,
-  MAX_SITE_REFERRAL_RATE_PERCENT,
-  percentStringToDecimalRate,
-  validSiteReferralRatePercent,
-} from '@/lib/rate-format'
-import {
   canonicalReferralAssetUrl,
   isValidOptionalHttpUrl,
+  isValidOptionalHttpsUrl,
 } from '@/lib/url-validation'
 
 import type { EarningKind, SitePrice } from '../types'
 
 export {
   canonicalReferralAssetUrl,
-  decimalRateToPercentString,
   isNegativeAmount,
   isValidOptionalHttpUrl,
-  MAX_SITE_REFERRAL_RATE_PERCENT,
-  percentStringToDecimalRate,
-  validSiteReferralRatePercent,
+  isValidOptionalHttpsUrl,
 }
 
 export const MIN_RETAIL_MULTIPLIER = 1
 export const MAX_RETAIL_MULTIPLIER = 10
-export const MAX_SITE_REFERRAL_RATE = 0.3
+const MAX_SITE_REFERRAL_RATE = 0.3
 
 /** Literal t() calls so the key scanner sees every label. */
 export function earningKindLabel(t: TFunction, kind: EarningKind): string {

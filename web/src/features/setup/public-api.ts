@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { SetupResponse, SetupStatus } from './types'
+import type { SetupResponse } from './types'
 
-export type { SetupResponse, SetupStatus }
+export type { SetupResponse }
 
 export async function getSetupStatus(): Promise<SetupResponse> {
   const res = await api.get('/api/setup', {

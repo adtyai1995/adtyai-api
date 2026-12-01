@@ -1,10 +1,5 @@
 {
   "translation": {
-    "AI machine translation for reference only; the Chinese original prevails.": "AI 机器翻译仅供参考，请以中文原文为准。",
-    "If the embedded page does not load, open it directly in a new tab.": "如果内嵌页面未能加载，请在新标签页中直接打开。",
-    "Open external page": "打开外部页面",
-    "Custom homepage": "自定义首页",
-    "You must change your password before continuing.": "请先修改密码，再继续操作。",
     "...": "...",
     "15 or more characters": "15 个字符以上",
     "1M": "1 个月",
@@ -17,6 +12,7 @@
     "A shared balance and team keys. A bound key spends the team balance, never a member’s own wallet.": "团队共享余额和团队密钥。绑定的密钥只扣团队余额，不动成员的个人钱包。",
     "A symbol": "包含符号",
     "ADTY AI": "ADTY AI",
+    "AI machine translation for reference only; the Chinese original prevails.": "AI 机器翻译仅供参考，请以中文原文为准。",
     "API": "API",
     "API Key": "API 密钥",
     "API Keys": "API 密钥",
@@ -186,6 +182,7 @@
     "Created": "创建时间",
     "Current period price": "当前时段价格",
     "Custom": "自定义",
+    "Custom homepage": "自定义首页",
     "Customers": "客户",
     "Dark": "深色",
     "Dashboard": "数据看板",
@@ -311,6 +308,7 @@
     "How to deliver the resulting image": "图像结果的返回方式",
     "I have read and agree to the": "我已阅读并同意",
     "IP allowlist": "IP 白名单",
+    "If the embedded page does not load, open it directly in a new tab.": "如果内嵌页面未能加载，请在新标签页中直接打开。",
     "If this email has more than one account, enter your unique username.": "如果该邮箱有多个账号，请输入你的唯一用户名。",
     "If this keeps happening, please email {{email}}.": "如果问题持续出现，请发送邮件至 {{email}}。",
     "Illustration": "示意图",
@@ -350,6 +348,7 @@
     "Length": "长度",
     "Less than": "小于",
     "Less than or equal": "小于等于",
+    "Licensed under GNU AGPLv3. Source code:": "本软件基于 GNU AGPLv3 开源协议发布，源代码地址：",
     "Light": "浅色",
     "Loading": "加载中",
     "Loading site configuration...": "正在加载站点配置...",
@@ -423,6 +422,7 @@
     "Open": "打开",
     "Open Wallet, choose an amount and a payment method (USDT, Alipay or WeChat Pay, depending on what is enabled), and pay in the window that opens. The balance is credited automatically once the payment is confirmed. The minimum amount and any top-up bonus are shown on the Wallet page.": "打开钱包，选金额和支付方式（USDT、支付宝或微信支付，以页面上开放的为准），在弹出的支付窗里付款。确认到账后余额自动增加。最低充值金额和充值赠送都显示在钱包页。",
     "Open a ticket from the console, attach screenshots, and follow the replies in the Support Center.": "在控制台提交工单，可以附上截图，在支持中心跟进回复。",
+    "Open external page": "打开外部页面",
     "OpenAI": "OpenAI",
     "OpenAI Chat Completions, Responses, Anthropic Messages and Gemini, each accepted in its own request shape with its own auth header.": "OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini，各自按原生请求格式和鉴权头接入。",
     "OpenAI Responses": "OpenAI Responses",
@@ -434,6 +434,7 @@
     "Operate your own independent API storefront with custom domain binding, brand logo, legal pages, and flexible 1.0x–10.0x retail markup pricing.": "以自有品牌、自定义域名、Logo 与协议页面运营独立 API 站点，支持 1.0x–10.0x 灵活零售加价。",
     "Operation failed": "操作失败",
     "Optional partner referral code": "合作伙伴推荐码（选填）",
+    "Ordinary chat and text relay requests do not persist your prompts or responses; only billing and usage metadata (such as model name, token counts, cost, and request ID) is recorded. For asynchronous tasks (such as image or video generation), task prompts, status, and generated result references are stored to track completion and billing.": "普通对话与文本中转请求不保存您的提示词或回复内容，仅记录计费与用量元数据（如模型名称、Token 数、费用及 Request ID）。异步任务（如绘图、视频生成）会保存任务提示词、状态及生成产物引用，用于追踪进度与计费结算。",
     "Other": "其他",
     "Output": "输出",
     "Output Price: High to Low": "输出价格：从高到低",
@@ -781,6 +782,7 @@
     "You don't have necessary permission": "您没有必要的权限",
     "You earn on their paid consumption": "按其实付消费获得返佣",
     "You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.": "您可获得其实际实付本金消费的 {{rate}}%，每小时整点结算，无冻结期。",
+    "You must change your password before continuing.": "请先修改密码，再继续操作。",
     "You would earn per month": "你每月大约能赚",
     "Your employee account has been created. You can sign in with this username.": "员工账号已创建，可使用此用户名登录。",
     "Your inquiry reference is #{{id}}. Our partnership team has been notified and will review your application shortly.": "您的申请编号为 #{{id}}，招商团队已收到通知并将在近期与您联系。",
@@ -847,7 +849,6 @@
     "{{currency}} / {{unit}} tokens": "{{currency}} / {{unit}} Token",
     "{{start}}–{{end}}": "{{start}}至{{end}}",
     "{{unit}} tokens": "{{unit}} token",
-    "，": "，",
-    "Ordinary chat and text relay requests do not persist your prompts or responses; only billing and usage metadata (such as model name, token counts, cost, and request ID) is recorded. For asynchronous tasks (such as image or video generation), task prompts, status, and generated result references are stored to track completion and billing.": "普通对话与文本中转请求不保存您的提示词或回复内容，仅记录计费与用量元数据（如模型名称、Token 数、费用及 Request ID）。异步任务（如绘图、视频生成）会保存任务提示词、状态及生成产物引用，用于追踪进度与计费结算。"
+    "，": "，"
   }
 }

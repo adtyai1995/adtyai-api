@@ -43,7 +43,7 @@ const RESERVED_CHANNEL_GROUPS = new Set(['auto', 'all'])
 
 export const HTTP_PROTOCOL_AUTO = 'auto'
 export const HTTP_PROTOCOL_HTTP1 = 'http1'
-export const MAX_HTTP2_CONNECTION_SHARDS = 8
+const MAX_HTTP2_CONNECTION_SHARDS = 8
 
 export function normalizeHttpProtocol(
   value: string | undefined | null

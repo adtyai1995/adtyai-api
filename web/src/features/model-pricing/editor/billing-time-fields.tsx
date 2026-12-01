@@ -113,7 +113,7 @@ export function BillingTimeProbeFields(props: {
 }
 
 /** String drafts keep incomplete bounds visible instead of silently changing them to zero. */
-export function BillingConditionValueInput(props: {
+function BillingConditionValueInput(props: {
   value: string
   onChange: (value: string) => void
   label?: string

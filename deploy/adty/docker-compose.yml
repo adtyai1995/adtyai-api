@@ -48,13 +48,12 @@ services:
       ADTY_FLUSH_TOKEN: ${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN in .env}
       ADTY_EDGE_TOKEN: ${ADTY_EDGE_TOKEN:-}
       ADTY_EDGE_ALLOW_IPS: ${ADTY_EDGE_ALLOW_IPS:-}
-      ADTY_REQUIRE_PG18: ${ADTY_REQUIRE_PG18:-true}
+      # PostgreSQL 18 主版本默认强校验；仅向 PostgreSQL 19+ 演进时设为 true
+      ADTY_ALLOW_PG_NEWER: ${ADTY_ALLOW_PG_NEWER:-false}
       # 同域白标静态文档目录（优先读宿主机 ./data/docs 热覆盖，为空自动使用镜像内置 /app/docs VitePress 产物；设 off 强制关闭）
       ADTY_DOCS_DIR: ${ADTY_DOCS_DIR:-/data/docs}
-      # Telegram 出站总开关。不设时 `AdtyTelegramSender` 是 nil，每条投递
-      # Fail→×5→Dead、队列自己清干净、零日志——「没有通知要发」和「一条都发不出去」
-      # 外观完全一样。默认开：库里配了 bot 就该发；要紧急停用设 0 即可，不用改本文件。
-      ADTY_TELEGRAM_ALLOW_NETWORK: ${ADTY_TELEGRAM_ALLOW_NETWORK:-1}
+      # Telegram 出站总开关：本期暂缓，默认 0（禁用外部投递且不启动空转重试协程）；后续正式启用时改为 1 即可。
+      ADTY_TELEGRAM_ALLOW_NETWORK: ${ADTY_TELEGRAM_ALLOW_NETWORK:-0}
       NODE_NAME: ${NODE_NAME:-adtyai-node-1}
       TZ: ${TZ:-Asia/Shanghai}
       # Nginx 的请求经下面这个网络的网关进入容器，只信任它

@@ -21,18 +21,10 @@ import type {
   ExtendEventParam,
   IInitOption,
   ISpec,
-  ITheme,
   IVChart,
 } from '@visactor/vchart/esm/core'
 
-export type {
-  EventCallback,
-  ExtendEventParam,
-  IInitOption,
-  ISpec,
-  ITheme,
-  IVChart,
-}
+export type { EventCallback, ExtendEventParam, IInitOption, ISpec, IVChart }
 
 export const VCHART_OPTION = {
   mode: 'desktop-browser',
@@ -62,14 +54,6 @@ export function ensureVChartCore(): Promise<VChartCoreRuntime> {
       })
   }
   return runtimePromise
-}
-
-export async function registerVChartTheme(
-  name: string,
-  theme: ITheme
-): Promise<void> {
-  const { ThemeManager } = await ensureVChartCore()
-  ThemeManager.registerTheme(name, theme)
 }
 
 export async function setVChartTheme(theme: 'light' | 'dark'): Promise<void> {

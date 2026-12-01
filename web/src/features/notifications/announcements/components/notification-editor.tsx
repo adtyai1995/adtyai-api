@@ -184,6 +184,7 @@ export function NotificationEditor(props: {
             ? preservedLegacyIds.target_user_id
             : Math.max(0, props.row.target_user_id ?? 0),
           business: props.row.business ?? '',
+          show_on_public: props.row.show_on_public === true,
           sync_telegram: false,
           telegram_channel: '',
         }
@@ -199,6 +200,7 @@ export function NotificationEditor(props: {
           target_team_id: 0,
           target_user_id: 0,
           business: '',
+          show_on_public: false,
           sync_telegram: false,
           telegram_channel: '',
         },
@@ -207,6 +209,12 @@ export function NotificationEditor(props: {
   const targetAudiences = form.watch('target_audiences')
   const targetSiteIds = form.watch('target_site_ids')
   const contentValue = form.watch('content')
+  const showOnPublic = form.watch('show_on_public')
+  const isPublished = props.row?.status === 'published'
+  const supportsPublicAnnouncement =
+    !isLegacyPreserved &&
+    (targetAudiences.includes('main_users') ||
+      targetAudiences.includes('site_users'))
 
   const plainLength = getNotificationPlainLength(contentValue)
   const isContentOverLimit = plainLength > MAX_NOTIFICATION_PLAIN_LENGTH
@@ -252,6 +260,7 @@ export function NotificationEditor(props: {
         target_site_id: preservedLegacyIds.target_site_id,
         target_team_id: preservedLegacyIds.target_team_id,
         target_user_id: preservedLegacyIds.target_user_id,
+        show_on_public: Boolean(props.row.show_on_public),
         sync_telegram: false,
         telegram_channel: '',
       }
@@ -266,6 +275,9 @@ export function NotificationEditor(props: {
       input.target_audiences,
       filteredSiteIds
     )
+    const allowPublic =
+      input.target_audiences.includes('main_users') ||
+      input.target_audiences.includes('site_users')
     return {
       ...input,
       content: sanitizedContent,
@@ -279,6 +291,7 @@ export function NotificationEditor(props: {
       target_site_id: legacy.target_site_id,
       target_team_id: 0,
       target_user_id: 0,
+      show_on_public: allowPublic && Boolean(input.show_on_public),
       sync_telegram: false,
       telegram_channel: '',
     }
@@ -323,6 +336,7 @@ export function NotificationEditor(props: {
     audienceKey: NotificationTargetAudience,
     checked: boolean
   ) => {
+    if (isPublished) return
     const current = form.getValues('target_audiences')
     const next = checked
       ? [...new Set([...current, audienceKey])]
@@ -335,9 +349,13 @@ export function NotificationEditor(props: {
       form.setValue('target_site_ids', [], { shouldDirty: true })
       form.clearErrors('target_site_ids')
     }
+    if (!next.includes('main_users') && !next.includes('site_users')) {
+      form.setValue('show_on_public', false, { shouldDirty: true })
+    }
   }
 
   const toggleSubsite = (siteId: number, checked: boolean) => {
+    if (isPublished) return
     const current = form.getValues('target_site_ids')
     const next = checked
       ? [...new Set([...current, siteId])]
@@ -548,39 +566,46 @@ export function NotificationEditor(props: {
                   </p>
                 </div>
               ) : (
-                <div className='grid gap-2 rounded-lg border p-3 sm:grid-cols-2'>
-                  {audienceOptions.map((option) => {
-                    const checkboxId = `${id}-audience-${option.value}`
-                    const isChecked = targetAudiences.includes(option.value)
-                    return (
-                      <div
-                        key={option.value}
-                        className='flex items-start gap-2.5'
-                      >
-                        <Checkbox
-                          id={checkboxId}
-                          disabled={save.isPending}
-                          checked={isChecked}
-                          onCheckedChange={(checked) =>
-                            toggleAudience(option.value, checked === true)
-                          }
-                        />
-                        <div className='min-w-0 leading-snug'>
-                          <Label
-                            htmlFor={checkboxId}
-                            className='cursor-pointer text-sm font-normal'
-                          >
-                            {t(option.labelKey)}
-                          </Label>
-                          {option.descriptionKey && (
-                            <p className='text-muted-foreground mt-0.5 text-xs'>
-                              {t(option.descriptionKey)}
-                            </p>
-                          )}
+                <div className='space-y-2'>
+                  <div className='grid gap-2 rounded-lg border p-3 sm:grid-cols-2'>
+                    {audienceOptions.map((option) => {
+                      const checkboxId = `${id}-audience-${option.value}`
+                      const isChecked = targetAudiences.includes(option.value)
+                      return (
+                        <div
+                          key={option.value}
+                          className='flex items-start gap-2.5'
+                        >
+                          <Checkbox
+                            id={checkboxId}
+                            disabled={save.isPending || isPublished}
+                            checked={isChecked}
+                            onCheckedChange={(checked) =>
+                              toggleAudience(option.value, checked === true)
+                            }
+                          />
+                          <div className='min-w-0 leading-snug'>
+                            <Label
+                              htmlFor={checkboxId}
+                              className='cursor-pointer text-sm font-normal'
+                            >
+                              {t(option.labelKey)}
+                            </Label>
+                            {option.descriptionKey && (
+                              <p className='text-muted-foreground mt-0.5 text-xs'>
+                                {t(option.descriptionKey)}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    )
-                  })}
+                      )
+                    })}
+                  </div>
+                  {isPublished && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t('Recipients cannot be changed after publishing.')}
+                    </p>
+                  )}
                 </div>
               )}
               <FieldError>
@@ -609,7 +634,7 @@ export function NotificationEditor(props: {
                         type='button'
                         size='xs'
                         variant='outline'
-                        disabled={save.isPending}
+                        disabled={save.isPending || isPublished}
                         onClick={() =>
                           form.setValue(
                             'target_site_ids',
@@ -624,7 +649,11 @@ export function NotificationEditor(props: {
                         type='button'
                         size='xs'
                         variant='ghost'
-                        disabled={save.isPending || targetSiteIds.length === 0}
+                        disabled={
+                          save.isPending ||
+                          isPublished ||
+                          targetSiteIds.length === 0
+                        }
                         onClick={() =>
                           form.setValue('target_site_ids', [], {
                             shouldDirty: true,
@@ -667,7 +696,7 @@ export function NotificationEditor(props: {
                           >
                             <Checkbox
                               id={siteCheckboxId}
-                              disabled={save.isPending}
+                              disabled={save.isPending || isPublished}
                               checked={isChecked}
                               onCheckedChange={(checked) =>
                                 toggleSubsite(site.site_id, checked === true)
@@ -691,6 +720,36 @@ export function NotificationEditor(props: {
                     ? t(errors.target_site_ids.message)
                     : null}
                 </FieldError>
+              </Field>
+            )}
+
+            {supportsPublicAnnouncement && (
+              <Field>
+                <div className='flex items-start gap-2.5 rounded-lg border p-3'>
+                  <Checkbox
+                    id={`${id}-show-on-public`}
+                    disabled={save.isPending}
+                    checked={showOnPublic}
+                    onCheckedChange={(checked) =>
+                      form.setValue('show_on_public', checked === true, {
+                        shouldDirty: true,
+                      })
+                    }
+                  />
+                  <div className='min-w-0 leading-snug'>
+                    <Label
+                      htmlFor={`${id}-show-on-public`}
+                      className='cursor-pointer text-sm font-normal'
+                    >
+                      {t('Show as public site announcement')}
+                    </Label>
+                    <p className='text-muted-foreground mt-0.5 text-xs'>
+                      {t(
+                        'Visible to signed-out visitors on public pages when enabled.'
+                      )}
+                    </p>
+                  </div>
+                </div>
               </Field>
             )}
 

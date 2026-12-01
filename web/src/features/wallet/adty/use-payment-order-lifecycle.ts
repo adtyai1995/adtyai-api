@@ -42,7 +42,7 @@ export type UsePaymentOrderLifecycleOptions = {
   refetchOnVisible?: boolean
 }
 
-export type CancelPaymentOrderOptions = {
+type CancelPaymentOrderOptions = {
   onSuccess?: () => void
   onError?: (error: unknown) => void
 }

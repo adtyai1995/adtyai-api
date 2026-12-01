@@ -46,7 +46,7 @@ export type TeamAdminRow = {
   active_keys: number
 }
 
-export type TeamAdminMember = {
+type TeamAdminMember = {
   user_id: number
   username: string
   role: string
@@ -54,7 +54,7 @@ export type TeamAdminMember = {
   independent_employee?: boolean
 }
 
-export type TeamAdminKey = {
+type TeamAdminKey = {
   token_id: number
   name: string
   user_id: number

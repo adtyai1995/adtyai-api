@@ -53,12 +53,12 @@ sudo cp .env.example .env && sudo chmod 600 .env
 | `ADTY_FLUSH_TOKEN` | 是 | — | 内部刷盘接口密钥，compose 用 `:?` 强制要求 |
 | `ADTY_EDGE_TOKEN` | 否 | 空 | 可选：香港边缘节点拉取 `GET /api/adty/internal/edge/manifest` 的共享密钥 |
 | `ADTY_EDGE_ALLOW_IPS` | 否 | 空 | 可选：允许访问边缘清单接口的边缘节点公网 IP/CIDR 白名单（逗号分隔，与 `ADTY_EDGE_TOKEN` 和 Nginx 构成双保险） |
-| `ADTY_REQUIRE_PG18` | 否 | `true` | 启动强制校验 PostgreSQL 18 主版本（`180000 <= server_version_num < 190000`），生产保持 `true`；仅向未来 PostgreSQL 19+ 演进时显式设置 `ADTY_ALLOW_PG_NEWER=true` 逃生开关 |
+| `ADTY_ALLOW_PG_NEWER` | 否 | `false` | 启动默认强校验 PostgreSQL 18 主版本（`180000 <= server_version_num < 190000`）；仅向未来 PostgreSQL 19+ 演进时显式设置 `ADTY_ALLOW_PG_NEWER=true` 逃生开关 |
 | `ADTY_DOCS_DIR` | 否 | `/data/docs` | 可选：全站同域 `/docs/` 白标静态文档目录（优先读取宿主机 `./data/docs` 热覆盖，为空时自动回退使用随 `Dockerfile` 构建打入镜像的 `/app/docs` VitePress 产物；设 `off` 强制关闭） |
 | `LOG_SQL_DSN` | 否 | 空（用主库） | 独立日志库，必须是 PostgreSQL 18 |
-| `ADTY_TELEGRAM_ALLOW_NETWORK` | 否 | `1`（暂缓期建议设 `0`） | Telegram 双 Bot **本期暂缓**；设成 `0` 时禁用 Telegram 外部网络投递 |
+| `ADTY_TELEGRAM_ALLOW_NETWORK` | 否 | `0` | Telegram 双 Bot **本期暂缓**；默认 `0` 禁用 Telegram 外部网络投递且不启动空转协程 |
 | `NODE_NAME` | 否 | `adtyai-node-1` | 节点名，多节点时区分 |
-| `TZ` | 否 | `Asia/Shanghai` | 容器本地时区；业务日切以后台的 `adty.business_timezone` 为准（未设时同样按 `Asia/Shanghai` 零点切日） |
+| `TZ` | 否 | `Asia/Shanghai` | 容器本地时区；全站业务日切统一锁定 `Asia/Shanghai`（北京时间）零点切日 |
 | `MAX_REQUEST_BODY_MB` | 否 | 128 | 单请求体上限（`common/init.go` 中的 `InitEnv`），要和 Nginx 的 100m 一起考虑 |
 | `ANONYMOUS_REQUEST_BODY_LIMIT_KB` | 否 | 512 | 匿名请求体上限（`common/init.go` 中的 `InitEnv`） |
 | `TASK_PLUGIN_ENABLED` | 否 | true | 任务插件总开关（`common/init.go` 中的 `InitEnv`） |
@@ -73,8 +73,8 @@ sudo cp .env.example .env && sudo chmod 600 .env
 
 | 键 | 说明 |
 | --- | --- |
-| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT 四链）的最低额、手续费和 USDT 汇率（默认 `1.0000`，合法区间锁定 `[0.95, 1.05]`）。任一未设、非正数或越界，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
-| `adty.business_timezone` | 业务日切时区，写 IANA 名（如 `Asia/Shanghai`）；未配置时按北京时间零点切日，已有单据保留原时区和期间，决定日结单落在哪一天（`service/adty_site_settlement_sheet.go`） |
+| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT 四链）的最低额、手续费（允许 `>= 0` 且须 `< min_usd`）和 USDT 汇率（无内置默认值，必须由 Root 显式配置在 `[0.95, 1.05]` 区间内）。任一未设或越界时，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
+| 业务日切时区 | 全站业务日切、日结单、保证金月周期与统计边界统一固定锁定为 `Asia/Shanghai`（北京时间，原可写 `adty.business_timezone` 入口已下线，`service/adty_site_settlement_sheet.go`） |
 | `adty_site_referral.batch_register_threshold`、`batch_register_window_hours` | 批量注册风控的触发人数和统计窗口（小时），不配就不启用。注意键名里是 `batch_register_window_hours`（`service/adty_site_referral_policy.go`） |
 | `adty_reseller_setting.max_custom_domains_per_site` | 每个站点最多绑几个自定义域名（不配时用代码内默认值 `2`，`setting/adty_setting/reseller.go` 中的 `DefaultResellerSetting`；原每小时创建限流 `custom_domain_creates_per_hour` 已随全站移除业务限流 `d4fc6658` 停用） |
 

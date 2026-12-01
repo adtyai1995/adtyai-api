@@ -39,7 +39,6 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
@@ -106,92 +105,6 @@ export function ApiKeyAdvancedSection({
                   </FormControl>
                   <FormDescription>
                     {t('Limit which models can be used with this key')}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='rate_limit_per_minute'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Requests per minute')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      value={field.value ?? 0}
-                      onChange={(event) =>
-                        field.onChange(
-                          event.target.value === ''
-                            ? 0
-                            : Number(event.target.value)
-                        )
-                      }
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t('Empty or zero means no extra limit on this key')}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='rate_limit_tpm'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Tokens per minute (TPM)')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      step={1}
-                      value={field.value ?? 0}
-                      onChange={(event) =>
-                        field.onChange(
-                          event.target.value === ''
-                            ? 0
-                            : Number(event.target.value)
-                        )
-                      }
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t('Empty or zero means no extra limit on this key')}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='rate_limit_concurrency'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Max concurrent requests')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      step={1}
-                      value={field.value ?? 0}
-                      onChange={(event) =>
-                        field.onChange(
-                          event.target.value === ''
-                            ? 0
-                            : Number(event.target.value)
-                        )
-                      }
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t('Empty or zero means no extra limit on this key')}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>

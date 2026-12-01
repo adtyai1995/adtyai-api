@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { api } from '@/lib/api'
+import { api, securityProofConfig } from '@/lib/api'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   createServerError,
@@ -62,9 +62,7 @@ const DEFAULT_TTL_HOURS = 24
 export const TEAM_REGISTRATION_MAX_TTL_HOURS = 7 * 24
 export const TEAM_REGISTRATION_CODE_MIN_LENGTH = 16
 
-export function teamRegistrationCollectionPath(
-  actor: TeamRegistrationActor
-): string {
+function teamRegistrationCollectionPath(actor: TeamRegistrationActor): string {
   return actor === 'root'
     ? '/api/adty/admin/team-registrations'
     : '/api/adty/site/team-registrations'
@@ -77,7 +75,7 @@ export function teamRegistrationUrl(
   return `${origin}/team-register/${encodeURIComponent(code)}`
 }
 
-export function defaultTeamRegistrationTtlSeconds(): number {
+function defaultTeamRegistrationTtlSeconds(): number {
   return DEFAULT_TTL_HOURS * 3600
 }
 
@@ -93,13 +91,19 @@ export async function listTeamRegistrations(
 export async function issueTeamRegistration(
   actor: TeamRegistrationActor,
   ttlSeconds: number = defaultTeamRegistrationTtlSeconds(),
-  idempotencyKey?: string
+  idempotencyKey?: string,
+  proofToken?: string
 ): Promise<TeamRegistrationIssue> {
   const key = idempotencyKey?.trim() || createIdempotencyKey('team-reg')
   const res = await api.post<ApiResponse<TeamRegistrationIssue>>(
     teamRegistrationCollectionPath(actor),
     { ttl_seconds: ttlSeconds },
-    { headers: { 'Idempotency-Key': key } }
+    {
+      headers: {
+        'Idempotency-Key': key,
+        ...(proofToken ? securityProofConfig(proofToken).headers : {}),
+      },
+    }
   )
   const issued = requireServerSuccess(res.data).data
   if (!issued || (!issued.code && !issued.replayed)) {
@@ -110,10 +114,13 @@ export async function issueTeamRegistration(
 
 export async function revokeTeamRegistration(
   actor: TeamRegistrationActor,
-  id: number
+  id: number,
+  proofToken?: string
 ): Promise<TeamRegistrationView> {
   const res = await api.post<ApiResponse<TeamRegistrationView>>(
-    `${teamRegistrationCollectionPath(actor)}/${id}/revoke`
+    `${teamRegistrationCollectionPath(actor)}/${id}/revoke`,
+    undefined,
+    proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data as TeamRegistrationView
 }
@@ -123,6 +130,7 @@ export async function completeTeamRegistration(body: {
   username: string
   password: string
   name: string
+  agreement_accepted?: boolean
 }): Promise<TeamRegistrationCreated> {
   const res = await api.post<ApiResponse<TeamRegistrationCreated>>(
     '/api/adty/team-registrations/complete',
@@ -135,6 +143,7 @@ export async function registerTeamEmployee(body: {
   code: string
   username: string
   password: string
+  agreement_accepted?: boolean
 }): Promise<void> {
   const res = await api.post<ApiResponse<{ user_id: number }>>(
     '/api/adty/team-employees/register',

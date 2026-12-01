@@ -156,7 +156,7 @@ export function hasTaskUsageSchema(model: PricingModel): boolean {
   return Object.keys(model.billing_usage_schema ?? {}).length > 0
 }
 
-export function isTaskUsagePricingModel(model: PricingModel): boolean {
+function isTaskUsagePricingModel(model: PricingModel): boolean {
   return model.billing_mode === 'tiered_expr' && hasTaskUsageSchema(model)
 }
 
@@ -182,7 +182,7 @@ export function getDynamicDisplayGroupRatio(
   return getDisplayGroupRatio(model, selectedGroup)
 }
 
-export function formatDynamicUnitPrice(
+function formatDynamicUnitPrice(
   valuePerMillionTokens: number,
   options: DynamicPriceOptions
 ): string {
@@ -248,7 +248,7 @@ export function getDynamicPricingTiers(
   return parseTiersFromExpr(billingExpr)
 }
 
-export function hasDynamicRequestRules(model: PricingModel): boolean {
+function hasDynamicRequestRules(model: PricingModel): boolean {
   if (model.billing_plugin_variants?.length) {
     return model.billing_plugin_variants.some((variant) =>
       hasDynamicRequestRules(withPluginPricing(model, variant))

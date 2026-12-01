@@ -35,7 +35,7 @@ export type SemanticColor =
   | 'grey'
   | 'slate'
 
-export const colorToBgClass: Record<SemanticColor, string> = {
+const colorToBgClass: Record<SemanticColor, string> = {
   blue: 'bg-blue-500',
   green: 'bg-green-500',
   cyan: 'bg-cyan-500',
@@ -55,36 +55,6 @@ export const colorToBgClass: Record<SemanticColor, string> = {
   slate: 'bg-slate-500',
 }
 
-/* The accent palette is single-hue after the 2026 brand refresh, so the
- * decorative buckets resolve by *depth* rather than by their legacy hue name:
- * dark buckets take `--chart-1`, mid ones `--chart-2` and light ones
- * `--chart-3`, and the two neutral tiers are left to grey/slate. Text falls
- * back to `--brand-ink` past the first tier because the light blue tiers are
- * too pale for avatar initials. */
-export const avatarColorMap: Record<SemanticColor, string> = {
-  blue: 'bg-chart-1/10 text-chart-1',
-  green: 'bg-success/10 text-success',
-  cyan: 'bg-chart-2/10 text-brand-ink',
-  purple: 'bg-chart-2/10 text-brand-ink',
-  pink: 'bg-chart-3/10 text-brand-ink',
-  red: 'bg-destructive/10 text-destructive',
-  orange: 'bg-warning/10 text-warning',
-  amber: 'bg-warning/10 text-warning',
-  yellow: 'bg-warning/10 text-warning',
-  lime: 'bg-chart-3/10 text-brand-ink',
-  'light-green': 'bg-success/10 text-success',
-  teal: 'bg-chart-2/10 text-brand-ink',
-  'light-blue': 'bg-info/10 text-info',
-  indigo: 'bg-chart-1/10 text-chart-1',
-  violet: 'bg-chart-2/10 text-brand-ink',
-  grey: 'bg-muted text-muted-foreground',
-  slate: 'bg-muted text-muted-foreground',
-}
-
-export function getAvatarColorClass(name: string): string {
-  return avatarColorMap[stringToColor(name)]
-}
-
 export function getBgColorClass(color?: string): string {
   if (!color) return colorToBgClass.blue
   return (
@@ -93,45 +63,14 @@ export function getBgColorClass(color?: string): string {
 }
 
 /**
- * Chart color palette - Modern gradient colors compatible with light/dark themes
- * Uses HSL format for better theme adaptation
- */
-export const CHART_COLORS = [
-  'hsl(217, 91%, 60%)', // blue
-  'hsl(142, 76%, 36%)', // green
-  'hsl(38, 92%, 50%)', // amber
-  'hsl(258, 90%, 66%)', // violet
-  'hsl(330, 81%, 60%)', // pink
-  'hsl(189, 94%, 43%)', // cyan
-  'hsl(25, 95%, 53%)', // orange
-  'hsl(239, 84%, 67%)', // indigo
-  'hsl(173, 80%, 40%)', // teal
-  'hsl(271, 91%, 65%)', // purple
-  'hsl(199, 89%, 48%)', // sky
-  'hsl(280, 65%, 60%)', // fuchsia
-] as const
-
-/**
- * Get a chart color by index (cycles through the palette)
- */
-export function getChartColor(index: number): string {
-  return CHART_COLORS[index % CHART_COLORS.length]
-}
-
-/**
  * Announcement status types
  */
-export type AnnouncementType =
-  | 'default'
-  | 'ongoing'
-  | 'success'
-  | 'warning'
-  | 'error'
+type AnnouncementType = 'default' | 'ongoing' | 'success' | 'warning' | 'error'
 
 /**
  * Announcement status color mapping
  */
-export const ANNOUNCEMENT_TYPE_COLORS: Record<AnnouncementType, string> = {
+const ANNOUNCEMENT_TYPE_COLORS: Record<AnnouncementType, string> = {
   default: 'bg-neutral',
   ongoing: 'bg-info',
   success: 'bg-success',

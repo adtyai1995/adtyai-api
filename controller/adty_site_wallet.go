@@ -108,7 +108,7 @@ func PostAdtyAdminSiteMargin(c *gin.Context) {
 }
 
 func GetAdtyOwnerWallets(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
 		return
 	}
@@ -116,7 +116,7 @@ func GetAdtyOwnerWallets(c *gin.Context) {
 }
 
 func GetAdtyOwnerWalletLedger(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
 		return
 	}

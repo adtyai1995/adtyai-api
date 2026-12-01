@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type {
-  AdvancedCustomAuthType,
   AdvancedCustomConfig,
   AdvancedCustomConverter,
   AdvancedCustomRoute,
@@ -26,10 +25,10 @@ import type {
 
 export const CHANNEL_TYPE_ADVANCED_CUSTOM = 58
 export const ADVANCED_CUSTOM_MODEL_LIST_PATH = '/v1/models'
-export const ADVANCED_CUSTOM_MODEL_LIST_LABEL = 'OpenAI Models'
+const ADVANCED_CUSTOM_MODEL_LIST_LABEL = 'OpenAI Models'
 export const ADVANCED_CUSTOM_BALANCE_PATH =
   '/v1/dashboard/billing/credit_grants'
-export const ADVANCED_CUSTOM_BALANCE_LABEL = 'Balance Query'
+const ADVANCED_CUSTOM_BALANCE_LABEL = 'Balance Query'
 
 export const ADVANCED_CUSTOM_CONVERTER_OPTIONS: Array<{
   value: AdvancedCustomConverter
@@ -88,25 +87,13 @@ export const ADVANCED_CUSTOM_CONVERTER_OPTIONS: Array<{
   },
 ]
 
-export type AdvancedCustomAuthMode = 'default' | AdvancedCustomAuthType
-
-export const ADVANCED_CUSTOM_AUTH_MODE_OPTIONS: Array<{
-  value: AdvancedCustomAuthMode
-  label: string
-}> = [
-  { value: 'default', label: 'Default Bearer' },
-  { value: 'none', label: 'No Auth' },
-  { value: 'header', label: 'Header' },
-  { value: 'query', label: 'Query' },
-]
-
-export type AdvancedCustomIncomingPathOption = {
+type AdvancedCustomIncomingPathOption = {
   value: string
   /** Official API route name. Render verbatim instead of passing it to i18n. */
   label: string
 }
 
-export const ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS: AdvancedCustomIncomingPathOption[] =
+const ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS: AdvancedCustomIncomingPathOption[] =
   [
     { value: '/v1/chat/completions', label: 'OpenAI Chat' },
     { value: '/v1/responses', label: 'OpenAI Responses' },
@@ -149,16 +136,6 @@ export type AdvancedCustomTemplateOption = {
   label: string
   config: AdvancedCustomConfig
 }
-
-export type AdvancedCustomConverterDefaults = {
-  upstream_path: string
-  auth?: AdvancedCustomRouteAuth
-}
-
-export const OPEN_AI_CHAT_PATH = '/v1/chat/completions'
-const OPEN_AI_RESPONSES_PATH = '/v1/responses'
-const CLAUDE_MESSAGES_PATH = '/v1/messages'
-const GEMINI_GENERATE_CONTENT_PATH = '/v1beta/models/{model}:generateContent'
 
 const bearerHeaderAuth = (): AdvancedCustomRouteAuth => ({
   type: 'header',
@@ -310,109 +287,10 @@ export function isConverterPathAllowed(
   )
 }
 
-function getAdvancedCustomNativeAuth(
-  incomingPath: string
-): AdvancedCustomRouteAuth {
-  if (incomingPath === CLAUDE_MESSAGES_PATH) {
-    return apiKeyHeaderAuth()
-  }
-  if (
-    incomingPath.includes(':generateContent') ||
-    incomingPath.includes(':streamGenerateContent') ||
-    incomingPath.includes(':embedContent') ||
-    incomingPath.includes(':batchEmbedContents')
-  ) {
-    return geminiQueryAuth()
-  }
-  return bearerHeaderAuth()
-}
-
-export function getDefaultAdvancedCustomIncomingPath(
-  converter: AdvancedCustomConverter
-): string {
-  return (
-    ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS.find((option) =>
-      isConverterPathAllowed(option.value, converter)
-    )?.value || OPEN_AI_CHAT_PATH
-  )
-}
-
-export function getAdvancedCustomConverterDefaults(
-  converter: AdvancedCustomConverter,
-  incomingPath: string
-): AdvancedCustomConverterDefaults {
-  const normalizedIncomingPath =
-    incomingPath.trim() || getDefaultAdvancedCustomIncomingPath(converter)
-
-  if (converter === 'none') {
-    return {
-      upstream_path: normalizedIncomingPath,
-      auth: getAdvancedCustomNativeAuth(normalizedIncomingPath),
-    }
-  }
-  if (
-    converter === 'anthropic_messages_to_openai_chat_completions' ||
-    converter === 'gemini_generate_content_to_openai_chat_completions' ||
-    converter === 'openai_responses_to_openai_chat_completions'
-  ) {
-    return { upstream_path: OPEN_AI_CHAT_PATH, auth: bearerHeaderAuth() }
-  }
-  if (
-    converter === 'openai_chat_completions_to_openai_responses' ||
-    converter === 'claude_messages_to_openai_responses' ||
-    converter === 'gemini_generate_content_to_openai_responses'
-  ) {
-    return { upstream_path: OPEN_AI_RESPONSES_PATH, auth: bearerHeaderAuth() }
-  }
-  if (converter === 'openai_chat_completions_to_anthropic_messages') {
-    return { upstream_path: CLAUDE_MESSAGES_PATH, auth: apiKeyHeaderAuth() }
-  }
-  if (
-    converter === 'openai_chat_completions_to_gemini_generate_content' ||
-    converter === 'openai_responses_to_gemini_generate_content'
-  ) {
-    return {
-      upstream_path: GEMINI_GENERATE_CONTENT_PATH,
-      auth: geminiQueryAuth(),
-    }
-  }
-
-  return {
-    upstream_path: normalizedIncomingPath || OPEN_AI_CHAT_PATH,
-    auth: getAdvancedCustomNativeAuth(normalizedIncomingPath),
-  }
-}
-
-export function getAdvancedCustomUpstreamPathPlaceholder(
-  converter: AdvancedCustomConverter,
-  incomingPath = getDefaultAdvancedCustomIncomingPath(converter)
-): string {
-  return getAdvancedCustomConverterDefaults(converter, incomingPath)
-    .upstream_path
-}
-
-export function isAdvancedCustomIncomingPathAllowed(
-  incomingPath: string,
-  converter: AdvancedCustomConverter
-): boolean {
-  return isConverterPathAllowed(incomingPath, converter)
-}
-
 export function isAdvancedCustomPassThroughAllowed(
   converter: AdvancedCustomConverter
 ): boolean {
   return converter === 'none'
-}
-
-export function getAdvancedCustomConverterOptions(
-  incomingPath: string
-): typeof ADVANCED_CUSTOM_CONVERTER_OPTIONS {
-  const normalizedIncomingPath = incomingPath.trim()
-  return ADVANCED_CUSTOM_CONVERTER_OPTIONS.filter(
-    (option) =>
-      option.value === 'none' ||
-      isConverterPathAllowed(normalizedIncomingPath, option.value)
-  )
 }
 
 export function getAdvancedCustomIncomingPathLabel(value: string): string {

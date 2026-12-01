@@ -110,6 +110,41 @@ export async function updateUserLanguage(
   return res.data
 }
 
+export interface AccountDeletionPrecheck {
+  can_delete: boolean
+  block_reason?: string
+  personal_balance_quota: number
+  personal_balance_usd: string
+  commissions_by_status?: Record<string, string>
+  pending_negative_usd?: string
+  has_forfeitable_assets: boolean
+  waiver_required: boolean
+  has_active_led_team: boolean
+  team_locked_balance_quota: number
+  team_locked_balance_usd: string
+  verification_mode: 'email_code' | 'password_2fa_fallback'
+  twofa_required: boolean
+}
+
+export interface AccountDeletionSubmitOptions {
+  verificationCode?: string
+  password?: string
+  twofaCode?: string
+  waiveAssets?: boolean
+}
+
+export async function getAccountDeletionPrecheck(
+  signal?: AbortSignal
+): Promise<AccountDeletionPrecheck> {
+  return authResult<AccountDeletionPrecheck>(
+    api.get('/api/user/self/delete-precheck', {
+      ...authRequestOptions,
+      signal,
+    }),
+    'Failed to load deletion precheck'
+  )
+}
+
 /**
  * Delete user account
  */
@@ -128,13 +163,23 @@ export function sendAccountDeletionCode(
 
 export function deleteUserAccount(
   proof: string,
-  verificationCode: string,
+  verificationCodeOrOptions: string | AccountDeletionSubmitOptions,
   signal: AbortSignal
 ): Promise<AccountSecurityResult> {
+  const options: AccountDeletionSubmitOptions =
+    typeof verificationCodeOrOptions === 'string'
+      ? { verificationCode: verificationCodeOrOptions }
+      : verificationCodeOrOptions
   return authResult(
     api.delete('/api/user/self', {
       ...authRequestOptions,
-      data: { verification_code: verificationCode },
+      data: {
+        verification_code: options.verificationCode ?? '',
+        password: options.password ?? '',
+        twofa_code: options.twofaCode ?? '',
+        waive_assets: Boolean(options.waiveAssets),
+        confirm_forfeit_assets: Boolean(options.waiveAssets),
+      },
       headers: { 'X-Security-Proof': proof },
       singleUseAuthorization: true,
       signal,

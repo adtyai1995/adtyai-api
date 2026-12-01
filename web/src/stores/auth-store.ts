@@ -62,6 +62,10 @@ export interface AuthUser {
   /** Set when an owner must accept the current site agreement before the owner center opens. */
   site_terms_required?: boolean
   site_terms_version?: string
+  /** Forced password rotation (e.g. break-glass recovery); locks navigation to /security until cleared. */
+  must_change_password?: boolean
+  /** Forced 2FA rebind after break-glass 2FA reset; locks navigation to /security until cleared. */
+  twofa_rebind_required?: boolean
 }
 
 export interface LoginSession {
@@ -85,7 +89,7 @@ export interface AuthBundle {
 
 export type AuthBootstrapState = 'idle' | 'checking' | 'complete'
 
-export interface PendingLoginVerification {
+interface PendingLoginVerification {
   challenge: LoginChallenge
   redirectTo?: string
 }

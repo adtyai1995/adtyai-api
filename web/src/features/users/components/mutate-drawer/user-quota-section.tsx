@@ -32,7 +32,6 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { UserLimitsFields } from '@/features/users/components/user-limits-fields'
 import { getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 
@@ -43,7 +42,6 @@ interface UserQuotaSectionProps {
   userId?: number
   isTargetLoaded: boolean
   canAdjustQuota: boolean
-  canEditLimits: boolean
   onOpenQuotaDialog: () => void
   onOpenLedgerDialog: () => void
 }
@@ -53,7 +51,6 @@ export function UserQuotaSection({
   userId,
   isTargetLoaded,
   canAdjustQuota,
-  canEditLimits,
   onOpenQuotaDialog,
   onOpenLedgerDialog,
 }: UserQuotaSectionProps) {
@@ -127,10 +124,6 @@ export function UserQuotaSection({
           </FormItem>
         )}
       />
-
-      {userId !== undefined && (
-        <UserLimitsFields userId={userId} canEdit={canEditLimits} />
-      )}
     </SideDrawerSection>
   )
 }

@@ -30,6 +30,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { referralQueryKeys } from '@/features/referral/api'
 import {
   ReferralRuleFieldsGrid,
@@ -142,9 +146,6 @@ function buildSiteReferralUpdate(
 
   if (enabled !== Boolean(saved.enabled)) {
     payload.enabled = enabled
-    if (enabled && saved.observation_days !== 0) {
-      payload.observation_days = '0'
-    }
   }
   if (draft.rate_percent.trim() !== baseline.rate_percent.trim()) {
     if (draft.rate_percent.trim() !== '') {
@@ -189,9 +190,13 @@ function buildSiteReferralUpdate(
 }
 
 /** Unified subsite referral settings matching main-site SettingsPanel (R-37 #1). */
-export function SiteReferralPanel(props: { closing?: boolean }) {
+export function SiteReferralPanel(props: {
+  siteId?: number
+  closing?: boolean
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const query = useAuthQuery({
     queryKey: siteOwnerKeys.list('site-referral', {}),
     queryFn: getOwnerSiteReferral,
@@ -228,9 +233,21 @@ export function SiteReferralPanel(props: { closing?: boolean }) {
   useDraftNavigation(isDirty)
 
   const save = useMutation({
-    mutationFn: (payload: SiteMarketingUpdate) =>
-      saveOwnerSiteReferral(payload),
-    onSuccess: async () => {
+    mutationFn: async (payload: SiteMarketingUpdate) => {
+      const proof = await verification.requestVerification({
+        scope: 'site.owner.manage',
+        context: { action: 'referral.config', target: props.siteId ?? 0 },
+        title: t('Confirm it is you'),
+        description: t(
+          'Updating subsite referral settings requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return false
+      await saveOwnerSiteReferral(payload, proof.proof_token)
+      return true
+    },
+    onSuccess: async (submitted) => {
+      if (!submitted) return
       await client.invalidateQueries({ queryKey: siteOwnerKeys.all })
       await client.invalidateQueries({
         queryKey: ['adty-site-invite-withdraw-rules'],
@@ -564,6 +581,7 @@ export function SiteReferralPanel(props: { closing?: boolean }) {
           </Button>
         </div>
       </form>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </SettingsSection>
   )
 }

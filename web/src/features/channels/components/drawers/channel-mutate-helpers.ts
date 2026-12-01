@@ -142,7 +142,7 @@ export const HEADER_OVERRIDE_PASSTHROUGH_TEMPLATE = JSON.stringify(
   2
 )
 
-export function createEmptyModelMappingGuardrail(): ModelMappingGuardrail {
+function createEmptyModelMappingGuardrail(): ModelMappingGuardrail {
   return {
     invalidJson: false,
     entries: [],
@@ -314,7 +314,7 @@ export function formatModelNames(models: readonly string[]): string {
   return models.map((model) => `"${model}"`).join(', ')
 }
 
-export function parseSettingsRecord(
+function parseSettingsRecord(
   settings: string | undefined
 ): Record<string, unknown> {
   if (!settings?.trim()) return {}

@@ -98,6 +98,7 @@ export function RootTeamAdmin(props: { fundReviewContent?: ReactNode } = {}) {
 
 /** The site owner's full team management: teams on its site, team creation and registration links. */
 export function OwnerTeamAdmin(props: {
+  siteId?: number
   closing?: boolean
   siteStatus?: OwnerSiteStatus
   siteBaseUrl?: string
@@ -148,6 +149,7 @@ export function OwnerTeamAdmin(props: {
         <TabsContent value='create' className='pt-2'>
           <CreateTeamForm
             scope='owner'
+            siteId={props.siteId}
             closing={readOnly}
             ownerPageSize={props.ownerPageSize}
             loadOwnerCustomers={props.loadOwnerCustomers}
@@ -157,6 +159,7 @@ export function OwnerTeamAdmin(props: {
         <TabsContent value='registrations' className='pt-2'>
           <TeamRegistrationLinksSection
             actor='owner'
+            siteId={props.siteId}
             closing={readOnly}
             publicOrigin={props.siteBaseUrl}
           />

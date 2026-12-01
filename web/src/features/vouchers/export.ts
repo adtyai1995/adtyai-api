@@ -30,7 +30,7 @@ const MAX_VOUCHER_AMOUNT_UNITS =
 export const VOUCHER_BATCH_MIN_COUNT = 1
 export const VOUCHER_BATCH_MAX_COUNT = 100
 
-export type NormalizedVoucherBatchItem = {
+type NormalizedVoucherBatchItem = {
   id: number
   code: string
   code_tail: string

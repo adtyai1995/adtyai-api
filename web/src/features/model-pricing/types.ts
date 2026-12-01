@@ -58,7 +58,7 @@ export type LegacyBillingDetails = {
   request_rules?: { condition: string; multiplier: number }[]
 }
 
-export type ModelPricingDescription = {
+type ModelPricingDescription = {
   billing_details?: LegacyBillingDetails
   effective: PricingValues
   cache_write_mode?: CacheWriteMode
@@ -123,7 +123,7 @@ export type UpstreamChannel = {
   type?: number
 }
 
-export type RatioType =
+type RatioType =
   | 'model_ratio'
   | 'completion_ratio'
   | 'cache_ratio'
@@ -135,7 +135,7 @@ export type RatioType =
   | 'billing_mode'
   | 'billing_expr'
 
-export type RatioDifference = {
+type RatioDifference = {
   current: number | string | null
   upstreams: Record<string, number | string | 'same'>
   confidence: Record<string, boolean>
@@ -171,7 +171,7 @@ export type FetchUpstreamRatiosRequest = {
   timeout: number
 }
 
-export type TestResult = {
+type TestResult = {
   name: string
   status: 'success' | 'error'
   error?: string

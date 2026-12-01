@@ -32,6 +32,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   issueTeamRegistration,
   listTeamRegistrations,
   revokeTeamRegistration,
@@ -78,11 +82,13 @@ function ttlSecondsFromHours(value: string): number | null {
  */
 export function TeamRegistrationLinksSection(props: {
   actor: TeamRegistrationActor
+  siteId?: number
   closing?: boolean
   publicOrigin?: string
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const closing = Boolean(props.closing)
   const linkOrigin =
     props.publicOrigin?.trim().replace(/\/+$/, '') || window.location.origin
@@ -121,10 +127,30 @@ export function TeamRegistrationLinksSection(props: {
     setError('')
     setReplayedNotice('')
     try {
+      const proof =
+        props.actor === 'root'
+          ? await verification.requestVerification({
+              scope: 'adty.admin.pricing_policy',
+              context: { action: 'team_registration_create' },
+              title: t('Confirm it is you'),
+              description: t(
+                'Issuing a team registration link requires a fresh verification.'
+              ),
+            })
+          : await verification.requestVerification({
+              scope: 'site.owner.manage',
+              context: { action: 'team.manage', target: props.siteId ?? 0 },
+              title: t('Confirm it is you'),
+              description: t(
+                'Issuing a team registration link requires a fresh verification.'
+              ),
+            })
+      if (!proof?.proof_token) return
       const issued = await issueTeamRegistration(
         props.actor,
         ttlSeconds,
-        idempotencyKey
+        idempotencyKey,
+        proof.proof_token
       )
       issueAttemptRef.current = null
       if (issued.replayed && !issued.code) {
@@ -150,7 +176,26 @@ export function TeamRegistrationLinksSection(props: {
     setPending(true)
     setError('')
     try {
-      await revokeTeamRegistration(props.actor, id)
+      const proof =
+        props.actor === 'root'
+          ? await verification.requestVerification({
+              scope: 'adty.admin.pricing_policy',
+              context: { action: 'team_registration_revoke', target_id: id },
+              title: t('Confirm it is you'),
+              description: t(
+                'Revoking a team registration link requires a fresh verification.'
+              ),
+            })
+          : await verification.requestVerification({
+              scope: 'site.owner.manage',
+              context: { action: 'team.manage', target: props.siteId ?? 0 },
+              title: t('Confirm it is you'),
+              description: t(
+                'Revoking a team registration link requires a fresh verification.'
+              ),
+            })
+      if (!proof?.proof_token) return
+      await revokeTeamRegistration(props.actor, id, proof.proof_token)
       refresh()
     } catch (cause) {
       setError(t(getServerErrorMessage(cause, t('Failed to save'))))
@@ -299,6 +344,7 @@ export function TeamRegistrationLinksSection(props: {
         </div>
       </SettingsSection>
       {tableSection}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

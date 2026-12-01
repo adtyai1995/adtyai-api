@@ -66,7 +66,7 @@ const AUTH_SECTIONS = [
   },
 ] as const
 
-export type AuthSectionId = (typeof AUTH_SECTIONS)[number]['id']
+type AuthSectionId = (typeof AUTH_SECTIONS)[number]['id']
 
 const authRegistry = createSectionRegistry<AuthSectionId, AuthSettings>({
   sections: AUTH_SECTIONS,
@@ -75,7 +75,6 @@ const authRegistry = createSectionRegistry<AuthSectionId, AuthSettings>({
   urlStyle: 'path',
 })
 
-export const AUTH_SECTION_IDS = authRegistry.sectionIds
 export const AUTH_DEFAULT_SECTION = authRegistry.defaultSection
 export const getAuthSectionContent = authRegistry.getSectionContent
 export const getAuthSectionMeta = authRegistry.getSectionMeta

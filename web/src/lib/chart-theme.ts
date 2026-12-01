@@ -26,7 +26,7 @@ import { resolveThemeColor } from './theme-color'
  * The shared chart palette driven by the `--chart-1` … `--chart-5` tokens in
  * `styles/theme.css`.
  */
-export const CHART_PALETTE_VARS = [
+const CHART_PALETTE_VARS = [
   '--chart-1',
   '--chart-2',
   '--chart-3',
@@ -39,7 +39,7 @@ export const CHART_PALETTE_VARS = [
  * (blue, teal, green, purple, rose), used when computed styles are unavailable
  * (SSR, jsdom).
  */
-export const CHART_PALETTE_FALLBACK = {
+const CHART_PALETTE_FALLBACK = {
   light: ['#2563eb', '#0d9488', '#16a34a', '#9333ea', '#e11d48'],
   dark: ['#60a5fa', '#2dd4bf', '#4ade80', '#c084fc', '#fb7185'],
 } as const
@@ -85,54 +85,6 @@ export function chartPaletteRange(
     { length },
     (_, index) => palette[index % palette.length] as string
   )
-}
-
-/* Opacity lost per lap round the palette, and the floor it stops at. */
-const REPEAT_ALPHA_STEP = 0.2
-const MIN_REPEAT_ALPHA = 0.4
-
-function withAlpha(colour: string, alpha: number): string {
-  const trimmed = colour.trim()
-  const hexMatch = /^#([0-9a-f]{6})$/i.exec(trimmed)
-  if (hexMatch?.[1]) {
-    const value = Number.parseInt(hexMatch[1], 16)
-    const r = (value >> 16) & 0xff
-    const g = (value >> 8) & 0xff
-    const b = value & 0xff
-    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(2))})`
-  }
-  const rgbMatch =
-    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
-      trimmed
-    )
-  if (rgbMatch) {
-    const [, r, g, b, existingAlpha] = rgbMatch
-    const baseAlpha = existingAlpha !== undefined ? Number(existingAlpha) : 1
-    const nextAlpha = Number((baseAlpha * alpha).toFixed(2))
-    return `rgba(${r}, ${g}, ${b}, ${nextAlpha})`
-  }
-  return colour
-}
-
-/**
- * `chartPaletteRange` for leaderboards where the series count exceeds five.
- * Each lap round the palette lowers opacity one step so series 6-10 stay
- * visually distinct from series 1-5 across both hex and resolved `rgba()`
- * theme colours.
- */
-export function chartPaletteRangeFaded(
-  length: number,
-  palette: readonly string[] = readChartPalette()
-): string[] {
-  if (length <= 0 || palette.length === 0) return []
-  const size = palette.length
-  return Array.from({ length }, (_, index) => {
-    const colour = palette[index % size] as string
-    const lap = Math.floor(index / size)
-    if (lap === 0) return colour
-    const alpha = Math.max(MIN_REPEAT_ALPHA, 1 - lap * REPEAT_ALPHA_STEP)
-    return withAlpha(colour, alpha)
-  })
 }
 
 /**

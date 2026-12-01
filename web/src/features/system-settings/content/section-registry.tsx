@@ -110,7 +110,7 @@ const CONTENT_SECTIONS = [
   },
 ] as const
 
-export type ContentSectionId = (typeof CONTENT_SECTIONS)[number]['id']
+type ContentSectionId = (typeof CONTENT_SECTIONS)[number]['id']
 
 const contentRegistry = createSectionRegistry<
   ContentSectionId,
@@ -122,7 +122,6 @@ const contentRegistry = createSectionRegistry<
   urlStyle: 'path',
 })
 
-export const CONTENT_SECTION_IDS = contentRegistry.sectionIds
 export const CONTENT_DEFAULT_SECTION = contentRegistry.defaultSection
 export const getContentSectionContent = contentRegistry.getSectionContent
 export const getContentSectionMeta = contentRegistry.getSectionMeta

@@ -27,7 +27,7 @@ export const notificationKindLabels: Record<NotificationKind, string> = {
   rules: 'Operating rules update',
 }
 
-export const notificationAudienceLabels: Record<string, string> = {
+const notificationAudienceLabels: Record<string, string> = {
   all_users: 'All users',
   all_sites: 'All sites',
   site: 'Selected site',

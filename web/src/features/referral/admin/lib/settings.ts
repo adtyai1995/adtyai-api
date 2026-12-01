@@ -21,7 +21,6 @@ import type { ReferralSettings } from '../api'
 export {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
-  CASH_WITHDRAW_METHODS,
   type CashWithdrawMethod,
 } from '@/lib/withdrawal-shared'
 

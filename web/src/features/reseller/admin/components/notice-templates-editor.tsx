@@ -35,7 +35,7 @@ import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-export type NoticeTemplate = {
+type NoticeTemplate = {
   id?: number
   key: string
   category: string
@@ -269,12 +269,17 @@ export function NoticeTemplatesEditor() {
       )}
       {isRoot && templates.isSuccess && (
         <div className='divide-border divide-y'>
-          {templates.data.map((row) => (
-            <NoticeTemplateRow
-              key={`${row.key}:${row.revision ?? 0}:${row.updated_at ?? 0}`}
-              row={row}
-            />
-          ))}
+          {templates.data
+            .filter(
+              (row) =>
+                row.category !== 'telegram' && !row.key.startsWith('telegram_')
+            )
+            .map((row) => (
+              <NoticeTemplateRow
+                key={`${row.key}:${row.revision ?? 0}:${row.updated_at ?? 0}`}
+                row={row}
+              />
+            ))}
         </div>
       )}
     </SettingsSection>

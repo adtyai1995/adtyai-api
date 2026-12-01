@@ -42,6 +42,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatTimestamp } from '@/lib/format'
@@ -124,17 +128,36 @@ export function PartnerLeadsPanel(props: {
     enabled: isRoot,
   })
 
+  const verification = useSecureVerification()
+
   const rejectMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!rejectingLead) {
         throw new Error(t('Invalid parameters'))
       }
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      return rejectPartnerLead(rejectingLead.id, reviewNote.trim())
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: {
+          action: 'partner_lead_reject',
+          target_id: rejectingLead.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Rejecting a partner application requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return rejectPartnerLead(
+        rejectingLead.id,
+        reviewNote.trim(),
+        proof.proof_token
+      )
     },
-    onSuccess: () => {
+    onSuccess: (updated) => {
+      if (!updated) return
       setRejectingLead(null)
       setReviewNote('')
       toast.success(t('Partner application rejected'))
@@ -444,6 +467,7 @@ export function PartnerLeadsPanel(props: {
           />
         </div>
       </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

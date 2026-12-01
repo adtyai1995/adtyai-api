@@ -33,7 +33,7 @@ export type ReferralAffiliate = {
   created_at: number
 }
 
-export type ReferralAccount = {
+type ReferralAccount = {
   pending_amount: number
   available_amount: number
   frozen_amount: number
@@ -61,7 +61,7 @@ export type ReferralProfile = {
   funnel: { clicks: number; signups: number; paying: number; earned: string }
 }
 
-export type SiteCustomerReferralInvitee = {
+type SiteCustomerReferralInvitee = {
   invitee_id: number
   invitee_username: string
   rate: string
@@ -79,7 +79,6 @@ export type SiteCustomerReferralProfile = {
   rate_configured: boolean
   rate?: string
   rate_percent?: string
-  observation_days?: number
   pending_hour_usd?: string
   invite_code: string
   invite_url: string
@@ -116,7 +115,7 @@ export type ReferralCommission = {
 export type WithdrawalAccountType = 'balance' | 'usdt' | 'alipay' | 'wechat'
 export type ActiveWithdrawalAccountType = 'balance' | 'usdt' | 'alipay'
 
-export type ReferralWithdrawalStatus =
+type ReferralWithdrawalStatus =
   | 'pending'
   | 'approved'
   | 'paid'

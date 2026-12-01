@@ -48,12 +48,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { formatUsd } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type {
-  SiteCustomerReferralInvitee,
-  SiteCustomerReferralProfile,
-} from '../types'
-
-export type { SiteCustomerReferralInvitee, SiteCustomerReferralProfile }
+import type { SiteCustomerReferralProfile } from '../types'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
 

@@ -172,24 +172,6 @@ export function parseChannelSettings(
 // Balance Formatting
 // ============================================================================
 
-/**
- * Get balance status color
- */
-export function getBalanceVariant(
-  balance: number
-): 'success' | 'warning' | 'danger' | 'neutral' {
-  if (balance === 0) {
-    return 'neutral'
-  }
-  if (balance < 1) {
-    return 'danger'
-  }
-  if (balance < 10) {
-    return 'warning'
-  }
-  return 'success'
-}
-
 // ============================================================================
 // Response Time Utilities
 // ============================================================================

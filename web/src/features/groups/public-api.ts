@@ -17,10 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api, type ApiResponse } from '@/lib/api'
-import type { GroupDisplayItem, GroupTexts } from '@/lib/group-display-types'
+import type { GroupDisplayItem } from '@/lib/group-display-types'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-export type { GroupDisplayItem, GroupTexts }
+export type { GroupDisplayItem }
 
 export const groupDisplayQueryKey = ['adty-groups', 'display'] as const
 

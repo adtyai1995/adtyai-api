@@ -30,10 +30,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
-import type {
-  AnnouncementItem,
-  NotificationPopoverBodyProps,
-} from './notification-popover-content'
+import type { NotificationPopoverBodyProps } from './notification-popover-content'
 
 const LazyNotificationPopoverBody = lazy(
   () => import('./notification-popover-content')
@@ -43,8 +40,6 @@ export interface NotificationPopoverProps extends NotificationPopoverBodyProps {
   unreadCount: number
   className?: string
 }
-
-export type { AnnouncementItem }
 
 /**
  * Lightweight bell trigger shell; heavy inbox rendering (DOMPurify, Day.js, Markdown)

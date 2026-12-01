@@ -63,6 +63,7 @@ export type SecurityProofScope =
   | 'adty.admin.pricing_policy'
   | 'adty.admin.voucher.issue'
   | 'adty.admin.site.lifecycle'
+  | 'adty.admin.site.adjust'
   | 'adty.admin.reseller.settings'
   | 'adty.admin.withdraw.settings'
   | 'adty.admin.bonus_method.write'
@@ -83,12 +84,22 @@ export type SiteOwnerAction =
   | 'voucher.freeze'
   | 'voucher.cancel'
   | 'withdrawal.create'
+  | 'margin_refund.create'
+  | 'site.close'
+  | 'earning.to_margin'
+  | 'commission_withdrawal.review'
+  | 'commission_withdrawal.paid'
+  | 'team.discount'
+  | 'team.manage'
+  | 'referral.config'
+  | 'commission.release'
+  | 'commission.void'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 /** Epay channel write actions requiring Root step-up verification. */
-export type EpayChannelWriteAction =
+type EpayChannelWriteAction =
   | 'create'
   | 'update'
   | 'delete'
@@ -194,6 +205,7 @@ export type VerificationOperation =
         bind_referrer_site_id?: number
         bind_referrer_code?: string
         rate_percent?: string
+        clear_rate?: boolean
         stop?: boolean
         reason?: string
       }
@@ -269,12 +281,32 @@ export type VerificationOperation =
       scope: 'adty.admin.pricing_policy'
       context:
         | {
-            action: 'model_pricing' | 'reset_model_ratio' | 'request_policy'
+            action:
+              | 'model_pricing'
+              | 'reset_model_ratio'
+              | 'request_policy'
+              | 'group_create'
+              | 'group_update'
+              | 'group_migrate'
+              | 'group_delete'
+              | 'team_create'
+              | 'team_registration_create'
           }
         | {
-            action: 'team_agreement_price'
+            action:
+              | 'team_agreement_price'
+              | 'anomaly_disposition_review'
+              | 'team_registration_revoke'
+              | 'partner_lead_reject'
             target_id: number
           }
+    }
+  | {
+      scope: 'adty.admin.site.adjust'
+      context: {
+        site_id: number
+        action: 'adjust' | 'settlement_resume'
+      }
     }
   | {
       scope: 'adty.admin.voucher.issue'

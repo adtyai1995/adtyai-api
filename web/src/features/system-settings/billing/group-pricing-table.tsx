@@ -44,6 +44,10 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   adminGroupsQueryKey,
   createAdminGroup,
   deleteAdminGroup,
@@ -146,9 +150,24 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
     [emitRows, rows]
   )
 
+  const verification = useSecureVerification()
+
   const createMutation = useMutation({
-    mutationFn: () => createAdminGroup({ name: t('New group'), desc: '' }),
+    mutationFn: async () => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'group_create' },
+        title: t('Confirm it is you'),
+        description: t('Creating a group requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
+      return createAdminGroup(
+        { name: t('New group'), desc: '' },
+        proof.proof_token
+      )
+    },
     onSuccess: async (created) => {
+      if (!created) return
       setSearch('')
       emitRows([
         { id: created.id, ratio: '1', description: '' },
@@ -168,8 +187,19 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => deleteAdminGroup(id),
-    onSuccess: async () => {
+    mutationFn: async (id: string) => {
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: { action: 'group_delete' },
+        title: t('Confirm it is you'),
+        description: t('Deleting a group requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return false
+      await deleteAdminGroup(id, proof.proof_token)
+      return true
+    },
+    onSuccess: async (deleted) => {
+      if (!deleted) return
       setDeleting(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: adminGroupsQueryKey }),
@@ -491,6 +521,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
           </div>
         )}
       </ConfirmDialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>
   )
 }

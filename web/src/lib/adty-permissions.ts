@@ -35,7 +35,6 @@ export const ADTY_PERMISSIONS = {
   USER_CREATE: { resource: 'adty_user', action: 'create' },
   USER_WRITE: { resource: 'adty_user', action: 'write' },
   USER_GROUP: { resource: 'adty_user', action: 'group' },
-  USER_QUOTA: { resource: 'adty_user', action: 'quota' },
   USER_DELETE: { resource: 'adty_user', action: 'delete' },
   LOG_READ: { resource: 'adty_log', action: 'read' },
   LOG_EXPORT: { resource: 'adty_log', action: 'export' },
@@ -117,7 +116,6 @@ export const ADTY_PERMISSION_PRESETS: AdtyPermissionPreset[] = [
     labelKey: 'Finance',
     permissions: [
       ADTY_PERMISSIONS.USER_READ,
-      ADTY_PERMISSIONS.USER_QUOTA,
       ADTY_PERMISSIONS.FINANCE_READ,
       ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT,
       ADTY_PERMISSIONS.REFERRAL_READ,

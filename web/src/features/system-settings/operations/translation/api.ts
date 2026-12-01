@@ -115,7 +115,7 @@ export const TRANSLATION_MAX_CHARS_MAX = 2500
 export const TRANSLATION_RETRY_LIMIT_MAX = 2
 export const TRANSLATION_TIMEOUT_SEC_MAX = 300
 
-export const TRANSLATION_NUMBER_FIELDS = [
+const TRANSLATION_NUMBER_FIELDS = [
   'timeout_sec',
   'concurrency',
   'max_chars',

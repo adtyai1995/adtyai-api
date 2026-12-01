@@ -27,7 +27,6 @@ import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { BusinessTimezonePanel } from './components/business-timezone-panel'
 import { OverviewPanel } from './components/overview-panel'
 import { PartnerLeadsPanel } from './components/partner-leads-panel'
 import { ReviewsPanel } from './components/reviews-panel'
@@ -126,7 +125,6 @@ export function SiteAdmin(props: { section: SiteAdminSectionId }) {
             </TabsContent>
             <TabsContent value='overview' className='flex flex-col gap-8 pt-2'>
               <OverviewPanel />
-              <BusinessTimezonePanel />
             </TabsContent>
             <TabsContent value='reviews' className='pt-2'>
               <ReviewsPanel />
