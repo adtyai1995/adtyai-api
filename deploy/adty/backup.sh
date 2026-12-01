@@ -57,8 +57,25 @@ case "$ADTY_FLUSH_TOKEN" in
         exit 1
         ;;
 esac
-printf 'X-Adty-Flush-Token: %s\n' "$ADTY_FLUSH_TOKEN" |
-    curl -fsS --connect-timeout 10 --max-time 60 -X POST --header @- "$flush_url" >/dev/null
+flush_response="$(
+    printf 'X-Adty-Flush-Token: %s\n' "$ADTY_FLUSH_TOKEN" |
+        curl -fsS --connect-timeout 10 --max-time 60 -X POST --header @- -w $'\n%{http_code}' "$flush_url"
+)"
+flush_http_code="${flush_response##*$'\n'}"
+flush_body="${flush_response%$'\n'*}"
+if [ "$flush_http_code" != "200" ] || ! python3 -c '
+import json, sys
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+data = payload.get("data") if isinstance(payload, dict) else None
+if not (isinstance(payload, dict) and payload.get("success") is True and isinstance(data, dict) and data.get("flushed") is True):
+    sys.exit(1)
+' <<<"$flush_body"; then
+    echo "backup: flush-batch returned unexpected response (HTTP ${flush_http_code:-unknown})" >&2
+    exit 1
+fi
 
 # 从实际运行的 API 读取连接，不能假设主库/日志库就是 compose 的默认库。
 sql_dsn=$(docker compose -f "$DEPLOY_DIR/docker-compose.yml" exec -T adtyai-api \
@@ -207,7 +224,12 @@ if [ -n "$log_sql_dsn" ] && [ "$log_sql_dsn" != "$sql_dsn" ]; then
     backup_files+=("$log_dump")
 fi
 
-tar -czf "$archive.partial" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")"
+data_base="$(basename "$DATA_DIR")"
+tar -czf "$archive.partial" \
+    --exclude='./cache' \
+    --exclude='cache' \
+    --exclude="${data_base}/cache" \
+    -C "$(dirname "$DATA_DIR")" "$data_base"
 # 导出和校验全部成功后，先原子发布本次备份文件。
 for backup_file in "${backup_files[@]}"; do
     mv "$backup_file.partial" "$backup_file"

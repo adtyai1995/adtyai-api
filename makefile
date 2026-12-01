@@ -4,12 +4,11 @@ API_DIR = .
 # The PostgreSQL integration suite exceeds Go's default 10-minute package limit.
 GO_TEST_TIMEOUT ?= 30m
 DEV_WEB_PORT ?= 5173
-DEV_COMPOSE_FILE = docker-compose.dev.yml
-DEV_POSTGRES_SERVICE = postgres
-DEV_API_SERVICE = new-api
-DEV_POSTGRES_DB = new-api
-DEV_POSTGRES_USER = root
-ROOT_GO_TEST_PACKAGES = $(shell bash scripts/adty/go-test-packages.sh)
+DEV_COMPOSE_FILE ?= docker-compose.dev.yml
+DEV_POSTGRES_SERVICE ?= postgres
+DEV_API_SERVICE ?= new-api
+DEV_POSTGRES_DB ?= new-api
+DEV_POSTGRES_USER ?= root
 
 .PHONY: all build-web build-docs build-all-web check check-docs check-plugins start-api dev dev-api dev-api-rebuild dev-web reset-setup test test-go test-web
 
@@ -61,7 +60,13 @@ dev: dev-api dev-web
 
 test-go:
 	@echo "Testing root Go module (including pkg/tokenkit)..."
-	@GOWORK=off go test -timeout=$(GO_TEST_TIMEOUT) -count=1 $(ROOT_GO_TEST_PACKAGES)
+	@set -e; \
+	pkgs=$$(bash scripts/adty/go-test-packages.sh); \
+	if [ -z "$$(printf '%s' "$$pkgs" | tr -d '[:space:]')" ]; then \
+		echo "go-test-packages.sh returned an empty package list" >&2; \
+		exit 1; \
+	fi; \
+	GOWORK=off go test -timeout=$(GO_TEST_TIMEOUT) -count=1 $$pkgs
 	@echo "Testing relaykit Go module..."
 	@cd relaykit && GOWORK=off go test -timeout=$(GO_TEST_TIMEOUT) -count=1 ./...
 
@@ -73,15 +78,19 @@ test: test-go test-web
 
 reset-setup:
 	@echo "Resetting local setup wizard state (PostgreSQL dev stack)..."
-	@if docker compose -f $(DEV_COMPOSE_FILE) ps --services --status running | grep -qx "$(DEV_POSTGRES_SERVICE)"; then \
+	@set -e; \
+	if docker compose -f "$(DEV_COMPOSE_FILE)" ps --services --status running | grep -qx "$(DEV_POSTGRES_SERVICE)"; then \
 		echo "Detected running docker dev PostgreSQL. Removing setup record and root users..."; \
-		docker compose -f $(DEV_COMPOSE_FILE) exec -T $(DEV_POSTGRES_SERVICE) \
-			psql -U $(DEV_POSTGRES_USER) -d $(DEV_POSTGRES_DB) \
-			-c "DELETE FROM options WHERE key = 'adty_store.system_setup';" \
-			-c 'DELETE FROM users WHERE role = 100;' \
-			-c "DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');"; \
+		printf '%s\n' \
+			"BEGIN;" \
+			"DELETE FROM options WHERE key = 'adty_store.system_setup';" \
+			"DELETE FROM users WHERE role = 100;" \
+			"DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');" \
+			"COMMIT;" | \
+			docker compose -f "$(DEV_COMPOSE_FILE)" exec -T "$(DEV_POSTGRES_SERVICE)" \
+				psql -U "$(DEV_POSTGRES_USER)" -d "$(DEV_POSTGRES_DB)" -v ON_ERROR_STOP=1; \
 		echo "Restarting docker dev api so setup status is recalculated..."; \
-		docker compose -f $(DEV_COMPOSE_FILE) restart $(DEV_API_SERVICE); \
+		docker compose -f "$(DEV_COMPOSE_FILE)" restart "$(DEV_API_SERVICE)"; \
 	else \
 		echo "No running docker dev PostgreSQL found."; \
 		echo "Start the PostgreSQL 18 dev stack first with 'make dev-api'."; \

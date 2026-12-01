@@ -139,7 +139,12 @@ if [ "$run_backend" -eq 1 ]; then
 
   if [ "$run_tests" -eq 1 ]; then
     step "根模块：全量 Go 单元测试"
-    mapfile -t root_go_test_packages < <(bash scripts/adty/go-test-packages.sh)
+    root_go_test_packages_raw=$(bash scripts/adty/go-test-packages.sh)
+    if [ -z "${root_go_test_packages_raw//[[:space:]]/}" ]; then
+      echo "check.sh: go-test-packages.sh 返回空包列表" >&2
+      exit 1
+    fi
+    mapfile -t root_go_test_packages <<< "$root_go_test_packages_raw"
     go test -count=1 "${root_go_test_packages[@]}"
     step "relaykit：Go 单元测试"
     (cd relaykit && go test -count=1 ./...)

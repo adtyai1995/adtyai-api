@@ -5,7 +5,9 @@
 //   node scripts/adty/doc-refs.mjs --verbose  额外打印扫描统计
 //
 // 扫描范围：
-//   - 根目录：AGENTS.md、CLAUDE.md、README.md、README.en.md、PRODUCT.md、DESIGN.md
+//   - 显式必检文档（缺失时报错）：AGENTS.md、CLAUDE.md、README.md、README.en.md、PRODUCT.md、DESIGN.md、
+//     web/AGENTS.md、web/src/features/reseller/owner/content/manual.zh-CN.md、
+//     web/src/features/reseller/owner/content/manual.en.md
 //   - 目录递归：docs/**/*.md、.agents/**/*.md
 //
 // 检查内容：
@@ -23,13 +25,16 @@ const scriptDir = import.meta.dirname
 const repoRoot = path.resolve(scriptDir, '..', '..')
 const USAGE = '用法：node scripts/adty/doc-refs.mjs [--verbose] [--strict]'
 
-const ROOT_DOC_FILES = [
+const REQUIRED_DOC_FILES = [
   'AGENTS.md',
   'CLAUDE.md',
   'README.md',
   'README.en.md',
   'PRODUCT.md',
   'DESIGN.md',
+  'web/AGENTS.md',
+  'web/src/features/reseller/owner/content/manual.zh-CN.md',
+  'web/src/features/reseller/owner/content/manual.en.md',
 ]
 const DOC_SCAN_DIRS = ['docs', '.agents']
 
@@ -91,17 +96,15 @@ function collectMarkdownFiles(dirRel, out) {
 }
 
 function collectDocFiles() {
-  const files = []
-  for (const rel of ROOT_DOC_FILES) {
-    if (existsSync(path.join(repoRoot, rel))) {
-      files.push(rel)
-    }
-  }
+  const files = new Set(REQUIRED_DOC_FILES)
+  const scanned = []
   for (const dirRel of DOC_SCAN_DIRS) {
-    collectMarkdownFiles(dirRel, files)
+    collectMarkdownFiles(dirRel, scanned)
   }
-  files.sort()
-  return files
+  for (const rel of scanned) {
+    files.add(rel)
+  }
+  return [...files].sort()
 }
 
 function listRepoFiles() {

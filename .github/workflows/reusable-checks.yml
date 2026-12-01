@@ -67,7 +67,13 @@ jobs:
 
       - name: Test root module (including root package and pkg/tokenkit)
         run: |
-          mapfile -t root_pkgs < <(bash scripts/adty/go-test-packages.sh)
+          set -euo pipefail
+          root_pkgs_raw=$(bash scripts/adty/go-test-packages.sh)
+          if [ -z "${root_pkgs_raw//[[:space:]]/}" ]; then
+            echo "go-test-packages.sh returned an empty package list" >&2
+            exit 1
+          fi
+          mapfile -t root_pkgs <<< "$root_pkgs_raw"
           go test -count=1 "${root_pkgs[@]}"
 
       - name: Test relaykit independently
