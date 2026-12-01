@@ -39,7 +39,7 @@ services:
       # 两个密钥都要固定：换了会让登录会话、推广 cookie 签名和任务产物的签名全部失效
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
       CRYPTO_SECRET: ${CRYPTO_SECRET:?set CRYPTO_SECRET in .env}
-      # 这两项必须同时设（common/session_cookie.go）
+      # 生产强制开启 Secure Cookie（common/session_cookie.go），并在本编排中必填反代可信 HTTPS Origin
       SESSION_COOKIE_SECURE: "true"
       SESSION_COOKIE_TRUSTED_URL: ${SESSION_COOKIE_TRUSTED_URL:?set SESSION_COOKIE_TRUSTED_URL in .env}
       ERROR_LOG_ENABLED: "true"

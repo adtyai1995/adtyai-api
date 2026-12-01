@@ -268,7 +268,7 @@ export type VerificationOperation =
             target_id: number
           }
         | {
-            action: 'settings.update'
+            action: 'settings.update' | 'settlements.run'
           }
     }
   | {

@@ -27,6 +27,10 @@ import { LoadingState } from '@/components/loading-state'
 import { DraftNavigationProvider } from '@/components/settings/draft-navigation-provider'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { CommissionWithdrawalPanel } from '@/features/referral/shared/commission-withdrawal-panel'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -35,6 +39,7 @@ import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { formatUsd } from '@/lib/money-bigint'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -112,6 +117,8 @@ export function AdminReferral(props: ReferralEntry = {}) {
     queryKey: adminReferralKeys.badges,
     queryFn: getReferralBadges,
   })
+  const { requestVerification, dialogProps: verificationDialogProps } =
+    useSecureVerification()
   const settle = useMutation({
     mutationFn: runSettlement,
     onSuccess: () => {
@@ -121,6 +128,29 @@ export function AdminReferral(props: ReferralEntry = {}) {
     },
     onError: (err) => handleServerError(err),
   })
+  const handleRunSettlement = async () => {
+    const proof = await requestVerification(
+      (user?.role ?? ROLE.GUEST) >= ROLE.SUPER_ADMIN
+        ? {
+            scope: 'adty.admin.site.lifecycle',
+            context: { site_id: 0, action: 'hourly_settlement_run' },
+            title: t('Verify to run settlement'),
+            description: t(
+              'Confirm your identity before manually running settlement.'
+            ),
+          }
+        : {
+            scope: 'adty.referral.admin.write',
+            context: { action: 'settlements.run' },
+            title: t('Verify to run settlement'),
+            description: t(
+              'Confirm your identity before manually running settlement.'
+            ),
+          }
+    )
+    if (!proof) return
+    settle.mutate(proof.proof_token)
+  }
   const data = overview.data
   const pendingWithdrawals =
     (badges.data?.pending_withdrawals ?? 0) +
@@ -235,7 +265,7 @@ export function AdminReferral(props: ReferralEntry = {}) {
                     size='sm'
                     variant='outline'
                     disabled={settle.isPending}
-                    onClick={() => settle.mutate()}
+                    onClick={() => void handleRunSettlement()}
                   >
                     {t('Run settlement now')}
                   </Button>
@@ -283,6 +313,7 @@ export function AdminReferral(props: ReferralEntry = {}) {
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
+      <SecureVerificationDialog {...verificationDialogProps} />
     </DraftNavigationProvider>
   )
 }

@@ -45,6 +45,7 @@ import {
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { AuditLogViewer } from '@/features/usage-logs/audit/components/audit-log-viewer'
 import { toIntlLocale } from '@/i18n/languages'
+import { SHANGHAI_TIMEZONE } from '@/lib/dayjs'
 
 import type { AccessTokenItem as AccessToken } from '../api'
 import { useAccessTokens } from '../hooks/use-access-tokens'
@@ -62,6 +63,7 @@ export function AccessTokensCard() {
       new Intl.DateTimeFormat(locale, {
         dateStyle: 'medium',
         timeStyle: 'short',
+        timeZone: SHANGHAI_TIMEZONE,
       }),
     [locale]
   )

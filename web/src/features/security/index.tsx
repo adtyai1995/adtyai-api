@@ -84,13 +84,20 @@ export function Security() {
       isActiveSiteOwner ||
       (profileArchivedOwner ?? authUser?.adty_archived_site_owner)
     )
-    const showAccountDeleteCard =
-      profile.role < ROLE.SUPER_ADMIN && !isActiveSiteOwner
-    const showPrivacyCard = !(isAnySiteOwner && profile.role < ROLE.ADMIN)
+    const isArchivedOnlySiteOwner =
+      !isActiveSiteOwner && isAnySiteOwner && profile.role < ROLE.ADMIN
 
     const mustChangePassword = Boolean(authUser?.must_change_password)
     const twofaRebindRequired = Boolean(authUser?.twofa_rebind_required)
     const showRemediationAlert = mustChangePassword || twofaRebindRequired
+    const showLoginSessionsCard = !showRemediationAlert
+    const showAccessTokensCard =
+      !showRemediationAlert && !isArchivedOnlySiteOwner
+    const showAccountDeleteCard =
+      profile.role < ROLE.SUPER_ADMIN &&
+      !isActiveSiteOwner &&
+      !showRemediationAlert
+    const showPrivacyCard = !(isAnySiteOwner && profile.role < ROLE.ADMIN)
     let remediationMessage = t(
       'You must rebind two-factor authentication before accessing other console pages.'
     )
@@ -143,16 +150,18 @@ export function Security() {
                 <AccountBindings profile={profile} onUpdate={refreshProfile} />
               </TitledCard>
             </section>
-            <section aria-labelledby='security-access' className='space-y-4'>
-              <h3
-                id='security-access'
-                className='text-[15px] leading-snug font-semibold tracking-tight'
-              >
-                {t('Sessions & Access')}
-              </h3>
-              <LoginSessionsCard />
-              <AccessTokensCard />
-            </section>
+            {(showLoginSessionsCard || showAccessTokensCard) && (
+              <section aria-labelledby='security-access' className='space-y-4'>
+                <h3
+                  id='security-access'
+                  className='text-[15px] leading-snug font-semibold tracking-tight'
+                >
+                  {t('Sessions & Access')}
+                </h3>
+                {showLoginSessionsCard && <LoginSessionsCard />}
+                {showAccessTokensCard && <AccessTokensCard />}
+              </section>
+            )}
             {showAccountDeleteCard && (
               <section aria-labelledby='security-account' className='space-y-4'>
                 <h3

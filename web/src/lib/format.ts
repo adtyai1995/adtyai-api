@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import dayjs from '@/lib/dayjs'
+import { formatShanghai } from '@/lib/dayjs'
 
 import { formatQuotaWithCurrency, getCurrencyDisplay } from './currency'
 
@@ -202,7 +202,7 @@ export function formatTimestampToDate(
     return '-'
   }
   const ms = unit === 'seconds' ? timestamp * 1000 : timestamp
-  return dayjs(ms).format('YYYY-MM-DD HH:mm:ss')
+  return formatShanghai(ms, 'YYYY-MM-DD HH:mm:ss')
 }
 
 /**
@@ -246,9 +246,9 @@ export function formatTimestampRelative(
   return formatter.format(Math.round(diffSeconds / 31536000), 'year')
 }
 
-/** Format a Date object to YYYY-MM-DD HH:mm:ss */
+/** Format a Date object to YYYY-MM-DD HH:mm:ss in Asia/Shanghai */
 export function formatDateTimeStr(date: Date): string {
-  return dayjs(date).format('YYYY-MM-DD HH:mm:ss')
+  return formatShanghai(date, 'YYYY-MM-DD HH:mm:ss')
 }
 
 /**

@@ -31,6 +31,7 @@ import { OwnerTeamAdmin } from '@/features/teams/admin'
 import { TicketCenter } from '@/features/tickets/ticket-center'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
+import { SHANGHAI_TIMEZONE } from '@/lib/dayjs'
 
 import {
   getOwnerCustomers,
@@ -148,6 +149,7 @@ export function SiteOwnerCenter(props: {
                             {
                               dateStyle: 'medium',
                               timeStyle: 'long',
+                              timeZone: SHANGHAI_TIMEZONE,
                             }
                           ).format(new Date(site.data.close_execute_at * 1000))}
                         </p>

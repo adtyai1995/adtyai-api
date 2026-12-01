@@ -23,7 +23,7 @@ import type {
   ModelProbeType,
   ModelProbeStatusLabel,
 } from '@/features/model-status/api'
-import dayjs from '@/lib/dayjs'
+import dayjs, { formatShanghai } from '@/lib/dayjs'
 
 export type ChannelPlatformFilter = 'all' | ModelProbePlatform
 
@@ -345,13 +345,13 @@ export function formatCheckedTimestamp(
     if (!Number.isFinite(value) || value <= 0) return '—'
     const ms = value > 1e12 ? value : value * 1000
     const parsed = dayjs(ms)
-    return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : '—'
+    return parsed.isValid() ? formatShanghai(ms, 'YYYY-MM-DD HH:mm:ss') : '—'
   }
   const trimmed = value.trim()
   if (!trimmed) return '—'
   const parsed = dayjs(trimmed)
   if (!parsed.isValid()) return trimmed
-  return parsed.format('YYYY-MM-DD HH:mm:ss')
+  return formatShanghai(trimmed, 'YYYY-MM-DD HH:mm:ss')
 }
 
 export function getSuccessRateToneClass(

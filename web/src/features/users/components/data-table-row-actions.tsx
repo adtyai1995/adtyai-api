@@ -67,12 +67,15 @@ const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
   demote: 'Verify to demote user',
 }
 
-function isActiveSiteOwner(user: {
+function isAnySiteOwner(user: {
   id: number
   adty_site_owner?: boolean
+  adty_archived_site_owner?: boolean
   is_site_owner?: boolean
 }): boolean {
-  return Boolean(user.adty_site_owner || user.is_site_owner)
+  return Boolean(
+    user.adty_site_owner || user.adty_archived_site_owner || user.is_site_owner
+  )
 }
 
 interface DataTableRowActionsProps {
@@ -152,7 +155,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     (user.site_id ?? 0) === 0 &&
     (user.staff_site_id ?? 0) === 0 &&
     !user.is_team_employee &&
-    !isActiveSiteOwner(user)
+    !isAnySiteOwner(user)
   const canToggleStatus = canWrite && canManageTarget
   const canManageBindings = canWrite && canManageTarget
   const canResetPassword = canWrite && canManageTarget

@@ -29,7 +29,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
-import dayjs from '@/lib/dayjs'
+import { formatShanghaiUnix } from '@/lib/dayjs'
 import {
   formatLogQuota,
   formatNumber,
@@ -188,7 +188,7 @@ export function CommonLogMobileCard<TData>(props: {
               onClick={() => setSelectedField('time')}
               className='text-muted-foreground h-auto min-h-6 px-0 py-0 text-xs font-normal whitespace-normal tabular-nums'
             >
-              {dayjs.unix(log.created_at).format('MM-DD HH:mm:ss')}
+              {formatShanghaiUnix(log.created_at, 'MM-DD HH:mm:ss')}
             </Button>
           </div>
         )}

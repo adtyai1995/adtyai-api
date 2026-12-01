@@ -14,6 +14,7 @@
 | `validate-public-cidrs.sh` | 供上述三个脚本共用的 Python `ipaddress` 严格公网 CIDR 校验器（拒绝私网/回环/保留/非全局/`::/16` 与过宽掩码） |
 | `edge/` | 边缘节点部署指引（配置与 `.env.example` 唯一真相源见 `adtyai-edge` 仓库）与宿主机 BBR 配置（`sysctl-bbr.conf`）（第 12 节） |
 | `backup.sh` | 每天带 `flock` 防重入锁执行 `pg_dump` 与打包 data 目录，同步异地成功后按 `KEEP_DAYS` 清理本机旧备份 |
+| `backup_dsn.py` | 供 `backup.sh` 调用的 PostgreSQL DSN 解析、安全传参和同库判重助手（含 `service`/`servicefile`/`hostaddr`/多主机兜底交由目标库判重） |
 
 首次在生产服务器部署时请按以下章节顺序执行并逐项核验。
 
@@ -25,7 +26,7 @@
 
 ```bash
 sudo mkdir -p /opt/adtyai/data /opt/adtyai/logs && cd /opt/adtyai
-# 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc *.sh 到这里
+# 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc *.sh backup_dsn.py 到这里
 sudo chmod +x *.sh
 sudo cp .env.example .env && sudo chmod 600 .env
 ```
@@ -39,7 +40,7 @@ sudo cp .env.example .env && sudo chmod 600 .env
 - `.env` 另存一份到密码管理器。备份脚本不备份 `.env`，恢复时要用它。
 - Cloudflare Token 和 Turnstile widget secret 的数据库加密要求显式设置至少 32 字节的 `CRYPTO_SECRET`（建议上述随机 64 位十六进制），不能使用临时生成或会话默认值。所有节点及恢复环境必须使用同一个 key。历史明文首次载入自动加密；key 错误或密文损坏会停用本节点此域凭证并记录通用错误。恢复原 key 后重载配置，或由 Root 重新录入有效凭证；不得把密文当令牌填回界面。外部令牌泄露时先在 Cloudflare 撤销，再由 Root 保存替代值；不要直接修改 `CRYPTO_SECRET`，它还用于其他签名。旧明文备份仍须按敏感文件保管，不能因新版本加密就公开。
 - `LOG_SQL_DSN` 可选，留空时日志使用主库；设置时必须是 PostgreSQL 18，且 API 容器和用于备份的 postgres 客户端容器均能访问它。备份按 API 容器实际的 `SQL_DSN` 和 `LOG_SQL_DSN` 导出，不假设连接是 compose 默认库。
-- compose 里固定写好的：`SESSION_COOKIE_SECURE=true`（和 `SESSION_COOKIE_TRUSTED_URL` 必须同时设，否则启动失败）、`ERROR_LOG_ENABLED=true`（默认关，不开就不记错误日志）、`BATCH_UPDATE_ENABLED=true`、`TRUSTED_PROXIES=172.30.0.1`。
+- compose 里固定写好的：`SESSION_COOKIE_SECURE=true`（生产环境未设置时也默认开启，设为 `false` 必须同时带 `DEBUG=true` 或 `DEV_INSECURE_COOKIES=true`；本生产 compose 用 `:?` 强制要求设置 `SESSION_COOKIE_TRUSTED_URL` 以显式声明反代后的可信 HTTPS Origin）、`ERROR_LOG_ENABLED=true`（默认关，不开就不记错误日志）、`BATCH_UPDATE_ENABLED=true`、`TRUSTED_PROXIES=172.30.0.1`。
 - `ADTY_FLUSH_TOKEN` 必填：`deploy/adty/docker-compose.yml`（`adtyai-api.environment.ADTY_FLUSH_TOKEN`）写成 `${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN in .env}`，**不填 `docker compose up` 会直接报错退出**。它就是第 10 节升级时 `POST /api/adty/internal/flush-batch` 要带的 `X-Adty-Flush-Token`（`controller/adty_topup.go` 中的 `FlushAdtyBatchUpdates`），`backup.sh` 也从运行中的容器里读它，所以换值后要重启 API 容器。
 
 下面这些变量代码里真的在读，只有标「必填」的不填起不来：
@@ -190,7 +191,7 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 
 ## 9. 备份和恢复
 
-`backup.sh` 启动时先通过 `flock`（默认锁文件 `/var/lock/adtyai-backup.lock`，可通过 `BACKUP_LOCK_FILE` 覆盖）防止并发重入，调用内部刷盘接口时带 `--connect-timeout 10 --max-time 60` 超时保护；随后从运行中的 API 读取数据库连接，用 PostgreSQL 的 `pg_dump --format=custom` 导出主库；配置了不同的 `LOG_SQL_DSN` 时，同一时间戳另存 `adtyai-logdb-<时间>.dump`。客户端主版本应能读取该库，升级主要版本时另建目录迁移，不能直接换镜像启动。日志连接为空或与主库连接完全相同时只导出一次；同一库的等价但不同写法会安全地多导出一份。每份归档经 `pg_restore --list` 校验，再打包 `/opt/adtyai/data`（返佣收款码、打款凭证等上传文件）。全部成功才原子发布本次归档并同步到 `BACKUP_REMOTE`，**仅在异地 `rsync` 成功后才清理本机超过 `KEEP_DAYS`（默认 14 天）的三类旧归档**；任何导出、校验或异地同步失败都不清理本地历史备份，防止异地故障期间提前删空本机备份。
+`backup.sh` 启动时先通过 `flock`（默认锁文件 `/var/lock/adtyai-backup.lock`，可通过 `BACKUP_LOCK_FILE` 覆盖）防止并发重入，调用内部刷盘接口时带 `--connect-timeout 10 --max-time 60` 超时保护；随后从运行中的 API 读取数据库连接，用 PostgreSQL 的 `pg_dump --format=custom` 导出主库；配置了不同的 `LOG_SQL_DSN` 时，同一时间戳另存 `adtyai-logdb-<时间>.dump`。客户端主版本应能读取该库，升级主要版本时另建目录迁移，不能直接换镜像启动。日志连接为空、规范化后与主库同库，或经目标库 `pg_control_system()` 与 `current_database()` 确认指向同一物理数据库时，只导出一次；遇到 `service`、`servicefile`、`hostaddr` 或多主机 DSN 时，会自动跳过静态猜测并交由数据库实例权威判重。每份归档经 `pg_restore --list` 校验，再打包 `/opt/adtyai/data`（返佣收款码、打款凭证等上传文件）。全部成功才原子发布本次归档并同步到 `BACKUP_REMOTE`，**仅在异地 `rsync` 成功后才清理本机超过 `KEEP_DAYS`（默认 14 天）的三类旧归档**；任何导出、校验或异地同步失败都不清理本地历史备份，防止异地故障期间提前删空本机备份。
 
 数据库密码经 libpq 分离，只通过 stdin 和容器内 `PGPASSWORD` 传递，避免进入命令参数或日志。宿主机必须有 `python3` 和 `libpq5`。应用 pgx 的 `search_path` 等服务器参数会转成 PostgreSQL `options`，已有 `options` 保留；仅忽略 pgx 的语句/描述缓存容量和查询执行模式，这些不适用于 `pg_dump`。`database` 别名和 `servicefile` 会转换为 libpq 的对应配置。客户端证书、service 文件使用已有只读挂载路径；脚本拒绝含 `sslpassword`、`krbspn` 或显式协议版本限制（`min_protocol_version`/`max_protocol_version`）的连接，不静默降低认证或协议要求。脚本不会保存 `.env`、数据库角色或 TLS 证书，这些须独立安全保管。
 
@@ -332,6 +333,6 @@ sudo /opt/adtyai/update-edge-ips.sh
 ### 步骤 D：故障回切与回滚
 
 - **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会将 `cn.adtyaicf.top` 在 Cloudflare DNS 安全切换为指向回源主机名（优先 `fallback_origin` 即 `origin.adtyaicf.top`，缺省回退 `cname_target` 即 `edge.adtyaicf.top`）的橙云 `CNAME` 记录（`proxied=true`，TTL 自动；采用安全变更步骤防中间解析空白，且先调 Cloudflare 成功再写库防脑裂），使分站与主站非 SaaS 域名的大陆首页流量立即绕过故障香港节点直走 Cloudflare 回源。**若缺失合法的 `fallback_origin` 与 `cname_target` 回源目标，系统直接拒绝切换、保持现态并触发高优告警，绝不退化生成指向已宕机香港节点 IP 的橙云 A 记录**。恢复后再点击「切回香港边缘节点」，系统安全还原全部已配置香港节点 IP 的灰云直连 `A` 记录（TTL 60 秒）。
-- **多节点负载分担、自动摘除与防震荡冷却**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除，全部节点均故障时自动将 `cn.adtyaicf.top` 回切为 Cloudflare 橙云 `CNAME` 兜底（且不会覆盖管理员的手动回切锁定状态）；**节点恢复加回与 Cloudflare 兜底自动切回均强制执行防震荡恢复冷却窗——须连续 5–10 分钟稳定健康且距上次自动切换满足至少 15 分钟切换冷却窗**。**当 Redis 不可用时，探活模块立即降级为只读监控态，绝不自动切回已摘除的故障香港节点**。
+- **多节点负载分担、自动摘除与自动恢复**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除，全部节点均故障时自动将 `cn.adtyaicf.top` 回切为 Cloudflare 橙云 `CNAME` 兜底（且不会覆盖管理员的手动回切锁定状态）；故障节点连续 2 次探活成功后会自动恢复加回 DNS（全挂回切场景下同样需等待健康节点恢复后自动切回，且仍尊重管理员手动回切锁定）。
 - **彻底下线边缘节点**：先切回 Cloudflare 或清空大陆加速目标并关闭「启用中国大陆首页加速」；再清空源站 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 即可收回源站 443 白名单。
 

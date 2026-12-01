@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
-import dayjs from '@/lib/dayjs'
+import { formatShanghaiUnix } from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
 import { loginMethodLabel, sessionDevice } from '@/lib/login-session-utils'
 import type { LoginSession } from '@/stores/auth-store'
@@ -70,7 +70,7 @@ export function LoginSessionItem({ session, onRevoke }: LoginSessionItemProps) {
               'seconds',
               locale
             ),
-            expires: dayjs.unix(session.expires_at).format('YYYY-MM-DD HH:mm'),
+            expires: formatShanghaiUnix(session.expires_at, 'YYYY-MM-DD HH:mm'),
           })}
         </p>
       </div>

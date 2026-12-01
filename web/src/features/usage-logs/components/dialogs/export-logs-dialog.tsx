@@ -27,7 +27,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
-import dayjs from '@/lib/dayjs'
+import { formatShanghai } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
@@ -181,7 +181,7 @@ export function ExportLogsDialog() {
       controller.signal.throwIfAborted()
       flushChunk()
       downloadCsvParts(
-        `usage-logs-${dayjs(range.start).format('YYYYMMDD')}-${dayjs(range.end).format('YYYYMMDD')}.csv`,
+        `usage-logs-${formatShanghai(range.start, 'YYYYMMDD')}-${formatShanghai(range.end, 'YYYYMMDD')}.csv`,
         blobParts
       )
       toast.success(t('Exported {{count}} logs', { count }))

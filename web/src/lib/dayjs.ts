@@ -18,7 +18,31 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
+import utc from 'dayjs/plugin/utc'
 
 dayjs.extend(relativeTime)
+dayjs.extend(utc)
+
+export const SHANGHAI_TIMEZONE = 'Asia/Shanghai'
+const SHANGHAI_UTC_OFFSET_MINUTES = 8 * 60
+
+/** Format any dayjs-compatible value in fixed Asia/Shanghai (UTC+8, no DST). */
+export function formatShanghai(
+  value: dayjs.ConfigType,
+  pattern = 'YYYY-MM-DD HH:mm:ss'
+): string {
+  return dayjs(value).utcOffset(SHANGHAI_UTC_OFFSET_MINUTES).format(pattern)
+}
+
+/** Format a Unix timestamp in seconds in fixed Asia/Shanghai (UTC+8, no DST). */
+export function formatShanghaiUnix(
+  seconds: number,
+  pattern = 'YYYY-MM-DD HH:mm:ss'
+): string {
+  return dayjs
+    .unix(seconds)
+    .utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
+    .format(pattern)
+}
 
 export default dayjs

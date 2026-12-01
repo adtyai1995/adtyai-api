@@ -20,7 +20,7 @@ import { useMemo } from 'react'
 
 import type { NavGroup, NavItem } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
-import { ROLE } from '@/lib/roles'
+import { isPureSiteOwnerAccount } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 type SidebarSectionConfig = {
@@ -284,9 +284,7 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
     return parseUserSidebarConfig(user?.sidebar_modules)
   }, [user?.permissions?.sidebar_settings, user?.sidebar_modules])
 
-  const isPureSiteOwner = Boolean(
-    user?.adty_site_owner === true && (user?.role ?? ROLE.GUEST) < ROLE.ADMIN
-  )
+  const isPureSiteOwner = isPureSiteOwnerAccount(user)
   const isStaff = (user?.staff_site_id ?? 0) > 0
 
   const filteredNavGroups = useMemo(() => {
@@ -314,6 +312,10 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
 export function useIsSidebarModuleVisible(url: string): boolean {
   const { status } = useStatus()
   const user = useAuthStore((state) => state.auth.user)
+
+  if (isPureSiteOwnerAccount(user) || (user?.staff_site_id ?? 0) > 0) {
+    return true
+  }
 
   const adminConfig = parseSidebarConfig(
     status?.SidebarModulesAdmin as string | null | undefined

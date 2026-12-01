@@ -34,6 +34,7 @@ import {
 } from '@/features/pricing/lib/billing-expr'
 import { toIntlLocale } from '@/i18n/languages'
 import type { VisualComparison } from '@/lib/billing-engine/visual'
+import { SHANGHAI_TIMEZONE } from '@/lib/dayjs'
 
 import { DraftNumberInput } from './draft-number-input'
 
@@ -64,7 +65,10 @@ export function BillingTimeProbeFields(props: {
     label: zone.value,
   }))
   if (!zones.some((zone) => zone.value === props.timezone)) {
-    zones.push({ value: props.timezone, label: props.timezone || 'UTC' })
+    zones.push({
+      value: props.timezone,
+      label: props.timezone || SHANGHAI_TIMEZONE,
+    })
   }
   return (
     <>
@@ -75,7 +79,7 @@ export function BillingTimeProbeFields(props: {
         }))}
         value={props.probe}
         onValueChange={(probe) =>
-          probe && props.onChange(probe, props.timezone || 'UTC')
+          probe && props.onChange(probe, props.timezone || SHANGHAI_TIMEZONE)
         }
       >
         <SelectTrigger

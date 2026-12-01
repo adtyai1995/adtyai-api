@@ -236,7 +236,8 @@ export const voidAdminReferralCommission = (
 ) =>
   post(`/commissions/${id}/void`, { reason: reason?.trim() || '' }, proofToken)
 
-export const runSettlement = () => post('/settlements/run', {})
+export const runSettlement = (proofToken: string) =>
+  post('/settlements/run', {}, proofToken)
 
 /** One referral admin action (model.ReferralAdminAuditLog). */
 export type ReferralAuditLog = {

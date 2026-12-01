@@ -97,10 +97,11 @@
 
 refresh/logout 的 Origin 防护与 Refresh Cookie 的 Secure 模式绑定：
 
-- 未配置 `SESSION_COOKIE_SECURE` 或显式设为 `false` 时，必须同时开启 `DEBUG=true` 或显式设置 `DEV_INSECURE_COOKIES=true` 才允许启动；此时 Refresh Cookie 可用于本地 HTTP，refresh/logout 的 OriginGuard 关闭，并且不得配置 `SESSION_COOKIE_TRUSTED_URL`。这使 `http://localhost` 上不同端口的 Rsbuild/Vite 开发代理可以正常转发请求。该模式仅用于可信的本地开发环境，不应暴露到公网。
-- `SESSION_COOKIE_SECURE=true` 时，Refresh Cookie 仅通过 HTTPS 发送，同时启用严格 OriginGuard。`POST /api/user/auth/refresh` 和 `POST /api/user/auth/logout` 会校验浏览器的 `Origin`；缺少 `Origin` 时只接受合法的单一 `Referer` 作为回退。允许来源包括请求自身的精确 Origin，以及 `SESSION_COOKIE_TRUSTED_URL` 中配置的精确 Origin。
+- **生产默认 Secure 模式**：在未开启 `DEBUG=true` 且未设置 `DEV_INSECURE_COOKIES=true` 的生产环境中，即使不显式设置 `SESSION_COOKIE_SECURE`，系统也默认按 `SESSION_COOKIE_SECURE=true` 启动；若显式设为 `false` 会直接拒绝启动。
+- **本地开发 HTTP 模式**：仅在开启 `DEBUG=true` 或显式设置 `DEV_INSECURE_COOKIES=true` 时，才允许不设置 `SESSION_COOKIE_SECURE` 或将其设为 `false`（且不得同时配置 `SESSION_COOKIE_TRUSTED_URL`）。此时 Refresh Cookie 可通过本地 HTTP 传输，未携带 `Origin` 头的同源本地代理请求会被放行，但**跨站 `Sec-Fetch-Site` 或跨源 `Origin` 请求仍会被 `SessionCookieOriginGuard` 拦截**。该模式仅用于可信的本地开发环境，不应暴露到公网。
+- **`SESSION_COOKIE_SECURE=true`（含生产默认）**：Refresh Cookie 仅通过 HTTPS 发送，同时强制要求浏览器请求携带合法的 `Origin`（缺少 `Origin` 时只接受单一合法 `Referer` 回退）。允许来源包括：请求自身的精确 Origin、`SESSION_COOKIE_TRUSTED_URL` 中配置的精确 HTTPS Origin，以及经站点解析确认的已认证主站/在线分站精确 `https://<Host>`（兼容反代终结 TLS 的动态分站场景）。
 
-Secure 模式的 Origin 校验不信任客户端直接发送的 `X-Forwarded-Proto`。TLS 在反向代理终止时，应将面板的公开 HTTPS Origin 明确写入 `SESSION_COOKIE_TRUSTED_URL`。
+Secure 模式的 `RequestScheme` 校验不信任不受信任代理转发的 `X-Forwarded-Proto`。TLS 在反向代理终止时，应将面板的公开 HTTPS Origin 明确写入 `SESSION_COOKIE_TRUSTED_URL`（生产 `deploy/adty/docker-compose.yml` 通过 `:?` 强制要求填写；代码层在 `SESSION_COOKIE_SECURE=true` 时允许为空，但反代场景不配可能导致主站刷新触发 403）。
 
 `SESSION_COOKIE_TRUSTED_URL` 现在具有明确的新语义：它是 refresh/logout Cookie 端点的可信 Origin 列表，不是 CORS 白名单。配置规则如下：
 
