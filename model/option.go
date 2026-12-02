@@ -792,26 +792,44 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 
-	saveOtherInTx := func(tx *gorm.DB) error {
+	otherKeys := make([]string, 0, len(otherValues))
+	for k := range otherValues {
+		otherKeys = append(otherKeys, k)
+	}
+	slices.Sort(otherKeys)
+
+	saveOtherInTx := func(tx *gorm.DB, preLocked bool) error {
 		if len(otherValues) == 0 {
 			return nil
 		}
+		// R7-P2-02: Pre-lock EVERY key in otherValues in one canonical key ASC pass
+		// BEFORE ValidateAdtyGroupOptionTx locks adty_groups/adty_sites.
+		if !preLocked {
+			for _, k := range otherKeys {
+				seedVal := ""
+				if adtyGroupConfigOption(k) {
+					seedVal = "{}"
+				}
+				row := Option{Key: k, Value: seedVal}
+				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+					return err
+				}
+			}
+			var lockedRows []Option
+			if err := lockForUpdate(tx).Where(commonKeyCol+" IN ?", otherKeys).Order(commonKeyCol + " ASC").Find(&lockedRows).Error; err != nil {
+				return err
+			}
+		}
 		groupKeys := make([]string, 0)
-		for k := range otherValues {
+		for _, k := range otherKeys {
 			if adtyGroupConfigOption(k) {
 				groupKeys = append(groupKeys, k)
 			}
 		}
-		if len(groupKeys) > 0 {
-			slices.Sort(groupKeys)
-			if err := preLockAdtyGroupOptionsTx(tx, groupKeys); err != nil {
-				return err
-			}
-			if ValidateAdtyGroupOptionTx != nil {
-				for _, k := range groupKeys {
-					if err := ValidateAdtyGroupOptionTx(tx, k, otherValues[k]); err != nil {
-						return err
-					}
+		if len(groupKeys) > 0 && ValidateAdtyGroupOptionTx != nil {
+			for _, k := range groupKeys {
+				if err := ValidateAdtyGroupOptionTx(tx, k, otherValues[k]); err != nil {
+					return err
 				}
 			}
 		}
@@ -822,7 +840,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 		if len(otherValues) == 0 {
 			return UpdateModelPricingOptions(pricingValues)
 		}
-		if err := UpdateModelPricingOptions(pricingValues, saveOtherInTx); err != nil {
+		if err := updateModelPricingOptionsWithPreLockKeys(pricingValues, otherKeys, func(tx *gorm.DB) error {
+			return saveOtherInTx(tx, true)
+		}); err != nil {
 			return err
 		}
 		if err := ApplyOptionValues(otherValues); err != nil {
@@ -834,7 +854,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 		return nil
 	}
 
-	err := DB.Transaction(saveOtherInTx)
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		return saveOtherInTx(tx, false)
+	})
 	if err != nil {
 		return err
 	}
@@ -844,6 +866,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if policySnapshot != nil {
 		requestPolicySnapshot.Store(policySnapshot)
 	}
+	publishOptionsReload()
 	return nil
 }
 

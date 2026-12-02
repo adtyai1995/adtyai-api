@@ -334,8 +334,15 @@ func applyAdtyNoticeVars(text string, vars map[string]string, args ...any) strin
 	}
 	valueIdx := 0
 	return adtyNoticePlaceholderPattern.ReplaceAllStringFunc(text, func(token string) string {
-		if token == "{{SystemName}}" && sysName != "" {
-			return sysName
+		if token == "{{SystemName}}" {
+			if vars != nil {
+				if val := strings.TrimSpace(vars["SystemName"]); val != "" {
+					return val
+				}
+			}
+			if sysName != "" {
+				return sysName
+			}
 		}
 		var name string
 		if strings.HasPrefix(token, "{{") && strings.HasSuffix(token, "}}") {
@@ -511,8 +518,20 @@ func hasUnfilledNoticePlaceholderWithVars(rawTexts []string, vars map[string]str
 // template for notifyType in the database, and if so renders it in lang; otherwise
 // returns defaultSubject and defaultContent unchanged.
 func ResolveAdtyNoticeTemplateForNotify(notifyType, lang, defaultSubject, defaultContent string, values []any) (string, string) {
+	return ResolveAdtyNoticeTemplateForSiteNotify(nil, notifyType, lang, defaultSubject, defaultContent, values)
+}
+
+// ResolveAdtyNoticeTemplateForSiteNotify resolves a custom bilingual template while
+// binding {{SystemName}} to the subsite's white-label brand name when site != nil (R7-P2-03).
+func ResolveAdtyNoticeTemplateForSiteNotify(site *model.AdtySite, notifyType, lang, defaultSubject, defaultContent string, values []any) (string, string) {
 	if model.DB == nil {
 		return defaultSubject, defaultContent
+	}
+	var vars map[string]string
+	if site != nil {
+		if brandName := strings.TrimSpace(AdtyBrandFor(site).Name); brandName != "" {
+			vars = map[string]string{"SystemName": brandName}
+		}
 	}
 	for _, candidate := range []string{strings.TrimSpace(notifyType), normalizeNoticeTemplateKeyForNotifyType(notifyType)} {
 		if candidate == "" {
@@ -530,7 +549,7 @@ func ResolveAdtyNoticeTemplateForNotify(notifyType, lang, defaultSubject, defaul
 		if hasUnfilledNoticePlaceholder([]string{rawTitle, rawContent}, len(values)) {
 			continue
 		}
-		subject, content := applyAdtyNoticeVars(rawTitle, nil, values...), applyAdtyNoticeVars(rawContent, nil, values...)
+		subject, content := applyAdtyNoticeVars(rawTitle, vars, values...), applyAdtyNoticeVars(rawContent, vars, values...)
 		return subject, content
 	}
 	return defaultSubject, defaultContent

@@ -932,9 +932,26 @@ func transformAdtyDocsHTML(raw []byte, p adtyDocsRenderProfile) []byte {
 	}
 
 	if headClose := indexFoldASCII(s, "</head>", 0); headClose >= 0 {
+		var headInject strings.Builder
+		if p.IsSubsite {
+			icon := strings.TrimSpace(p.Favicon)
+			if icon == "" {
+				icon = strings.TrimSpace(p.Logo)
+			}
+			if icon == "" {
+				icon = "data:,"
+			}
+			escIcon := html.EscapeString(icon)
+			headInject.WriteString(`<link rel="icon" href="` + escIcon + `" />`)
+			if icon != "data:," {
+				headInject.WriteString(`<link rel="apple-touch-icon" href="` + escIcon + `" />`)
+			}
+		}
 		if snapshot, err := marshalSafeInlineScriptJSON(p); err == nil {
-			script := `<script>window.__ADTY_DOCS_SITE__=` + string(snapshot) + `;</script>`
-			s = s[:headClose] + script + s[headClose:]
+			headInject.WriteString(`<script>window.__ADTY_DOCS_SITE__=` + string(snapshot) + `;</script>`)
+		}
+		if headInject.Len() > 0 {
+			s = s[:headClose] + headInject.String() + s[headClose:]
 		}
 	}
 

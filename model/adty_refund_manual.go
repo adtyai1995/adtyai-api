@@ -268,6 +268,14 @@ func adtyValidateReconcileOrphanTx(tx *gorm.DB, ext *PaymentOrder, rows []AdtyMa
 		Order("id ASC").Find(&siblingEvents).Error; err != nil {
 		return 0, err
 	}
+	// R7-P1-06: Merge inline Reviews from every sibling orphan event so each sibling's
+	// ReviewID resolves to its reviewed ExternalAmount instead of falling back to full face.
+	for _, ev := range siblingEvents {
+		for _, storedRev := range ev.Reviews {
+			r := storedRev.ToModel()
+			reviewByID[r.ID] = r
+		}
+	}
 	for _, ev := range siblingEvents {
 		q, err := adtyOrphanAuthorizedReconcileQuota(ext, ev, reviewByID)
 		if err != nil {

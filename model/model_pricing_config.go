@@ -675,7 +675,11 @@ func UpdateModelPricingPartial(changes []ModelPricingChange) (updated []string, 
 }
 
 func UpdateModelPricingOptions(updates map[string]string, audits ...func(*gorm.DB) error) error {
-	return mutateModelPricingOptions(func(tx *gorm.DB, snapshot taskAliasSnapshot, values map[string]map[string]any) error {
+	return updateModelPricingOptionsWithPreLockKeys(updates, nil, audits...)
+}
+
+func updateModelPricingOptionsWithPreLockKeys(updates map[string]string, extraPreLockKeys []string, audits ...func(*gorm.DB) error) error {
+	return mutateModelPricingOptionsWithPreLockKeys(extraPreLockKeys, func(tx *gorm.DB, snapshot taskAliasSnapshot, values map[string]map[string]any) error {
 		for _, audit := range audits {
 			if err := audit(tx); err != nil {
 				return err
@@ -718,23 +722,49 @@ func UpdateModelPricingOptions(updates map[string]string, audits ...func(*gorm.D
 }
 
 func mutateModelPricingOptions(mutate func(*gorm.DB, taskAliasSnapshot, map[string]map[string]any) error) error {
+	return mutateModelPricingOptionsWithPreLockKeys(nil, mutate)
+}
+
+func mutateModelPricingOptionsWithPreLockKeys(extraPreLockKeys []string, mutate func(*gorm.DB, taskAliasSnapshot, map[string]map[string]any) error) error {
 	modelPricingMutationMu.Lock()
 	defer modelPricingMutationMu.Unlock()
 	snapshot := captureTaskAliasSnapshot()
 	sortedKeys := slices.Clone(modelPricingOptionKeys)
 	slices.Sort(sortedKeys)
+	allLockKeys := make([]string, 0, len(sortedKeys)+len(extraPreLockKeys))
+	allLockKeys = append(allLockKeys, sortedKeys...)
+	for _, k := range extraPreLockKeys {
+		if k != "" {
+			allLockKeys = append(allLockKeys, k)
+		}
+	}
+	slices.Sort(allLockKeys)
+	allLockKeys = slices.Compact(allLockKeys)
 	var committed map[string]map[string]any
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		defaults := defaultPricingMaps()
-		for _, key := range sortedKeys {
-			encoded, err := common.Marshal(defaults[key])
-			if err != nil {
-				return err
+		for _, key := range allLockKeys {
+			seedVal := ""
+			if defMap, isPricing := defaults[key]; isPricing {
+				encoded, err := common.Marshal(defMap)
+				if err != nil {
+					return err
+				}
+				seedVal = string(encoded)
+			} else if adtyGroupConfigOption(key) {
+				seedVal = "{}"
 			}
-			row := Option{Key: key, Value: string(encoded)}
+			row := Option{Key: key, Value: seedVal}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return err
 			}
+		}
+		// R7-P2-02: Lock all involved option rows (pricing + caller extra keys) in one
+		// canonical key ASC pass BEFORE reading pricing maps or running callbacks that
+		// lock adty_groups/adty_sites.
+		var lockedRows []Option
+		if err := lockForUpdate(tx).Where(commonKeyCol+" IN ?", allLockKeys).Order(commonKeyCol + " ASC").Find(&lockedRows).Error; err != nil {
+			return err
 		}
 		values, _, duplicated, err := readModelPricingMaps(lockForUpdate(tx))
 		if err != nil {

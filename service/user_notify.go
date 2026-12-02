@@ -83,7 +83,12 @@ func sendEmailNotify(site *model.AdtySite, userEmail string, data dto.Notify, la
 	}
 	title := data.Title
 	if site != nil {
-		title = strings.ReplaceAll(title, common.GetSystemName(), AdtyBrandFor(site).Name)
+		sysName := strings.TrimSpace(common.GetSystemName())
+		brandName := strings.TrimSpace(AdtyBrandFor(site).Name)
+		if sysName != "" && brandName != "" {
+			title = strings.ReplaceAll(title, sysName, brandName)
+			content = strings.ReplaceAll(content, sysName, brandName)
+		}
 	}
 	msg := AdtyMailMessage{Title: title, Paragraphs: strings.Split(content, "\n")}
 	if data.Type == dto.NotifyTypeQuotaExceed && len(data.Values) >= 3 {

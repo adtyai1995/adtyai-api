@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -380,20 +381,28 @@ func FixAbility() (int, int, error) {
 	defer fixLock.Unlock()
 
 	runRepair := func() (int, int, error) {
-		var channels []*Channel
-		if err := DB.Find(&channels).Error; err != nil {
+		var channelIDs []int
+		if err := DB.Model(&Channel{}).Order("id ASC").Pluck("id", &channelIDs).Error; err != nil {
 			return 0, 0, err
 		}
 		defer func() { _ = RefreshChannelCache() }()
 		successCount := 0
 		failCount := 0
-		// 每个渠道在自己的事务里先删再写。失败会留下原来的能力行，不会先把整张表清空。
-		for _, channel := range channels {
+		// R7-P2-01: Lock and re-read each fresh Channel inside its own transaction so
+		// concurrent disable/edit/group-migration commits are never overwritten by a stale snapshot.
+		for _, channelID := range channelIDs {
 			err := DB.Transaction(func(tx *gorm.DB) error {
-				return channel.UpdateAbilities(tx)
+				var fresh Channel
+				if err := lockForUpdate(tx).First(&fresh, "id = ?", channelID).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return tx.Where("channel_id = ?", channelID).Delete(&Ability{}).Error
+					}
+					return err
+				}
+				return fresh.UpdateAbilities(tx)
 			})
 			if err != nil {
-				common.SysLog(common.LogText("Add abilities for channel %d failed: %s", channel.Id, err.Error()))
+				common.SysLog(common.LogText("Add abilities for channel %d failed: %s", channelID, err.Error()))
 				failCount++
 				continue
 			}

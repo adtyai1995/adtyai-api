@@ -1082,16 +1082,17 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 		lang := notifyDeliveryLanguage(userSetting)
 		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
 		// 二开：充值链接指向用户所属站点（任务 11.3）
-		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter), AdtySitePublicBaseURL(AdtySiteForUser(userID)))
-		// R3-058: Apply Root-customized quota_exceed template when configured.
+		site := AdtySiteForUser(userID)
+		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter), AdtySitePublicBaseURL(site))
+		// R3-058 / R7-P2-03: Apply Root-customized quota_exceed template with subsite brand override.
 		threshold := common.GetQuotaRemindThreshold()
 		if userSetting.QuotaWarningThreshold != 0 {
 			if parsedThreshold, clamp := common.WalletQuotaRoundChecked(userSetting.QuotaWarningThreshold); clamp == nil && parsedThreshold > 0 {
 				threshold = parsedThreshold
 			}
 		}
-		customTitle, customContent := ResolveAdtyNoticeTemplateForNotify(
-			appdto.NotifyTypeQuotaExceed, lang, prompt, "", []any{logger.FormatQuota(balanceAfter), logger.FormatQuota(threshold)},
+		customTitle, customContent := ResolveAdtyNoticeTemplateForSiteNotify(
+			site, appdto.NotifyTypeQuotaExceed, lang, prompt, "", []any{logger.FormatQuota(balanceAfter), logger.FormatQuota(threshold)},
 		)
 		if customContent != "" {
 			// R4-048: Keep values intact so sendEmailNotify preserves the top-up CTA

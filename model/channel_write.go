@@ -112,26 +112,46 @@ func BatchInsertChannels(channels []Channel) error {
 }
 
 func BatchDeleteChannels(ids []int) (int64, error) {
-	if len(ids) == 0 {
+	uniqueIDs := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+	if len(uniqueIDs) == 0 {
 		return 0, nil
 	}
+	slices.Sort(uniqueIDs)
+	uniqueIDs = slices.Compact(uniqueIDs)
 	var deletedCount int64
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		for _, chunk := range lo.Chunk(ids, 200) {
+		// R7-P1-04: Pre-lock existing channels strictly in id ASC order before deleting
+		// channels and abilities to eliminate AB-BA deadlocks with status/tag/group writes.
+		lockedIDs := make([]int, 0, len(uniqueIDs))
+		for _, chunk := range lo.Chunk(uniqueIDs, 200) {
+			var locked []Channel
+			if err := lockForUpdate(tx).Select("id").Where("id IN ?", chunk).Order("id ASC").Find(&locked).Error; err != nil {
+				return err
+			}
+			for _, ch := range locked {
+				lockedIDs = append(lockedIDs, ch.Id)
+			}
+		}
+		for _, chunk := range lo.Chunk(lockedIDs, 200) {
+			if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
+				return err
+			}
 			result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 			if result.Error != nil {
 				return result.Error
 			}
 			deletedCount += result.RowsAffected
-			if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
-				return err
-			}
 		}
 		return nil
 	}); err != nil {
 		return 0, err
 	}
-	for _, id := range ids {
+	for _, id := range uniqueIDs {
 		channelPollingCursors.Delete(id)
 	}
 	return deletedCount, nil

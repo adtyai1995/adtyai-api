@@ -184,6 +184,7 @@ func ExecuteBreakGlassAction(opts BreakGlassOptions) (*BreakGlassResult, error) 
 	}
 
 	var auditEntry model.AuditLog
+	var rootEmail string
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var roots []model.User
 		q := model.AdtyLockForUpdate(tx).Where("role = ?", common.RoleRootUser)
@@ -200,6 +201,7 @@ func ExecuteBreakGlassAction(opts BreakGlassOptions) (*BreakGlassResult, error) 
 			return errors.New("multiple Root accounts found; specify --username explicitly")
 		}
 		root := roots[0]
+		rootEmail = root.Email
 
 		var existingTwoFA model.TwoFA
 		twoFAErr := model.AdtyLockForUpdate(tx).Where("user_id = ?", root.Id).First(&existingTwoFA).Error
@@ -324,7 +326,7 @@ func ExecuteBreakGlassAction(opts BreakGlassOptions) (*BreakGlassResult, error) 
 	if _, revokeErr := model.RevokeAllUserSessions(res.UserID, "root_break_glass"); revokeErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("session cache revocation warning (DB sessions already revoked): %v", revokeErr))
 	}
-	model.ClearAccountLoginFailures(res.UserID, res.Username, "", 0)
+	model.ClearAccountLoginFailures(res.UserID, res.Username, rootEmail, 0)
 	if len(postCommitErrs) > 0 {
 		return res, errors.Join(postCommitErrs...)
 	}

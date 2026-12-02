@@ -34,6 +34,29 @@ func isReservedWebPath(path string) bool {
 	return false
 }
 
+func isSubsiteBlockedBrandAssetPath(p string) bool {
+	switch p {
+	case "/site.webmanifest",
+		"/favicon.ico",
+		"/favicon-16x16.png",
+		"/favicon-32x32.png",
+		"/favicon-48x48.png",
+		"/favicon-128x128.png",
+		"/favicon-256x256.png",
+		"/adty-apple-touch-icon.png",
+		"/adty-og.png",
+		"/android-chrome-192x192.png",
+		"/android-chrome-512x512.png",
+		"/maskable-512x512.png",
+		"/mstile-150x150.png",
+		"/logo.png",
+		"/logo-dark.png":
+		return true
+	default:
+		return false
+	}
+}
+
 func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, external gin.HandlerFunc) {
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
@@ -43,7 +66,7 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 			return
 		}
 		p := c.Request.URL.Path
-		if p == "/site.webmanifest" || p == "/partner" || strings.HasPrefix(p, "/partner/") {
+		if isSubsiteBlockedBrandAssetPath(p) || p == "/partner" || strings.HasPrefix(p, "/partner/") {
 			c.Header("Cache-Control", "private, no-store")
 			c.AbortWithStatus(http.StatusNotFound)
 		}

@@ -110,16 +110,29 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 		return false, 0, nil, ErrTopUpStatusInvalid
 	}
 	now := common.GetTimestamp()
-	if facts.Source != AdtyPaymentSourceManual {
-		if order.Status == common.TopUpStatusExpired || PaymentOrderIsExpired(order, now) {
-			return false, 0, nil, ErrTopUpStatusInvalid
-		}
+	// R7-P1-05: Never credit an order (even via manual completion) while an undismissed
+	// external reversal or terminal never_credited/refunded orphan event exists.
+	if hasOrphan, tblErr := AdtyTableExists(tx, &PaymentOrphanEvent{}); tblErr != nil {
+		return false, 0, nil, tblErr
+	} else if hasOrphan {
 		var reversals int64
-		if err := tx.Model(&PaymentOrphanEvent{}).Where("provider = ? AND reference_id = ? AND status <> ? AND (event_id LIKE ? OR status IN ?)", order.Provider, tradeNo, PaymentOrphanStatusDismissed, "reversal:%", []string{PaymentOrphanStatusNeverCredited, PaymentOrphanStatusRefunded}).Count(&reversals).Error; err != nil {
+		if err := tx.Model(&PaymentOrphanEvent{}).
+			Where("provider = ? AND reference_id = ? AND status <> ? AND (event_id LIKE ? OR status IN ?)",
+				order.Provider, tradeNo, PaymentOrphanStatusDismissed, "reversal:%",
+				[]string{PaymentOrphanStatusNeverCredited, PaymentOrphanStatusRefunded}).
+			Count(&reversals).Error; err != nil {
 			return false, 0, nil, err
 		}
 		if reversals > 0 {
+			if facts.Source == AdtyPaymentSourceManual {
+				return false, 0, nil, ErrTopUpStatusInvalid
+			}
 			return false, 0, nil, ErrPaymentOrphanNotCredit
+		}
+	}
+	if facts.Source != AdtyPaymentSourceManual {
+		if order.Status == common.TopUpStatusExpired || PaymentOrderIsExpired(order, now) {
+			return false, 0, nil, ErrTopUpStatusInvalid
 		}
 		if err := checkAdtyPaymentFacts(order, facts); err != nil {
 			return false, 0, nil, err
