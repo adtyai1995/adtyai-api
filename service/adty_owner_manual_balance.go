@@ -80,26 +80,30 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).First(&marginWallet).Error; err != nil {
 		return AdtyOwnerFundingSplit{}, err
 	}
-	ownerID := operatorID
-	if ownerID <= 0 {
-		var err error
-		ownerID, err = model.CurrentAdtySiteFinancialOwnerTx(tx, siteID)
-		if err != nil {
+	if operatorID <= 0 {
+		if _, err := model.CurrentAdtySiteFinancialOwnerTx(tx, siteID); err != nil {
 			return AdtyOwnerFundingSplit{}, err
 		}
 	}
-	earnAvail, _, err := ownerEarningsWalletTx(tx, siteID, ownerID, &earnWallet)
+	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, true)
 	if err != nil {
 		return AdtyOwnerFundingSplit{}, err
 	}
+	earnRawFree := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
+	if earnRawFree.IsNegative() {
+		earnRawFree = decimal.Zero
+	}
+	earnAvail := earnRawFree.Sub(pendingNeg)
+	uncoveredNeg := decimal.Zero
 	if earnAvail.IsNegative() {
+		uncoveredNeg = earnAvail.Neg()
 		earnAvail = decimal.Zero
 	}
 	floor, err := adtyMarginExcessFloorTx(tx, siteID, &marginWallet)
 	if err != nil {
 		return AdtyOwnerFundingSplit{}, err
 	}
-	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor)
+	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor).Sub(uncoveredNeg)
 	if pooledErr := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(pooledErr, ErrAdtyOwnerWalletReview) {
 		// R9-14: Never auto-draw pooled excess margin on a historical-handover site.
 		marginExcess = decimal.Zero

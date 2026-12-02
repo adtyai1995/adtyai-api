@@ -342,7 +342,30 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				if err != nil {
 					return nil, err
 				}
-				if after.Sub(totalFrozenAfter).LessThan(floor) {
+				pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, true)
+				if err != nil {
+					return nil, err
+				}
+				uncoveredNeg := decimal.Zero
+				if pendingNeg.IsPositive() {
+					var earnWallet model.AdtySiteWallet
+					earnRes := tx.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).Limit(1).Find(&earnWallet)
+					if earnRes.Error != nil {
+						return nil, earnRes.Error
+					}
+					earnRawFree := decimal.Zero
+					if earnRes.RowsAffected > 0 {
+						earnRawFree = earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
+						if earnRawFree.IsNegative() {
+							earnRawFree = decimal.Zero
+						}
+					}
+					uncoveredNeg = pendingNeg.Sub(earnRawFree)
+					if uncoveredNeg.IsNegative() {
+						uncoveredNeg = decimal.Zero
+					}
+				}
+				if after.Sub(totalFrozenAfter).Sub(uncoveredNeg).LessThan(floor) {
 					return nil, ErrAdtySiteWalletInsufficient
 				}
 			}

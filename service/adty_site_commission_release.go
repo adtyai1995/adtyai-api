@@ -325,11 +325,12 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if !siteExists {
 				return markSettled()
 			}
+			isNegative := netUSD.IsNegative()
 			siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
 			if rateErr != nil {
 				return rateErr
 			}
-			if !rateFound || !siteRate.Enabled {
+			if !isNegative && (!rateFound || !siteRate.Enabled) {
 				return markSettled()
 			}
 			var inviteRaw model.ReferralBinding
@@ -369,29 +370,55 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					}
 				}
 			}
-			if !activeReferrer {
-				return markSettled()
-			}
 			aff, affFound, err := loadSiteReferralAffiliateTx(tx, siteID, invite.InviterId)
 			if err != nil {
 				return err
 			}
-			if affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled {
-				return markSettled()
-			}
+			liveEligible := rateFound && siteRate.Enabled && activeReferrer && !(affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled)
 			// Option A live rate (fraction 0..0.30).
-			rate := siteRate.Rate
-			if affFound && aff.RateOverride != nil {
-				override := *aff.RateOverride
-				if override.IsNegative() {
-					override = decimal.Zero
-				} else if override.GreaterThan(adtySiteMaxReferralRate) {
-					override = adtySiteMaxReferralRate
+			rate := decimal.Zero
+			usedHistoricalRate := false
+			priorSettledCap := decimal.Zero
+			if liveEligible {
+				rate = siteRate.Rate
+				if affFound && aff.RateOverride != nil {
+					override := *aff.RateOverride
+					if override.IsNegative() {
+						override = decimal.Zero
+					} else if override.GreaterThan(adtySiteMaxReferralRate) {
+						override = adtySiteMaxReferralRate
+					}
+					rate = override
 				}
-				rate = override
 			}
 			if !rate.IsPositive() {
-				return markSettled()
+				if !isNegative {
+					return markSettled()
+				}
+				// Negative consumption refunds arriving after subsite referral disablement,
+				// promoter suspension, zero-rate change, or site closure must still record
+				// clawback into adty_commission_offsets using the last settled rate for this pair.
+				var priorComms []model.ReferralCommission
+				if err := tx.Select("id", "rate", "commission_amount").
+					Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ?",
+						model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID).
+					Order("id DESC").
+					Find(&priorComms).Error; err != nil {
+					return err
+				}
+				if len(priorComms) == 0 || !priorComms[0].Rate.IsPositive() {
+					return markSettled()
+				}
+				rate = priorComms[0].Rate
+				for _, pc := range priorComms {
+					if pc.CommissionAmount.IsPositive() {
+						priorSettledCap = priorSettledCap.Add(pc.CommissionAmount)
+					}
+				}
+				if !priorSettledCap.IsPositive() {
+					return markSettled()
+				}
+				usedHistoricalRate = true
 			}
 			batchHash := adtyHourlyInt64BatchHash(eventIDs)
 			if len(batchHash) > 16 {
@@ -424,10 +451,14 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			priorGross := priorBase.Mul(rate).Round(8)
 			cumGross := priorBase.Add(netUSD).Mul(rate).Round(8)
 			rawComm := cumGross.Sub(priorGross)
-			effective, _, err := applyAdtyCommissionOffsetTx(
+			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
+				rawComm = priorSettledCap.Neg().Round(8)
+			}
+			effective, _, err := applySiteInviteCrossBucketOffsetTx(
 				tx,
-				model.AdtyCommissionOffsetScopeSiteInvite,
-				fmt.Sprintf("sinv:%d:%d:%d", siteID, invite.InviterId, inviteeID),
+				siteID,
+				invite.InviterId,
+				inviteeID,
 				rawComm,
 			)
 			if err != nil {

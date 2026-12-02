@@ -781,7 +781,8 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				}
 				return nil
 			}
-			if !Referral.IsEnabled() {
+			isNegative := netUSD.IsNegative()
+			if !isNegative && !Referral.IsEnabled() {
 				return markSettled()
 			}
 			var bindings []model.ReferralBinding
@@ -792,24 +793,26 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				return markSettled()
 			}
 			binding := bindings[0]
-			var invitee model.User
-			if err := tx.Select("id", "site_id", "role").Where("id = ?", inviteeUserID).First(&invitee).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
+			if !isNegative {
+				var invitee model.User
+				if err := tx.Select("id", "site_id", "role").Where("id = ?", inviteeUserID).First(&invitee).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return markSettled()
+					}
+					return err
+				}
+				if invitee.SiteId != 0 || invitee.Role >= common.RoleAdminUser {
 					return markSettled()
 				}
-				return err
-			}
-			if invitee.SiteId != 0 || invitee.Role >= common.RoleAdminUser {
-				return markSettled()
-			}
-			var inviteeSiteOwners int64
-			if err := tx.Model(&model.ReferralAffiliate{}).
-				Where("site_id = 0 AND user_id = ? AND site_owner_since > 0", inviteeUserID).
-				Count(&inviteeSiteOwners).Error; err != nil {
-				return err
-			}
-			if inviteeSiteOwners > 0 {
-				return markSettled()
+				var inviteeSiteOwners int64
+				if err := tx.Model(&model.ReferralAffiliate{}).
+					Where("site_id = 0 AND user_id = ? AND site_owner_since > 0", inviteeUserID).
+					Count(&inviteeSiteOwners).Error; err != nil {
+					return err
+				}
+				if inviteeSiteOwners > 0 {
+					return markSettled()
+				}
 			}
 			// Canonical referral lock order: Affiliate -> Account.
 			var affiliate model.ReferralAffiliate
@@ -819,23 +822,59 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				}
 				return err
 			}
-			if affiliate.UserId == inviteeUserID || affiliate.Status != model.ReferralAffiliateStatusApproved || affiliate.SiteOwnerSince > 0 {
+			if affiliate.UserId == inviteeUserID {
 				return markSettled()
 			}
-			var inviter model.User
-			if err := tx.Select("id", "site_id", "status", "role").Where("id = ?", affiliate.UserId).First(&inviter).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return markSettled()
+			liveEligible := Referral.IsEnabled() && affiliate.Status == model.ReferralAffiliateStatusApproved && affiliate.SiteOwnerSince == 0
+			if liveEligible {
+				var inviter model.User
+				if err := tx.Select("id", "site_id", "status", "role").Where("id = ?", affiliate.UserId).First(&inviter).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						liveEligible = false
+					} else {
+						return err
+					}
+				} else if inviter.Status != common.UserStatusEnabled || inviter.SiteId != 0 || inviter.Role >= common.RoleAdminUser {
+					liveEligible = false
 				}
-				return err
-			}
-			if inviter.Status != common.UserStatusEnabled || inviter.SiteId != 0 || inviter.Role >= common.RoleAdminUser {
-				return markSettled()
 			}
 			// Option A live rate (percentage, e.g. 10 = 10%).
-			rate, ok := AffiliateRate(&affiliate)
-			if !ok || !rate.IsPositive() {
-				return markSettled()
+			rate := decimal.Zero
+			usedHistoricalRate := false
+			priorSettledCap := decimal.Zero
+			if liveEligible {
+				if liveRate, ok := AffiliateRate(&affiliate); ok && liveRate.IsPositive() {
+					rate = liveRate
+				}
+			}
+			if !rate.IsPositive() {
+				if !isNegative {
+					return markSettled()
+				}
+				// Negative consumption refunds arriving after referral disablement, affiliate
+				// suspension/site-owner transition, or zero-rate change must still record
+				// clawback into adty_commission_offsets using the last settled rate for this pair.
+				var priorComms []model.ReferralCommission
+				if err := tx.Select("id", "rate", "commission_amount").
+					Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ?",
+						model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID).
+					Order("id DESC").
+					Find(&priorComms).Error; err != nil {
+					return err
+				}
+				if len(priorComms) == 0 || !priorComms[0].Rate.IsPositive() {
+					return markSettled()
+				}
+				rate = priorComms[0].Rate
+				for _, pc := range priorComms {
+					if pc.CommissionAmount.IsPositive() {
+						priorSettledCap = priorSettledCap.Add(pc.CommissionAmount)
+					}
+				}
+				if !priorSettledCap.IsPositive() {
+					return markSettled()
+				}
+				usedHistoricalRate = true
 			}
 			// S04-P1-02: Include the sorted event ID batch hash in source_trade_no and
 			// ExternalRefId (matching Steps 1 & 2) so rerunning the same hour slot after
@@ -870,10 +909,13 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			priorGross := priorBase.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
 			cumGross := priorBase.Add(netUSD).Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
 			rawComm := cumGross.Sub(priorGross)
-			effective, _, err := applyAdtyCommissionOffsetTx(
+			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
+				rawComm = priorSettledCap.Neg().Round(6)
+			}
+			effective, _, err := applyMainReferralCrossBucketOffsetTx(
 				tx,
-				model.AdtyCommissionOffsetScopeMainReferral,
-				fmt.Sprintf("mref:%d:%d", affiliate.Id, inviteeUserID),
+				affiliate.Id,
+				inviteeUserID,
 				rawComm,
 			)
 			if err != nil {

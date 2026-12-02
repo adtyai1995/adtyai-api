@@ -81,6 +81,9 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 	case model.AdtyStaffFundingSourceMargin:
 		kind = model.AdtySiteWalletMargin
 		marginExcessOnly = true
+		if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
 	default:
 		return common.NewMessage("Select an authorized funding source")
 	}

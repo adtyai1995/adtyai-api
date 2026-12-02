@@ -768,6 +768,67 @@ func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.Adty
 	return settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, false)
 }
 
+// adtyBatchLoadPartnerRootCreatedAtTx loads the original root consumption
+// created_at for negative refund earning events (Quota < 0 with RootOperationKey)
+// so partner referral eligibility windows (ReferrerBoundAt / ReferrerStoppedAt /
+// referrer ClosedAt) are evaluated against the original consumption timestamp
+// rather than the delayed refund timestamp.
+func adtyBatchLoadPartnerRootCreatedAtTx(tx *gorm.DB, events []model.AdtySiteEarningEvent) (map[string]int64, error) {
+	rootKeys := make([]string, 0)
+	seen := make(map[string]struct{})
+	for i := range events {
+		ev := &events[i]
+		rk := strings.TrimSpace(ev.RootOperationKey)
+		if ev.Quota >= 0 || rk == "" || rk == ev.OperationKey {
+			continue
+		}
+		if _, ok := seen[rk]; ok {
+			continue
+		}
+		seen[rk] = struct{}{}
+		rootKeys = append(rootKeys, rk)
+	}
+	if len(rootKeys) == 0 {
+		return nil, nil
+	}
+	result := make(map[string]int64, len(rootKeys))
+	const chunkSize = 1000
+	type rootRow struct {
+		OperationKey string
+		CreatedAt    int64
+	}
+	for start := 0; start < len(rootKeys); start += chunkSize {
+		end := min(start+chunkSize, len(rootKeys))
+		var rows []rootRow
+		if err := tx.Model(&model.AdtySiteEarningEvent{}).
+			Select("operation_key, created_at").
+			Where("operation_key IN ?", rootKeys[start:end]).
+			Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.OperationKey != "" && r.CreatedAt > 0 {
+				result[r.OperationKey] = r.CreatedAt
+			}
+		}
+	}
+	return result, nil
+}
+
+func adtyPartnerCutoffTime(ev *model.AdtySiteEarningEvent, rootCreated map[string]int64) int64 {
+	if ev == nil {
+		return 0
+	}
+	if ev.Quota < 0 && len(rootCreated) > 0 {
+		if rk := strings.TrimSpace(ev.RootOperationKey); rk != "" {
+			if ts, ok := rootCreated[rk]; ok && ts > 0 {
+				return ts
+			}
+		}
+	}
+	return ev.CreatedAt
+}
+
 func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool) (bool, error) {
 	hourSlot = strings.TrimSpace(hourSlot)
 	batchHash = strings.TrimSpace(batchHash)
@@ -848,6 +909,25 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	}
 	effective = effective.Round(8)
 	offsetApplied = offsetApplied.Round(8)
+	if grossUSD.IsNegative() && referrerSite.Status == model.AdtySiteStatusClosed {
+		suffixHash := batchHash
+		if suffixHash == "" {
+			suffixHash = adtyHourlyStringBatchHash([]string{
+				"partner-neg",
+				strconv.Itoa(referredSite.Id),
+				hourSlot,
+				grossUSD.StringFixed(8),
+				strconv.FormatInt(now, 10),
+			})
+		}
+		if err := settleAdtySiteCloseResidualNegativeTx(
+			tx,
+			referrerSite,
+			fmt.Sprintf("post-close-p:%d:%s:%s", referredSite.Id, hourSlot, suffixHash),
+		); err != nil {
+			return false, err
+		}
+	}
 
 	idemKey := fmt.Sprintf("site-partner:%d:%d:%s", referrerSite.Id, referredSite.Id, hourSlot)
 	if batchHash != "" {
@@ -948,7 +1028,11 @@ func settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSite
 		if referrerSite == nil || referredSite == nil {
 			return nil
 		}
-		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+		if referrerSite.Status == model.AdtySiteStatusClosed {
+			if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+		} else if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
 		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, preStopCutoffVerified)
@@ -1002,7 +1086,11 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 		if referrerSite.Status == model.AdtySiteStatusDeleting || referredSite.ReferrerSiteId != referrerSite.Id {
 			return nil
 		}
-		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+		if referrerSite.Status == model.AdtySiteStatusClosed {
+			if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+		} else if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
 		var existingRaw model.ReferralCommission
@@ -1013,24 +1101,20 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 			return res.Error
 		}
 		// Compute authoritative eligible projected supply INSIDE the locked transaction
-		// using the locked site cutoff timestamps so concurrent Step 1 batches can never cause stale negative deltas.
+		// using the locked site cutoff timestamps (evaluating negative refunds against
+		// their original root consumption timestamp).
 		stopCutoff := referredSite.ReferrerStoppedAt
 		if referrerSite.ClosedAt > 0 && (stopCutoff == 0 || referrerSite.ClosedAt < stopCutoff) {
 			stopCutoff = referrerSite.ClosedAt
 		}
 		totalSupplyNetUSD := decimal.Zero
+		var maxSettledAt int64
 		lastOpKey := ""
 		const eventBatch = 1000
 		for {
 			var events []model.AdtySiteEarningEvent
 			eq := tx.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
 				referredSite.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
-			if referredSite.ReferrerBoundAt > 0 {
-				eq = eq.Where("created_at >= ?", referredSite.ReferrerBoundAt)
-			}
-			if stopCutoff > 0 {
-				eq = eq.Where("created_at <= ?", stopCutoff)
-			}
 			if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
 				return err
 			}
@@ -1042,7 +1126,21 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 			if loadErr != nil {
 				return loadErr
 			}
+			rootCreated, rootErr := adtyBatchLoadPartnerRootCreatedAtTx(tx, events)
+			if rootErr != nil {
+				return rootErr
+			}
 			for i := range events {
+				if events[i].SettledAt > maxSettledAt {
+					maxSettledAt = events[i].SettledAt
+				}
+				partnerAt := adtyPartnerCutoffTime(&events[i], rootCreated)
+				if referredSite.ReferrerBoundAt > 0 && partnerAt < referredSite.ReferrerBoundAt {
+					continue
+				}
+				if stopCutoff > 0 && partnerAt > stopCutoff {
+					continue
+				}
 				var opPtr *model.BillingOperation
 				if op, found := opsByKey[events[i].OperationKey]; found {
 					opCopy := op
@@ -1081,6 +1179,16 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 		}
 		deltaSupply := totalSupplyNetUSD.Sub(existingBase).Round(8)
 		if deltaSupply.IsZero() {
+			// Advance settle_at watermark past maxSettledAt so catch-up queries
+			// comparing e.settled_at >= rc.settle_at do not repeatedly rescan no-op slots.
+			if res.RowsAffected > 0 && maxSettledAt >= existingRaw.SettleAt {
+				nextWatermark := max(now, maxSettledAt+1)
+				if err := tx.Model(&model.ReferralCommission{}).
+					Where("id = ?", existingRaw.Id).
+					Update("settle_at", nextWatermark).Error; err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, true)

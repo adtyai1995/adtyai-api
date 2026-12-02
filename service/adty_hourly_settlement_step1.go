@@ -109,7 +109,11 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					}
 				} else if activeRefID > 0 && id == activeRefID && referrerSite != nil &&
 					referrerSite.Status != model.AdtySiteStatusDeleting {
-					if err := preLockAdtySiteWalletsTx(tx, activeRefID, model.AdtySiteWalletEarnings); err != nil {
+					if referrerSite.Status == model.AdtySiteStatusClosed {
+						if err := preLockAdtySiteWalletsTx(tx, activeRefID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+							return err
+						}
+					} else if err := preLockAdtySiteWalletsTx(tx, activeRefID, model.AdtySiteWalletEarnings); err != nil {
 						return err
 					}
 				}
@@ -283,6 +287,10 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 				if loadErr != nil {
 					return loadErr
 				}
+				partnerRootCreated, rootErr := adtyBatchLoadPartnerRootCreatedAtTx(tx, earningEvents)
+				if rootErr != nil {
+					return rootErr
+				}
 				settledAt := nowUnix
 				if settledAt <= 0 {
 					settledAt = time.Now().Unix()
@@ -379,11 +387,13 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						totalSpreadUSD = totalSpreadUSD.Add(earning)
 					}
 					if activeRefID > 0 && referrerSite != nil && referrerSite.Status != model.AdtySiteStatusDeleting &&
-						ev.ReviewStatus != model.AdtyEarningOriginalSkipped &&
-						ev.CreatedAt >= site.ReferrerBoundAt &&
-						(site.ReferrerStoppedAt == 0 || ev.CreatedAt <= site.ReferrerStoppedAt) &&
-						(referrerSite.ClosedAt == 0 || ev.CreatedAt <= referrerSite.ClosedAt) {
-						totalPartnerSupplyUSD = totalPartnerSupplyUSD.Add(adtyPartnerEligibleSupplyUSD(ev, platform))
+						ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+						partnerAt := adtyPartnerCutoffTime(ev, partnerRootCreated)
+						if partnerAt >= site.ReferrerBoundAt &&
+							(site.ReferrerStoppedAt == 0 || partnerAt <= site.ReferrerStoppedAt) &&
+							(referrerSite.ClosedAt == 0 || partnerAt <= referrerSite.ClosedAt) {
+							totalPartnerSupplyUSD = totalPartnerSupplyUSD.Add(adtyPartnerEligibleSupplyUSD(ev, platform))
+						}
 					}
 				}
 				for i := range buckets {
@@ -488,7 +498,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						// immediately offset post-close residual negative from unencumbered margin
 						// so the archived owner's margin refund & account deletion never deadlock.
 						if site.Status == model.AdtySiteStatusClosed {
-							if err := settleAdtySiteCloseResidualNegativeTx(tx, site, "post-close-hour:"+hourSlot); err != nil {
+							if err := settleAdtySiteCloseResidualNegativeTx(tx, site, "post-close-hour:"+hourSlot+":"+earnBatchHash); err != nil {
 								return err
 							}
 						}
@@ -719,7 +729,7 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 			[]string{model.AdtySiteStatusPending, model.AdtySiteStatusDeleting}).
 		Joins("LEFT JOIN referral_commissions rc ON rc.program_kind = ? AND rc.site_id = s.referrer_site_id AND rc.referred_site_id = e.site_id AND rc.hour_slot = e.hour_slot",
 			model.ReferralProgramSitePartner).
-		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND (rc.id IS NULL OR e.created_at > rc.settle_at)",
+		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND (rc.id IS NULL OR e.settled_at >= rc.settle_at OR e.created_at > rc.settle_at)",
 			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped}).
 		Order("e.hour_slot ASC, e.site_id ASC").
 		Scan(&pairs).Error; err != nil {

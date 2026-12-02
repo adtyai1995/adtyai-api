@@ -348,6 +348,10 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			if site.Status != model.AdtySiteStatusClosing || site.CloseExecuteAt > now {
 				return nil
 			}
+			// Capture authoritative commit-time timestamp (>= scheduled/caller now)
+			// after acquiring the site lock so in-flight consumption occurring between
+			// FlushAdtySiteBeforeClose and tx commit is covered by closeAt and FlushAdtySiteAfterClose.
+			closeAt := max(now, time.Now().Unix())
 			// Re-verify child sites under lock; if any new referred child bound concurrently, retry in ascending order.
 			var currentChildIDs []int
 			if err := tx.Model(&model.AdtySite{}).
@@ -407,6 +411,15 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 					}
 					revokedTokens = append(revokedTokens, ownerTokens...)
 				}
+				hasPATTable, patTblErr := model.AdtyTableExists(tx, &model.UserAccessToken{})
+				if patTblErr != nil {
+					return patTblErr
+				}
+				if hasPATTable {
+					if _, err := model.DeleteUserAccessTokensWithTx(tx, site.OwnerUserId); err != nil {
+						return err
+					}
+				}
 			}
 			if err := InheritAdtyVouchersOnCloseTx(tx, site.Id, moved); err != nil {
 				return err
@@ -418,6 +431,114 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			if hasWalletTable {
 				if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
 					return err
+				}
+				// Flush any in-flight operating principal events (consumes and refunds committed
+				// between FlushAdtySiteBeforeClose and this close tx) into the operating wallet
+				// BEFORE debiting movedPrincipal so in-flight refunds cannot trigger false
+				// operating_shortfall or leave ghost operating balance post-close.
+				hasOpTable, opTblErr := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
+				if opTblErr != nil {
+					return opTblErr
+				}
+				if hasOpTable {
+					var pendingOpEvents []model.AdtyOperatingPrincipalEvent
+					if err := model.AdtyLockForUpdate(tx).
+						Where("event_type = ? AND site_id = ? AND settled = ?", model.AdtyPrincipalEventTypeOperating, site.Id, false).
+						Order("id ASC").
+						Find(&pendingOpEvents).Error; err != nil {
+						return err
+					}
+					if len(pendingOpEvents) > 0 {
+						var netOpQuota int64
+						opIDs := make([]int64, 0, len(pendingOpEvents))
+						for _, ev := range pendingOpEvents {
+							netOpQuota += ev.Quota
+							opIDs = append(opIDs, ev.Id)
+						}
+						opBatchHash := adtyHourlyInt64BatchHash(opIDs)
+						closeHourSlot := time.Unix(closeAt, 0).In(model.AdtyBusinessLocation(nil)).Format("2006-01-02T15")
+						if netOpQuota != 0 {
+							netOpUSD := decimal.NewFromInt(netOpQuota).Div(common.QuotaPerUnitDecimal()).Round(8)
+							if !netOpUSD.IsZero() {
+								changeType := "principal_refund"
+								if netOpUSD.IsNegative() {
+									changeType = "principal_consume"
+								}
+								postDelta := netOpUSD
+								if postDelta.IsNegative() {
+									var opWallet model.AdtySiteWallet
+									res := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletOperating).Limit(1).Find(&opWallet)
+									if res.Error != nil {
+										return res.Error
+									}
+									availOp := decimal.Zero
+									if res.RowsAffected > 0 {
+										availOp = opWallet.Balance.Sub(opWallet.FrozenUSD).Sub(opWallet.ExcessFrozenUSD).Round(8)
+										if availOp.IsNegative() {
+											availOp = decimal.Zero
+										}
+									}
+									if postDelta.Abs().GreaterThan(availOp) {
+										shortfall := postDelta.Abs().Sub(availOp).Round(8)
+										if availOp.IsPositive() {
+											postDelta = availOp.Neg()
+										} else {
+											postDelta = decimal.Zero
+										}
+										common.SysError(common.LogText(
+											"site close preflush operating shortfall site=%d requested=%s available=%s shortfall=%s",
+											site.Id, netOpUSD.StringFixed(8), availOp.StringFixed(8), shortfall.StringFixed(8),
+										))
+										if hasAnomalyTable, tblErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); tblErr != nil {
+											return tblErr
+										} else if hasAnomalyTable {
+											if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
+												Kind:       AdtyAnomalyOperatingShortfall,
+												Ref:        fmt.Sprintf("site:%d:close-preflush:%s", site.Id, opBatchHash),
+												OrderRef:   "",
+												SiteID:     site.Id,
+												AccountID:  0,
+												Difference: shortfall.StringFixed(8),
+												Evidence: mustAnomalyEvidence(map[string]any{
+													"site_id":       site.Id,
+													"owner_user_id": site.OwnerUserId,
+													"requested_usd": netOpUSD.StringFixed(8),
+													"available_usd": availOp.StringFixed(8),
+													"posted_usd":    postDelta.StringFixed(8),
+													"shortfall_usd": shortfall.StringFixed(8),
+													"event_count":   len(opIDs),
+													"reason":        "site close in-flight operating debit exceeded operating wallet balance",
+												}),
+											}); err != nil {
+												return err
+											}
+										}
+									}
+								}
+								if !postDelta.IsZero() {
+									if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletOperating, postDelta, AdtySiteWalletChange{
+										Type:           changeType,
+										RefType:        "site_close",
+										RefID:          fmt.Sprintf("site:%d", site.Id),
+										Reason:         "Site close in-flight operating principal flush",
+										IdempotencyKey: fmt.Sprintf("operating:close-preflush:%d:%s", site.Id, opBatchHash),
+										AllowOverdraft: false,
+									}); err != nil {
+										return err
+									}
+								}
+							}
+						}
+						const opUpdateChunk = 1000
+						for start := 0; start < len(opIDs); start += opUpdateChunk {
+							end := min(start+opUpdateChunk, len(opIDs))
+							if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+								Where("id IN ?", opIDs[start:end]).
+								Updates(map[string]any{"settled": true, "hour_slot": closeHourSlot}).Error; err != nil {
+								return err
+							}
+						}
+					}
 				}
 				if movedPrincipal > 0 {
 					// R3-015: Debit the migrated customer principal from the closing site's operating
@@ -484,7 +605,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				return err
 			}
 			// 主站没有在用的分站客户行；原站成员关系归档保留，不删除，以便追溯原始站点。
-			if err := model.ArchiveAdtySiteCustomersOnCloseTx(tx, moved, site.Id, now); err != nil {
+			if err := model.ArchiveAdtySiteCustomersOnCloseTx(tx, moved, site.Id, closeAt); err != nil {
 				return err
 			}
 			// R14-031: Require reconfirmation of closed-site Telegram bindings after users
@@ -513,7 +634,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				// R7-27 & R8-16: Stop pending/failed/in-flight subsite system email retries once the site closes.
 				if err := tx.Model(&model.AdtyOutboxDelivery{}).
 					Where("channel = ? AND site_id = ? AND status IN ?", model.AdtyOutboxChannelEmail, site.Id, []string{AdtySystemEmailStatusPending, AdtySystemEmailStatusFailed, AdtySystemEmailStatusSending}).
-					Updates(map[string]any{"status": AdtySystemEmailStatusDead, "body_cipher": "", "last_error": "site closed", "updated_at": now}).Error; err != nil {
+					Updates(map[string]any{"status": AdtySystemEmailStatusDead, "body_cipher": "", "last_error": "site closed", "updated_at": closeAt}).Error; err != nil {
 					return err
 				}
 			}
@@ -524,13 +645,13 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			if hasTeamInviteTable {
 				if err := tx.Model(&model.AdtyTeamInvite{}).
 					Where("kind = ? AND site_id = ? AND used_at = 0 AND revoked_at = 0", model.AdtyTeamInviteKindRegistration, site.Id).
-					Update("revoked_at", now).Error; err != nil {
+					Update("revoked_at", closeAt).Error; err != nil {
 					return err
 				}
 			}
 			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(map[string]any{
 				"status":                      model.AdtySiteStatusClosed,
-				"closed_at":                   now,
+				"closed_at":                   closeAt,
 				"close_transfer_to":           target,
 				"pending_cost_factor":         gorm.Expr("NULL"),
 				"pending_cost_factor_at":      0,
@@ -539,7 +660,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			}).Error; err != nil {
 				return err
 			}
-			if err := StopAdtySitePartnerReferralsOnCloseTx(tx, site.Id, now); err != nil {
+			if err := StopAdtySitePartnerReferralsOnCloseTx(tx, site.Id, closeAt); err != nil {
 				return err
 			}
 			hasSitePriceTable, err := model.AdtyTableExists(tx, &model.AdtySitePrice{})
@@ -553,7 +674,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 					return err
 				}
 			}
-			site.Status, site.ClosedAt, site.CloseTransferTo = model.AdtySiteStatusClosed, now, target
+			site.Status, site.ClosedAt, site.CloseTransferTo = model.AdtySiteStatusClosed, closeAt, target
 			closed = site
 			if err := adtyCloseDomainIntentsTx(tx, site.Id); err != nil {
 				return err
@@ -603,7 +724,8 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 	}
 	if closed.Id > 0 {
 		model.InvalidateAdtyTelegramChallengesBySite(closed.Id)
-		if tailErr := FlushAdtySiteAfterClose(closed.Id, referredChildIDs, now); tailErr != nil {
+		flushAt := max(now, closed.ClosedAt, time.Now().Unix())
+		if tailErr := FlushAdtySiteAfterClose(closed.Id, referredChildIDs, flushAt); tailErr != nil {
 			common.SysError(common.LogText("site close post-commit tail flush failed site=%d: %s", closed.Id, tailErr.Error()))
 		}
 		adtyRemoveDomainsOfClosedSite(&closed)
