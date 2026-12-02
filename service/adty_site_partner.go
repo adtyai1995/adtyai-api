@@ -119,7 +119,7 @@ func ParseAdtyPartnerCookie(raw string, now time.Time) (string, error) {
 func SetAdtyPartnerCookie(c *gin.Context, code string) error {
 	value, err := BuildAdtyPartnerCookie(code, time.Now())
 	if err != nil {
-		return er
+		return err
 	}
 	maxAge := adtyPartnerCookieTTLDays * 86400
 	secure := adtyReferralCookieSecure(c)
@@ -161,12 +161,12 @@ func validateActivePartnerCodeTx(tx *gorm.DB, rawCode string) (*model.AdtySite, 
 	var site model.AdtySite
 	res := tx.Where("partner_code = ?", normalized).Limit(1).Find(&site)
 	if res.Error != nil {
-		return nil, res.Erro
+		return nil, res.Error
 	}
 	if res.RowsAffected == 0 {
 		res = tx.Where("UPPER(partner_code) = ?", normalized).Limit(1).Find(&site)
 		if res.Error != nil {
-			return nil, res.Erro
+			return nil, res.Error
 		}
 	}
 	if res.RowsAffected == 0 || site.Id == 0 || site.Status != model.AdtySiteStatusActive {
@@ -223,7 +223,7 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 			if errors.Is(err, ErrAdtyPartnerCodeInvalid) {
 				return nil, "", ErrAdtyPartnerCodeInvalid
 			}
-			return nil, "", er
+			return nil, "", err
 		}
 		referrerSite = site
 		resolvedCode = explicitCode
@@ -239,7 +239,7 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 				resolvedCode = strings.TrimSpace(*site.PartnerCode)
 			}
 		} else if err != nil && !errors.Is(err, ErrAdtyPartnerCodeInvalid) {
-			return nil, "", er
+			return nil, "", err
 		}
 	}
 
@@ -259,7 +259,7 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 		IpHash:          HashReferralRiskValue(ip),
 	}
 	if err := model.DB.Create(lead).Error; err != nil {
-		return nil, "", er
+		return nil, "", err
 	}
 
 	leadCopy := *lead
@@ -308,10 +308,10 @@ func notifyRootNewPartnerLead(lead *model.AdtyPartnerLead, referrerSite *model.A
 
 	eventID := fmt.Sprintf("partner_lead:%d", lead.Id)
 	notifyAdminsWithEventID(eventID, adtyNotifyTypePartnerLead, func(_ int, role int, _ dto.UserSetting) bool {
-		return role == common.RoleRootUse
+		return role == common.RoleRootUser
 	}, func(lang string) (string, string) {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
-			var b strings.Builde
+			var b strings.Builder
 			fmt.Fprintf(&b, "收到新的分站合作意向申请 #%d。\n", lead.Id)
 			fmt.Fprintf(&b, "联系人：%s\n", safeName)
 			fmt.Fprintf(&b, "联系方式：%s (%s)\n", lead.ContactChannel, safeValue)
@@ -324,7 +324,7 @@ func notifyRootNewPartnerLead(lead *model.AdtyPartnerLead, referrerSite *model.A
 			}
 			return fmt.Sprintf("新的分站合作意向 #%d", lead.Id), b.String()
 		}
-		var b strings.Builde
+		var b strings.Builder
 		fmt.Fprintf(&b, "A new reseller partner lead #%d has been submitted.\n", lead.Id)
 		fmt.Fprintf(&b, "Contact: %s\n", safeName)
 		fmt.Fprintf(&b, "Channel: %s (%s)\n", lead.ContactChannel, safeValue)
@@ -343,7 +343,7 @@ func queueRootPartnerLeadTelegramNotices(lead *model.AdtyPartnerLead, referrerSi
 	if lead == nil || lead.Id <= 0 || model.DB == nil {
 		return
 	}
-	var rootUsers []model.Use
+	var rootUsers []model.User
 	if err := model.DB.Select("id").
 		Where("site_id = 0 AND staff_site_id = 0 AND status = ? AND role >= ?", common.UserStatusEnabled, common.RoleRootUser).
 		Order("id ASC").
@@ -360,7 +360,7 @@ func queueRootPartnerLeadTelegramNotices(lead *model.AdtyPartnerLead, referrerSi
 	safeVol := redactAdtySecrets(lead.EstimatedVolume)
 	safeNote := redactAdtySecrets(lead.Note)
 
-	var zhBuf, enBuf strings.Builde
+	var zhBuf, enBuf strings.Builder
 	fmt.Fprintf(&zhBuf, "[分站合作意向 #%d]\n联系人：%s\n联系方式：%s: %s\n来源：%s",
 		lead.Id, safeName, lead.ContactChannel, safeValue, sourceZh)
 	if safeVol != "" {
@@ -419,14 +419,14 @@ func ListAdtyPartnerLeads(status string, page, pageSize int) ([]AdtyPartnerLeadA
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	if total == 0 {
 		return []AdtyPartnerLeadAdminItem{}, 0, nil
 	}
 	var rows []model.AdtyPartnerLead
 	if err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	siteIDSet := map[int]struct{}{}
 	reviewerIDs := make([]int, 0, len(rows))
@@ -449,7 +449,7 @@ func ListAdtyPartnerLeads(status string, page, pageSize int) ([]AdtyPartnerLeadA
 		}
 		var sites []model.AdtySite
 		if err := model.DB.Select("id", "subdomain", "root_domain", "brand").Where("id IN ?", siteIDs).Find(&sites).Error; err != nil {
-			return nil, 0, er
+			return nil, 0, err
 		}
 		for _, s := range sites {
 			sitesByID[s.Id] = s
@@ -477,7 +477,7 @@ func ListAdtyPartnerLeads(status string, page, pageSize int) ([]AdtyPartnerLeadA
 // RejectAdtyPartnerLead rejects a pending partner lead and records an admin audit entry.
 func RejectAdtyPartnerLead(leadID int64, operatorID int, reviewNote string) (*model.AdtyPartnerLead, error) {
 	lead, _, err := RejectAdtyPartnerLeadWithAudit(leadID, operatorID, reviewNote)
-	return lead, er
+	return lead, err
 }
 
 func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote string, clientIP ...string) (*model.AdtyPartnerLead, string, error) {
@@ -493,7 +493,7 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtyPartnerLeadNotFound
 			}
-			return er
+			return err
 		}
 		if lead.Status != model.AdtyPartnerLeadStatusPending {
 			return common.NewMessage("Partner lead has already been processed")
@@ -506,13 +506,13 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 			"review_note": note,
 		}
 		if err := tx.Model(&model.AdtyPartnerLead{}).Where("id = ?", lead.Id).Updates(updates).Error; err != nil {
-			return er
+			return err
 		}
 		lead.Status = model.AdtyPartnerLeadStatusRejected
 		lead.ReviewedBy = operatorID
 		lead.ReviewedAt = now
 		lead.ReviewNote = note
-		var auditErr erro
+		var auditErr error
 		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(
 			tx, operatorID, 0, "partner_lead", strconv.FormatInt(lead.Id, 10),
 			"adty.partner_lead.reject", note, "", firstAdtyAuditIP(clientIP...),
@@ -520,10 +520,10 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 			map[string]any{"status": lead.Status, "review_note": note},
 			model.AuditResultSuccess,
 		)
-		return auditEr
+		return auditErr
 	})
 	if err != nil {
-		return nil, "", er
+		return nil, "", err
 	}
 	eventID := ""
 	if auditEvent != nil {
@@ -546,7 +546,7 @@ type AdtySitePartnerManageInput struct {
 // on an existing site: 7-day late bind, rate adjustment/reset, or stop referral.
 func ManageAdtySitePartnerReferral(siteID, operatorID int, input AdtySitePartnerManageInput) (*model.AdtySite, error) {
 	site, _, err := ManageAdtySitePartnerReferralWithAudit(siteID, operatorID, input)
-	return site, er
+	return site, err
 }
 
 func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySitePartnerManageInput) (*model.AdtySite, string, error) {
@@ -569,7 +569,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 	}
 	if hasRate {
 		if err := validateAdtyPartnerRate(*input.RatePercent); err != nil {
-			return nil, "", er
+			return nil, "", err
 		}
 	}
 	reason := truncateText(strings.TrimSpace(input.Reason), 1000)
@@ -585,7 +585,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			if bindCode != "" {
 				foundRef, refErr := validateActivePartnerCodeTx(tx, bindCode)
 				if refErr != nil {
-					return refEr
+					return refErr
 				}
 				if targetRefID > 0 && targetRefID != foundRef.Id {
 					return common.NewMessage("Referrer site ID and partner code do not match")
@@ -605,7 +605,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 				var row model.AdtySite
 				res := model.AdtyLockForUpdate(tx).Where("id = ?", id).Limit(1).Find(&row)
 				if res.Error != nil {
-					return res.Erro
+					return res.Error
 				}
 				if res.RowsAffected == 0 {
 					continue
@@ -655,7 +655,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 					ReferrerSiteId int
 				}
 				if err := tx.Model(&model.AdtySite{}).Select("referrer_site_id").Where("id = ?", cursorRefID).Limit(1).Scan(&parent).Error; err != nil {
-					return er
+					return err
 				}
 				cursorRefID = parent.ReferrerSiteId
 			}
@@ -678,11 +678,11 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 				"referrer_late_bound": true,
 			}
 			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
-				return er
+				return err
 			}
-			var auditErr erro
+			var auditErr error
 			auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "partner_bind", operatorID, oldSnap, updates, reason)
-			return auditEr
+			return auditErr
 		}
 
 		var site model.AdtySite
@@ -690,7 +690,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtySiteNotFound
 			}
-			return er
+			return err
 		}
 		if site.ReferrerSiteId <= 0 {
 			return common.NewMessage("Site has no partner referrer")
@@ -709,11 +709,11 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 				"referrer_stop_reason": reason,
 			}
 			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
-				return er
+				return err
 			}
-			var auditErr erro
+			var auditErr error
 			auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "partner_stop", operatorID, oldSnap, updates, reason)
-			return auditEr
+			return auditErr
 		}
 
 		// Update rate
@@ -735,14 +735,14 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			"referrer_rate": newRate,
 		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
-			return er
+			return err
 		}
-		var auditErr erro
+		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "partner_rate", operatorID, oldSnap, updates, reason)
-		return auditEr
+		return auditErr
 	})
 	if err != nil {
-		return nil, "", er
+		return nil, "", err
 	}
 	eventID := ""
 	if auditEvent != nil {
@@ -751,7 +751,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 	}
 	InvalidateAdtySiteCache()
 	updated, err := GetAdtySite(siteID)
-	return updated, eventID, er
+	return updated, eventID, err
 }
 
 // settleSitePartnerHourTx settles one hourly partner referral payout inside the
@@ -761,72 +761,11 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 // When batchHash is non-empty (atomic Step 1+2 settlement of a newly projected
 // earning-event batch), a subsequent late-reviewed batch for the same hourSlot
 // uses a distinct wallet ledger idempotency key and accumulates onto the existing
-// AdtySitePartnerEarning row. When batchHash is empty (durable recovery pass fo
+// AdtySitePartnerEarning row. When batchHash is empty (durable recovery pass for
 // an already-projected hourSlot), an existing AdtySitePartnerEarning row acts as
 // the idempotency guard and skips duplicate payout.
 func settleSitePartnerHourTx(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64) (bool, error) {
 	return settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, false)
-}
-
-// adtyBatchLoadPartnerRootCreatedAtTx loads the original root consumption
-// created_at for negative refund earning events (Quota < 0 with RootOperationKey)
-// so partner referral eligibility windows (ReferrerBoundAt / ReferrerStoppedAt /
-// referrer ClosedAt) are evaluated against the original consumption timestamp
-// rather than the delayed refund timestamp.
-func adtyBatchLoadPartnerRootCreatedAtTx(tx *gorm.DB, events []model.AdtySiteEarningEvent) (map[string]int64, error) {
-	rootKeys := make([]string, 0)
-	seen := make(map[string]struct{})
-	for i := range events {
-		ev := &events[i]
-		rk := strings.TrimSpace(ev.RootOperationKey)
-		if ev.Quota >= 0 || rk == "" || rk == ev.OperationKey {
-			continue
-		}
-		if _, ok := seen[rk]; ok {
-			continue
-		}
-		seen[rk] = struct{}{}
-		rootKeys = append(rootKeys, rk)
-	}
-	if len(rootKeys) == 0 {
-		return nil, nil
-	}
-	result := make(map[string]int64, len(rootKeys))
-	const chunkSize = 1000
-	type rootRow struct {
-		OperationKey string
-		CreatedAt    int64
-	}
-	for start := 0; start < len(rootKeys); start += chunkSize {
-		end := min(start+chunkSize, len(rootKeys))
-		var rows []rootRow
-		if err := tx.Model(&model.AdtySiteEarningEvent{}).
-			Select("operation_key, created_at").
-			Where("operation_key IN ?", rootKeys[start:end]).
-			Scan(&rows).Error; err != nil {
-			return nil, er
-		}
-		for _, r := range rows {
-			if r.OperationKey != "" && r.CreatedAt > 0 {
-				result[r.OperationKey] = r.CreatedAt
-			}
-		}
-	}
-	return result, nil
-}
-
-func adtyPartnerCutoffTime(ev *model.AdtySiteEarningEvent, rootCreated map[string]int64) int64 {
-	if ev == nil {
-		return 0
-	}
-	if ev.Quota < 0 && len(rootCreated) > 0 {
-		if rk := strings.TrimSpace(ev.RootOperationKey); rk != "" {
-			if ts, ok := rootCreated[rk]; ok && ts > 0 {
-				return ts
-			}
-		}
-	}
-	return ev.CreatedAt
 }
 
 func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool) (bool, error) {
@@ -855,7 +794,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, referrerSite.Id, referredSite.Id).
 		Limit(1).Find(&existingRaw)
 	if res.Error != nil {
-		return false, res.Erro
+		return false, res.Error
 	}
 	if res.RowsAffected > 0 && batchHash == "" {
 		return false, nil
@@ -884,13 +823,13 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		referrerHoldReason := strings.TrimSpace(referrerSite.SettleHoldReason)
 		hasReferrerReview := false
 		if hasEarnTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); tblErr != nil {
-			return false, tblEr
+			return false, tblErr
 		} else if hasEarnTable {
 			var unresolved int64
 			if err := tx.Model(&model.AdtySiteEarningEvent{}).
 				Where("site_id = ? AND review_status = ?", referrerSite.Id, model.AdtyEarningNeedsReview).
 				Count(&unresolved).Error; err != nil {
-				return false, er
+				return false, err
 			}
 			hasReferrerReview = unresolved > 0
 			if !hasReferrerReview && referrerHoldReason == model.AdtyEarningReviewHoldReason {
@@ -905,29 +844,10 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	ownerKey := fmt.Sprintf("partner:%d:%d", referrerSite.Id, referredSite.Id)
 	effective, offsetApplied, err := applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
 	if err != nil {
-		return false, er
+		return false, err
 	}
 	effective = effective.Round(8)
 	offsetApplied = offsetApplied.Round(8)
-	if grossUSD.IsNegative() && referrerSite.Status == model.AdtySiteStatusClosed {
-		suffixHash := batchHash
-		if suffixHash == "" {
-			suffixHash = adtyHourlyStringBatchHash([]string{
-				"partner-neg",
-				strconv.Itoa(referredSite.Id),
-				hourSlot,
-				grossUSD.StringFixed(8),
-				strconv.FormatInt(now, 10),
-			})
-		}
-		if err := settleAdtySiteCloseResidualNegativeTx(
-			tx,
-			referrerSite,
-			fmt.Sprintf("post-close-p:%d:%s:%s", referredSite.Id, hourSlot, suffixHash),
-		); err != nil {
-			return false, er
-		}
-	}
 
 	idemKey := fmt.Sprintf("site-partner:%d:%d:%s", referrerSite.Id, referredSite.Id, hourSlot)
 	if batchHash != "" {
@@ -944,7 +864,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			IdempotencyKey: idemKey,
 			AllowOverdraft: true,
 		}); err != nil {
-			return false, er
+			return false, err
 		}
 		credited = effective
 	}
@@ -960,7 +880,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				"credited_usd":       existing.CreditedUSD.Add(credited).Round(8),
 				"settle_at":          now,
 			}).Error; err != nil {
-			return false, er
+			return false, err
 		}
 		return true, nil
 	}
@@ -977,12 +897,12 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		SettledAt:          now,
 	})
 	if err := tx.Create(&earning).Error; err != nil {
-		return false, er
+		return false, err
 	}
 	return true, nil
 }
 
-// settleSitePartnerHourForSite settles one hourly partner referral payout fo
+// settleSitePartnerHourForSite settles one hourly partner referral payout for
 // (referrerSiteID, referredSiteID, hourSlot). Locks adty_sites in ascending ID
 // order to preserve canonical lock ordering.
 func settleSitePartnerHourForSite(referrerSiteID, referredSiteID int, hourSlot string, supplyNetUSD decimal.Decimal, now int64) (bool, error) {
@@ -1012,7 +932,7 @@ func settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSite
 			var row model.AdtySite
 			res := model.AdtyLockForUpdate(tx).Where("id = ?", id).Limit(1).Find(&row)
 			if res.Error != nil {
-				return res.Erro
+				return res.Error
 			}
 			if res.RowsAffected == 0 {
 				continue
@@ -1028,21 +948,17 @@ func settleSitePartnerHourForSiteWithBatchAndCutoff(referrerSiteID, referredSite
 		if referrerSite == nil || referredSite == nil {
 			return nil
 		}
-		if referrerSite.Status == model.AdtySiteStatusClosed {
-			if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-				return er
-			}
-		} else if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
-			return er
+		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+			return err
 		}
 		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, supplyNetUSD, batchHash, now, preStopCutoffVerified)
 		if err != nil {
-			return er
+			return err
 		}
 		settled = ok
 		return nil
 	})
-	return settled, er
+	return settled, err
 }
 
 // reconcileSitePartnerHourForSiteLockedTx recomputes total eligible projected
@@ -1067,7 +983,7 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 			var row model.AdtySite
 			res := model.AdtyLockForUpdate(tx).Where("id = ?", id).Limit(1).Find(&row)
 			if res.Error != nil {
-				return res.Erro
+				return res.Error
 			}
 			if res.RowsAffected == 0 {
 				continue
@@ -1086,37 +1002,37 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 		if referrerSite.Status == model.AdtySiteStatusDeleting || referredSite.ReferrerSiteId != referrerSite.Id {
 			return nil
 		}
-		if referrerSite.Status == model.AdtySiteStatusClosed {
-			if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-				return er
-			}
-		} else if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
-			return er
+		if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
+			return err
 		}
 		var existingRaw model.ReferralCommission
 		res := model.AdtyLockForUpdate(tx).
 			Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, referrerSite.Id, referredSite.Id).
 			Limit(1).Find(&existingRaw)
 		if res.Error != nil {
-			return res.Erro
+			return res.Error
 		}
 		// Compute authoritative eligible projected supply INSIDE the locked transaction
-		// using the locked site cutoff timestamps (evaluating negative refunds against
-		// their original root consumption timestamp).
+		// using the locked site cutoff timestamps so concurrent Step 1 batches can never cause stale negative deltas.
 		stopCutoff := referredSite.ReferrerStoppedAt
 		if referrerSite.ClosedAt > 0 && (stopCutoff == 0 || referrerSite.ClosedAt < stopCutoff) {
 			stopCutoff = referrerSite.ClosedAt
 		}
 		totalSupplyNetUSD := decimal.Zero
-		var maxSettledAt int64
 		lastOpKey := ""
 		const eventBatch = 1000
 		for {
 			var events []model.AdtySiteEarningEvent
 			eq := tx.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
 				referredSite.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
+			if referredSite.ReferrerBoundAt > 0 {
+				eq = eq.Where("created_at >= ?", referredSite.ReferrerBoundAt)
+			}
+			if stopCutoff > 0 {
+				eq = eq.Where("created_at <= ?", stopCutoff)
+			}
 			if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
-				return er
+				return err
 			}
 			if len(events) == 0 {
 				break
@@ -1124,23 +1040,9 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 			lastOpKey = events[len(events)-1].OperationKey
 			opsByKey, loadErr := adtyBatchLoadBillingOpsTx(tx, events)
 			if loadErr != nil {
-				return loadEr
-			}
-			rootCreated, rootErr := adtyBatchLoadPartnerRootCreatedAtTx(tx, events)
-			if rootErr != nil {
-				return rootEr
+				return loadErr
 			}
 			for i := range events {
-				if events[i].SettledAt > maxSettledAt {
-					maxSettledAt = events[i].SettledAt
-				}
-				partnerAt := adtyPartnerCutoffTime(&events[i], rootCreated)
-				if referredSite.ReferrerBoundAt > 0 && partnerAt < referredSite.ReferrerBoundAt {
-					continue
-				}
-				if stopCutoff > 0 && partnerAt > stopCutoff {
-					continue
-				}
 				var opPtr *model.BillingOperation
 				if op, found := opsByKey[events[i].OperationKey]; found {
 					opCopy := op
@@ -1148,7 +1050,7 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 				}
 				_, platform, _, splitErr := adtyDurableEarningSplitWithOp(&events[i], opPtr)
 				if splitErr != nil {
-					return splitEr
+					return splitErr
 				}
 				totalSupplyNetUSD = totalSupplyNetUSD.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
 			}
@@ -1167,7 +1069,7 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 			if err := tx.Model(&model.AdtySiteWalletLedger{}).
 				Where("site_id = ? AND ref_type = ? AND ref_id = ?", referrerSite.Id, "site_partner", refID).
 				Count(&priorLedgers).Error; err != nil {
-				return er
+				return err
 			}
 			batchHash = adtyHourlyStringBatchHash([]string{
 				"reconcile",
@@ -1179,26 +1081,16 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 		}
 		deltaSupply := totalSupplyNetUSD.Sub(existingBase).Round(8)
 		if deltaSupply.IsZero() {
-			// Advance settle_at watermark past maxSettledAt so catch-up queries
-			// comparing e.settled_at >= rc.settle_at do not repeatedly rescan no-op slots.
-			if res.RowsAffected > 0 && maxSettledAt >= existingRaw.SettleAt {
-				nextWatermark := max(now, maxSettledAt+1)
-				if err := tx.Model(&model.ReferralCommission{}).
-					Where("id = ?", existingRaw.Id).
-					Update("settle_at", nextWatermark).Error; err != nil {
-					return er
-				}
-			}
 			return nil
 		}
 		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, true)
 		if err != nil {
-			return er
+			return err
 		}
 		settled = ok
 		return nil
 	})
-	return settled, er
+	return settled, err
 }
 
 // StopAdtySitePartnerReferralsOnCloseTx stops partner referral payouts involving
@@ -1216,14 +1108,14 @@ func StopAdtySitePartnerReferralsOnCloseTx(tx *gorm.DB, closedSiteID int, now in
 			"referrer_stopped_at":  now,
 			"referrer_stop_reason": "referred_site_closed",
 		}).Error; err != nil {
-		return er
+		return err
 	}
 	return tx.Model(&model.AdtySite{}).
 		Where("referrer_site_id = ? AND referrer_stopped_at = 0", closedSiteID).
 		Updates(map[string]any{
 			"referrer_stopped_at":  now,
 			"referrer_stop_reason": "referrer_site_closed",
-		}).Erro
+		}).Error
 }
 
 type AdtyOwnerPartnerOverview struct {
@@ -1237,7 +1129,7 @@ type AdtyOwnerPartnerOverview struct {
 	PendingHourUSD     decimal.Decimal `json:"pending_hour_usd"`
 }
 
-// GetAdtyOwnerPartnerOverview returns partner referral summary for a site owne
+// GetAdtyOwnerPartnerOverview returns partner referral summary for a site owner
 // without disclosing any sensitive information about referred subsites.
 func GetAdtyOwnerPartnerOverview(site *model.AdtySite) (*AdtyOwnerPartnerOverview, error) {
 	if site == nil || site.Id <= 0 {
@@ -1258,24 +1150,24 @@ func GetAdtyOwnerPartnerOverview(site *model.AdtySite) (*AdtyOwnerPartnerOvervie
 	}
 	var referredCount int64
 	if err := model.DB.Model(&model.AdtySite{}).Where("referrer_site_id = ?", site.Id).Count(&referredCount).Error; err != nil {
-		return nil, er
+		return nil, err
 	}
 	totalEarnedUSD := decimal.Zero
 	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
-		return nil, er
+		return nil, err
 	}
 	if hasEarningTable {
 		if err := model.DB.Model(&model.ReferralCommission{}).
 			Select("COALESCE(SUM(credited_usd), 0)").
 			Where("program_kind = ? AND site_id = ?", model.ReferralProgramSitePartner, site.Id).
 			Scan(&totalEarnedUSD).Error; err != nil {
-			return nil, er
+			return nil, err
 		}
 	}
 	pendingHourUSD, _, err := GetAdtySitePartnerPendingHourUSD(site.Id)
 	if err != nil {
-		return nil, er
+		return nil, err
 	}
 	return &AdtyOwnerPartnerOverview{
 		PartnerCode:        partnerCode,
@@ -1318,7 +1210,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 	query := model.DB.Model(&model.AdtySite{}).Where("referrer_site_id = ?", referrerSiteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	if total == 0 {
 		return []AdtyOwnerPartnerSiteItem{}, 0, nil
@@ -1335,7 +1227,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Scan(&rows).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	referredIDs := make([]int, len(rows))
 	for i, r := range rows {
@@ -1344,7 +1236,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 	earnedBySite := map[int]decimal.Decimal{}
 	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	if hasEarningTable && len(referredIDs) > 0 {
 		var sums []struct {
@@ -1356,7 +1248,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 			Where("program_kind = ? AND site_id = ? AND referred_site_id IN ?", model.ReferralProgramSitePartner, referrerSiteID, referredIDs).
 			Group("referred_site_id").
 			Scan(&sums).Error; err != nil {
-			return nil, 0, er
+			return nil, 0, err
 		}
 		for _, s := range sums {
 			earnedBySite[s.ReferredSiteId] = s.Total
@@ -1364,7 +1256,7 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 	}
 	_, pendingBySite, err := GetAdtySitePartnerPendingHourUSD(referrerSiteID)
 	if err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	defaultRate := adtyPartnerDefaultRatePercent()
 	items := make([]AdtyOwnerPartnerSiteItem, len(rows))
@@ -1392,7 +1284,7 @@ type AdtyOwnerPartnerEarningItem struct {
 	MaskedName string `json:"masked_name"`
 }
 
-// ListAdtyOwnerPartnerEarnings returns paginated anonymized hourly partne
+// ListAdtyOwnerPartnerEarnings returns paginated anonymized hourly partner
 // referral settlement rows for referrerSiteID.
 func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]AdtyOwnerPartnerEarningItem, int64, error) {
 	if referrerSiteID <= 0 {
@@ -1409,7 +1301,7 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 	}
 	hasEarningTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
 	if err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	if !hasEarningTable {
 		return []AdtyOwnerPartnerEarningItem{}, 0, nil
@@ -1417,14 +1309,14 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 	query := model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ?", model.ReferralProgramSitePartner, referrerSiteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	if total == 0 {
 		return []AdtyOwnerPartnerEarningItem{}, 0, nil
 	}
 	var rawRows []model.ReferralCommission
 	if err := query.Order("settle_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rawRows).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	items := make([]AdtyOwnerPartnerEarningItem, len(rawRows))
 	for i, raw := range rawRows {

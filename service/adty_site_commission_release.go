@@ -21,11 +21,11 @@ func ListAdtySiteInviteCommissions(inviterID int, now time.Time) ([]model.AdtySi
 		return nil, common.NewMessage("Invalid parameters")
 	}
 	if _, err := RequireAdtySiteCommissionCustomerTx(model.DB, inviterID); err != nil {
-		return nil, er
+		return nil, err
 	}
 	var rawRows []model.ReferralCommission
 	if err := model.DB.Where("program_kind = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, inviterID).Order("id").Find(&rawRows).Error; err != nil {
-		return nil, er
+		return nil, err
 	}
 	rows := make([]model.AdtySiteInviteCommission, 0, len(rawRows))
 	for _, r := range rawRows {
@@ -61,7 +61,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		Where("id = ? AND program_kind = ? AND affiliate_user_id = ?", commissionID, model.ReferralProgramSiteInvite, inviterID).
 		Limit(1).Find(&peekSiteRow)
 	if peekRes.Error != nil {
-		return peekRes.Erro
+		return peekRes.Error
 	}
 	if peekRes.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
@@ -69,15 +69,15 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 	credited := false
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		// R1-045 global lock order: User -> ReferralCommission (id ASC) -> AdtySiteWallet -> AdtyCommissionOffset.
-		var inviter model.Use
+		var inviter model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "role", "status").First(&inviter, inviterID).Error; err != nil {
-			return er
+			return err
 		}
 		if inviter.Role >= common.RoleAdminUser || inviter.StaffSiteId > 0 {
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
 		if isEmp, empErr := adtyIsIndependentTeamEmployeeTx(tx, inviterID); empErr != nil {
-			return empEr
+			return empErr
 		} else if isEmp {
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
@@ -86,7 +86,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 			Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, peekSiteRow.SiteId, inviterID).
 			Order("id ASC").
 			Find(&allRawRows).Error; err != nil {
-			return er
+			return err
 		}
 		var rawRow *model.ReferralCommission
 		now := time.Now()
@@ -109,7 +109,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		row := rawRow.ToAdtySiteInviteCommission()
 		existing, err := model.FindAdtyLedgerByIdemKeyTx(tx, ref)
 		if err != nil {
-			return er
+			return err
 		}
 		if existing != nil {
 			if existing.UserId != inviterID || existing.DeltaQuota != int64(quota) || existing.Type != model.AdtyLedgerTypeCommissionTransfer {
@@ -121,10 +121,10 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 			return common.NewMessage("No permission to perform this action")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: inviterID}); err != nil {
-			return er
+			return err
 		}
 		if blocked, blockErr := isSiteReferralAffiliateWithdrawalBlockedTx(tx, row.SiteId, inviterID); blockErr != nil {
-			return blockEr
+			return blockErr
 		} else if blocked {
 			return common.NewMessage("Withdrawals are paused for this account")
 		}
@@ -134,12 +134,12 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		}
 		if row.SiteId > 0 {
 			if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
-				return er
+				return err
 			}
 		}
 		pendingNeg, negErr := adtySiteInvitePendingNegativeTx(tx, row.SiteId, inviterID, true)
 		if negErr != nil {
-			return negEr
+			return negErr
 		}
 		netWithdrawable := totalFree.Sub(pendingNeg)
 		if netWithdrawable.IsNegative() {
@@ -149,45 +149,45 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 			return common.NewMessage("Not enough withdrawable commission")
 		}
 		if err := consumeSiteCommissionHoldTx(tx, &row, amount, false, "cvt:"+key); err != nil {
-			return er
+			return err
 		}
 		before, err := model.AdtyCreditUserQuotaTx(tx, inviterID, int64(quota))
 		if err != nil {
-			return er
+			return err
 		}
 		if err := model.InsertAdtyLedgerTx(tx, &model.AdtyBalanceLedger{
 			UserId: inviterID, DeltaQuota: int64(quota), BalanceBefore: before, BalanceAfter: before + int64(quota),
 			Type: model.AdtyLedgerTypeCommissionTransfer, RefType: "site_invite", RefId: row.TradeNo,
 			Reason: "site invite commission to balance", IdempotencyKey: &ref,
 		}); err != nil {
-			return er
+			return err
 		}
 		// R2-024: Closed sites migrated their customers to site_id=0; tag converted batches
 		// to site_id=0 and never credit a closed site's operating wallet.
 		siteClosed, err := adtySiteIsClosedTx(tx, row.SiteId)
 		if err != nil {
-			return er
+			return err
 		}
 		batchSiteID := row.SiteId
 		if siteClosed {
 			batchSiteID = 0
 		}
 		if err := model.CreateAdtyFundBatchesWithSiteTx(tx, inviterID, model.AdtyFundBatchSiteID(batchSiteID), ref, int64(quota), 0); err != nil {
-			return er
+			return err
 		}
 		if batchSiteID > 0 {
 			if err := adtyMoveOperatingPrincipalTx(tx, batchSiteID, int64(quota), "principal_credit", "site_invite", row.TradeNo, "operating:"+ref, false); err != nil {
-				return er
+				return err
 			}
 		}
 		credited = true
 		return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 			"converted_usd":     row.ConvertedUSD.Add(amount),
 			"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
-		}).Erro
+		}).Error
 	})
 	if err != nil {
-		return er
+		return err
 	}
 	if credited {
 		model.AdtySyncCreditUserQuotaCache(inviterID, int64(quota), "site invite commission")
@@ -249,7 +249,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 	}
 	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{})
 	if err != nil || !hasTable {
-		return 0, er
+		return 0, err
 	}
 	type siteUserPair struct {
 		SiteId int
@@ -261,12 +261,12 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 	if onlySiteID > 0 {
 		q = q.Where("site_id = ?", onlySiteID)
 	}
-	var pairs []siteUserPai
+	var pairs []siteUserPair
 	if err := q.Order("site_id ASC, user_id ASC").Scan(&pairs).Error; err != nil {
-		return 0, er
+		return 0, err
 	}
 	settledCount := 0
-	var firstErr erro
+	var firstErr error
 	for _, pair := range pairs {
 		siteID := pair.SiteId
 		inviteeID := pair.UserId
@@ -274,7 +274,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
 			// R2-P1-01: Pre-lock AdtySite -> AdtySiteWallet(earnings, margin) BEFORE
 			// events / AdtyCommissionOffset so canonical Lock Order #3 holds and no
-			// AB-BA 40P01 deadlock can occur with ConvertAdtySiteInviteCommission o
+			// AB-BA 40P01 deadlock can occur with ConvertAdtySiteInviteCommission or
 			// allocateSiteInviteWithdrawalTx.
 			var site model.AdtySite
 			siteExists := true
@@ -282,12 +282,12 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					siteExists = false
 				} else {
-					return er
+					return err
 				}
 			}
 			if siteExists {
 				if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-					return er
+					return err
 				}
 			}
 			var events []model.AdtyOperatingPrincipalEvent
@@ -295,7 +295,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				Where("event_type = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeConsume, siteID, inviteeID, false, windowEnd).
 				Order("id ASC").
 				Find(&events).Error; err != nil {
-				return er
+				return err
 			}
 			if len(events) == 0 {
 				return nil
@@ -317,7 +317,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
 						Where("id IN ?", eventIDs[start:end]).
 						Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error; err != nil {
-						return er
+						return err
 					}
 				}
 				return nil
@@ -325,18 +325,17 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if !siteExists {
 				return markSettled()
 			}
-			isNegative := netUSD.IsNegative()
 			siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
 			if rateErr != nil {
-				return rateEr
+				return rateErr
 			}
-			if !isNegative && (!rateFound || !siteRate.Enabled) {
+			if !rateFound || !siteRate.Enabled {
 				return markSettled()
 			}
 			var inviteRaw model.ReferralBinding
 			invLookup := tx.Where("site_id = ? AND invitee_user_id = ?", siteID, inviteeID).Limit(1).Find(&inviteRaw)
 			if invLookup.Error != nil {
-				return invLookup.Erro
+				return invLookup.Error
 			}
 			invite := inviteRaw.ToAdtySiteInvite()
 			if invLookup.RowsAffected == 0 || invite.InviterId <= 0 || invite.InviterId == inviteeID || invite.RiskFlag == model.ReferralRiskSelfInvite {
@@ -344,81 +343,55 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			}
 			activeReferrer, err := isActiveSiteReferrerUserTx(tx, siteID, invite.InviterId)
 			if err != nil {
-				return er
+				return err
 			}
 			if !activeReferrer && site.Status == model.AdtySiteStatusClosed && (site.ClosedAt == 0 || maxEventCreatedAt <= site.ClosedAt) {
-				// Allow archived subsite members to settle pre-close consumption events afte
+				// Allow archived subsite members to settle pre-close consumption events after
 				// ExecuteAdtySiteClose has already migrated User.SiteId to 0 (R1-P1-7).
-				var inviter model.Use
+				var inviter model.User
 				invRes := tx.Select("id", "staff_site_id", "status").Where("id = ?", invite.InviterId).Limit(1).Find(&inviter)
 				if invRes.Error != nil {
-					return invRes.Erro
+					return invRes.Error
 				}
 				if invRes.RowsAffected > 0 && inviter.StaffSiteId == 0 && inviter.Status == common.UserStatusEnabled {
 					hasCustTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{})
 					if tblErr != nil {
-						return tblEr
+						return tblErr
 					}
 					if hasCustTable {
 						var archivedCount int64
 						if err := tx.Model(&model.AdtySiteCustomer{}).
 							Where("site_id = ? AND user_id = ? AND archived_at > 0", siteID, invite.InviterId).
 							Count(&archivedCount).Error; err != nil {
-							return er
+							return err
 						}
 						activeReferrer = archivedCount > 0
 					}
 				}
 			}
+			if !activeReferrer {
+				return markSettled()
+			}
 			aff, affFound, err := loadSiteReferralAffiliateTx(tx, siteID, invite.InviterId)
 			if err != nil {
-				return er
+				return err
 			}
-			liveEligible := rateFound && siteRate.Enabled && activeReferrer && !(affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled)
+			if affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled {
+				return markSettled()
+			}
 			// Option A live rate (fraction 0..0.30).
-			rate := decimal.Zero
-			usedHistoricalRate := false
-			priorSettledCap := decimal.Zero
-			if liveEligible {
-				rate = siteRate.Rate
-				if affFound && aff.RateOverride != nil {
-					override := *aff.RateOverride
-					if override.IsNegative() {
-						override = decimal.Zero
-					} else if override.GreaterThan(adtySiteMaxReferralRate) {
-						override = adtySiteMaxReferralRate
-					}
-					rate = override
+			rate := siteRate.Rate
+			if affFound && aff.RateOverride != nil {
+				override := *aff.RateOverride
+				if override.IsNegative() {
+					override = decimal.Zero
+				} else if override.GreaterThan(adtySiteMaxReferralRate) {
+					override = adtySiteMaxReferralRate
 				}
+				rate = override
 			}
 			if !rate.IsPositive() {
-				if !isNegative {
-					return markSettled()
-				}
-				// Negative consumption refunds arriving after subsite referral disablement,
-				// promoter suspension, zero-rate change, or site closure must still record
-				// clawback into adty_commission_offsets using the last settled rate for this pair.
-				var priorComms []model.ReferralCommission
-				if err := tx.Select("id", "rate", "commission_amount").
-					Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ?",
-						model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID).
-					Order("id DESC").
-					Find(&priorComms).Error; err != nil {
-					return er
-				}
-				if len(priorComms) == 0 || !priorComms[0].Rate.IsPositive() {
-					return markSettled()
-				}
-				rate = priorComms[0].Rate
-				for _, pc := range priorComms {
-					if pc.CommissionAmount.IsPositive() {
-						priorSettledCap = priorSettledCap.Add(pc.CommissionAmount)
-					}
-				}
-				if !priorSettledCap.IsPositive() {
-					return markSettled()
-				}
-				usedHistoricalRate = true
+				return markSettled()
 			}
 			batchHash := adtyHourlyInt64BatchHash(eventIDs)
 			if len(batchHash) > 16 {
@@ -429,7 +402,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, tradeNo).
 				Count(&existingCount).Error; err != nil {
-				return er
+				return err
 			}
 			if existingCount > 0 {
 				return markSettled()
@@ -442,7 +415,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND rate = ? AND hour_slot = ?",
 					model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID, rate, hourSlot).
 				Pluck("base_amount", &priorRows).Error; err != nil {
-				return er
+				return err
 			}
 			priorBase := decimal.Zero
 			for _, b := range priorRows {
@@ -451,18 +424,14 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			priorGross := priorBase.Mul(rate).Round(8)
 			cumGross := priorBase.Add(netUSD).Mul(rate).Round(8)
 			rawComm := cumGross.Sub(priorGross)
-			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
-				rawComm = priorSettledCap.Neg().Round(8)
-			}
-			effective, _, err := applySiteInviteCrossBucketOffsetTx(
+			effective, _, err := applyAdtyCommissionOffsetTx(
 				tx,
-				siteID,
-				invite.InviterId,
-				inviteeID,
+				model.AdtyCommissionOffsetScopeSiteInvite,
+				fmt.Sprintf("sinv:%d:%d:%d", siteID, invite.InviterId, inviteeID),
 				rawComm,
 			)
 			if err != nil {
-				return er
+				return err
 			}
 			if !effective.IsPositive() {
 				return markSettled()
@@ -484,7 +453,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				raw.HourSlot = hourSlot
 				raw.SettlementBaseAmount = netUSD.Round(8)
 				if err := tx.Create(&raw).Error; err != nil {
-					return er
+					return err
 				}
 			} else {
 				raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
@@ -503,14 +472,14 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				raw.HourSlot = hourSlot
 				raw.SettlementBaseAmount = netUSD.Round(8)
 				if err := tx.Create(&raw).Error; err != nil {
-					return er
+					return err
 				}
 				if err := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false); err != nil {
-					return er
+					return err
 				}
 			}
 			if err := markSettled(); err != nil {
-				return er
+				return err
 			}
 			didSettle = true
 			return nil
@@ -518,7 +487,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		if txErr != nil {
 			common.SysError(common.LogText("site invite hourly settle site=%d user=%d slot=%s: %s", siteID, inviteeID, hourSlot, txErr.Error()))
 			if firstErr == nil {
-				firstErr = txEr
+				firstErr = txErr
 			}
 			continue
 		}
@@ -526,7 +495,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			settledCount++
 		}
 	}
-	return settledCount, firstEr
+	return settledCount, firstErr
 }
 
 // ReleaseSiteInviteRiskHeldCommission transitions one risk-held subsite invite commission to pending_coverage
@@ -538,21 +507,21 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 	return model.DB.Transaction(func(tx *gorm.DB) error {
 		site, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
 		if err != nil {
-			return er
+			return err
 		}
 		var rawRow model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ? AND site_id = ?", commissionID, model.ReferralProgramSiteInvite, site.Id).First(&rawRow).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Commission record not found")
 			}
-			return er
+			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
 		if row.Status != model.AdtySiteCommissionRiskHeld {
 			return common.NewMessage("Only risk-held commissions can be released")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
-			return er
+			return err
 		}
 		updates := map[string]any{
 			"status":           model.AdtySiteCommissionPendingCoverage,
@@ -562,19 +531,19 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 			updates["pending_coverage_cap"] = site.MarketingPolicy.PendingCoverageCap
 		}
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
-			return er
+			return err
 		}
 		if err := coverAdtySiteInviteCommissionTx(tx, row.Id, time.Now(), true); err != nil {
-			return er
+			return err
 		}
 		var afterRaw model.ReferralCommission
 		if err := tx.First(&afterRaw, row.Id).Error; err != nil {
-			return er
+			return err
 		}
 		after := afterRaw.ToAdtySiteInviteCommission()
 		if after.Status == model.AdtySiteCommissionCovered {
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Update("status", model.AdtySiteCommissionAvailable).Error; err != nil {
-				return er
+				return err
 			}
 			after.Status = model.AdtySiteCommissionAvailable
 		}
@@ -594,14 +563,14 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 	return model.DB.Transaction(func(tx *gorm.DB) error {
 		site, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
 		if err != nil {
-			return er
+			return err
 		}
 		var rawRow model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ? AND site_id = ?", commissionID, model.ReferralProgramSiteInvite, site.Id).First(&rawRow).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return common.NewMessage("Commission record not found")
 			}
-			return er
+			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
 		if row.Status != model.AdtySiteCommissionRiskHeld {
@@ -611,7 +580,7 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 			"status":     model.AdtySiteCommissionClawedBack,
 			"clawed_usd": row.AmountUSD,
 		}).Error; err != nil {
-			return er
+			return err
 		}
 		return recordSiteReferralAuditTx(
 			tx, site.Id, "commission_risk_void", row.InviterId, ownerID, reason, ip, ua,
@@ -629,7 +598,7 @@ func ReleaseAdtySiteInviteCommissions(now time.Time) error {
 		Where("program_kind = ? AND status = ? AND available_at > 0 AND available_at <= ?", model.ReferralProgramSiteInvite, model.AdtySiteCommissionCovered, now.Unix())
 	hasAffiliateTable, err := model.AdtyTableExists(model.DB, &model.ReferralAffiliate{})
 	if err != nil {
-		return er
+		return err
 	}
 	if hasAffiliateTable {
 		query = query.Where(
@@ -637,10 +606,10 @@ func ReleaseAdtySiteInviteCommissions(now time.Time) error {
 			false,
 		)
 	}
-	return query.Update("status", model.AdtySiteCommissionAvailable).Erro
+	return query.Update("status", model.AdtySiteCommissionAvailable).Error
 }
 
-// adtySiteInviteConsumeTradeNo builds a unique, deterministic trade_no fo
+// adtySiteInviteConsumeTradeNo builds a unique, deterministic trade_no for
 // hourly/close-flush subsite invite commissions that stays <= 64 characters
 // even for large siteID/inviteeID values and close-flush slots.
 func adtySiteInviteConsumeTradeNo(hourSlot string, siteID, inviteeID int, batchHash string) string {

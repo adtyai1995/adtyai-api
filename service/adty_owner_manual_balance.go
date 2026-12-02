@@ -31,16 +31,16 @@ func adtyMarginRequiredFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWa
 	}
 	var site model.AdtySite
 	if err := tx.Select("id", "tier_code").Where("id = ?", siteID).Limit(1).Find(&site).Error; err != nil {
-		return decimal.Zero, er
+		return decimal.Zero, err
 	}
 	code := strings.TrimSpace(site.TierCode)
 	if code == "" {
 		return decimal.Zero, nil
 	}
-	var tier model.AdtySiteTie
+	var tier model.AdtySiteTier
 	lookup := tx.Select("deposit_usd").Where("code = ? AND enabled = ?", code, true).Limit(1).Find(&tier)
 	if lookup.Error != nil {
-		return decimal.Zero, lookup.Erro
+		return decimal.Zero, lookup.Error
 	}
 	if lookup.RowsAffected == 0 || !tier.DepositUSD.IsPositive() {
 		return decimal.Zero, nil
@@ -54,7 +54,7 @@ func adtyMarginRequiredFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWa
 func adtyMarginExcessFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWallet) (decimal.Decimal, error) {
 	reqFloor, err := adtyMarginRequiredFloorTx(tx, siteID, margin)
 	if err != nil {
-		return decimal.Zero, er
+		return decimal.Zero, err
 	}
 	if margin != nil && margin.CycleTierUSD.GreaterThan(reqFloor) {
 		return margin.CycleTierUSD, nil
@@ -62,7 +62,7 @@ func adtyMarginExcessFloorTx(tx *gorm.DB, siteID int, margin *model.AdtySiteWall
 	return reqFloor, nil
 }
 
-// adtyResolveOwnerFundingSplitTx locks earnings -> margin in canonical orde
+// adtyResolveOwnerFundingSplitTx locks earnings -> margin in canonical order
 // and computes the automatic split: available earnings first, then excess
 // margin strictly above the site level's required deposit floor.
 func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountUSD decimal.Decimal) (AdtyOwnerFundingSplit, error) {
@@ -70,45 +70,41 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 		return AdtyOwnerFundingSplit{}, ErrAdtySiteWalletInvalidOperation
 	}
 	if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
 	var earnWallet model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).First(&earnWallet).Error; err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
 	var marginWallet model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).First(&marginWallet).Error; err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
-	if operatorID <= 0 {
-		if _, err := model.CurrentAdtySiteFinancialOwnerTx(tx, siteID); err != nil {
-			return AdtyOwnerFundingSplit{}, er
+	ownerID := operatorID
+	if ownerID <= 0 {
+		var err error
+		ownerID, err = model.CurrentAdtySiteFinancialOwnerTx(tx, siteID)
+		if err != nil {
+			return AdtyOwnerFundingSplit{}, err
 		}
 	}
-	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, true)
+	earnAvail, _, err := ownerEarningsWalletTx(tx, siteID, ownerID, &earnWallet)
 	if err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
-	earnRawFree := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
-	if earnRawFree.IsNegative() {
-		earnRawFree = decimal.Zero
-	}
-	earnAvail := earnRawFree.Sub(pendingNeg)
-	uncoveredNeg := decimal.Zero
 	if earnAvail.IsNegative() {
-		uncoveredNeg = earnAvail.Neg()
 		earnAvail = decimal.Zero
 	}
 	floor, err := adtyMarginExcessFloorTx(tx, siteID, &marginWallet)
 	if err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
-	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor).Sub(uncoveredNeg)
+	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor)
 	if pooledErr := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(pooledErr, ErrAdtyOwnerWalletReview) {
 		// R9-14: Never auto-draw pooled excess margin on a historical-handover site.
 		marginExcess = decimal.Zero
 	} else if pooledErr != nil {
-		return AdtyOwnerFundingSplit{}, pooledEr
+		return AdtyOwnerFundingSplit{}, pooledErr
 	}
 	if marginExcess.IsNegative() {
 		marginExcess = decimal.Zero
@@ -130,18 +126,18 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 func adtyFreezeOwnerAutoFundingTx(tx *gorm.DB, siteID, operatorID int, amountUSD decimal.Decimal, refID, reason, earnKey, marginKey string) (AdtyOwnerFundingSplit, error) {
 	ownerID := operatorID
 	if ownerID <= 0 {
-		var err erro
+		var err error
 		ownerID, err = model.CurrentAdtySiteFinancialOwnerTx(tx, siteID)
 		if err != nil {
-			return AdtyOwnerFundingSplit{}, er
+			return AdtyOwnerFundingSplit{}, err
 		}
 	}
 	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: siteID, AccountID: ownerID}); err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
 	split, err := adtyResolveOwnerFundingSplitTx(tx, siteID, ownerID, amountUSD)
 	if err != nil {
-		return AdtyOwnerFundingSplit{}, er
+		return AdtyOwnerFundingSplit{}, err
 	}
 	if split.EarningsUSD.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, decimal.Zero, AdtySiteWalletChange{
@@ -153,7 +149,7 @@ func adtyFreezeOwnerAutoFundingTx(tx *gorm.DB, siteID, operatorID int, amountUSD
 			IdempotencyKey: earnKey,
 			HoldDelta:      split.EarningsUSD,
 		}); err != nil {
-			return AdtyOwnerFundingSplit{}, er
+			return AdtyOwnerFundingSplit{}, err
 		}
 	}
 	if split.MarginUSD.IsPositive() {
@@ -167,7 +163,7 @@ func adtyFreezeOwnerAutoFundingTx(tx *gorm.DB, siteID, operatorID int, amountUSD
 			HoldDelta:        split.MarginUSD,
 			MarginExcessOnly: true,
 		}); err != nil {
-			return AdtyOwnerFundingSplit{}, er
+			return AdtyOwnerFundingSplit{}, err
 		}
 	}
 	return split, nil
@@ -213,12 +209,12 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 	var costFactorChanged bool
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// Canonical lock order: AdtySiteTier(FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin).
-		var tiers []model.AdtySiteTie
+		var tiers []model.AdtySiteTier
 		if hasTierTable, tErr := model.AdtyTableExists(tx, &model.AdtySiteTier{}); tErr != nil {
-			return tEr
+			return tErr
 		} else if hasTierTable {
 			if err := model.AdtyLockForShare(tx).Where("enabled = ?", true).Order("code ASC").Find(&tiers).Error; err != nil {
-				return er
+				return err
 			}
 		}
 		var site model.AdtySite
@@ -226,7 +222,7 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAdtySiteNotFound
 			}
-			return er
+			return err
 		}
 		if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusDeleting {
 			return common.NewMessage("Site is closed")
@@ -234,12 +230,12 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		var existingRow model.AdtyOperatingPrincipalEvent
 		lookup := tx.Where("event_type = ? AND operation_key = ?", model.AdtyPrincipalEventTypeTierAdjust, scopedKey).Limit(1).Find(&existingRow)
 		if lookup.Error != nil {
-			return lookup.Erro
+			return lookup.Error
 		}
 		if lookup.RowsAffected > 0 {
 			existing, convErr := existingRow.ToAdtySiteTierPrincipalAdjustment()
 			if convErr != nil {
-				return convEr
+				return convErr
 			}
 			same := existing.SiteId == siteID && existing.Mode == mode && existing.Reason == reason
 			if same && mode == model.AdtyTierPrincipalAdjustModeDelta {
@@ -252,7 +248,7 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			}
 			stats, err := loadAdtySiteTierStatsTx(tx, siteID)
 			if err != nil {
-				return er
+				return err
 			}
 			out = &AdtySiteTierPrincipalAdjustResult{
 				Adjustment: &existing,
@@ -264,7 +260,7 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		}
 		statsBefore, err := loadAdtySiteTierStatsTx(tx, siteID)
 		if err != nil {
-			return er
+			return err
 		}
 		onlinePrincipal := statsBefore.OnlinePrincipalUSD.Round(8)
 		adjustBefore := site.TierPrincipalAdjustmentUSD.Round(8)
@@ -287,18 +283,18 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			effectiveAfter = decimal.Zero
 		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Update("tier_principal_adjustment_usd", adjustAfter).Error; err != nil {
-			return er
+			return err
 		}
 		beforeEff, beforeOK := AdtySiteCostFactor(&site)
 		tierBefore := site.TierCode
 		tierAfter := site.TierCode
 		if site.TierMode != AdtySiteTierModeManual {
 			if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
-				return er
+				return err
 			}
 			nextStats := statsBefore
-			nextStats.AdjustmentUSD = adjustAfte
-			nextStats.PrincipalUSD = effectiveAfte
+			nextStats.AdjustmentUSD = adjustAfter
+			nextStats.PrincipalUSD = effectiveAfter
 			selected := SelectAdtySiteTier(tiers, nextStats)
 			if selected == nil {
 				selected = lowestEnabledAdtySiteTier(tiers)
@@ -307,7 +303,7 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 				tierAfter = selected.Code
 				if tierAfter != tierBefore {
 					if err := applyAdtySiteTierAssignmentTx(tx, siteID, selected, time.Now().Unix()); err != nil {
-						return er
+						return err
 					}
 				}
 			}
@@ -328,10 +324,10 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		}
 		evRow, convErr := model.NewAdtyTierAdjustPrincipalRow(*adj)
 		if convErr != nil {
-			return convEr
+			return convErr
 		}
 		if err := tx.Create(&evRow).Error; err != nil {
-			return er
+			return err
 		}
 		adj.Id = evRow.Id
 		adj.CreatedAt = evRow.CreatedAt
@@ -352,10 +348,10 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			"reason":               reason,
 		}
 		if err := recordSiteCompatibilityAuditTx(tx, siteID, "tier.principal_adjust", operatorID, beforeSnap, afterSnap, reason); err != nil {
-			return er
+			return err
 		}
-		var operator model.Use
-		_ = tx.Select("id", "username", "role").First(&operator, operatorID).Erro
+		var operator model.User
+		_ = tx.Select("id", "username", "role").First(&operator, operatorID).Error
 		prepared, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
 			UserId:      operatorID,
 			Username:    operator.Username,
@@ -374,28 +370,28 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			Success:     true,
 		})
 		if err != nil {
-			return er
+			return err
 		}
 		hasAuditIntentTable, err := model.AdtyTableExists(tx, &model.AuditIntent{})
 		if err != nil {
-			return er
+			return err
 		}
 		if hasAuditIntentTable {
 			if err := model.AppendAuditIntentTx(tx, prepared); err != nil {
-				return er
+				return err
 			}
 			hasIntent = true
 		}
 		auditLog = &prepared
 		var refreshed model.AdtySite
 		if err := tx.Where("id = ?", siteID).First(&refreshed).Error; err != nil {
-			return er
+			return err
 		}
 		afterEff, afterOK := AdtySiteCostFactor(&refreshed)
 		costFactorChanged = beforeOK != afterOK || !beforeEff.Equal(afterEff)
 		statsAfter := statsBefore
-		statsAfter.AdjustmentUSD = adjustAfte
-		statsAfter.PrincipalUSD = effectiveAfte
+		statsAfter.AdjustmentUSD = adjustAfter
+		statsAfter.PrincipalUSD = effectiveAfter
 		out = &AdtySiteTierPrincipalAdjustResult{
 			Adjustment:   adj,
 			Site:         &refreshed,
@@ -405,7 +401,7 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		return nil
 	})
 	if err != nil {
-		return nil, er
+		return nil, err
 	}
 	if out != nil && !out.Replayed {
 		InvalidateAdtySiteCache()
@@ -423,23 +419,23 @@ func ListAdtySiteTierPrincipalAdjustments(siteID, offset, limit int) ([]model.Ad
 		return nil, 0, ErrAdtySiteTierInvalid
 	}
 	if _, err := GetAdtySite(siteID); err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	query := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
 		Where("event_type = ? AND site_id = ?", model.AdtyPrincipalEventTypeTierAdjust, siteID)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	var rows []model.AdtyOperatingPrincipalEvent
 	if err := query.Order("id DESC").Offset(offset).Limit(min(limit, 100)).Find(&rows).Error; err != nil {
-		return nil, 0, er
+		return nil, 0, err
 	}
 	items := make([]model.AdtySiteTierPrincipalAdjustment, 0, len(rows))
 	for _, row := range rows {
 		adj, err := row.ToAdtySiteTierPrincipalAdjustment()
 		if err != nil {
-			return nil, 0, er
+			return nil, 0, err
 		}
 		items = append(items, adj)
 	}
