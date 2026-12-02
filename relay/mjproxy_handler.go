@@ -44,7 +44,24 @@ func RelayMidjourneyImage(c *gin.Context) {
 	}
 	midjourneyTask := model.GetByOnlyMJId(taskId)
 	if midjourneyTask == nil {
-		c.JSON(400, gin.H{
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "midjourney_task_not_found",
+		})
+		return
+	}
+	owner, err := model.GetUserMetadataCache(midjourneyTask.UserId)
+	if err != nil || owner == nil || owner.Status != common.UserStatusEnabled {
+		c.JSON(http.StatusNotFound, gin.H{
+			"error": "midjourney_task_not_found",
+		})
+		return
+	}
+	host := ""
+	if c.Request != nil {
+		host = c.Request.Host
+	}
+	if service.AdtyAPIKeyHostStatus(owner.SiteId, host) != 0 {
+		c.JSON(http.StatusNotFound, gin.H{
 			"error": "midjourney_task_not_found",
 		})
 		return
@@ -368,7 +385,7 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 		if err != nil {
 			midjourneyTask.ImageUrl = ""
 		} else {
-			apiBase := strings.TrimRight(service.AdtySiteAPIBaseURL(service.AdtySiteForRequest(c)), "/")
+			apiBase := service.AdtySiteAPIBaseURLForUser(originTask.UserId, service.AdtySiteForRequest(c))
 			if apiBase == "" {
 				midjourneyTask.ImageUrl = ""
 			} else {

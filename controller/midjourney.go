@@ -294,12 +294,15 @@ func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto)
 	return false
 }
 
-func signedMidjourneyImageURL(c *gin.Context, mjID string) string {
-	path, err := service.MidjourneyImagePath(mjID, time.Now())
+func signedMidjourneyImageURL(c *gin.Context, task *model.Midjourney) string {
+	if task == nil {
+		return ""
+	}
+	path, err := service.MidjourneyImagePath(task.MjId, time.Now())
 	if err != nil {
 		return ""
 	}
-	apiBase := strings.TrimRight(service.AdtySiteAPIBaseURL(service.AdtySiteForRequest(c)), "/")
+	apiBase := service.AdtySiteAPIBaseURLForUser(task.UserId, service.AdtySiteForRequest(c))
 	if apiBase == "" {
 		return ""
 	}
@@ -322,7 +325,7 @@ func GetAllMidjourney(c *gin.Context) {
 
 	if setting.GetMjForwardUrlEnabled() {
 		for i, midjourney := range items {
-			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney.MjId)
+			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney)
 			items[i] = midjourney
 		}
 	}
@@ -347,7 +350,7 @@ func GetUserMidjourney(c *gin.Context) {
 
 	if setting.GetMjForwardUrlEnabled() {
 		for i, midjourney := range items {
-			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney.MjId)
+			midjourney.ImageUrl = signedMidjourneyImageURL(c, midjourney)
 			items[i] = midjourney
 		}
 	}

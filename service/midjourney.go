@@ -131,7 +131,7 @@ func reserveMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 		EarningRootKey: task.BillingOperationKey,
 		LeaseOwner:     billingProcessLeaseOwner,
 	}
-	row, err := model.ReserveBillingOperation(spec, quota)
+	row, err := model.ReserveBillingOperationChecked(spec, quota, true)
 	if err != nil {
 		task.Quota = 0
 		task.BillingChargePending = false

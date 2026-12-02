@@ -415,6 +415,26 @@ func AdtySiteForUser(userId int) *model.AdtySite {
 	return AdtySiteById(user.SiteId)
 }
 
+// AdtySiteAPIBaseURLForUser anchors signed media/artifact URLs to the task owner's site API domain.
+// When userId > 0, subsite users never fall back to the main site if their site is unavailable.
+func AdtySiteAPIBaseURLForUser(userId int, fallback *model.AdtySite) string {
+	if userId > 0 {
+		owner, err := model.GetUserMetadataCache(userId)
+		if err != nil || owner == nil {
+			return ""
+		}
+		if owner.SiteId > 0 {
+			site := AdtySiteById(owner.SiteId)
+			if site == nil {
+				return ""
+			}
+			return strings.TrimRight(AdtySiteAPIBaseURL(site), "/")
+		}
+		return strings.TrimRight(AdtySiteAPIBaseURL(nil), "/")
+	}
+	return strings.TrimRight(AdtySiteAPIBaseURL(fallback), "/")
+}
+
 // AdtySiteContextKey 是 gin 上下文里当前站点的键（11.2 的中间件写入）。
 const AdtySiteContextKey = "adty_site"
 
