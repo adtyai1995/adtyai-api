@@ -75,10 +75,11 @@ func adtyEpayChannelIdentityScope(tx *gorm.DB, channelID int) (merchant, gateway
 func sumAdtyEpayCommittedTodayTx(tx *gorm.DB, channelID int, method, merchant, gateway string, now int64) (decimal.Decimal, error) {
 	dayStart := adtyEpayDayStart(tx, now)
 	var total decimal.Decimal
+	paidStatuses := []string{common.TopUpStatusSuccess, TopUpStatusRefunded}
 	q := tx.Table("payment_orders AS a").
-		Where("a.channel_id = ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
+		Where("a.channel_id = ? AND a.method = ? AND ((a.status IN ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
 			channelID, method,
-			common.TopUpStatusSuccess, dayStart, dayStart,
+			paidStatuses, dayStart, dayStart,
 			common.TopUpStatusPending, dayStart, now)
 	if merchant != "" {
 		q = q.Where("(a.provider_merchant_id = '' OR a.provider_merchant_id = ?)", merchant)
@@ -168,10 +169,11 @@ func SumAdtyEpayCommittedTodayBatch(channels []AdtyEpayChannel, method string, n
 		CheckoutGateway    string          `gorm:"column:checkout_gateway"`
 		Total              decimal.Decimal `gorm:"column:total"`
 	}
+	paidStatuses := []string{common.TopUpStatusSuccess, TopUpStatusRefunded}
 	err := DB.Table("payment_orders AS a").
-		Where("a.channel_id IN ? AND a.method = ? AND ((a.status = ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
+		Where("a.channel_id IN ? AND a.method = ? AND ((a.status IN ? AND (a.complete_time >= ? OR a.created_at >= ?)) OR (a.status = ? AND a.created_at >= ? AND (a.expire_at = 0 OR a.expire_at > ?)))",
 			channelIDs, method,
-			common.TopUpStatusSuccess, dayStart, dayStart,
+			paidStatuses, dayStart, dayStart,
 			common.TopUpStatusPending, dayStart, now).
 		Group("a.channel_id, a.provider_merchant_id, a.checkout_gateway").
 		Select("a.channel_id, a.provider_merchant_id, a.checkout_gateway, COALESCE(SUM(a.pay_amount), 0) AS total").
@@ -199,8 +201,9 @@ func SumAdtyEpayCommittedTodayBatch(channels []AdtyEpayChannel, method string, n
 func SumAdtyEpayPaidToday(channelId int, method string, dayStart int64) (decimal.Decimal, error) {
 	merchant, gateway := adtyEpayChannelIdentityScope(DB, channelId)
 	var total decimal.Decimal
+	paidStatuses := []string{common.TopUpStatusSuccess, TopUpStatusRefunded}
 	q := DB.Table("payment_orders AS a").
-		Where("a.channel_id = ? AND a.method = ? AND a.status = ? AND a.complete_time >= ?", channelId, method, common.TopUpStatusSuccess, dayStart)
+		Where("a.channel_id = ? AND a.method = ? AND a.status IN ? AND a.complete_time >= ?", channelId, method, paidStatuses, dayStart)
 	if merchant != "" {
 		q = q.Where("(a.provider_merchant_id = '' OR a.provider_merchant_id = ?)", merchant)
 	}
@@ -249,8 +252,9 @@ func SumAdtyEpayPaidTodayBatch(channels []AdtyEpayChannel, dayStart int64) (map[
 		CheckoutGateway    string          `gorm:"column:checkout_gateway"`
 		Total              decimal.Decimal `gorm:"column:total"`
 	}
+	paidStatuses := []string{common.TopUpStatusSuccess, TopUpStatusRefunded}
 	err := DB.Table("payment_orders AS a").
-		Where("a.channel_id IN ? AND a.status = ? AND a.complete_time >= ?", channelIDs, common.TopUpStatusSuccess, dayStart).
+		Where("a.channel_id IN ? AND a.status IN ? AND a.complete_time >= ?", channelIDs, paidStatuses, dayStart).
 		Group("a.channel_id, a.method, a.provider_merchant_id, a.checkout_gateway").
 		Select("a.channel_id, a.method, a.provider_merchant_id, a.checkout_gateway, COALESCE(SUM(a.pay_amount), 0) AS total").
 		Scan(&rows).Error

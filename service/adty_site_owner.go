@@ -549,15 +549,20 @@ func adtyOwnerCustomerView(visibility map[string]string, user model.User, custom
 	return adtyOwnerCustomerViewWithPreload(visibility, user, customer, projMap, usageMap), nil
 }
 
-func adtyOwnerVisibleCustomerRiskFlag(flag string) string {
+// AdtyOwnerVisibleCustomerRiskFlag whitelists risk flags that may be shown to
+// site owners/staff (self_use and migration only), stripping platform-internal
+// partner_overlap and any unknown flags so referrer-site relationships never leak.
+func AdtyOwnerVisibleCustomerRiskFlag(flag string) string {
 	switch flag {
 	case model.AdtySiteRiskSelfUse, model.AdtySiteRiskMigration:
 		return flag
 	default:
-		// Strip platform-internal partner_overlap and unknown risk flags from
-		// site owner/staff responses so referrer-site relationships never leak.
 		return ""
 	}
+}
+
+func adtyOwnerVisibleCustomerRiskFlag(flag string) string {
+	return AdtyOwnerVisibleCustomerRiskFlag(flag)
 }
 
 func adtyOwnerCustomerViewWithPreload(visibility map[string]string, user model.User, customer model.AdtySiteCustomer, projMap map[int]WalletLotProjection, usageMap map[int]int) AdtyOwnerCustomer {

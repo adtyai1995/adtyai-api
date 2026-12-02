@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -236,10 +237,47 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			}
 		}
 	}
+	sweepTimedOutMidjourneyTasks(ctx, tasks)
 	if report != nil && (ctx == nil || ctx.Err() == nil) {
 		report(totalChannels, totalChannels)
 	}
 	return summary
+}
+
+// sweepTimedOutMidjourneyTasks CAS-fails unfinished Midjourney LRO tasks whose
+// SubmitTime has exceeded constant.TaskTimeoutMinutes (default 72h), covering
+// tasks evicted by upstream or stranded on failing/misconfigured channels.
+func sweepTimedOutMidjourneyTasks(ctx context.Context, tasks []*model.Midjourney) {
+	if (ctx != nil && ctx.Err() != nil) || constant.TaskTimeoutMinutes <= 0 || len(tasks) == 0 {
+		return
+	}
+	timeoutMs := int64(constant.TaskTimeoutMinutes) * 60 * 1000
+	nowMs := time.Now().UnixMilli()
+	const timeoutReason = "Task timed out"
+	for _, task := range tasks {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		if task == nil || task.MjId == "" || task.Status == "SUCCESS" || task.Status == "FAILURE" || task.Progress == "100%" {
+			continue
+		}
+		if task.SubmitTime <= 0 || nowMs-task.SubmitTime < timeoutMs {
+			continue
+		}
+		preStatus := task.Status
+		task.Status = "FAILURE"
+		task.Progress = "100%"
+		task.FinishTime = nowMs
+		task.FailReason = timeoutReason
+		won, err := task.UpdateWithStatus(preStatus)
+		if err != nil {
+			logger.LogError(ctx, common.LogText("sweepTimedOutMidjourneyTasks CAS update error for task %s: %v", task.MjId, err))
+			continue
+		}
+		if won && task.Quota != 0 {
+			service.RefundMidjourneyQuota(ctx, task, timeoutReason)
+		}
+	}
 }
 
 func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto) bool {

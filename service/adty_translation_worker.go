@@ -586,9 +586,9 @@ func fallbackAdtyTranslationWithGuard(objectKey, source string, siteId, version 
 		if found.RowsAffected == 0 {
 			return tx.Create(&head).Error
 		}
-		// GAP-P2-09: On failure, do not wipe an existing valid English translation.
-		head.English = current.English
-		return tx.Model(&current).Updates(map[string]any{
+		// GAP-P2-09: On failure for the same source hash, keep existing valid English;
+		// if source text changed, clear stale English so pre-edit copy can never leak.
+		failUpdates := map[string]any{
 			"version":     version,
 			"source_hash": hash,
 			"source":      source,
@@ -596,7 +596,14 @@ func fallbackAdtyTranslationWithGuard(objectKey, source string, siteId, version 
 			"notice":      AdtyTranslationNotReady,
 			"model_name":  modelName,
 			"lease_until": 0,
-		}).Error
+		}
+		if current.SourceHash == hash {
+			head.English = current.English
+		} else {
+			head.English = ""
+			failUpdates["english"] = ""
+		}
+		return tx.Model(&current).Updates(failUpdates).Error
 	})
 	if err != nil {
 		return nil, err

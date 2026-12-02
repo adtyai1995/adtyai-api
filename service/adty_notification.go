@@ -287,8 +287,13 @@ func formatAdtyNotificationItemForViewer(row model.AdtyNotificationPublication, 
 					notice = AdtyTranslationNotReady
 				}
 			}
-			item["english"] = eng
-			item["content_en"] = eng
+			if bodyReady {
+				item["english"] = eng
+				item["content_en"] = eng
+			} else {
+				item["english"] = ""
+				item["content_en"] = ""
+			}
 			item["source"] = bodyHead.Source
 			item["translation_status"] = status
 			item["translation_notice"] = notice

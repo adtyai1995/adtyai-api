@@ -256,10 +256,12 @@ func translateAdtyDynamicInternal(objectKey, source string, siteId, notifPubID i
 			prevLease = head.LeaseUntil
 		}
 		leaseUntil = nextAdtyTranslationLeaseUntil(prevLease)
-		// GAP-P2-09: Preserve any existing valid English translation on re-translation
-		// attempts so a transient failure never erases the previously published translation.
+		// GAP-P2-09: Preserve any existing valid English translation on same-source
+		// re-translation attempts so a transient failure never erases a published
+		// translation; clear stale English whenever the source text changed.
 		preservedEnglish := ""
-		if lookup.RowsAffected > 0 {
+		sameSource := lookup.RowsAffected > 0 && head.SourceHash == hash
+		if sameSource {
 			preservedEnglish = head.English
 		}
 		head.ObjectKey = objectKey
@@ -278,7 +280,7 @@ func translateAdtyDynamicInternal(objectKey, source string, siteId, notifPubID i
 				return err
 			}
 		} else {
-			if err := tx.Model(&head).Updates(map[string]any{
+			updateFields := map[string]any{
 				"site_id":      siteId,
 				"version":      version,
 				"source_hash":  hash,
@@ -288,7 +290,11 @@ func translateAdtyDynamicInternal(objectKey, source string, siteId, notifPubID i
 				"model_name":   "",
 				"notice":       AdtyTranslationNotReady,
 				"lease_until":  leaseUntil,
-			}).Error; err != nil {
+			}
+			if !sameSource {
+				updateFields["english"] = ""
+			}
+			if err := tx.Model(&head).Updates(updateFields).Error; err != nil {
 				return err
 			}
 		}

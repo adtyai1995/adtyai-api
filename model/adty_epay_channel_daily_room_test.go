@@ -162,3 +162,71 @@ func TestUpdateAdtyEpayMethodByNameAndConfigVersion(t *testing.T) {
 	assert.Equal(t, "qrcode", got.MethodFor("alipay").ReturnType)
 	assert.Nil(t, got.MethodFor("wxpay"))
 }
+
+func TestModeF_R2_P2_02_EpayDailyCapCountsSameDayRefundedGrossReceipts(t *testing.T) {
+	db := setupEpayChannelDailyRoomTestDB(t)
+	now := time.Now().Unix()
+	dayStart := adtyEpayDayStart(db, now)
+
+	ch := &AdtyEpayChannel{
+		Name: "Alipay-GrossCap", GatewayURL: "https://pay.example.com", MerchantId: "3003", MerchantKey: "secret3",
+		SignType: AdtyEpaySignTypeMD5, OrderMode: AdtyEpayOrderModeAPI, Status: AdtyEpayStatusEnabled,
+		Methods: []AdtyEpayChannelMethod{{
+			Method: "alipay", TypeCode: "alipay", DailyLimitCNY: decimal.NewFromInt(100), Enabled: true,
+		}},
+	}
+	require.NoError(t, db.Create(ch).Error)
+
+	// Same-day paid (40) + same-day fully reversed/refunded (50) = 90 gross CNY receipts today.
+	for _, ord := range []PaymentOrder{
+		{
+			UserId: 1, FaceUSD: decimal.NewFromInt(40), TradeNo: "EPY_GROSS_OK",
+			Provider: PaymentProviderAdtyEpay, Method: "alipay", CreatedAt: dayStart + 60,
+			CompleteTime: dayStart + 120, Status: common.TopUpStatusSuccess, ChannelId: ch.Id,
+			ProviderMerchantId: "3003", CheckoutGateway: "https://pay.example.com",
+			PayAmount: decimal.NewFromInt(40), PayCurrency: "CNY",
+		},
+		{
+			UserId: 1, FaceUSD: decimal.NewFromInt(50), TradeNo: "EPY_GROSS_REFUNDED",
+			Provider: PaymentProviderAdtyEpay, Method: "alipay", CreatedAt: dayStart + 80,
+			CompleteTime: dayStart + 140, Status: TopUpStatusRefunded, ChannelId: ch.Id,
+			ProviderMerchantId: "3003", CheckoutGateway: "https://pay.example.com",
+			PayAmount: decimal.NewFromInt(50), PayCurrency: "CNY",
+		},
+		// Yesterday refunded order must NOT count toward today's cap.
+		{
+			UserId: 1, FaceUSD: decimal.NewFromInt(70), TradeNo: "EPY_YEST_REFUNDED",
+			Provider: PaymentProviderAdtyEpay, Method: "alipay", CreatedAt: dayStart - 3600,
+			CompleteTime: dayStart - 3500, Status: TopUpStatusRefunded, ChannelId: ch.Id,
+			ProviderMerchantId: "3003", CheckoutGateway: "https://pay.example.com",
+			PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
+		},
+	} {
+		require.NoError(t, db.Create(&ord).Error)
+	}
+
+	committed, err := SumAdtyEpayCommittedToday(ch.Id, "alipay", now)
+	require.NoError(t, err)
+	assert.True(t, committed.Equal(decimal.NewFromInt(90)), "expected 90 committed today (incl. refunded), got %s", committed.String())
+
+	committedBatch, err := SumAdtyEpayCommittedTodayBatch([]AdtyEpayChannel{*ch}, "alipay", now)
+	require.NoError(t, err)
+	assert.True(t, committedBatch[ch.Id].Equal(decimal.NewFromInt(90)), "expected 90 batch committed, got %s", committedBatch[ch.Id].String())
+
+	paid, err := SumAdtyEpayPaidToday(ch.Id, "alipay", dayStart)
+	require.NoError(t, err)
+	assert.True(t, paid.Equal(decimal.NewFromInt(90)), "expected 90 paid today (incl. refunded), got %s", paid.String())
+
+	paidBatch, err := SumAdtyEpayPaidTodayBatch([]AdtyEpayChannel{*ch}, dayStart)
+	require.NoError(t, err)
+	assert.True(t, paidBatch[ch.Id]["alipay"].Equal(decimal.NewFromInt(90)), "expected 90 batch paid, got %s", paidBatch[ch.Id]["alipay"].String())
+
+	// Remaining room is 100 - 90 = 10: 10 fits, 11 exceeds cap.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return lockAdtyEpayDailyRoom(tx, ch.Id, "alipay", decimal.NewFromInt(10), now)
+	}))
+	err = db.Transaction(func(tx *gorm.DB) error {
+		return lockAdtyEpayDailyRoom(tx, ch.Id, "alipay", decimal.NewFromInt(11), now)
+	})
+	assert.ErrorIs(t, err, ErrAdtyEpayDailyLimit)
+}

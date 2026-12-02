@@ -343,7 +343,7 @@ func GetAdtyOwnerEarnings(c *gin.Context) {
 	usernames := loadAdtyUserDisplayMap(userIDs...)
 	items := make([]adtyOwnerEarningRow, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, adtyOwnerEarningRow{Id: row.Id, Day: row.Day, UserId: row.UserId, Username: usernames[row.UserId], Kind: row.Kind, Reason: row.Reason,
+		items = append(items, adtyOwnerEarningRow{Id: row.Id, Day: row.Day, UserId: row.UserId, Username: usernames[row.UserId], Kind: row.Kind, Reason: service.AdtyOwnerVisibleCustomerRiskFlag(row.Reason),
 			Revenue: row.Revenue, Earning: row.Earning, Status: row.Status, SettledAt: row.SettledAt})
 	}
 	balances, err := service.GetAdtyOwnerBalances(site, c.GetInt("id"))
@@ -631,9 +631,7 @@ func GetAdtyOwnerExport(c *gin.Context) {
 			if strings.Contains(strings.ToLower(row.Kind), "refund") {
 				row.Kind = "adjustment"
 			}
-			if strings.Contains(strings.ToLower(row.Reason), "refund") || strings.Contains(row.Reason, "退款") {
-				row.Reason = ""
-			}
+			row.Reason = service.AdtyOwnerVisibleCustomerRiskFlag(row.Reason)
 			fmt.Fprintf(&b, "%s,%d,%s,%s,%s,%s,%s\n", row.Day, row.UserId, row.Kind, adtyCSVField(row.Reason), row.Revenue.StringFixed(2), row.Earning.StringFixed(2), row.Status)
 		}
 	case "stats":

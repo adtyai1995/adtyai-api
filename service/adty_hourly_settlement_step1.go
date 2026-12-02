@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -737,6 +738,7 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 	}
 	settledCount := 0
 	var firstErr error
+	resumedReferrerSites := make(map[int]struct{})
 	for _, p := range pairs {
 		if p.ReferrerSiteId <= 0 || p.SiteId <= 0 || strings.TrimSpace(p.HourSlot) == "" {
 			continue
@@ -752,6 +754,23 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 		}
 		if ok {
 			settledCount++
+			resumedReferrerSites[p.ReferrerSiteId] = struct{}{}
+		}
+	}
+	if len(resumedReferrerSites) > 0 {
+		siteIDs := make([]int, 0, len(resumedReferrerSites))
+		for sid := range resumedReferrerSites {
+			siteIDs = append(siteIDs, sid)
+		}
+		sort.Ints(siteIDs)
+		nowTime := time.Unix(nowUnix, 0)
+		for _, sid := range siteIDs {
+			if _, resumeErr := ResumePendingAdtyGiftFulfillments(sid); resumeErr != nil {
+				common.SysError(common.LogText("hourly settlement deferred partner resume referrer gift fulfillments failed site=%d: %s", sid, resumeErr.Error()))
+			}
+			if resumeErr := ResumeAdtySiteInviteCoverage(sid, nowTime); resumeErr != nil {
+				common.SysError(common.LogText("hourly settlement deferred partner resume referrer invite coverage failed site=%d: %s", sid, resumeErr.Error()))
+			}
 		}
 	}
 	return settledCount, firstErr
