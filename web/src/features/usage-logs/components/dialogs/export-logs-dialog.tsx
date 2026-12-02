@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { useStatus } from '@/hooks/use-status'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { formatShanghai } from '@/lib/dayjs'
@@ -55,6 +56,7 @@ const EXPORT_CHUNK_ROW_LIMIT = 1000
  */
 export function ExportLogsDialog() {
   const { t } = useTranslation()
+  const groupDisplay = useGroupDisplay()
   const searchParams = route.useSearch()
   const { isAdminView } = useLogsViewScope()
   const user = useAuthStore((state) => state.auth.user)
@@ -145,7 +147,7 @@ export function ExportLogsDialog() {
     controller.signal.addEventListener('abort', releaseBuffers, { once: true })
     setExportedCount(0)
     try {
-      const count = await exportLogs(
+      const { count, truncated, maxRows } = await exportLogs(
         {
           ...buildApiParams({
             page: 1,
@@ -166,7 +168,9 @@ export function ExportLogsDialog() {
           },
           onLog: (log) => {
             if (controller.signal.aborted) return
-            chunkLines.push(toCsvLine(getLogCsvRow(log, isAdminView, t)))
+            chunkLines.push(
+              toCsvLine(getLogCsvRow(log, isAdminView, t, groupDisplay.name))
+            )
             processedRows += 1
             if (chunkLines.length >= EXPORT_CHUNK_ROW_LIMIT) {
               flushChunk()
@@ -184,7 +188,16 @@ export function ExportLogsDialog() {
         `usage-logs-${formatShanghai(range.start, 'YYYYMMDD')}-${formatShanghai(range.end, 'YYYYMMDD')}.csv`,
         blobParts
       )
-      toast.success(t('Exported {{count}} logs', { count }))
+      if (truncated) {
+        toast.warning(
+          t(
+            'Exported {{count}} logs (reached the {{max}} row limit; narrow the date range to export earlier records)',
+            { count, max: maxRows ?? count }
+          )
+        )
+      } else {
+        toast.success(t('Exported {{count}} logs', { count }))
+      }
       setOpen(false)
     } catch (error) {
       if (!controller.signal.aborted) {

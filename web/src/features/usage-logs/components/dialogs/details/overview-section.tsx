@@ -20,6 +20,7 @@ import { Link } from '@tanstack/react-router'
 import { Globe } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -50,8 +51,16 @@ export function LogOverviewSection(props: {
   channelChain?: string
 }) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const { log, other, userId, isAdmin, showAdminIp, showTiming, channelChain } =
     props
+  const rawGroup = (log.group || other?.group || '').trim()
+  let displayGroup = ''
+  if (rawGroup === 'auto') {
+    displayGroup = t('Auto')
+  } else if (rawGroup) {
+    displayGroup = groupName(rawGroup)
+  }
 
   return (
     <div className='min-w-0 space-y-1'>
@@ -67,7 +76,7 @@ export function LogOverviewSection(props: {
           {t('Submit ticket')}
         </Link>
       )}
-      {log.upstream_request_id && (
+      {isAdmin && log.upstream_request_id && (
         <DetailRow
           label={t('Upstream Request ID')}
           value={log.upstream_request_id}
@@ -101,12 +110,8 @@ export function LogOverviewSection(props: {
         <DetailRow label={t('Token')} value={logTokenName(log, t)} mono />
       )}
 
-      {(log.group || other?.group) && (
-        <DetailRow
-          label={t('Group')}
-          value={log.group || other?.group || ''}
-          mono
-        />
+      {displayGroup && (
+        <DetailRow label={t('Group')} value={displayGroup} mono />
       )}
 
       {showAdminIp && (

@@ -71,10 +71,15 @@ export function BillingBreakdown(props: {
           value: `${fmtPrice(entry.price)}/${entry.unit ? t(entry.unit) : 'M'}`,
         })
       }
-    } else {
+    } else if (other.matched_tier) {
       rows.push({
         label: t('Matched Tier'),
-        value: other.matched_tier || t('No matching results'),
+        value: other.matched_tier,
+      })
+    } else if (isAdmin && other.expr_b64) {
+      rows.push({
+        label: t('Matched Tier'),
+        value: t('No matching results'),
       })
     }
   } else if (isPerCall) {

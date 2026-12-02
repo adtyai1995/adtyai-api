@@ -445,13 +445,13 @@ export function ChannelCloudProviderFields(
                     value: 'https://ark.ap-southeast.bytepluses.com',
                     label: t('https://ark.ap-southeast.bytepluses.com'),
                   },
+                  {
+                    value: 'doubao-coding-plan',
+                    label: 'doubao-coding-plan',
+                  },
                 ]}
                 onValueChange={field.onChange}
-                value={
-                  field.value === 'doubao-coding-plan'
-                    ? 'https://ark.cn-beijing.volces.com'
-                    : field.value || 'https://ark.cn-beijing.volces.com'
-                }
+                value={field.value || 'https://ark.cn-beijing.volces.com'}
               >
                 <FormControl>
                   <SelectTrigger>
@@ -465,6 +465,9 @@ export function ChannelCloudProviderFields(
                     </SelectItem>
                     <SelectItem value='https://ark.ap-southeast.bytepluses.com'>
                       {t('https://ark.ap-southeast.bytepluses.com')}
+                    </SelectItem>
+                    <SelectItem value='doubao-coding-plan'>
+                      doubao-coding-plan
                     </SelectItem>
                   </SelectGroup>
                 </SelectContent>

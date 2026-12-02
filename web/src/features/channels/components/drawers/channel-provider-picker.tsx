@@ -190,13 +190,6 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
     t,
   ])
 
-  const customType = Number(search.trim())
-  const canUseCustomType =
-    (filter === 'all' || filter === 'custom') &&
-    /^\d+$/.test(search.trim()) &&
-    Number.isSafeInteger(customType) &&
-    customType > 0 &&
-    !CHANNEL_TYPE_OPTIONS.some((option) => option.value === customType)
   const showPluginStatus =
     props.canBindPlugin && (filter === 'all' || filter === 'plugin')
   let currentProviderId: string | undefined
@@ -392,35 +385,6 @@ export function ChannelProviderPicker(props: ChannelProviderPickerProps) {
                   </span>
                 </CommandItem>
               ))}
-              {canUseCustomType && (
-                <CommandItem
-                  value={`custom:${customType}`}
-                  aria-current={
-                    currentProviderId === `builtin:${customType}`
-                      ? true
-                      : undefined
-                  }
-                  data-checked={currentProviderId === `builtin:${customType}`}
-                  aria-label={t('Use channel type {{type}}', {
-                    type: customType,
-                  })}
-                  disabled={props.disabled}
-                  onSelect={() =>
-                    props.onSelect({ kind: 'builtin', type: customType })
-                  }
-                  className='data-selected:border-primary/50 data-selected:bg-primary/5 min-h-24 gap-2.5 rounded-lg border p-3 md:min-h-32 [&>svg]:hidden'
-                >
-                  <span className='shrink-0'>
-                    <ChannelTypeLogo type={customType} size={20} />
-                  </span>
-                  <span className='min-w-0 break-words'>
-                    {t('Use channel type {{type}}', { type: customType })}
-                  </span>
-                  {currentProviderId === `builtin:${customType}` && (
-                    <Badge>{t('Current')}</Badge>
-                  )}
-                </CommandItem>
-              )}
             </CommandGroup>
           </CommandList>
         </Command>

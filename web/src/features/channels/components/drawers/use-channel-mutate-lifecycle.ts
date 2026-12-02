@@ -330,21 +330,7 @@ export function useChannelMutateLifecycle(
         form.setValue('base_url', 'https://ark.cn-beijing.volces.com')
       }
     }
-    if (currentType === 18) {
-      const currentOther = form.getValues('other')
-      if (!currentOther) {
-        form.setValue('other', 'v2.1')
-      }
-    }
   }, [currentType, isEditing, form])
-
-  useEffect(() => {
-    if (currentType !== 45 || currentBaseUrl !== 'doubao-coding-plan') return
-    form.setValue('base_url', 'https://ark.cn-beijing.volces.com', {
-      shouldDirty: false,
-      shouldValidate: true,
-    })
-  }, [currentBaseUrl, currentType, form])
 
   useEffect(() => {
     if (isEditing || supportsMultiKeyAddMode) return

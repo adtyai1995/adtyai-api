@@ -21,6 +21,7 @@ import { z } from 'zod'
 import {
   CHANNEL_STATUS,
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
   ERROR_MESSAGES,
 } from '../constants'
@@ -40,6 +41,14 @@ const SUPPORTED_PROXY_PROTOCOLS = new Set([
 ])
 
 const RESERVED_CHANNEL_GROUPS = new Set(['auto', 'all'])
+
+const SUPPORTED_CHANNEL_TYPE_IDS = new Set<number>([
+  ...CHANNEL_TYPE_OPTIONS.map((option) => option.value),
+  50,
+  51,
+  52,
+  54,
+])
 
 export const HTTP_PROTOCOL_AUTO = 'auto'
 export const HTTP_PROTOCOL_HTTP1 = 'http1'
@@ -194,7 +203,13 @@ function addRequiredIssue(
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
-    type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
+    type: z
+      .number()
+      .int(ERROR_MESSAGES.REQUIRED_TYPE)
+      .refine(
+        (value) => SUPPORTED_CHANNEL_TYPE_IDS.has(value),
+        ERROR_MESSAGES.REQUIRED_TYPE
+      ),
     base_url: z.string().optional(),
     task_plugin_key: z.string().optional(),
     task_extend_plugin_keys: z.array(z.string()).optional(),

@@ -99,7 +99,8 @@ export const getUserLogStats = (
 /**
  * Stream the logs matching params, newest first. The server sends one JSON
  * log per line and ends with an API response object; a stream that ends
- * without a successful one is a failed export. Resolves with the log count.
+ * without a successful one is a failed export. Resolves with count and
+ * truncation status.
  */
 export async function exportLogs(
   params: GetLogsParams,
@@ -109,7 +110,7 @@ export async function exportLogs(
     onLog: (log: UsageLog) => void
     beforeRequest?: () => void
   }
-): Promise<number> {
+): Promise<{ count: number; truncated: boolean; maxRows?: number }> {
   const queryParams = buildQueryParams(
     params as unknown as Record<string, unknown>
   )
@@ -132,7 +133,11 @@ export async function exportLogs(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  let result: { success?: unknown; data?: { count?: number } } | null = null
+  let streamedRows = 0
+  let result: {
+    success?: unknown
+    data?: { count?: number; truncated?: boolean; max_rows?: number }
+  } | null = null
   for (;;) {
     options.signal.throwIfAborted()
     const { done, value } = await reader.read()
@@ -149,14 +154,30 @@ export async function exportLogs(
         throw createServerError(null)
       }
       if (typeof parsed.success === 'boolean') result = parsed
-      else options.onLog(parsed as UsageLog)
+      else {
+        streamedRows += 1
+        options.onLog(parsed as UsageLog)
+      }
     }
     if (done) break
   }
   if (result?.success !== true) {
     throw createServerError(result)
   }
-  return result.data?.count ?? 0
+  if (
+    typeof result.data?.count === 'number' &&
+    result.data.count !== streamedRows
+  ) {
+    throw createServerError(null)
+  }
+  return {
+    count: result.data?.count ?? streamedRows,
+    truncated: result.data?.truncated === true,
+    maxRows:
+      typeof result.data?.max_rows === 'number'
+        ? result.data.max_rows
+        : undefined,
+  }
 }
 
 export async function getUserInfo(

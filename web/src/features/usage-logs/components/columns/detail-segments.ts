@@ -80,7 +80,14 @@ export function buildDetailSegments(
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
-  const segments = buildTypeDetailSegments(log, other, t, language, usageSchema)
+  const segments = buildTypeDetailSegments(
+    log,
+    other,
+    t,
+    isAdmin,
+    language,
+    usageSchema
+  )
   const adminSegments: DetailSegment[] = []
   // Quota saturation is a rare, admin-only anomaly marker; surface it first
   // and in danger styling so it stands out on the related billing log.
@@ -94,6 +101,7 @@ function buildTypeDetailSegments(
   log: UsageLog,
   other: LogOtherData | null,
   t: (key: string, opts?: Record<string, unknown>) => string,
+  isAdmin: boolean,
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
@@ -168,10 +176,19 @@ function buildTypeDetailSegments(
       segments.push({
         text: `${tier.label || t('Default')} · ${prices.join(' · ')}`,
       })
+    } else if (other.matched_tier) {
+      segments.push({
+        text: `${t('Dynamic Pricing')} · ${other.matched_tier}`,
+        muted: true,
+      })
+    } else if (isAdmin) {
+      segments.push({
+        text: `${t('Dynamic Pricing')} · ${t('Special billing expression')}`,
+        muted: true,
+      })
     } else {
       segments.push({
-        text: `${t('Dynamic Pricing')} · ${other.matched_tier || t('Special billing expression')}`,
-        muted: true,
+        text: t('Dynamic Pricing'),
       })
     }
   } else if (isTieredExpr) {
@@ -226,10 +243,19 @@ function buildTypeDetailSegments(
           muted: true,
         })
       }
+    } else if (other.matched_tier) {
+      segments.push({
+        text: `${t('Dynamic Pricing')} · ${other.matched_tier}`,
+        muted: true,
+      })
+    } else if (isAdmin) {
+      segments.push({
+        text: `${t('Dynamic Pricing')} · ${t('Special billing expression')}`,
+        muted: true,
+      })
     } else {
       segments.push({
-        text: `${t('Dynamic Pricing')} · ${other.matched_tier || t('Special billing expression')}`,
-        muted: true,
+        text: t('Dynamic Pricing'),
       })
     }
   } else {

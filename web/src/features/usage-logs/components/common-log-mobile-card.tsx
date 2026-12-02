@@ -27,6 +27,7 @@ import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatShanghaiUnix } from '@/lib/dayjs'
@@ -73,6 +74,7 @@ export function CommonLogMobileCard<TData>(props: {
   cells: Map<string, Cell<TData, unknown>>
 }) {
   const { t, i18n } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
@@ -82,7 +84,13 @@ export function CommonLogMobileCard<TData>(props: {
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
   const config = getLogTypeConfig(log.type)
-  const group = log.group || other?.group || ''
+  const group = (log.group || other?.group || '').trim()
+  let groupDisplayLabel = ''
+  if (group === 'auto') {
+    groupDisplayLabel = t('Auto')
+  } else if (group) {
+    groupDisplayLabel = groupName(group)
+  }
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
@@ -123,7 +131,7 @@ export function CommonLogMobileCard<TData>(props: {
     },
     group: {
       label: t('Group'),
-      value: group,
+      value: groupDisplayLabel,
       visible: displayable && props.cells.has('token_name') && !!group,
       sensitive: true,
     },
@@ -232,7 +240,7 @@ export function CommonLogMobileCard<TData>(props: {
             if (id === 'group') {
               fieldContent = (
                 <GroupBadge
-                  group={field.value}
+                  group={group}
                   type='text'
                   className='max-w-full text-sm'
                 />

@@ -64,11 +64,19 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
 export function getLogCsvRow(
   log: UsageLog,
   isAdmin: boolean,
-  t: Translate
+  t: Translate,
+  resolveGroupName?: (group: string) => string
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const usage = isDisplayableLogType(log.type)
   const cacheWrite = getCacheWriteTokens(other)
+  const rawGroup = (log.group || other?.group || '').trim()
+  let groupLabel = ''
+  if (rawGroup === 'auto') {
+    groupLabel = t('Auto')
+  } else if (rawGroup) {
+    groupLabel = resolveGroupName ? resolveGroupName(rawGroup) : rawGroup
+  }
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -80,7 +88,7 @@ export function getLogCsvRow(
     t(getLogTypeConfig(log.type).label),
     ...(isAdmin ? [log.username ?? ''] : []),
     logTokenName(log, t),
-    log.group ?? '',
+    groupLabel,
     log.model_name ?? '',
     ...(isAdmin ? [channel] : []),
     usage ? t(log.is_stream ? 'Yes' : 'No') : '',
