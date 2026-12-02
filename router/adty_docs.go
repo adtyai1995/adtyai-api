@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -1102,7 +1101,7 @@ type miniSearchSerialized struct {
 	AverageFieldLength []float64                 `json:"averageFieldLength"`
 	StoredFields       map[string]map[string]any `json:"storedFields"`
 	DirtCount          int                       `json:"dirtCount"`
-	Index              []json.RawMessage         `json:"index"`
+	Index              []common.RawMessage       `json:"index"`
 	SerializationVer   int                       `json:"serializationVersion"`
 }
 
@@ -1232,7 +1231,7 @@ func transformAdtyDocsSearchIndex(raw []byte, p adtyDocsRenderProfile) ([]byte, 
 	}
 
 	for _, entryRaw := range doc.Index {
-		var pair [2]json.RawMessage
+		var pair [2]common.RawMessage
 		if err := common.Unmarshal(entryRaw, &pair); err != nil {
 			continue
 		}
@@ -1263,7 +1262,7 @@ func transformAdtyDocsSearchIndex(raw []byte, p adtyDocsRenderProfile) ([]byte, 
 		}
 	}
 
-	newIndex := make([]json.RawMessage, 0, len(mergedOrder))
+	newIndex := make([]common.RawMessage, 0, len(mergedOrder))
 	for _, entry := range mergedOrder {
 		encoded, err := common.Marshal([2]any{entry.term, entry.fields})
 		if err != nil {

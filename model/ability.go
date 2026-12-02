@@ -351,7 +351,10 @@ func (channel *Channel) updateAbilitiesTx(tx *gorm.DB) error {
 	return nil
 }
 
-func updateAbilityByTag(tx *gorm.DB, tag string, newTag *string, priority *int64, weight *uint) error {
+func updateAbilityByChannelIDs(tx *gorm.DB, channelIDs []int, newTag *string, priority *int64, weight *uint) error {
+	if len(channelIDs) == 0 {
+		return nil
+	}
 	updates := map[string]any{}
 	if newTag != nil {
 		updates["tag"] = *newTag
@@ -368,7 +371,7 @@ func updateAbilityByTag(tx *gorm.DB, tag string, newTag *string, priority *int64
 	if tx == nil {
 		tx = DB
 	}
-	return tx.Model(&Ability{}).Where("tag = ?", tag).Updates(updates).Error
+	return tx.Model(&Ability{}).Where("channel_id IN ?", channelIDs).Updates(updates).Error
 }
 
 var fixLock = sync.Mutex{}

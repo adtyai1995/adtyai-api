@@ -604,7 +604,7 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		return model.GetPaymentOrderByTradeNo(tradeNo)
 	}
 	if recoverErr != nil {
-		if !isReplay && !AdtyCheckoutIsUncertainError(recoverErr) {
+		if errors.Is(recoverErr, ErrAdtyBEpusdtOrderTerminal) || (!isReplay && !AdtyCheckoutIsUncertainError(recoverErr)) {
 			if failErr := model.FailPendingAdtyTopUp(tradeNo, extSnapshot.Provider); failErr != nil {
 				common.SysError(common.LogText("team topup fail pending order %s failed: %s", tradeNo, failErr.Error()))
 			}
@@ -757,7 +757,6 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 	if channel.Status != model.AdtyEpayStatusEnabled || !channel.HasCredentials() || !AdtyEpayMethodAllowsAmount(method, ext.PayAmount) || !model.AdtyEpayOrderMatchesChannelIdentity(ext, channel) {
 		return nil, ErrAdtyEpayChosenChannelUnavailable
 	}
-	var gatewayTradeNo string
 	if replay && channel.OrderMode != model.AdtyEpayOrderModeSubmit {
 		if adtyEpayChannelQueryError(channel) != nil {
 			return nil, ErrAdtyEpayChosenChannelUnavailable
@@ -793,20 +792,21 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 			}
 			// A pending mapi order may reject a duplicate create. Epay's signed
 			// checkout uses the original merchant, method, amount and order ID.
+			// R9-P2-01: Do not freeze the previous mapi gateway trade_no when
+			// downgrading to submit mode; non-idempotent gateways issue a fresh
+			// trade_no on submit, and the first valid paid callback will lock it.
 			channelCopy := *channel
 			channelCopy.OrderMode = model.AdtyEpayOrderModeSubmit
 			channel = &channelCopy
-			gatewayTradeNo = result.GatewayTradeNo
 		}
 	}
 	_, fields, err := DefaultAdtyCheckoutOrchestrator.ExecuteEpay(ctx, channel, method, AdtyEpayCheckoutInput{
-		TradeNo:                trade,
-		Name:                   AdtyOrderCheckoutName(ext),
-		ClientIP:               clientIP,
-		Device:                 device,
-		MoneyCNY:               ext.PayAmount,
-		ReturnURL:              AdtyPayResultURL(trade),
-		FallbackGatewayTradeNo: gatewayTradeNo,
+		TradeNo:   trade,
+		Name:      AdtyOrderCheckoutName(ext),
+		ClientIP:  clientIP,
+		Device:    device,
+		MoneyCNY:  ext.PayAmount,
+		ReturnURL: AdtyPayResultURL(trade),
 	})
 	if err != nil {
 		return nil, err

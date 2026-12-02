@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"crypto/hmac"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -72,8 +71,8 @@ var (
 // VerificationOperation describes the action being authorized, independently of
 // its authentication method. Each scope owns a strict, normalized context schema.
 type VerificationOperation struct {
-	Scope   string          `json:"scope"`
-	Context json.RawMessage `json:"context,omitempty"`
+	Scope   string            `json:"scope"`
+	Context common.RawMessage `json:"context,omitempty"`
 }
 
 type ChannelKeyReadContext struct {
@@ -139,7 +138,7 @@ func isLowerHexSHA256(s string) bool {
 	return true
 }
 
-func isJSONNullRaw(raw json.RawMessage) bool {
+func isJSONNullRaw(raw common.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
@@ -301,7 +300,7 @@ type VerificationBinding struct {
 }
 
 func BindVerificationOperation(operation VerificationOperation) (VerificationBinding, error) {
-	var fields map[string]json.RawMessage
+	var fields map[string]common.RawMessage
 	if len(operation.Context) > 0 {
 		if common.GetJsonType(operation.Context) != "object" || common.Unmarshal(operation.Context, &fields) != nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -841,13 +840,13 @@ func ValidateFlowAuthorizationForSite(identity AuthIdentity, operation Verificat
 }
 
 type VerificationInput struct {
-	Method            string          `json:"method"`
-	Scope             string          `json:"scope"`
-	Context           json.RawMessage `json:"context,omitempty"`
-	Code              string          `json:"code,omitempty"`
-	Password          string          `json:"password,omitempty"`
-	PasswordEncrypted string          `json:"password_encrypted,omitempty"`
-	EncryptionKeyID   string          `json:"encryption_key_id,omitempty"`
+	Method            string            `json:"method"`
+	Scope             string            `json:"scope"`
+	Context           common.RawMessage `json:"context,omitempty"`
+	Code              string            `json:"code,omitempty"`
+	Password          string            `json:"password,omitempty"`
+	PasswordEncrypted string            `json:"password_encrypted,omitempty"`
+	EncryptionKeyID   string            `json:"encryption_key_id,omitempty"`
 	// SiteID is the current request site (AdtyRequestSiteID). It is set by the
 	// controller and must not be taken from client JSON.
 	SiteID int `json:"-"`

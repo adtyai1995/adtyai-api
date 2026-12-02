@@ -1,7 +1,6 @@
 package model
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,14 +12,14 @@ import (
 	"gorm.io/gorm"
 )
 
-func referralDecimalJSONNumber(d decimal.Decimal) json.RawMessage {
-	return json.RawMessage(d.String())
+func referralDecimalJSONNumber(d decimal.Decimal) common.RawMessage {
+	return common.RawMessage(d.String())
 }
 
 // ReferralDecimalJSONNumber formats a decimal as an unquoted JSON number token
 // for flat referral API DTO serialization without double marshal/unmarshal.
-func ReferralDecimalJSONNumber(d decimal.Decimal) json.RawMessage {
-	return json.RawMessage(d.String())
+func ReferralDecimalJSONNumber(d decimal.Decimal) common.RawMessage {
+	return common.RawMessage(d.String())
 }
 
 // 推广返佣的 12 张表（任务 6.1）。金额列统一使用 shopspring/decimal.Decimal（PG numeric(20,6)），
@@ -219,10 +218,10 @@ func (a ReferralCommissionAccount) MarshalJSON() ([]byte, error) {
 	type alias ReferralCommissionAccount
 	return common.Marshal(struct {
 		alias
-		PendingAmount   json.RawMessage `json:"pending_amount"`
-		AvailableAmount json.RawMessage `json:"available_amount"`
-		FrozenAmount    json.RawMessage `json:"frozen_amount"`
-		WithdrawnAmount json.RawMessage `json:"withdrawn_amount"`
+		PendingAmount   common.RawMessage `json:"pending_amount"`
+		AvailableAmount common.RawMessage `json:"available_amount"`
+		FrozenAmount    common.RawMessage `json:"frozen_amount"`
+		WithdrawnAmount common.RawMessage `json:"withdrawn_amount"`
 	}{
 		alias:           alias(a),
 		PendingAmount:   referralDecimalJSONNumber(a.PendingAmount),
@@ -434,12 +433,12 @@ func (c ReferralCommission) MarshalJSON() ([]byte, error) {
 	type alias ReferralCommission
 	return common.Marshal(struct {
 		alias
-		BaseAmount           json.RawMessage `json:"base_amount"`
-		PaidAmount           json.RawMessage `json:"paid_amount"`
-		SettlementFxRate     json.RawMessage `json:"settlement_fx_rate"`
-		SettlementBaseAmount json.RawMessage `json:"settlement_base_amount"`
-		Rate                 json.RawMessage `json:"rate"`
-		CommissionAmount     json.RawMessage `json:"commission_amount"`
+		BaseAmount           common.RawMessage `json:"base_amount"`
+		PaidAmount           common.RawMessage `json:"paid_amount"`
+		SettlementFxRate     common.RawMessage `json:"settlement_fx_rate"`
+		SettlementBaseAmount common.RawMessage `json:"settlement_base_amount"`
+		Rate                 common.RawMessage `json:"rate"`
+		CommissionAmount     common.RawMessage `json:"commission_amount"`
 	}{
 		alias:                alias(c),
 		BaseAmount:           referralDecimalJSONNumber(c.BaseAmount),
@@ -480,10 +479,10 @@ func (l ReferralCommissionLedger) MarshalJSON() ([]byte, error) {
 	type alias ReferralCommissionLedger
 	return common.Marshal(struct {
 		alias
-		DeltaPending   json.RawMessage `json:"delta_pending"`
-		DeltaAvailable json.RawMessage `json:"delta_available"`
-		DeltaFrozen    json.RawMessage `json:"delta_frozen"`
-		DeltaWithdrawn json.RawMessage `json:"delta_withdrawn"`
+		DeltaPending   common.RawMessage `json:"delta_pending"`
+		DeltaAvailable common.RawMessage `json:"delta_available"`
+		DeltaFrozen    common.RawMessage `json:"delta_frozen"`
+		DeltaWithdrawn common.RawMessage `json:"delta_withdrawn"`
 	}{
 		alias:          alias(l),
 		DeltaPending:   referralDecimalJSONNumber(l.DeltaPending),
@@ -550,10 +549,10 @@ func (w ReferralWithdrawal) MarshalJSON() ([]byte, error) {
 	type alias ReferralWithdrawal
 	return common.Marshal(struct {
 		alias
-		RequestedAmount json.RawMessage `json:"requested_amount"`
-		Amount          json.RawMessage `json:"amount"`
-		FeeAmount       json.RawMessage `json:"fee_amount"`
-		NetAmount       json.RawMessage `json:"net_amount"`
+		RequestedAmount common.RawMessage `json:"requested_amount"`
+		Amount          common.RawMessage `json:"amount"`
+		FeeAmount       common.RawMessage `json:"fee_amount"`
+		NetAmount       common.RawMessage `json:"net_amount"`
 	}{
 		alias:           alias(w),
 		RequestedAmount: referralDecimalJSONNumber(w.RequestedAmount),
@@ -579,8 +578,8 @@ func (i ReferralWithdrawalItem) MarshalJSON() ([]byte, error) {
 	type alias ReferralWithdrawalItem
 	return common.Marshal(struct {
 		alias
-		AllocatedAmount       json.RawMessage `json:"allocated_amount"`
-		PendingClawbackAmount json.RawMessage `json:"pending_clawback_amount"`
+		AllocatedAmount       common.RawMessage `json:"allocated_amount"`
+		PendingClawbackAmount common.RawMessage `json:"pending_clawback_amount"`
 	}{
 		alias:                 alias(i),
 		AllocatedAmount:       referralDecimalJSONNumber(i.AllocatedAmount),

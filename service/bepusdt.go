@@ -388,14 +388,18 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		return nil, fmt.Errorf("bepusdt returned out-of-range actual_amount %s for order amount %s USD", actual.String(), req.AmountUSD.String())
 	}
 	expires := parseBEpusdtExpirationSeconds(parsed.ExpirationTime)
-	if expires <= 0 {
-		expires = int64(timeout)
+	expireAt := int64(0)
+	if parsed.Status == 0 || parsed.Status == 1 {
+		if expires <= 0 {
+			expires = int64(timeout)
+		}
+		expireAt = bepusdtNow().Unix() + expires
 	}
 	return &BEpusdtOrder{
 		TradeId:      parsed.TradeId,
 		Address:      parsed.Token,
 		ActualAmount: actual,
-		ExpireAt:     bepusdtNow().Unix() + expires,
+		ExpireAt:     expireAt,
 		PaymentURL:   normalizeBEpusdtPaymentURL(parsed.PaymentURL, setting.GetBEpusdtSetting().BaseURL),
 		Status:       parsed.Status,
 	}, nil

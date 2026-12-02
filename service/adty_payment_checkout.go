@@ -28,6 +28,11 @@ const (
 )
 
 var (
+	// ErrAdtyBEpusdtOrderTerminal reports that an idempotently replayed BEpusdt
+	// order is already in an unpaid terminal state (3=expired, 4=canceled, 6=failed)
+	// and must never be presented as checkout_stage="ready" (R9-P1-03).
+	ErrAdtyBEpusdtOrderTerminal = errors.New("payment order expired or closed at gateway; please create a new order")
+
 	adtyEpayTimeoutOverrideMu      sync.RWMutex
 	adtyEpayChannelTimeoutOverride time.Duration
 	adtyEpayTotalDeadlineOverride  time.Duration
@@ -384,6 +389,14 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 	}
 	if order.Status == 2 || order.Status == 5 {
 		return nil, fmt.Errorf("%w: bepusdt order already in status %d", ErrAdtyPaymentDetected, order.Status)
+	}
+	// R9-P1-03: Never promote an already expired/canceled/failed (3/4/6) or unrecognized
+	// BEpusdt order to checkout_stage="ready" with a stale deposit address.
+	if order.Status == 3 || order.Status == 4 || order.Status == 6 {
+		return nil, fmt.Errorf("%w: bepusdt order is terminal status %d", ErrAdtyBEpusdtOrderTerminal, order.Status)
+	}
+	if order.Status != 0 && order.Status != 1 {
+		return nil, fmt.Errorf("%w: unrecognized bepusdt order status %d", ErrAdtyPaymentGatewayUnavailable, order.Status)
 	}
 	effectiveExpire := order.ExpireAt
 	if deadline > 0 && (effectiveExpire <= 0 || deadline < effectiveExpire) {

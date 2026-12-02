@@ -699,6 +699,38 @@ func QueryAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, out
 	return result, nil
 }
 
+// verifyEpayRSAAbsentResponse authenticates an RSA v2 code!=0 "order absent"
+// error before treating it as confirmed unpaid (R9-P1-04). If a signature is
+// present, sign_type, platform RSA signature, timestamp, and pid are strictly
+// verified; unsigned error responses are only accepted over authenticated HTTPS
+// (never over plain http:// where a MITM could forge confirmed-unpaid responses).
+func verifyEpayRSAAbsentResponse(channel *model.AdtyEpayChannel, apiErr *epayRSAAPIError) error {
+	if channel == nil || apiErr == nil {
+		return ErrInvalidEpaySignature
+	}
+	if respPID := strings.TrimSpace(apiErr.Fields["pid"]); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
+		return fmt.Errorf("%w: epay response pid mismatch", model.ErrPaymentMethodMismatch)
+	}
+	if strings.TrimSpace(apiErr.Fields["sign"]) != "" {
+		if st := strings.TrimSpace(apiErr.Fields["sign_type"]); st != "" && !strings.EqualFold(st, model.AdtyEpaySignTypeRSA) {
+			return ErrInvalidEpaySignature
+		}
+		verified, verifyErr := verifyEpayRSA(apiErr.Fields, channel.PlatformPublicKey, true)
+		if verifyErr != nil {
+			return verifyErr
+		}
+		if !verified {
+			return ErrInvalidEpaySignature
+		}
+		return nil
+	}
+	endpoint, err := url.Parse(strings.TrimSpace(channel.GatewayURL))
+	if err != nil || endpoint == nil || !strings.EqualFold(endpoint.Scheme, "https") {
+		return ErrInvalidEpaySignature
+	}
+	return nil
+}
+
 func queryAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
 	signed, err := EpaySignChannelParams(channel, map[string]string{"out_trade_no": outTradeNo})
 	if err != nil {
@@ -720,6 +752,9 @@ func queryAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, 
 		var apiErr *epayRSAAPIError
 		if errors.As(err, &apiErr) {
 			if isEpayOrderAbsentMsg(apiErr.Msg) {
+				if authErr := verifyEpayRSAAbsentResponse(channel, apiErr); authErr != nil {
+					return nil, authErr
+				}
 				return nil, errEpayOrderAbsent
 			}
 			return nil, fmt.Errorf("epay order query did not succeed")
@@ -787,17 +822,8 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 		if err != nil {
 			var apiErr *epayRSAAPIError
 			if !isMerchantProbe && errors.As(err, &apiErr) && isEpayOrderAbsentMsg(apiErr.Msg) {
-				if strings.TrimSpace(apiErr.Fields["sign"]) != "" {
-					verified, verifyErr := verifyEpayRSA(apiErr.Fields, channel.PlatformPublicKey, true)
-					if verifyErr != nil {
-						return verifyErr
-					}
-					if !verified {
-						return ErrInvalidEpaySignature
-					}
-				}
-				if respPID := strings.TrimSpace(apiErr.Fields["pid"]); respPID != "" && respPID != strings.TrimSpace(channel.MerchantId) {
-					return fmt.Errorf("%w: epay probe pid mismatch", model.ErrPaymentMethodMismatch)
+				if authErr := verifyEpayRSAAbsentResponse(channel, apiErr); authErr != nil {
+					return authErr
 				}
 				return nil
 			}

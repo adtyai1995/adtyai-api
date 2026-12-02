@@ -788,16 +788,14 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		for _, ch := range lockedChannels {
 			channelIDs = append(channelIDs, ch.Id)
 		}
-		if len(channelIDs) > 0 {
-			if err := tx.Model(&Channel{}).Where("id IN ?", channelIDs).Updates(&updateData).Error; err != nil {
-				return err
-			}
-		}
-		if !shouldReCreateAbilities {
-			return updateAbilityByTag(tx, tag, newTag, priority, weight)
-		}
 		if len(channelIDs) == 0 {
 			return nil
+		}
+		if err := tx.Model(&Channel{}).Where("id IN ?", channelIDs).Updates(&updateData).Error; err != nil {
+			return err
+		}
+		if !shouldReCreateAbilities {
+			return updateAbilityByChannelIDs(tx, channelIDs, newTag, priority, weight)
 		}
 		var channels []*Channel
 		if err := tx.Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {

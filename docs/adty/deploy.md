@@ -291,7 +291,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
   - 源站 `adtyai-api` 已将 VitePress 白标文档源码直接纳入仓库 `docs-site/`（含精简白标运行时 `docs-site/docs/.vitepress/theme/brand.ts`、`docs-site/docs/.vitepress/theme/index.ts` 与配置 `docs-site/docs/.vitepress/config.mts`），并在 `Dockerfile` 中以 `base: '/docs/'` 自动构建至镜像内 `/app/docs`；主站与全部分站的 `/docs/` 无需单独文档域名或额外服务器，升级镜像即开箱可用。
   - 源站 `router/adty_docs.go` 按请求 `Host` 服务端缓存渲染白标文档并输出 `Vary: Host`：对分站严格拦截 `/docs/guides/partner*`、`/docs/zh-cn/guides/partner*` 与对应 `guides_partner*.js` 分包（返回 404），在服务端实时/缓存清洗并重写 HTML、页面 JS 分包与 `@localSearchIndex*.js` 搜索索引（移除合作文档并替换为分站品牌与域名，且响应为 `private` 缓存避免跨站污染）。页面加载时再同源请求 `/api/status` 同步实时支付方式、推广返佣规则、Logo 与 Favicon。
   - 源站托管（`router/adty_docs.go`、`service/adty_static_docs.go`）按「宿主机 `ADTY_DOCS_DIR`（默认 `/data/docs`，对应 `./data/docs`）优先热覆盖 → 为空自动回退镜像内置 `/app/docs`」解析；如需临时热更新文档无需重编镜像，可将构建产物直接放入 `./data/docs/`；若需关闭静态文档，将 `ADTY_DOCS_DIR` 设为 `off` 即可。
-  - 站长可在「站点设置 → 品牌」（及后台分站详情）填写可选外部 `docs_url`（`http://` / `https://`）；填写后，该分站顶栏、首页与控制台的文档入口及直接访问 `/docs`、`/docs/` 均跳转至站长外链，留空则继续使用本站同域 `/docs/` 白标文档。
+  - 站长可在「站点设置 → 品牌」（及后台分站详情）填写可选外部 `docs_url`（仅限 `https://`，且禁止指向平台域名）；填写后，该分站顶栏、首页与控制台的文档入口及直接访问 `/docs`、`/docs/` 均跳转至站长外链，留空则继续使用本站同域 `/docs/` 白标文档。
 
 ## 12. 中国大陆首页加速（自建香港边缘节点）
 

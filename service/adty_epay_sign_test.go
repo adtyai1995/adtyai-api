@@ -427,6 +427,10 @@ func TestEpayChannelIdentityAndRSAClientFlows(t *testing.T) {
 			}))
 		case "/api/pay/query":
 			if formMap["out_trade_no"] == "MISSING_ORDER" {
+				_, _ = w.Write(signPlatformJSON(t, map[string]any{"code": -1, "pid": "1001", "msg": "订单不存在"}))
+				return
+			}
+			if formMap["out_trade_no"] == "UNSIGNED_MISSING_ORDER" {
 				raw, _ := common.Marshal(map[string]any{"code": -1, "msg": "订单不存在"})
 				_, _ = w.Write(raw)
 				return
@@ -521,6 +525,9 @@ func TestEpayChannelIdentityAndRSAClientFlows(t *testing.T) {
 
 		_, err = QueryAdtyEpayOrder(context.Background(), channel, "MISSING_ORDER")
 		require.ErrorIs(t, err, errEpayOrderAbsent)
+
+		_, err = QueryAdtyEpayOrder(context.Background(), channel, "UNSIGNED_MISSING_ORDER")
+		require.ErrorIs(t, err, ErrInvalidEpaySignature)
 	})
 
 	t.Run("RSA probe succeeds for merchant info and order modes", func(t *testing.T) {

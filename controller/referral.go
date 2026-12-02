@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -234,13 +233,13 @@ func (item referralWithdrawalUserItem) MarshalJSON() ([]byte, error) {
 	type baseAlias model.ReferralWithdrawal
 	return common.Marshal(struct {
 		baseAlias
-		RequestedAmount json.RawMessage `json:"requested_amount"`
-		Amount          json.RawMessage `json:"amount"`
-		FeeAmount       json.RawMessage `json:"fee_amount"`
-		NetAmount       json.RawMessage `json:"net_amount"`
-		CanCancel       bool            `json:"can_cancel"`
-		CancelDeadline  int64           `json:"cancel_deadline,omitempty"`
-		CancelReason    string          `json:"cancel_reason,omitempty"`
+		RequestedAmount common.RawMessage `json:"requested_amount"`
+		Amount          common.RawMessage `json:"amount"`
+		FeeAmount       common.RawMessage `json:"fee_amount"`
+		NetAmount       common.RawMessage `json:"net_amount"`
+		CanCancel       bool              `json:"can_cancel"`
+		CancelDeadline  int64             `json:"cancel_deadline,omitempty"`
+		CancelReason    string            `json:"cancel_reason,omitempty"`
 	}{
 		baseAlias:       baseAlias(item.ReferralWithdrawal),
 		RequestedAmount: model.ReferralDecimalJSONNumber(item.RequestedAmount),

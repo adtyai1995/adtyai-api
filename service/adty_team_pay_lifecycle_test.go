@@ -345,14 +345,15 @@ func TestRecoverTeamCheckoutOmittedPIDAndReturnTypeUpdate(t *testing.T) {
 	require.NotNil(t, refreshedCh.MethodFor("alipay"))
 	assert.Equal(t, "qrcode", refreshedCh.MethodFor("alipay").ReturnType)
 
-	// Replay query with omitted pid succeeds (falls back to signed submit checkout).
+	// Replay query with omitted pid succeeds (falls back to signed submit checkout
+	// without freezing the prior mapi gateway_trade_id, per R9-P2-01 / C2-P1-01).
 	queryPID = ""
 	chCopy := *ch
 	chCopy.OrderMode = model.AdtyEpayOrderModeAPI
 	fields, err = recoverTeamCheckout(context.Background(), ext, &chCopy, "127.0.0.1", "pc", true)
 	require.NoError(t, err)
 	assert.Contains(t, fields["pay_url"], "/submit.php?")
-	assert.Equal(t, "GW_Q_1", fields["gateway_trade_id"])
+	assert.Equal(t, "", fields["gateway_trade_id"])
 
 	// Replay query with mismatched non-empty pid still rejects with ErrPaymentMethodMismatch.
 	queryPID = "9999"

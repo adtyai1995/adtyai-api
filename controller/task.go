@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -155,7 +154,7 @@ func isSafeHTTPMediaURL(raw string) bool {
 	return (scheme == "http" || scheme == "https") && parsed.Host != ""
 }
 
-func legacySunoAudioClips(data json.RawMessage) []map[string]any {
+func legacySunoAudioClips(data common.RawMessage) []map[string]any {
 	clips := make([]map[string]any, 0)
 	if len(data) == 0 {
 		return clips

@@ -53,7 +53,12 @@ func isSubsiteBlockedBrandAssetPath(p string) bool {
 		"/maskable-512x512.png",
 		"/mstile-150x150.png",
 		"/logo.png",
-		"/logo-dark.png":
+		"/logo-dark.png",
+		"/adty-logo.png",
+		"/adty-logo-dark.png",
+		"/adty-logo-480.png",
+		"/adty-logo-960.png",
+		"/adty-mark.png":
 		return true
 	default:
 		return false

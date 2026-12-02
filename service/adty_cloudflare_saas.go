@@ -115,6 +115,15 @@ func normalizeCustomDomain(raw string) (string, error) {
 	if acmeSuffix := strings.ToLower(strings.TrimSpace(cfg.EdgeACMEAliasSuffix)); acmeSuffix != "" {
 		blocked = append(blocked, adtyRegistrableDomain(acmeSuffix))
 	}
+	if edgeMain := strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteHost)); edgeMain != "" {
+		blocked = append(blocked, adtyRegistrableDomain(edgeMain))
+	}
+	if edgeMainSNI := strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteOriginSNI)); edgeMainSNI != "" {
+		blocked = append(blocked, adtyRegistrableDomain(edgeMainSNI))
+	}
+	if aliyunDom := strings.ToLower(strings.TrimSpace(cfg.AliyunDomain)); aliyunDom != "" {
+		blocked = append(blocked, adtyRegistrableDomain(aliyunDom))
+	}
 	if main := adtyMainHost(); main != "" && main != "localhost" {
 		blocked = append(blocked, adtyRegistrableDomain(main))
 	}

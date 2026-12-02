@@ -546,7 +546,7 @@ func ResolveAdtyNoticeTemplateForSiteNotify(site *model.AdtySite, notifyType, la
 			rawTitle, rawContent = tpl.TitleZh, tpl.ContentZh
 		}
 		// A saved row with unfilled placeholders must not replace already rendered copy (R4-048).
-		if hasUnfilledNoticePlaceholder([]string{rawTitle, rawContent}, len(values)) {
+		if hasUnfilledNoticePlaceholderWithVars([]string{rawTitle, rawContent}, vars, len(values)) {
 			continue
 		}
 		subject, content := applyAdtyNoticeVars(rawTitle, vars, values...), applyAdtyNoticeVars(rawContent, vars, values...)

@@ -435,11 +435,27 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 
 	// Collect non-api-sN API-only hosts (main site dedicated API host + custom API domains)
 	// so edge Nginx explicitly rejects them at both stream preread and HTTP 80 layers.
+	configuredMainHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteHost)), ".")
+	configuredOriginSNI := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteOriginSNI)), ".")
+	configuredAliyunDomain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.AliyunDomain)), ".")
 	rejectedSet := make(map[string]bool)
 	addRejected := func(host string) {
 		h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 		if !adtyIsValidEdgeManifestHostname(h) || rejectedSet[h] {
 			return
+		}
+		// R9-P1-05: Never allow RejectedHosts to blackhole the configured main site
+		// edge host, its origin SNI, ServerAddress, or any platform edge probe host.
+		if (mainHost != "" && h == mainHost) ||
+			(configuredMainHost != "" && h == configuredMainHost) ||
+			(configuredOriginSNI != "" && h == configuredOriginSNI) ||
+			AdtyIsMainSiteHost(h) {
+			return
+		}
+		if strings.HasPrefix(h, "adty-edge-probe.") {
+			if _, rest, ok := strings.Cut(h, "."); ok && (rootSet[rest] || (configuredAliyunDomain != "" && rest == configuredAliyunDomain)) {
+				return
+			}
 		}
 		if adtyEdgeAPISubdomainRe.MatchString(h) {
 			if _, rest, ok := strings.Cut(h, "."); ok && rootSet[rest] {
@@ -452,8 +468,10 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		addRejected(mainAPIHost)
 	}
 	var apiDomainHosts []string
+	// R9-P1-05: Only verified active custom base_url domains belong in RejectedHosts;
+	// unverified pending or timed-out failed rows must never pollute global edge blackholes.
 	if err := model.DB.WithContext(ctx).Table("adty_site_domains").
-		Where("role = ? AND status <> ?", model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainRemoved).
+		Where("role = ? AND status = ?", model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainActive).
 		Pluck("hostname", &apiDomainHosts).Error; err != nil {
 		return nil, "", false, err
 	}

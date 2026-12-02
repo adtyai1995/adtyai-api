@@ -268,7 +268,10 @@ func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw str
 	// If HomePageContent looks like a standalone URL (custom iframe mode), ensure it
 	// is strictly https:// and never targets the current host, platform root domains,
 	// or dedicated API domains.
-	if strings.HasPrefix(lowerCompact, "http://") || strings.HasPrefix(lowerCompact, "https://") {
+	if strings.HasPrefix(lowerCompact, "http:") || strings.HasPrefix(lowerCompact, "https:") {
+		if !strings.HasPrefix(lowerCompact, "https://") {
+			return ""
+		}
 		parsed, err := url.Parse(compact)
 		if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
 			return ""

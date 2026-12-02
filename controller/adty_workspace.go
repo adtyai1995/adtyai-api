@@ -668,6 +668,7 @@ func PostAdtyTicketImage(c *gin.Context) {
 	silentInitial := body.Initial || initialParam == "1" || initialParam == "true"
 	userID := c.GetInt("id")
 	image, err := service.AttachAdtyTicketImageWithOptions(userID, id, body.MessageID, body.Visibility, raw, service.AdtyTicketImageAttachOptions{
+		Context:        c.Request.Context(),
 		IdempotencyKey: c.GetHeader("Idempotency-Key"),
 		SilentInitial:  silentInitial,
 	}, adtyRequestedTicketScope(c))
