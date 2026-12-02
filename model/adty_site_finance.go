@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 const (
@@ -42,6 +43,23 @@ type AdtySiteTier struct {
 }
 
 func (AdtySiteTier) TableName() string { return "adty_site_tiers" }
+
+// LockReadyAdtySiteTiersForShareTx acquires FOR SHARE locks on all ready enabled
+// site tiers in canonical code ASC order (Lock Order #2: AdtySiteTier -> AdtySite -> AdtySiteWallet).
+func LockReadyAdtySiteTiersForShareTx(tx *gorm.DB) ([]AdtySiteTier, error) {
+	hasTierTable, err := AdtyTableExists(tx, &AdtySiteTier{})
+	if err != nil || !hasTierTable {
+		return nil, err
+	}
+	var tiers []AdtySiteTier
+	if err := AdtyLockForShare(tx).
+		Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).
+		Order("code ASC").
+		Find(&tiers).Error; err != nil {
+		return nil, err
+	}
+	return tiers, nil
+}
 
 // AdtySiteTierEvaluation is one idempotent auto-evaluation of a site's lifetime grade.
 // Period idempotency is tracked in adty_sites.tier_eval_periods and records are written to audit_logs.

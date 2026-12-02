@@ -390,8 +390,8 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 					return err
 				}
 			} else {
+				// Preserve existing account status (never re-enable a disabled/banned owner).
 				restoreUpdates := map[string]any{
-					"status":  common.UserStatusEnabled,
 					"site_id": 0,
 				}
 				if ownerRow.Role < common.RoleAdminUser {
@@ -449,8 +449,8 @@ func DeleteAdtySiteWithAudit(siteID, adminID int, reason string) (mode string, e
 		if tblErr != nil {
 			common.SysError(common.LogText("failed to check user sessions table after hard-deleting site %d for preserved owner %d: %v", siteID, preservedOwnerID, tblErr))
 		} else if hasSessionTable {
-			if _, err := model.RevokeUserSessionsByIssuedSite(preservedOwnerID, siteID, "site_deleted"); err != nil {
-				common.SysError(common.LogText("failed to revoke site sessions after hard-deleting site %d for preserved owner %d: %v", siteID, preservedOwnerID, err))
+			if _, err := model.RevokeAllUserSessions(preservedOwnerID, "site_deleted"); err != nil {
+				common.SysError(common.LogText("failed to revoke all sessions after hard-deleting site %d for preserved owner %d: %v", siteID, preservedOwnerID, err))
 			}
 		}
 		model.AdtyInvalidateUserCaches([]int{preservedOwnerID})

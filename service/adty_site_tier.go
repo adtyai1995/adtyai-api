@@ -1061,18 +1061,7 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 }
 
 func lockReadyAdtySiteTiersForShareTx(tx *gorm.DB) ([]model.AdtySiteTier, error) {
-	hasTierTable, err := model.AdtyTableExists(tx, &model.AdtySiteTier{})
-	if err != nil || !hasTierTable {
-		return nil, err
-	}
-	var tiers []model.AdtySiteTier
-	if err := model.AdtyLockForShare(tx).
-		Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).
-		Order("code ASC").
-		Find(&tiers).Error; err != nil {
-		return nil, err
-	}
-	return tiers, nil
+	return model.LockReadyAdtySiteTiersForShareTx(tx)
 }
 
 // refreshAdtySiteAutoTierTx re-evaluates an already-locked auto-mode site in-place

@@ -68,14 +68,24 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	model.AdtyAfterTopUpCompleted = func(ext *model.PaymentOrder) {
 		resetAdtyEpayUnpaid(ext)
 		if ext != nil && ext.SiteId > 0 {
-			// P1-15: Refresh auto-tier BEFORE resuming invite coverage so upgraded
-			// margin cycle & tier terms take effect before pending coverage runs.
-			if _, err := RefreshAdtySiteAutoTier(ext.SiteId, time.Now().Unix()); err != nil {
-				common.SysLog(common.LogText("site auto tier refresh after top-up site %d: %s", ext.SiteId, err.Error()))
-			}
 			if ext.IsOwnerMargin() {
+				// Auto-tier refresh ran atomically inside creditAdtyOwnerMarginTopUpTx.
+				// Perform post-commit cache invalidation & cost-factor notification here.
+				if ext.OwnerMarginTierChanged {
+					InvalidateAdtySiteCache()
+					if ext.OwnerMarginCostFactorChanged {
+						if updated, getErr := GetAdtySite(ext.SiteId); getErr == nil && updated != nil {
+							adtyNotifySiteCostFactor(updated)
+						}
+					}
+				}
 				if err := ResumeAdtySiteInviteCoverage(ext.SiteId, time.Now()); err != nil {
 					common.SysLog(common.LogText("site invite coverage: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
+				}
+			} else {
+				// Customer top-up increases principal and can trigger an auto-tier upgrade.
+				if _, err := RefreshAdtySiteAutoTier(ext.SiteId, time.Now().Unix()); err != nil {
+					common.SysLog(common.LogText("site auto tier refresh after top-up site %d: %s", ext.SiteId, err.Error()))
 				}
 			}
 		}

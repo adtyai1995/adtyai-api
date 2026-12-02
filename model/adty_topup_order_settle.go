@@ -16,17 +16,22 @@ import (
 // 仅保留人工对账审核入口（Source=manual）由管理员核验后手动补单。
 // Source=manual 时跳过金额核对，按下单时的面额加赠入账（任务 3.5）。
 func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (alreadyDone bool, credited int, order *PaymentOrder, err error) {
-	// R4-006 / R6-P1-01: Pre-read site_id, provider, channel_id unlocked and lock
-	// AdtySite -> AdtyEpayChannel BEFORE PaymentOrder -> User to preserve global
-	// canonical lock order #1 without AB-BA deadlocks against follow-up queries and
-	// orphan/manual credit paths.
+	// R4-006 / R6-P1-01: Pre-read site_id, business, provider, channel_id unlocked and lock
+	// [AdtySiteTier FOR SHARE (for owner margin)] -> AdtySite -> AdtyEpayChannel BEFORE
+	// PaymentOrder -> User to preserve canonical Lock Order #1/#2 without AB-BA deadlocks.
 	var peekOrder struct {
 		SiteId    int
+		Business  string
 		Provider  string
 		ChannelId int
 	}
-	if err = tx.Model(&PaymentOrder{}).Select("site_id", "provider", "channel_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekOrder).Error; err != nil {
+	if err = tx.Model(&PaymentOrder{}).Select("site_id", "business", "provider", "channel_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekOrder).Error; err != nil {
 		return false, 0, nil, err
+	}
+	if peekOrder.SiteId > 0 && peekOrder.Business == AdtyBusinessOwnerMarginTopup {
+		if _, tierErr := LockReadyAdtySiteTiersForShareTx(tx); tierErr != nil {
+			return false, 0, nil, tierErr
+		}
 	}
 	var lockedSite AdtySite
 	lockedSiteID := 0
@@ -459,9 +464,32 @@ func CompleteAdtyTopUp(tradeNo string, facts AdtyPaymentFacts, callerIp string) 
 	var credited int
 	var order *PaymentOrder
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		lockedOrphans, _, lockErr := LockOrderPaymentOrphansForCreditTx(tx, tradeNo, facts.Provider, nil)
+		if lockErr != nil {
+			return lockErr
+		}
 		var txErr error
 		alreadyDone, credited, order, txErr = CompleteAdtyTopUpTx(tx, tradeNo, facts)
-		return txErr
+		if txErr != nil {
+			return txErr
+		}
+		if alreadyDone || len(lockedOrphans) == 0 {
+			return nil
+		}
+		orphanIDs := make([]int64, 0, len(lockedOrphans))
+		for _, row := range lockedOrphans {
+			orphanIDs = append(orphanIDs, row.ID)
+		}
+		now := common.GetTimestamp()
+		return tx.Model(&PaymentOrphanEvent{}).
+			Where("id IN ? AND status = ?", orphanIDs, PaymentOrphanStatusPendingReview).
+			Updates(map[string]any{
+				"status":          PaymentOrphanStatusCredited,
+				"resolution":      PaymentOrphanStatusCredited,
+				"resolution_note": "payment credited by verified callback",
+				"resolved_at":     now,
+				"update_time":     now,
+			}).Error
 	})
 	if errors.Is(err, ErrAdtyDuplicatePayment) {
 		recordAdtyRejectedPayment(tradeNo, facts)

@@ -164,9 +164,12 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	var credit int64
 	var marginResumedSiteID int
 	var tierRefreshSiteID int
+	var marginTierChanged bool
+	var marginCostFactorChanged bool
+	var marginTierSite *model.AdtySite
 	var err error
 	for attempt := range adtyVoucherTradeNoAttempts {
-		result, credit, marginResumedSiteID, tierRefreshSiteID, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes, auditIP)
+		result, credit, marginResumedSiteID, tierRefreshSiteID, marginTierChanged, marginCostFactorChanged, marginTierSite, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes, auditIP)
 		if err == nil {
 			break
 		}
@@ -194,8 +197,14 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 		model.AdtySyncCreditUserQuotaCache(userId, credit, "voucher redemption")
 	}
 	if result != nil && !result.Replayed {
-		// P1-15: Refresh auto-tier BEFORE resuming pending gift fulfillments and invite
-		// coverage so an upgraded margin cycle tier takes effect before coverage runs.
+		if marginTierChanged {
+			InvalidateAdtySiteCache()
+			if marginCostFactorChanged && marginTierSite != nil {
+				adtyNotifySiteCostFactor(marginTierSite)
+			}
+		}
+		// Refresh auto-tier BEFORE resuming pending gift fulfillments and invite
+		// coverage (for customer vouchers that boost principal).
 		if tierRefreshSiteID > 0 {
 			if _, tierErr := RefreshAdtySiteAutoTier(tierRefreshSiteID, time.Now().Unix()); tierErr != nil {
 				common.SysLog(common.LogText("site auto tier refresh after voucher redeem failed for site %d: %s", tierRefreshSiteID, tierErr.Error()))
@@ -213,30 +222,42 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	return result, nil
 }
 
-func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string, clientIP string) (*AdtyVoucherRedeemed, int64, int, int, error) {
+func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string, clientIP string) (*AdtyVoucherRedeemed, int64, int, int, bool, bool, *model.AdtySite, error) {
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var voucherHint model.AdtyVoucher
-	if err := model.DB.Select("target_site_id", "source_site_id", "source_kind").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error; err != nil {
-		return nil, 0, 0, 0, err
+	if err := model.DB.Select("target_site_id", "source_site_id", "source_kind", "purpose").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error; err != nil {
+		return nil, 0, 0, 0, false, false, nil, err
 	}
 	preLockSiteID := voucherHint.TargetSiteId
 	if preLockSiteID == 0 {
 		preLockSiteID = voucherHint.SourceSiteId
 	}
 	preLockPlatformLiability := voucherHint.SourceKind == model.AdtyVoucherSourcePlatform
+	preLockTiers := voucherHint.Purpose == model.AdtyVoucherPurposeSiteMargin && preLockSiteID > 0
 	var marginResumedSiteID int
 	var tierRefreshSiteID int
+	var marginTierChanged bool
+	var marginCostFactorChanged bool
+	var marginTierSite *model.AdtySite
 	var redeemAudit map[string]any
 	var redeemAuditEntry *model.AuditLog
 	var redeemVoucherID int64
 	var redeemSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// NEW-P1-14 / Canonical Lock Order #1 -> #5: lock options (voucher_liability.main)
-		// BEFORE AdtySite -> User -> AdtyVoucher when redeeming a platform-sourced code.
+		// Canonical Lock Order #2 / #5: AdtyVoucherLiability -> AdtySiteTier (FOR SHARE, code ASC)
+		// -> AdtySite -> User -> AdtyVoucher -> AdtySiteWallet.
 		if preLockPlatformLiability {
 			if _, err := lockAdtyVoucherLiabilityTx(tx); err != nil {
 				return err
+			}
+		}
+		var lockedTiers []model.AdtySiteTier
+		if preLockTiers {
+			var tierErr error
+			lockedTiers, tierErr = lockReadyAdtySiteTiersForShareTx(tx)
+			if tierErr != nil {
+				return tierErr
 			}
 		}
 		var lockedSite *model.AdtySite
@@ -270,6 +291,9 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 			return ErrAdtyVoucherInvalid
 		}
 		if voucher.SourceKind == model.AdtyVoucherSourcePlatform && !preLockPlatformLiability {
+			return ErrAdtyVoucherInvalid
+		}
+		if voucher.Purpose == model.AdtyVoucherPurposeSiteMargin && voucher.TargetSiteId > 0 && !preLockTiers {
 			return ErrAdtyVoucherInvalid
 		}
 		if voucher.Status == model.AdtyVoucherStatusRedeemed {
@@ -320,11 +344,17 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 			return err
 		}
 		if voucher.Purpose == model.AdtyVoucherPurposeSiteMargin {
-			if err := creditAdtyVoucherMarginTx(tx, voucher.TargetSiteId, voucher.AmountUSD, trade); err != nil {
-				return err
+			changed, costChanged, mErr := creditAdtyVoucherMarginTx(tx, lockedSite, lockedTiers, voucher.TargetSiteId, voucher.AmountUSD, trade, now)
+			if mErr != nil {
+				return mErr
 			}
 			marginResumedSiteID = voucher.TargetSiteId
-			tierRefreshSiteID = voucher.TargetSiteId
+			marginTierChanged = changed
+			marginCostFactorChanged = costChanged
+			if lockedSite != nil {
+				cp := *lockedSite
+				marginTierSite = &cp
+			}
 		} else {
 			before, err := model.AdtyCreditUserQuotaTx(tx, user.Id, voucher.Quota)
 			if err != nil {
@@ -387,7 +417,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 	if err == nil && result != nil && !result.Replayed && redeemAuditEntry != nil {
 		deliverAdtyCommittedAudit(*redeemAuditEntry)
 	}
-	return result, credit, marginResumedSiteID, tierRefreshSiteID, err
+	return result, credit, marginResumedSiteID, tierRefreshSiteID, marginTierChanged, marginCostFactorChanged, marginTierSite, err
 }
 
 func loadAdtyVoucherRedeemReplay(userId, requestSiteID int, hash string, allowedPurposes []string) (*AdtyVoucherRedeemed, error) {
@@ -495,15 +525,25 @@ func spendAdtyVoucherSourceTx(tx *gorm.DB, voucher *model.AdtyVoucher) error {
 	return nil
 }
 
-func creditAdtyVoucherMarginTx(tx *gorm.DB, siteId int, amount decimal.Decimal, trade string) error {
+func creditAdtyVoucherMarginTx(tx *gorm.DB, lockedSite *model.AdtySite, lockedTiers []model.AdtySiteTier, siteId int, amount decimal.Decimal, trade string, now int64) (bool, bool, error) {
 	if err := ensureAdtySiteWalletsTx(tx, siteId); err != nil {
-		return err
+		return false, false, err
+	}
+	var tierChanged, costFactorChanged bool
+	var afterUpdate func(*gorm.DB) error
+	if lockedSite != nil && lockedSite.Id == siteId && len(lockedTiers) > 0 {
+		afterUpdate = func(innerTx *gorm.DB) error {
+			var refreshErr error
+			tierChanged, costFactorChanged, refreshErr = refreshAdtySiteAutoTierTx(innerTx, lockedSite, lockedTiers, now)
+			return refreshErr
+		}
 	}
 	_, err := applyAdtySiteWalletChangeTx(tx, siteId, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
 		Type: "voucher_margin", RefType: "voucher", RefID: trade, Reason: "voucher margin credit", IdempotencyKey: "voucher-margin:" + trade,
-		OpenMarginCycle: true,
+		OpenMarginCycle:     true,
+		AfterWalletUpdateTx: afterUpdate,
 	})
-	return err
+	return tierChanged, costFactorChanged, err
 }
 
 func adtyVoucherRedeemAllowed(tx *gorm.DB, user *model.User, voucher *model.AdtyVoucher, lockedSite *model.AdtySite) error {

@@ -78,8 +78,10 @@ type PaymentOrder struct {
 	PayAmount              decimal.Decimal                      `json:"pay_amount" gorm:"type:decimal(20,8);not null;default:0"`
 	PayCurrency            string                               `json:"pay_currency" gorm:"type:varchar(16)"`
 	PriceSnapshot          decimal.Decimal                      `json:"price_snapshot" gorm:"type:decimal(20,8);not null;default:0"`
-	TopupGroupRatio        decimal.Decimal                      `json:"topup_group_ratio" gorm:"type:decimal(20,8);not null;default:1"`
-	TeamPaymentEffectiveAt int64                                `json:"-" gorm:"-"`
+	TopupGroupRatio              decimal.Decimal                      `json:"topup_group_ratio" gorm:"type:decimal(20,8);not null;default:1"`
+	TeamPaymentEffectiveAt       int64                                `json:"-" gorm:"-"`
+	OwnerMarginTierChanged       bool                                 `json:"-" gorm:"-"`
+	OwnerMarginCostFactorChanged bool                                 `json:"-" gorm:"-"`
 	ExpireAt               int64                                `json:"expire_at" gorm:"index"`
 	GatewayTradeId         string                               `json:"gateway_trade_id" gorm:"type:varchar(128)"`
 	PayAddress             string                               `json:"pay_address" gorm:"type:varchar(128)"`

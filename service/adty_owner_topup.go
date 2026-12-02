@@ -2,6 +2,7 @@ package service
 
 import (
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -20,13 +21,37 @@ func creditAdtyOwnerMarginTopUpTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {
 		return err
 	}
-	_, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, ext.FaceUSD, AdtySiteWalletChange{
-		Type:            "margin_topup",
-		RefType:         "topup",
-		RefID:           ext.TradeNo,
-		OperatorID:      ext.UserId,
-		IdempotencyKey:  "margin_topup:" + ext.TradeNo,
-		OpenMarginCycle: true,
+	// Callers (CompleteAdtyTopUpTx / LockOrderPaymentOrphansForCreditTx / LockPaymentOrphanOrderTx)
+	// already acquired AdtySiteTier (FOR SHARE, code ASC) -> AdtySite (FOR UPDATE) upfront.
+	tiers, err := lockReadyAdtySiteTiersForShareTx(tx)
+	if err != nil {
+		return err
+	}
+	var site model.AdtySite
+	if err := tx.Where("id = ?", ext.SiteId).Limit(1).Find(&site).Error; err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	var afterUpdate func(*gorm.DB) error
+	if site.Id > 0 && len(tiers) > 0 {
+		afterUpdate = func(innerTx *gorm.DB) error {
+			changed, costChanged, refreshErr := refreshAdtySiteAutoTierTx(innerTx, &site, tiers, now)
+			if refreshErr != nil {
+				return refreshErr
+			}
+			ext.OwnerMarginTierChanged = changed
+			ext.OwnerMarginCostFactorChanged = costChanged
+			return nil
+		}
+	}
+	_, err = applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, ext.FaceUSD, AdtySiteWalletChange{
+		Type:                "margin_topup",
+		RefType:             "topup",
+		RefID:               ext.TradeNo,
+		OperatorID:          ext.UserId,
+		IdempotencyKey:      "margin_topup:" + ext.TradeNo,
+		OpenMarginCycle:     true,
+		AfterWalletUpdateTx: afterUpdate,
 	})
 	return err
 }

@@ -418,7 +418,7 @@ func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []i
 			childIDs = append(childIDs, ch.Id)
 		}
 		var rows []ReferralCommission
-		if err := tx.Select("site_id", "referred_site_id", "status", "commission_amount", "credited_usd", "offset_applied_usd").
+		if err := tx.Select("site_id", "referred_site_id", "status", "commission_amount", "credited_usd", "offset_applied_usd", "clawed_usd").
 			Where("program_kind = ? AND site_id IN ? AND referred_site_id IN ? AND status <> ?",
 				ReferralProgramSitePartner, referrerSiteIDs, childIDs, ReferralCommissionStatusClawedBack).
 			Find(&rows).Error; err != nil {
@@ -428,7 +428,15 @@ func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []i
 			k := pairKey{referrer: r.SiteId, child: r.ReferredSiteId}
 			cur := netCapByPair[k]
 			if r.Status == ReferralCommissionStatusVoid {
-				cur = cur.Add(r.CreditedUSD).Add(r.OffsetAppliedUSD)
+				// Match settleSitePartnerHourTxWithCutoff: include prior clawed_usd on void rows
+				// (capped at gross commission_amount) so post-void child refunds remain detected.
+				delivered := r.CreditedUSD.Add(r.OffsetAppliedUSD).Add(r.ClawedUSD)
+				if delivered.GreaterThan(r.CommissionAmount) {
+					delivered = r.CommissionAmount
+				}
+				if delivered.IsPositive() {
+					cur = cur.Add(delivered)
+				}
 			} else {
 				cur = cur.Add(r.CommissionAmount)
 			}

@@ -102,8 +102,7 @@ func isPermanentAdtyTopUpCreditReject(err error) bool {
 // the same transaction. Shared by hosted (BEpusdt) and Epay order recovery paths.
 func completeAdtyRecoveredTopUpWithOrphans(ext *model.PaymentOrder, facts model.AdtyPaymentFacts, resolutionNote string) (alreadyDone bool, credited int, frozen *model.PaymentOrder, err error) {
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
-			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "epay-status:" + ext.TradeNo, "team-query:" + ext.TradeNo})
+		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider, nil)
 		if lockErr != nil {
 			return lockErr
 		}

@@ -216,7 +216,7 @@ func CreditPaymentOrphan(c *gin.Context) {
 	var credited int
 	var alreadyDone bool
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		orphan, orderLocked, err := model.LockPaymentOrphanOrderTx(tx, id)
+		orphan, siblings, orderLocked, err := model.LockPaymentOrphanAndSiblingsForCreditTx(tx, id)
 		if err != nil {
 			return err
 		}
@@ -250,7 +250,29 @@ func CreditPaymentOrphan(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		return model.MarkPaymentOrphanCreditedTx(tx, orphan, c.GetInt("id"), body.Note)
+		if err := model.MarkPaymentOrphanCreditedTx(tx, orphan, c.GetInt("id"), body.Note); err != nil {
+			return err
+		}
+		if len(siblings) > 0 {
+			siblingIDs := make([]int64, 0, len(siblings))
+			for _, sib := range siblings {
+				siblingIDs = append(siblingIDs, sib.ID)
+			}
+			now := common.GetTimestamp()
+			if err := tx.Model(&model.PaymentOrphanEvent{}).
+				Where("id IN ? AND status = ?", siblingIDs, model.PaymentOrphanStatusPendingReview).
+				Updates(map[string]any{
+					"status":          model.PaymentOrphanStatusCredited,
+					"resolution":      model.PaymentOrphanStatusCredited,
+					"resolution_note": strings.TrimSpace(body.Note),
+					"resolved_by":     c.GetInt("id"),
+					"resolved_at":     now,
+					"update_time":     now,
+				}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		writeAdtyFinanceError(c, err)

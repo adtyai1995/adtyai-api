@@ -294,11 +294,17 @@ func LockPaymentOrphanOrderTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, *Paym
 	if strings.TrimSpace(observed.ReferenceID) != "" {
 		var observedOrder struct {
 			SiteId    int
+			Business  string
 			Provider  string
 			ChannelId int
 		}
-		if err := tx.Model(&PaymentOrder{}).Select("site_id", "provider", "channel_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
+		if err := tx.Model(&PaymentOrder{}).Select("site_id", "business", "provider", "channel_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
 			return nil, nil, err
+		}
+		if observedOrder.SiteId > 0 && observedOrder.Business == AdtyBusinessOwnerMarginTopup {
+			if _, tierErr := LockReadyAdtySiteTiersForShareTx(tx); tierErr != nil {
+				return nil, nil, tierErr
+			}
 		}
 		if observedOrder.SiteId > 0 {
 			var site AdtySite
@@ -353,20 +359,129 @@ func LockPaymentOrphanOrderTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, *Paym
 	return orphan, order, nil
 }
 
+// LockPaymentOrphanAndSiblingsForCreditTx locks the target orphan and any sibling
+// pending-review payment-verification orphans for the same order in ONE id ASC query
+// after locking [AdtySiteTier FOR SHARE] -> AdtySite -> AdtyEpayChannel -> PaymentOrder
+// -> AdtyTeam -> User.
+func LockPaymentOrphanAndSiblingsForCreditTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, []PaymentOrphanEvent, *PaymentOrder, error) {
+	var observed PaymentOrphanEvent
+	if err := tx.First(&observed, id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil, nil, ErrPaymentOrphanNotFound
+		}
+		return nil, nil, nil, err
+	}
+	if strings.TrimSpace(observed.ReferenceID) != "" {
+		var observedOrder struct {
+			SiteId    int
+			Business  string
+			Provider  string
+			ChannelId int
+		}
+		if err := tx.Model(&PaymentOrder{}).Select("site_id", "business", "provider", "channel_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		if observedOrder.SiteId > 0 && observedOrder.Business == AdtyBusinessOwnerMarginTopup {
+			if _, tierErr := LockReadyAdtySiteTiersForShareTx(tx); tierErr != nil {
+				return nil, nil, nil, tierErr
+			}
+		}
+		if observedOrder.SiteId > 0 {
+			var site AdtySite
+			if err := lockForUpdate(tx).Where("id = ?", observedOrder.SiteId).Limit(1).Find(&site).Error; err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		if observedOrder.Provider == PaymentProviderAdtyEpay && observedOrder.ChannelId > 0 {
+			if hasCh, chErr := AdtyTableExists(tx, &AdtyEpayChannel{}); chErr != nil {
+				return nil, nil, nil, chErr
+			} else if hasCh {
+				var ch AdtyEpayChannel
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", observedOrder.ChannelId).Limit(1).Find(&ch).Error; err != nil {
+					return nil, nil, nil, err
+				}
+			}
+		}
+	}
+	order, err := lockPaymentOrderTx(tx, observed.ReferenceID)
+	if err != nil && err != ErrTopUpNotFound {
+		return nil, nil, nil, err
+	}
+	if order != nil {
+		if order.TeamId > 0 {
+			if hasTeam, tblErr := AdtyTableExists(tx, &AdtyTeam{}); tblErr != nil {
+				return nil, nil, nil, tblErr
+			} else if hasTeam {
+				var team AdtyTeam
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", order.TeamId).Limit(1).Find(&team).Error; err != nil {
+					return nil, nil, nil, err
+				}
+			}
+		}
+		if order.UserId > 0 {
+			var u User
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).Limit(1).Find(&u).Error; err != nil {
+				return nil, nil, nil, err
+			}
+		}
+	}
+	var rows []PaymentOrphanEvent
+	q := lockForUpdate(tx)
+	if strings.TrimSpace(observed.ReferenceID) != "" {
+		q = q.Where(
+			"id = ? OR (reference_id = ? AND provider = ? AND status = ? AND event_type IN ? AND event_id NOT LIKE ? AND review_id = 0)",
+			id,
+			observed.ReferenceID,
+			observed.Provider,
+			PaymentOrphanStatusPendingReview,
+			[]string{"payment_callback", "payment_query", "team_payment_query", "channel_deleted_unknown"},
+			"reversal:%",
+		)
+	} else {
+		q = q.Where("id = ?", id)
+	}
+	if err := q.Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, nil, nil, err
+	}
+	var target *PaymentOrphanEvent
+	siblings := make([]PaymentOrphanEvent, 0, len(rows))
+	for i := range rows {
+		if rows[i].ID == id {
+			cp := rows[i]
+			target = &cp
+		} else {
+			siblings = append(siblings, rows[i])
+		}
+	}
+	if target == nil {
+		return nil, nil, nil, ErrPaymentOrphanNotFound
+	}
+	if target.ReferenceID != observed.ReferenceID || target.Provider != observed.Provider {
+		return nil, nil, nil, ErrAdtyIdempotencyConflict
+	}
+	return target, siblings, order, nil
+}
+
 // LockOrderPaymentOrphansForCreditTx locks the order and its pending
 // payment-verification orphan rows in canonical order:
-// AdtySite (when site_id > 0) -> PaymentOrder -> AdtyTeam -> User -> PaymentOrphanEvent (id ASC).
+// [AdtySiteTier FOR SHARE] -> AdtySite (when site_id > 0) -> PaymentOrder -> AdtyTeam -> User -> PaymentOrphanEvent (id ASC).
 func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, eventIDs []string) ([]PaymentOrphanEvent, *PaymentOrder, error) {
 	if strings.TrimSpace(tradeNo) == "" {
 		return nil, nil, nil
 	}
 	var peekSite struct {
 		SiteId    int
+		Business  string
 		Provider  string
 		ChannelId int
 	}
-	if err := tx.Model(&PaymentOrder{}).Select("site_id", "provider", "channel_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
+	if err := tx.Model(&PaymentOrder{}).Select("site_id", "business", "provider", "channel_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
 		return nil, nil, err
+	}
+	if peekSite.SiteId > 0 && peekSite.Business == AdtyBusinessOwnerMarginTopup {
+		if _, tierErr := LockReadyAdtySiteTiersForShareTx(tx); tierErr != nil {
+			return nil, nil, tierErr
+		}
 	}
 	if peekSite.SiteId > 0 {
 		var site AdtySite
@@ -426,7 +541,7 @@ func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, e
 		tradeNo,
 		provider,
 		PaymentOrphanStatusPendingReview,
-		[]string{"payment_callback", "payment_query", "team_payment_query"},
+		[]string{"payment_callback", "payment_query", "team_payment_query", "channel_deleted_unknown"},
 		"reversal:%",
 	)
 	if len(eventIDs) > 0 {
