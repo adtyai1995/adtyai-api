@@ -271,6 +271,80 @@ function readStringExpr(src, start) {
   return { value, end: i }
 }
 
+function readStringOrTernaryExpr(src, start) {
+  const direct = readStringExpr(src, start)
+  if (direct) return [direct.value]
+  let i = start
+  let parenDepth = 0
+  let bracketDepth = 0
+  let braceDepth = 0
+  let qMark = -1
+  while (i < src.length) {
+    const c = src[i]
+    if (c === "'" || c === '"' || c === '`') {
+      const lit = readStringLiteral(src, i)
+      if (!lit) {
+        // Advance past template literals containing `${...}` without breaking scan.
+        i++
+        while (i < src.length) {
+          if (src[i] === '\\' && c !== '`') {
+            i += 2
+            continue
+          }
+          if (src[i] === c) {
+            i++
+            break
+          }
+          i++
+        }
+        continue
+      }
+      i = lit.end
+      continue
+    }
+    if (c === '(') parenDepth++
+    else if (c === ')') {
+      if (parenDepth === 0) break
+      parenDepth--
+    } else if (c === '[') bracketDepth++
+    else if (c === ']') {
+      if (bracketDepth === 0) break
+      bracketDepth--
+    } else if (c === '{') braceDepth++
+    else if (c === '}') {
+      if (braceDepth === 0) break
+      braceDepth--
+    } else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      (c === ',' || c === ';')
+    ) {
+      break
+    } else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      c === '?' &&
+      src[i + 1] !== '?' &&
+      src[i + 1] !== '.'
+    ) {
+      qMark = i
+      break
+    }
+    i++
+  }
+  if (qMark === -1) return []
+  const consequent = readStringExpr(src, qMark + 1)
+  if (!consequent) return []
+  let colonIdx = consequent.end
+  while (colonIdx < src.length && /\s/.test(src[colonIdx])) colonIdx++
+  if (src[colonIdx] !== ':') return []
+  const altValues = readStringOrTernaryExpr(src, colonIdx + 1)
+  if (altValues.length === 0) return []
+  return [consequent.value, ...altValues]
+}
+
 function extractBlock(cleaned, marker) {
   const idx = cleaned.indexOf(marker)
   if (idx === -1) return ''
@@ -400,8 +474,9 @@ for (const file of tsFiles) {
   let m
   tCallRe.lastIndex = 0
   while ((m = tCallRe.exec(cleaned)) !== null) {
-    const res = readStringExpr(cleaned, m.index + m[0].length)
-    if (res) recordRef(res.value, rel)
+    for (const val of readStringOrTernaryExpr(cleaned, m.index + m[0].length)) {
+      recordRef(val, rel)
+    }
   }
   i18nKeyAttrRe.lastIndex = 0
   while ((m = i18nKeyAttrRe.exec(cleaned)) !== null) {
@@ -467,6 +542,26 @@ const dynamicSources = [
     null,
   ],
   ['web/src/lib/billing-engine/visual.ts', /\bmessage\s*:\s*(?=['"`])/g, null],
+  [
+    'web/src/features/channels/lib/advanced-custom.ts',
+    /\bmessage\s*:\s*/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/lib/advanced-custom.ts',
+    /\breturn\s+(?=['"`])/g,
+    'validateRouteAuth',
+  ],
+  [
+    'web/src/features/channels/lib/channel-form-schema.ts',
+    /\baddRequiredIssue\s*\(\s*ctx\s*,\s*['"][^'"]+['"]\s*,\s*/g,
+    null,
+  ],
+  [
+    'web/src/features/channels/constants.ts',
+    /:\s*(?=['"`])/g,
+    'ERROR_MESSAGES',
+  ],
 ]
 
 for (const [relPath, re, blockMarker] of dynamicSources) {
@@ -477,8 +572,9 @@ for (const [relPath, re, blockMarker] of dynamicSources) {
   re.lastIndex = 0
   let m
   while ((m = re.exec(slice)) !== null) {
-    const res = readStringExpr(slice, m.index + m[0].length)
-    if (res) recordRef(res.value, relPath)
+    for (const val of readStringOrTernaryExpr(slice, m.index + m[0].length)) {
+      recordRef(val, relPath)
+    }
   }
 }
 
