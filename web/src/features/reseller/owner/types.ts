@@ -47,7 +47,7 @@ export type OwnerSiteTierItem = {
 }
 
 /** Next upgrade target tier in GET /api/adty/site/tier-progress. */
-export type OwnerSiteNextTier = {
+type OwnerSiteNextTier = {
   code: string
   name: string
   cost_factor: string
@@ -334,7 +334,7 @@ export type OwnerPartnerSiteItem = {
   total_earned_usd: string
 }
 
-export type OwnerPartnerEarningStatus =
+type OwnerPartnerEarningStatus =
   | 'pending'
   | 'settled'
   | 'available'

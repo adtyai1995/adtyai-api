@@ -224,8 +224,8 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
     )
     fireEvent.click(submitBtn)
     await waitFor(() => expect(createSiteMarginRefund).toHaveBeenCalledTimes(2))
-    const key2 =
-      vi.mocked(createSiteMarginRefund).mock.calls[1][0].idempotencyKey
+    const key2 = vi.mocked(createSiteMarginRefund).mock.calls[1][0]
+      .idempotencyKey
     expect(key2).not.toBe(key1)
 
     await waitFor(() =>

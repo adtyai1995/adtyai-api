@@ -368,10 +368,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
           <SheetTitle>{t('Withdraw commission')}</SheetTitle>
           <SheetDescription>
             {t('Withdrawable: {{amount}}', {
-              amount: formatUsd(
-                Number(formatUsdUnits(availableUnits)),
-                locale
-              ),
+              amount: formatUsd(Number(formatUsdUnits(availableUnits)), locale),
             })}
             {pendingNegativeUnits > 0n
               ? ` · ${t('Pending negative offset: {{amount}} USD', {

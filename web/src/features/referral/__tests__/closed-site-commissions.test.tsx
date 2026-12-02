@@ -60,9 +60,8 @@ vi.mock('@/features/auth/secure-verification', () => ({
 }))
 
 vi.mock('../admin/api', async () => {
-  const actual = await vi.importActual<typeof import('../admin/api')>(
-    '../admin/api'
-  )
+  const actual =
+    await vi.importActual<typeof import('../admin/api')>('../admin/api')
   return {
     ...actual,
     fetchAdminReferralCommissions: vi.fn(),

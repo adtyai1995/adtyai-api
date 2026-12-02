@@ -103,7 +103,11 @@ function formatCommissionRate(
   rate: number,
   programKind: AdminReferralCommissionProgramKind
 ): string {
-  if (programKind === 'site_invite_closed' && Number.isFinite(rate) && rate <= 1) {
+  if (
+    programKind === 'site_invite_closed' &&
+    Number.isFinite(rate) &&
+    rate <= 1
+  ) {
     const pct = decimalRateToPercentString(String(rate))
     return pct ? `${pct}%` : `${rate}%`
   }
