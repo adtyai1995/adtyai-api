@@ -502,6 +502,31 @@ const goPatterns = [
   /"message_key"\s*:\s*(?=["`])/g,
   /\b(?:LabelKey|DescriptionKey)\s*:\s*(?=["`])/g,
 ]
+// Inside package common, helpers are invoked without a `common.` qualifier.
+const commonBareGoPatterns = [
+  /(?<!\.)\bNewMessage\s*\(\s*(?=["`])/g,
+  /(?<!\.)\bApiErrorT\s*\(\s*[^,]+,\s*(?=["`])/g,
+  /(?<!\.)\bApiSuccessT\s*\(\s*[^,]+,\s*(?=["`])/g,
+]
+const PUBLIC_ZH_REQUIRED_FILES = new Set([
+  'controller/user_auth.go',
+  'controller/misc.go',
+  'middleware/auth_origin.go',
+  'middleware/turnstile-check.go',
+  'web/src/lib/server-error-message.ts',
+])
+const PUBLIC_ZH_REQUIRED_KEYS = [
+  'Site is not open for registration',
+  'This team registration link has already been used',
+  'This team registration link has been revoked',
+  'This team registration link has expired',
+  'Team name must contain 1 to 64 characters',
+  'The referral program is not open',
+  'This referral link is invalid',
+  'Unable to issue the referral cookie right now',
+  'Partner lead has already been processed',
+  'Long passwords are unavailable until the password storage upgrade is complete.',
+]
 for (const dirName of goDirs) {
   const fullDir = resolve(repoRoot, dirName)
   if (!existsSync(fullDir)) continue
@@ -510,10 +535,12 @@ for (const dirName of goDirs) {
     (_full, name) => name.endsWith('.go') && !name.endsWith('_test.go')
   )
   goFileCount += files.length
+  const patterns =
+    dirName === 'common' ? [...goPatterns, ...commonBareGoPatterns] : goPatterns
   for (const file of files) {
     const rel = relative(repoRoot, file).replaceAll('\\', '/')
     const cleaned = stripComments(readFileSync(file, 'utf8'), true)
-    for (const re of goPatterns) {
+    for (const re of patterns) {
       re.lastIndex = 0
       let m
       while ((m = re.exec(cleaned)) !== null) {
@@ -528,6 +555,23 @@ for (const [key, locs] of referencedKeys.entries()) {
   if (!Object.hasOwn(english, key)) {
     problems.push(
       `source: missing locale key ${JSON.stringify(key)} (used in ${[...locs].slice(0, 3).join(', ')})`
+    )
+    continue
+  }
+  const publicLocs = [...locs].filter((loc) =>
+    PUBLIC_ZH_REQUIRED_FILES.has(loc)
+  )
+  if (publicLocs.length > 0 && !Object.hasOwn(zhPublic, key)) {
+    problems.push(
+      `zh.json: public-route key ${JSON.stringify(key)} must live in zh.json, not zh-console.json (used in ${publicLocs.slice(0, 3).join(', ')})`
+    )
+  }
+}
+
+for (const key of PUBLIC_ZH_REQUIRED_KEYS) {
+  if (!Object.hasOwn(zhPublic, key)) {
+    problems.push(
+      `zh.json: public-route key ${JSON.stringify(key)} must live in zh.json, not zh-console.json`
     )
   }
 }
