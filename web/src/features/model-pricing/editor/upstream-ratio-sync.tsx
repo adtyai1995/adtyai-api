@@ -104,11 +104,14 @@ type SyncPreview = {
   exchangeRateSummary?: string
 }
 
-export function UpstreamRatioSync() {
+export function UpstreamRatioSync(props?: {
+  verification?: ReturnType<typeof useSecureVerification>
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
-  const verification = useSecureVerification()
+  const localVerification = useSecureVerification()
+  const verification = props?.verification ?? localVerification
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const currency = useMemo(
     () => getSitePricingCurrency(currencyConfig),
@@ -731,7 +734,9 @@ export function UpstreamRatioSync() {
           setChannelDialogOpen(true)
         }}
       />
-      <SecureVerificationDialog {...verification.dialogProps} />
+      {!props?.verification && (
+        <SecureVerificationDialog {...localVerification.dialogProps} />
+      )}
     </div>
   )
 }

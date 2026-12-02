@@ -79,11 +79,23 @@ export function ReferralStats(props: {
   const account = props.profile.account
   const pendingHourRaw = Number(props.profile.pending_hour_usd ?? 0)
   const pendingHourUsd = Number.isFinite(pendingHourRaw) ? pendingHourRaw : 0
+  const parsedWithdrawable =
+    props.profile.withdrawable_amount !== undefined
+      ? Number(props.profile.withdrawable_amount)
+      : Number.NaN
+  const withdrawableAmount = Number.isFinite(parsedWithdrawable)
+    ? Math.max(0, parsedWithdrawable)
+    : account.available_amount
+  const parsedPendingNegative = Number(props.profile.pending_negative_usd ?? 0)
+  const pendingNegativeUsd =
+    Number.isFinite(parsedPendingNegative) && parsedPendingNegative > 0
+      ? parsedPendingNegative
+      : 0
   const canWithdraw =
     props.profile.enabled &&
     props.profile.affiliate.status !== 'disabled' &&
     props.profile.affiliate.withdrawal_enabled &&
-    account.available_amount > 0
+    withdrawableAmount > 0
 
   return (
     <div className='flex flex-col gap-4'>
@@ -129,8 +141,16 @@ export function ReferralStats(props: {
           },
           {
             label: t('Withdrawable'),
-            value: formatUsd(account.available_amount, locale),
-            negative: account.available_amount < 0,
+            value: formatUsd(withdrawableAmount, locale),
+            negative: withdrawableAmount < 0,
+            hint:
+              pendingNegativeUsd > 0
+                ? t('Pending negative offset: {{amount}} USD', {
+                    amount:
+                      props.profile.pending_negative_usd ??
+                      String(pendingNegativeUsd),
+                  })
+                : undefined,
           },
           {
             label: t('Withdrawing'),

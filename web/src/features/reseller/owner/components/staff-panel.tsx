@@ -38,10 +38,12 @@ import { formatUserIdentity } from '@/lib/format-user-identity'
 
 import { siteOwnerKeys } from '../api'
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
+import { useOwnerVerification } from './owner-verification-context'
 import { StaffDialog } from './staff-dialog'
 
 export function StaffPanel(props: { siteId: number; closing?: boolean }) {
   const { t } = useTranslation()
+  const ownerVerification = useOwnerVerification()
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<{
     mode: 'create' | 'edit' | 'password'
@@ -208,9 +210,16 @@ export function StaffPanel(props: { siteId: number; closing?: boolean }) {
         />
       )}
       <ConfirmDialog
-        open={confirming !== null}
+        open={confirming !== null && !ownerVerification.verifying}
         onOpenChange={(open) => {
-          if (!open) setConfirming(null)
+          if (
+            !open &&
+            !changeStatus.isPending &&
+            !remove.isPending &&
+            !ownerVerification.verifying
+          ) {
+            setConfirming(null)
+          }
         }}
         title={confirmLabel}
         confirmText={confirmLabel}

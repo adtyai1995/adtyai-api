@@ -63,6 +63,7 @@ import {
 export function ModelPricingPanel(props: {
   modelName: string
   onDirtyChange?: (dirty: boolean) => void
+  verification?: ReturnType<typeof useSecureVerification>
 }) {
   const { t } = useTranslation()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
@@ -70,7 +71,8 @@ export function ModelPricingPanel(props: {
     (state) => state.currency
   )
   const canEdit = useCanEditModelPricing()
-  const verification = useSecureVerification()
+  const localVerification = useSecureVerification()
+  const verification = props.verification ?? localVerification
   const query = useModelPricing([props.modelName], Boolean(props.modelName))
   const save = useSaveModelPricing()
   const [entry, setEntry] = useState<ModelPricingEntry | null>(null)
@@ -290,7 +292,9 @@ export function ModelPricingPanel(props: {
         isLoading={save.isPending}
         handleConfirm={() => void persist(true)}
       />
-      <SecureVerificationDialog {...verification.dialogProps} />
+      {!props.verification && (
+        <SecureVerificationDialog {...localVerification.dialogProps} />
+      )}
     </div>
   )
 }

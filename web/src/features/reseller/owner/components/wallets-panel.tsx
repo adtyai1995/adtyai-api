@@ -39,9 +39,10 @@ import {
 import { EarningToMarginPanel } from './earning-to-margin-panel'
 import { OwnerWalletBalances } from './wallet-ledger-panel'
 
-function MarginVoucherRedeemCard() {
+function MarginVoucherRedeemCard(props: { closing?: boolean }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const closing = Boolean(props.closing)
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const [redeemed, setRedeemed] = useState<RedeemedOwnerVoucher | null>(null)
@@ -83,7 +84,7 @@ function MarginVoucherRedeemCard() {
         className='flex max-w-xl flex-col gap-2 sm:flex-row sm:items-end'
         onSubmit={(event) => {
           event.preventDefault()
-          if (redeem.isPending || code.trim() === '') return
+          if (closing || redeem.isPending || code.trim() === '') return
           redeem.mutate(code)
         }}
       >
@@ -94,6 +95,7 @@ function MarginVoucherRedeemCard() {
           <Input
             id='owner-margin-voucher-code'
             value={code}
+            disabled={closing || redeem.isPending}
             autoComplete='off'
             placeholder={t('Enter margin recharge code')}
             onChange={(event) => setCode(event.target.value)}
@@ -102,7 +104,7 @@ function MarginVoucherRedeemCard() {
         <Button
           type='submit'
           variant='brand'
-          disabled={redeem.isPending || code.trim() === ''}
+          disabled={closing || redeem.isPending || code.trim() === ''}
         >
           {t('Redeem margin recharge code')}
         </Button>
@@ -144,7 +146,7 @@ export function WalletsPanel(props: {
           )}
         </p>
       </div>
-      <MarginVoucherRedeemCard />
+      <MarginVoucherRedeemCard closing={props.closing} />
       <section id='margin'>
         <EarningToMarginPanel
           siteId={props.siteId}

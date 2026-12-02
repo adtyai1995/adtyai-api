@@ -65,11 +65,26 @@ export type SiteCommission = {
 
 type ApiResponse<T> = { success: boolean; data: T }
 
-async function listSiteCommissions(): Promise<SiteCommission[]> {
-  const res = await api.get<ApiResponse<{ items?: SiteCommission[] }>>(
-    '/api/adty/site-commissions'
-  )
-  return requireServerSuccess(res.data).data.items ?? []
+type SiteCommissionListResult = {
+  items: SiteCommission[]
+  netWithdrawableBySite: Record<string, string>
+  pendingNegativeBySite: Record<string, string>
+}
+
+async function listSiteCommissions(): Promise<SiteCommissionListResult> {
+  const res = await api.get<
+    ApiResponse<{
+      items?: SiteCommission[]
+      net_withdrawable_by_site?: Record<string, string>
+      pending_negative_by_site?: Record<string, string>
+    }>
+  >('/api/adty/site-commissions')
+  const data = requireServerSuccess(res.data).data
+  return {
+    items: data.items ?? [],
+    netWithdrawableBySite: data.net_withdrawable_by_site ?? {},
+    pendingNegativeBySite: data.pending_negative_by_site ?? {},
+  }
 }
 
 async function convertSiteCommission(
@@ -104,9 +119,9 @@ export function SiteCommissionPanel(props: {
       </p>
       {rows.isPending && <LoadingState />}
       {rows.isError && <ErrorState onRetry={() => void rows.refetch()} />}
-      {rows.isSuccess && rows.data.length === 0 && <EmptyState />}
+      {rows.isSuccess && rows.data.items.length === 0 && <EmptyState />}
       {rows.isSuccess &&
-        rows.data.map((row) => (
+        rows.data.items.map((row) => (
           <CommissionRow
             key={row.id}
             row={row}
@@ -121,9 +136,11 @@ export function SiteCommissionPanel(props: {
             }}
           />
         ))}
-      {rows.isSuccess && rows.data.length > 0 && (
+      {rows.isSuccess && rows.data.items.length > 0 && (
         <SiteInviteWithdrawPanel
-          rows={rows.data}
+          rows={rows.data.items}
+          netWithdrawableBySite={rows.data.netWithdrawableBySite}
+          pendingNegativeBySite={rows.data.pendingNegativeBySite}
           legacyMode={props.legacyMode}
           onChanged={() => {
             props.onConverted()

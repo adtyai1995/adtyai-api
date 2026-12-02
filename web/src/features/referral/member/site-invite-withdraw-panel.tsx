@@ -61,6 +61,8 @@ import { SiteInviteWithdrawHistory } from './site-invite-withdraw-history'
 /** Site-customer invite commission withdrawal. The site owner reviews cash methods. */
 export function SiteInviteWithdrawPanel(props: {
   rows: SiteCommission[]
+  netWithdrawableBySite?: Record<string, string>
+  pendingNegativeBySite?: Record<string, string>
   onChanged: () => void
   legacyMode?: boolean
 }) {
@@ -69,6 +71,7 @@ export function SiteInviteWithdrawPanel(props: {
   const sites = [...new Set(props.rows.map((row) => row.site_id ?? 0))]
   const [selected, setSelected] = useState(sites[0])
   const current = sites.includes(selected) ? selected : sites[0]
+  const currentKey = String(current ?? 0)
   return (
     <>
       {legacyMode && sites.some((id) => id > 0) && (
@@ -88,6 +91,8 @@ export function SiteInviteWithdrawPanel(props: {
         key={current}
         siteId={current ?? 0}
         rows={props.rows.filter((row) => (row.site_id ?? 0) === current)}
+        netWithdrawableUsd={props.netWithdrawableBySite?.[currentKey]}
+        pendingNegativeUsd={props.pendingNegativeBySite?.[currentKey]}
         legacyMode={legacyMode}
         onChanged={props.onChanged}
       />
@@ -98,6 +103,8 @@ export function SiteInviteWithdrawPanel(props: {
 function SiteWithdrawForm(props: {
   siteId: number
   rows: SiteCommission[]
+  netWithdrawableUsd?: string
+  pendingNegativeUsd?: string
   legacyMode: boolean
   onChanged: () => void
 }) {
@@ -163,10 +170,22 @@ function SiteWithdrawForm(props: {
   }, [enabledNetworks, network])
 
   const nowSeconds = Math.floor(Date.now() / 1000)
-  const availableMicros = props.rows.reduce(
+  const serverNetMicros =
+    props.netWithdrawableUsd !== undefined
+      ? parseUsdUnits(props.netWithdrawableUsd, { overflow: 'truncate' })
+      : null
+  const pendingNegativeMicros =
+    props.pendingNegativeUsd !== undefined
+      ? (parseUsdUnits(props.pendingNegativeUsd, { overflow: 'ceil' }) ?? 0n)
+      : 0n
+  const rowSumMicros = props.rows.reduce(
     (sum, row) => sum + freeCommissionAmountUnits(row, nowSeconds),
     0n
   )
+  let availableMicros = rowSumMicros
+  if (serverNetMicros !== null) {
+    availableMicros = serverNetMicros > 0n ? serverNetMicros : 0n
+  }
   const available = Number(formatUsdUnits(availableMicros))
   const amountMicros = parseUsdUnits(amount)
   const rawMinUsd = rules.data?.min_usd?.trim() ?? ''
@@ -382,6 +401,13 @@ function SiteWithdrawForm(props: {
             amount: formatUsd(available, locale),
           })}
         </p>
+        {pendingNegativeMicros > 0n && (
+          <p className='text-muted-foreground text-xs tabular-nums'>
+            {t('Pending negative offset: {{amount}} USD', {
+              amount: formatUsdUnits(pendingNegativeMicros),
+            })}
+          </p>
+        )}
       </div>
       {rules.isError && <ErrorState onRetry={() => void rules.refetch()} />}
       {rules.data && !cashReady && (

@@ -40,6 +40,7 @@ import type {
 import { staffRolePermissions } from '@/features/reseller/staff/lib/permissions'
 
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
+import { useOwnerVerification } from './owner-verification-context'
 
 export function StaffDialog(props: {
   closing?: boolean
@@ -49,6 +50,7 @@ export function StaffDialog(props: {
   onClose: () => void
 }) {
   const { t } = useTranslation()
+  const ownerVerification = useOwnerVerification()
   const schema = z
     .object({
       username: z
@@ -162,9 +164,12 @@ export function StaffDialog(props: {
   if (props.mode === 'password') title = t('Reset staff password')
   return (
     <Dialog
-      open
+      open={!ownerVerification.verifying}
+      keepMounted={ownerVerification.verifying}
       onOpenChange={(open) => {
-        if (!open && !save.isPending) props.onClose()
+        if (!open && !save.isPending && !ownerVerification.verifying) {
+          props.onClose()
+        }
       }}
       title={title}
       description={t(

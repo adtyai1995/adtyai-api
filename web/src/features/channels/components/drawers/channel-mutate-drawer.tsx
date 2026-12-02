@@ -307,7 +307,7 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
     NonNullable<ComponentProps<typeof Sheet>['onOpenChange']>
   >(
     (v, details) => {
-      if (!v && isSubmitting) return
+      if (!v && (isSubmitting || verification.isActive)) return
       if (
         !v &&
         showProviderPicker &&
@@ -323,14 +323,25 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
         form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       }
     },
-    [onOpenChange, form, isSubmitting, showProviderPicker, providerTarget]
+    [
+      onOpenChange,
+      form,
+      isSubmitting,
+      verification.isActive,
+      showProviderPicker,
+      providerTarget,
+    ]
   )
 
   return (
     <>
-      <Sheet open={open} onOpenChange={handleOpenChange}>
+      <Sheet
+        open={open && !verification.isActive}
+        onOpenChange={handleOpenChange}
+      >
         <SheetContent
           side={drawerSide}
+          keepMounted={verification.isActive}
           className={sideDrawerContentClassName('sm:max-w-7xl')}
         >
           <ChannelMutateHeader

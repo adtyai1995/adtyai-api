@@ -327,9 +327,11 @@ export function SiteAffiliatesTab(props: {
       )}
 
       <Dialog
-        open={editing !== null}
+        open={editing !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open) closeEditing()
+          if (!open && !update.isPending && !verification.isActive) {
+            closeEditing()
+          }
         }}
         title={t('Adjust affiliate')}
         description={editingDescription}

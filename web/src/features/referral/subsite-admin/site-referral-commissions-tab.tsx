@@ -318,9 +318,13 @@ export function SiteCommissionsTab(props: {
         onRetry={() => void query.refetch()}
         locale={locale}
         riskReasonInputId='site-commission-risk-reason'
-        pendingRiskAction={pendingAction}
+        pendingRiskAction={verification.isActive ? null : pendingAction}
         riskActionPending={riskActionMutation.isPending}
-        onCloseRiskAction={() => setPendingAction(null)}
+        onCloseRiskAction={() => {
+          if (!verification.isActive && !riskActionMutation.isPending) {
+            setPendingAction(null)
+          }
+        }}
         onConfirmRiskAction={(input) => riskActionMutation.mutate(input)}
       />
       <SecureVerificationDialog {...verification.dialogProps} />

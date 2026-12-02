@@ -47,11 +47,13 @@ import {
 } from '../api'
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import type { OwnerSite, SiteDomain, SiteDomainRole } from '../types'
+import { useOwnerVerification } from './owner-verification-context'
 import { SiteDomainItem } from './site-settings-domain-item'
 
 export function SiteDomainsCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const ownerVerification = useOwnerVerification()
   const [siteHostname, setSiteHostname] = useState('')
   const [apiHostname, setApiHostname] = useState('')
   useDraftNavigation(siteHostname !== '' || apiHostname !== '')
@@ -406,9 +408,11 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
           </>
         )}
         <ConfirmDialog
-          open={deleting !== null}
+          open={deleting !== null && !ownerVerification.verifying}
           onOpenChange={(open) => {
-            if (!open) setDeleting(null)
+            if (!open && !remove.isPending && !ownerVerification.verifying) {
+              setDeleting(null)
+            }
           }}
           title={t('Delete domain')}
           desc={t('Customers can no longer reach your site on {{host}}.', {

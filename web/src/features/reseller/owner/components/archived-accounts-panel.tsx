@@ -37,7 +37,7 @@ import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-walle
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
-import { parseUsdUnits } from '@/lib/money-bigint'
+import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
@@ -227,8 +227,8 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const frozenUnits = parseUsdUnits(marginWallet?.frozen_usd ?? '0') ?? 0n
   const excessFrozenUnits =
     parseUsdUnits(marginWallet?.excess_frozen_usd ?? '0') ?? 0n
-  const refundableUnits = balanceUnits - frozenUnits - excessFrozenUnits
-  const hasRefundableMargin = refundableUnits > 0n
+  const totalFrozenUnits = frozenUnits + excessFrozenUnits
+  const hasRefundableMargin = balanceUnits > 0n && totalFrozenUnits === 0n
   const rate = rules.data?.usdt_usd_rate ?? ''
   const trimmedAddress = accountNo.trim()
   const addressValid =
@@ -303,9 +303,19 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
         </div>
         <div>
           <span className='text-muted-foreground text-xs'>{t('Frozen')}</span>
-          <p className='font-semibold'>{marginWallet?.frozen_usd ?? '0'} USD</p>
+          <p className='font-semibold'>
+            {formatUsdUnits(totalFrozenUnits)} USD
+          </p>
         </div>
       </div>
+
+      {balanceUnits > 0n && totalFrozenUnits > 0n && (
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Margin wallet still has frozen funds; wait until all freezes are released'
+          )}
+        </p>
+      )}
 
       {hasRefundableMargin && (
         <div className='grid max-w-2xl gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]'>
@@ -331,7 +341,7 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
             <Input
               id='margin-refund-address'
               value={accountNo}
-              placeholder={ADDRESS_HINTS[network]}
+              placeholder={t(ADDRESS_HINTS[network])}
               aria-invalid={addressInvalid}
               disabled={submitRefund.isPending}
               onChange={(event) => setAccountNo(event.target.value)}

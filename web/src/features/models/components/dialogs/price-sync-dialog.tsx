@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { UpstreamRatioSync } from '@/features/model-pricing/editor/upstream-ratio-sync'
 
 export function PriceSyncDialog(props: {
@@ -26,17 +30,25 @@ export function PriceSyncDialog(props: {
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title={t('Sync model pricing')}
-      description={t('Compare prices and choose a source for each model.')}
-      contentClassName='sm:max-w-6xl'
-      contentHeight='min(75vh, 800px)'
-      bodyClassName='h-full'
-    >
-      {props.open && <UpstreamRatioSync />}
-    </Dialog>
+    <>
+      <Dialog
+        open={props.open && !verification.isActive}
+        keepMounted={verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          props.onOpenChange(nextOpen)
+        }}
+        title={t('Sync model pricing')}
+        description={t('Compare prices and choose a source for each model.')}
+        contentClassName='sm:max-w-6xl'
+        contentHeight='min(75vh, 800px)'
+        bodyClassName='h-full'
+      >
+        {props.open && <UpstreamRatioSync verification={verification} />}
+      </Dialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

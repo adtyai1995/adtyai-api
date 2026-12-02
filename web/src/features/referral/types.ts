@@ -48,6 +48,10 @@ export type ReferralProfile = {
   freeze_days: number
   /** Current hour estimated commission from unsettled paid-principal consumption (USD decimal string). */
   pending_hour_usd?: string
+  /** Net withdrawable amount after deducting cross-bucket pending_negative_usd (USD decimal string). */
+  withdrawable_amount?: string
+  /** Outstanding cross-bucket negative offset to be deducted before withdrawals/transfers (USD decimal string). */
+  pending_negative_usd?: string
   min_withdraw_usd: number | null
   usdt_withdraw_fee: number | null
   withdraw_methods?: string[]

@@ -4112,6 +4112,7 @@
     "Output tokens": "输出 token",
     "Outstanding": "待使用",
     "Outstanding negative balance must be cleared before margin refund": "请先结清未填平负额后再申请清退保证金",
+    "Outstanding negative balance must be cleared before withdrawal payout": "请先结清未填平负额后再确认提现打款",
     "Overflow": "上溢",
     "Overflow items": "超出项",
     "Override": "覆盖",

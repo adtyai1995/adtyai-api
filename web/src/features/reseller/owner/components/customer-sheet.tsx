@@ -179,8 +179,9 @@ export function CustomerSheet(props: {
 
   return (
     <Sheet
-      open={props.customerId !== null}
+      open={props.customerId !== null && !ownerVerification.verifying}
       onOpenChange={(open) => {
+        if (!open && ownerVerification.verifying) return
         if (!open && dirty) setDiscarding(true)
         else {
           if (!open) setGeneratedResult(null)
@@ -188,7 +189,10 @@ export function CustomerSheet(props: {
         }
       }}
     >
-      <SheetContent className={sideDrawerContentClassName('sm:max-w-2xl')}>
+      <SheetContent
+        keepMounted={ownerVerification.verifying}
+        className={sideDrawerContentClassName('sm:max-w-2xl')}
+      >
         <SheetHeader>
           <SheetTitle className='tabular-nums'>
             {customer

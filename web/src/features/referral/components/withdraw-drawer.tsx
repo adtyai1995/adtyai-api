@@ -173,7 +173,18 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     }
   }, [enabledNetworks, network])
 
-  const available = profile.account.available_amount
+  const parsedWithdrawable =
+    profile.withdrawable_amount !== undefined
+      ? Number(profile.withdrawable_amount)
+      : Number.NaN
+  const available = Number.isFinite(parsedWithdrawable)
+    ? Math.max(0, parsedWithdrawable)
+    : profile.account.available_amount
+  const parsedPendingNegative = Number(profile.pending_negative_usd ?? 0)
+  const pendingNegativeUsd =
+    Number.isFinite(parsedPendingNegative) && parsedPendingNegative > 0
+      ? parsedPendingNegative
+      : 0
   const trimmedAmount = amount.trim()
   const value = Number(trimmedAmount)
   const fee = profile.usdt_withdraw_fee ?? 0
@@ -329,6 +340,12 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
             {t('Withdrawable: {{amount}}', {
               amount: formatUsd(available, locale),
             })}
+            {pendingNegativeUsd > 0
+              ? ` · ${t('Pending negative offset: {{amount}} USD', {
+                  amount:
+                    profile.pending_negative_usd ?? String(pendingNegativeUsd),
+                })}`
+              : ''}
           </SheetDescription>
         </SheetHeader>
         <form

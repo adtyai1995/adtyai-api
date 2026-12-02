@@ -4561,6 +4561,7 @@
     "Outside these times: {{condition}}": "Outside these times: {{condition}}",
     "Outstanding": "Outstanding",
     "Outstanding negative balance must be cleared before margin refund": "Outstanding negative balance must be cleared before margin refund",
+    "Outstanding negative balance must be cleared before withdrawal payout": "Outstanding negative balance must be cleared before withdrawal payout",
     "Overflow": "Overflow",
     "Overflow items": "Overflow items",
     "Overnight range": "Overnight range",

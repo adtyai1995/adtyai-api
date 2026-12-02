@@ -44,6 +44,7 @@ type DialogProps = React.ComponentProps<typeof DialogRoot> & {
   footerClassName?: string
   initialFocus?: boolean
   showCloseButton?: boolean
+  keepMounted?: boolean
 }
 
 const dialogContentMotionClassName =
@@ -64,6 +65,7 @@ export function Dialog({
   footerClassName,
   initialFocus,
   showCloseButton,
+  keepMounted,
   ...dialogProps
 }: DialogProps) {
   return (
@@ -77,6 +79,7 @@ export function Dialog({
         )}
         initialFocus={initialFocus}
         showCloseButton={showCloseButton}
+        keepMounted={keepMounted}
         style={
           {
             '--dialog-content-height': contentHeight,

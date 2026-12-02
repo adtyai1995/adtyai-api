@@ -63,6 +63,10 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { ModelPricingPanel } from '@/features/model-pricing/editor/model-pricing-panel'
 import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
@@ -94,6 +98,7 @@ export function ModelMutateDrawer(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const [createdModel, setCreatedModel] = useState<{
     source: Model | null | undefined
     model: Model
@@ -252,7 +257,7 @@ export function ModelMutateDrawer(props: {
   }
   const metadataDirty = form.formState.isDirty
   const close = (open: boolean) => {
-    if (!open && isSubmitting) return
+    if (!open && (isSubmitting || verification.isActive)) return
     if (!open && (metadataDirty || pricingDirty)) {
       setCloseConfirm(true)
       return
@@ -262,8 +267,9 @@ export function ModelMutateDrawer(props: {
 
   return (
     <>
-      <Sheet open={props.open} onOpenChange={close}>
+      <Sheet open={props.open && !verification.isActive} onOpenChange={close}>
         <SheetContent
+          keepMounted={verification.isActive}
           className={sideDrawerContentClassName('sm:max-w-[1280px]')}
         >
           <SheetHeader className={sideDrawerHeaderClassName()}>
@@ -717,6 +723,7 @@ export function ModelMutateDrawer(props: {
               {(savedModel.name_rule === 0 || pricingName) && (
                 <ModelPricingPanel
                   onDirtyChange={setPricingDirty}
+                  verification={verification}
                   key={
                     savedModel.name_rule === 0
                       ? savedModel.model_name
@@ -737,8 +744,11 @@ export function ModelMutateDrawer(props: {
         </SheetContent>
       </Sheet>
       <ConfirmDialog
-        open={closeConfirm}
-        onOpenChange={setCloseConfirm}
+        open={closeConfirm && !verification.isActive}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && verification.isActive) return
+          setCloseConfirm(nextOpen)
+        }}
         title={t('Discard unsaved changes?')}
         desc={t('Your changes have not been saved.')}
         confirmText={t('Discard changes')}
@@ -753,6 +763,7 @@ export function ModelMutateDrawer(props: {
           }
         }}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </>
   )
 }

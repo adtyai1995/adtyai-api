@@ -61,11 +61,13 @@ function SheetContent({
   children,
   side = 'right',
   showCloseButton = true,
+  keepMounted,
   ref,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
+  keepMounted?: boolean
 }) {
   const { t } = useTranslation()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
@@ -75,8 +77,10 @@ function SheetContent({
   // cascade — the data-attribute variants would otherwise win on specificity
   // and trap the panel at the default `sm:max-w-sm` width.
   return (
-    <SheetPortal>
-      <SheetOverlay />
+    <SheetPortal keepMounted={keepMounted}>
+      <SheetOverlay
+        className={keepMounted ? 'data-closed:hidden' : undefined}
+      />
       <SheetPrimitive.Popup
         ref={(node) => {
           contentRef.current = node
@@ -87,6 +91,7 @@ function SheetContent({
         data-side={side}
         className={cn(
           'bg-background text-foreground fixed z-50 flex flex-col gap-4 overflow-hidden bg-clip-padding text-sm shadow-none transition duration-200 ease-in-out data-ending-style:opacity-0 data-starting-style:opacity-0',
+          keepMounted && 'data-closed:hidden',
           side === 'right' &&
             'inset-y-0 right-0 h-full w-3/4 border-l data-ending-style:translate-x-[2.5rem] data-starting-style:translate-x-[2.5rem] sm:max-w-sm',
           side === 'left' &&

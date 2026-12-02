@@ -131,7 +131,7 @@ export function useTopNavLinks(): TopNavLink[] {
   // R4-045: Hide the main-site affiliate program entry on subsites.
   // R-32 #21: Hide affiliate entry for signed-in admins and site owners.
   // R1-53: Gate /affiliate visibility on site-scoped adty_referral_enabled.
-  const isSubsite = Boolean(status?.adty_site)
+  const isSubsite = Boolean(status?.adty_site || subsiteDocument())
   const referralEnabled =
     readReferralEnabledFromStatus(status) ?? user?.adty_referral_enabled
   if (

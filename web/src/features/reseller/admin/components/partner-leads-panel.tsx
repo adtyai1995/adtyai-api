@@ -410,9 +410,9 @@ export function PartnerLeadsPanel(props: {
       />
 
       <Dialog
-        open={rejectingLead !== null}
+        open={rejectingLead !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !rejectMutation.isPending) {
+          if (!open && !rejectMutation.isPending && !verification.isActive) {
             setRejectingLead(null)
             setReviewNote('')
           }

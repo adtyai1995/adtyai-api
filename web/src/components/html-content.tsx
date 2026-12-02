@@ -199,15 +199,30 @@ function scanAndStripCssUrlFunctions(css: string): string {
 }
 
 function decodeCssEscapes(css: string): string {
-  return css
-    .replaceAll(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
-    .replaceAll(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16)
-      return Number.isInteger(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : ''
-    })
-    .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
+  return (
+    css
+      .replaceAll(/\r\n|\r|\f/g, '\n')
+      // CSS Syntax Level 3 comments act as token separators; replace with a space
+      // (never empty string) so `red/* */\75rl(...)` cannot glue into `redurl(...)`.
+      .replaceAll(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
+      .replaceAll(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_, hex: string) => {
+        const code = Number.parseInt(hex, 16)
+        return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : ''
+      })
+      .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
+  )
+}
+
+function escapeStyleRawText(css: string): string {
+  // WHATWG HTML §13.3 serializes <style> RAWTEXT without escaping '<', so any
+  // literal '<' written into style.textContent (for example after CSS escape
+  // decoding of `\3c`) would re-parse as `</style>` or an HTML tag via
+  // template.innerHTML -> innerHTML / dangerouslySetInnerHTML. Escaping '<'
+  // back to the CSS escape `\3c ` makes RAWTEXT tag breakout impossible while
+  // keeping valid CSS child combinators (`>`) intact.
+  return css.replaceAll('<', '\\3c ')
 }
 
 function stripCssImports(css: string): string {
@@ -325,7 +340,7 @@ function hardenHtmlContent(
     if (options.disableExternalCssUrls) {
       css = stripExternalCssUrls(css)
     }
-    styleNode.textContent = css
+    styleNode.textContent = escapeStyleRawText(css)
   })
 
   if (options.disableExternalCssUrls) {

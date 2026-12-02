@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import dayjs from '@/lib/dayjs'
+import { formatShanghaiUnix } from '@/lib/dayjs'
 import { createServerError } from '@/lib/server-error-message'
 
 import type { TicketPolicy } from './ticket-image-policy'
@@ -186,7 +186,7 @@ export function formatTicketNumber(
 
 export function formatTicketShortTime(timestamp?: number): string {
   if (!timestamp || timestamp <= 0) return ''
-  return dayjs(timestamp * 1000).format('YYYY-MM-DD HH:mm')
+  return formatShanghaiUnix(timestamp, 'YYYY-MM-DD HH:mm')
 }
 
 export function ticketDisplayStatusKey(status: string, assigneeId = 0): string {

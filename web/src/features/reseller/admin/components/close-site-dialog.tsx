@@ -30,12 +30,26 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { formatShanghaiUnix } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { setSiteStatus, siteAdminKeys, type AdminSiteDomain } from '../api'
 import type { AdminSite } from '../types'
+
+function parseShanghaiDateTimeLocal(raw: string): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return Number.NaN
+  let normalized = trimmed
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    normalized = `${trimmed}:00+08:00`
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    normalized = `${trimmed}+08:00`
+  }
+  const ms = Date.parse(normalized)
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : Number.NaN
+}
 
 /**
  * Close a site (task 11.1, 11.9). Root confirms the close; customers are
@@ -65,12 +79,17 @@ export function CloseSiteDialog(props: {
       setImmediate(false)
       setReason('')
       setDeadline('')
+    } else if (
+      revising &&
+      props.site.close_execute_at &&
+      props.site.close_execute_at > 0
+    ) {
+      setDeadline(
+        formatShanghaiUnix(props.site.close_execute_at, 'YYYY-MM-DDTHH:mm')
+      )
     }
-  }, [props.open, props.site.id])
-  const parsedDeadlineMs = Date.parse(deadline)
-  const executeAt = Number.isFinite(parsedDeadlineMs)
-    ? Math.floor(parsedDeadlineMs / 1000)
-    : Number.NaN
+  }, [props.open, props.site.id, props.site.close_execute_at, revising])
+  const executeAt = parseShanghaiDateTimeLocal(deadline)
   const executeAtValid =
     Number.isFinite(executeAt) && executeAt > Date.now() / 1000
   const close = useMutation({
