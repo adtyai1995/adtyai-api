@@ -18,6 +18,15 @@ func adtyTelegramRoutesEnabled() bool {
 	return os.Getenv("ADTY_TELEGRAM_ALLOW_NETWORK") == "1"
 }
 
+func rejectSubsitePartnerAPI(c *gin.Context) {
+	if service.AdtySiteForRequest(c) != nil {
+		c.Header("Cache-Control", "private, no-store")
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	c.Next()
+}
+
 // SetAdtyRouter 挂分组路由。令牌规则在注册处理函数前写入，覆盖测试才能看到。
 func SetAdtyRouter(apiRouter *gin.RouterGroup) {
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/groups/display", "any", "")
@@ -674,15 +683,15 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.POST("/:id/review", controller.ReviewAdtyAdminSite)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/settlement/resume", "session", "")
 	rootWallets.POST("/:id/settlement/resume", controller.ResumeAdtySiteSettlement)
-	// R-49: 主站公开分站合作入口 + Root 招商意向/推荐关系/每小时结算运维路由
+	// R-49 / NEW-P2-10: 主站公开分站合作入口（在防刷/CSRF/Turnstile 中间件之前先拦截分站请求，统一返回 404）
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/partner/public", "any", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/click", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/send-email-code", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/apply", "session", "")
-	apiRouter.GET("/adty/partner/public", controller.GetAdtyPartnerPublic)
-	apiRouter.POST("/adty/partner/click", middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyPartnerClick)
-	apiRouter.POST("/adty/partner/send-email-code", middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerSendEmailVerification)
-	apiRouter.POST("/adty/partner/apply", middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerApply)
+	apiRouter.GET("/adty/partner/public", rejectSubsitePartnerAPI, controller.GetAdtyPartnerPublic)
+	apiRouter.POST("/adty/partner/click", rejectSubsitePartnerAPI, middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyPartnerClick)
+	apiRouter.POST("/adty/partner/send-email-code", rejectSubsitePartnerAPI, middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerSendEmailVerification)
+	apiRouter.POST("/adty/partner/apply", rejectSubsitePartnerAPI, middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerApply)
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/partner-leads", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-leads/:id/approve", "session", "")

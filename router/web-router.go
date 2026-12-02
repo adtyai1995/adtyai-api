@@ -24,10 +24,11 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 }
 
 func isReservedWebPath(path string) bool {
-	trimmed := strings.TrimRight(path, "/")
+	p := strings.ToLower(path)
+	trimmed := strings.TrimRight(p, "/")
 	if trimmed == "" || trimmed == "/zh-cn" ||
-		trimmed == "/docs" || strings.HasPrefix(path, "/docs/") ||
-		trimmed == "/partner" || strings.HasPrefix(path, "/partner/") ||
+		trimmed == "/docs" || strings.HasPrefix(p, "/docs/") ||
+		trimmed == "/partner" || strings.HasPrefix(p, "/partner/") ||
 		trimmed == "/site.webmanifest" || trimmed == "/index.html" {
 		return true
 	}
@@ -35,7 +36,7 @@ func isReservedWebPath(path string) bool {
 }
 
 func isSubsiteBlockedBrandAssetPath(p string) bool {
-	switch p {
+	switch strings.ToLower(p) {
 	case "/site.webmanifest",
 		"/adty-home.json",
 		"/adty-site-home.json",
@@ -73,7 +74,7 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 		if service.AdtySiteForRequest(c) == nil {
 			return
 		}
-		p := c.Request.URL.Path
+		p := strings.ToLower(c.Request.URL.Path)
 		if isSubsiteBlockedBrandAssetPath(p) || p == "/partner" || strings.HasPrefix(p, "/partner/") {
 			c.Header("Cache-Control", "private, no-store")
 			c.AbortWithStatus(http.StatusNotFound)
@@ -88,7 +89,7 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 	staticDocs := AdtyStaticDocs()
 	seoHomePages := AdtySEOHomePages(assets.IndexPage, assets.BuildFS)
 	subsiteIndexHandler := func(c *gin.Context) {
-		if site := service.AdtySiteForRequest(c); site != nil && c.Request.URL.Path == "/index.html" {
+		if site := service.AdtySiteForRequest(c); site != nil && strings.EqualFold(c.Request.URL.Path, "/index.html") {
 			c.Header("Cache-Control", "private, no-store")
 			c.Data(http.StatusOK, "text/html; charset=utf-8", adtyBrandDocument(assets.IndexPage, site, true))
 			c.Abort()
@@ -155,14 +156,15 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 // /marketing has no page and neither plugins nor an external frontend may take
 // it over. This is not a live relay route. See docs/adty/deleted-features.md.
 func rejectRetiredFeaturePath(c *gin.Context) {
-	switch strings.TrimRight(c.Request.URL.Path, "/") {
+	p := strings.ToLower(c.Request.URL.Path)
+	switch strings.TrimRight(p, "/") {
 	case "/refund-policy", "/zh-tw", "/fr", "/ja", "/ko", "/ru", "/vi":
 		// Reject retired pages before the SPA fallback, plugins, or an external frontend.
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	for _, prefix := range []string{"/pg", "/marketing", "/api/adty/marketing", "/api/adty/admin/marketing", "/api/deployments"} {
-		if c.Request.URL.Path == prefix || strings.HasPrefix(c.Request.URL.Path, prefix+"/") {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			controller.RelayNotFound(c)
 			c.Abort()
 			return
