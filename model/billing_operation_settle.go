@@ -176,31 +176,21 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		// 团队 Key 的差额只记团队账（`ISS-R4-0017`）。判定必须发生在动 users.quota
 		// 之前，付款身份只从原操作快照读取：先按个人钱包扣（退），再让钩子去动团队余额，等于同一笔差额记了两条
 		// 账——补扣是扣错人，退还更是给成员凭空加钱。
+		// Strict canonical lock order: AdtyTeam -> User -> Token -> AdtySiteWallet.
+		// Lock payer and token BEFORE debiting so overage settlements (delta > 0)
+		// are jointly capped by both account balance and a limited API Key's
+		// remaining authorization (rules/02 §7).
 		teamPaid := row.PayerKind == BillingPayerTeam
 		var err error
 		charged := 0
 		balance := 0
+		var user User
 		if teamPaid {
-			// 与 AdtyTeamReserveHook 对称的结算钩子：delta>0 从团队共享余额补扣，
-			// delta<0 退回团队，并入 adty_balance_ledgers（owner_type='team'）。团队付不起的差额记 Shortfall，
-			// 绝不回落成员个人钱包。
-			if AdtyTeamSettleHook != nil {
-				handled, applied, hookErr := AdtyTeamSettleHook(tx, row.PayerTeamId, row.UserId, delta, row.OperationKey)
-				if hookErr != nil {
-					return hookErr
-				}
-				if !handled {
-					// 已冻结团队付款而钩子未处理：宁可让恢复任务
-					// 重试，也不能挑一个钱包去扣。
-					return ErrBillingOperationConflict
-				}
-				if err := tx.Model(&AdtyFundAllocation{}).Where("owner_type = ? AND owner_id = ? AND operation_id = ? AND reserved = ?", AdtyBalanceOwnerTeam, row.PayerTeamId, row.OperationKey, true).Update("reserved", false).Error; err != nil {
+			if row.PayerTeamId > 0 && delta != 0 {
+				var preTeam AdtyTeam
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", row.PayerTeamId).Limit(1).Find(&preTeam).Error; err != nil {
 					return err
 				}
-				charged = applied
-			} else if delta != 0 {
-				// 团队 Key 却没有结算钩子（构建缺了 service 的注册）：不能退回个人钱包。
-				return ErrBillingOperationConflict
 			}
 			// R5-007: When a team task or mj_refund updates users.used_quota below,
 			// lock User right after AdtyTeam (before Token and AdtySiteWallet) to match
@@ -212,7 +202,6 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 				}
 			}
 		} else {
-			var user User
 			if err := lockForUpdate(tx).First(&user, row.UserId).Error; err != nil {
 				return err
 			}
@@ -229,13 +218,68 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			if err != nil {
 				return err
 			}
-			charged = delta
 			balance, err = ownerScopedWallet(tx, &row, balance)
 			if err != nil {
 				return err
 			}
+		}
+
+		// Lock Token after AdtyTeam / User and BEFORE applying wallet/team debits
+		// and before locking AdtySiteWallet (canonical order: AdtyTeam -> User -> Token -> AdtySiteWallet).
+		var lockedTokens []Token
+		debitCap := delta
+		if row.TokenId > 0 {
+			if err := lockForUpdate(tx).Where("id = ?", row.TokenId).Limit(1).Find(&lockedTokens).Error; err != nil {
+				return err
+			}
+			if len(lockedTokens) > 0 {
+				if lockedTokens[0].UserId != row.UserId {
+					return ErrBillingOperationConflict
+				}
+				if delta > 0 && (!row.TokenUnlimited || !lockedTokens[0].UnlimitedQuota) {
+					tokRemain, _, tokErr := tokenQuotaBalance(&lockedTokens[0])
+					if tokErr != nil {
+						return tokErr
+					}
+					if tokRemain < 0 {
+						tokRemain = 0
+					}
+					debitCap = min(delta, tokRemain)
+				}
+			} else if delta > 0 && !row.TokenUnlimited {
+				// Limited API Key deleted in-flight carries 0 remaining authorization for overage debits.
+				debitCap = 0
+			}
+		}
+
+		if teamPaid {
+			// 与 AdtyTeamReserveHook 对称的结算钩子：delta>0 从团队共享余额补扣，
+			// delta<0 退回团队，并入 adty_balance_ledgers（owner_type='team'）。团队付不起的差额记 Shortfall，
+			// 绝不回落成员个人钱包。
+			if AdtyTeamSettleHook != nil {
+				if debitCap != 0 {
+					handled, applied, hookErr := AdtyTeamSettleHook(tx, row.PayerTeamId, row.UserId, debitCap, row.OperationKey)
+					if hookErr != nil {
+						return hookErr
+					}
+					if !handled {
+						// 已冻结团队付款而钩子未处理：宁可让恢复任务
+						// 重试，也不能挑一个钱包去扣。
+						return ErrBillingOperationConflict
+					}
+					charged = applied
+				}
+				if err := tx.Model(&AdtyFundAllocation{}).Where("owner_type = ? AND owner_id = ? AND operation_id = ? AND reserved = ?", AdtyBalanceOwnerTeam, row.PayerTeamId, row.OperationKey, true).Update("reserved", false).Error; err != nil {
+					return err
+				}
+			} else if delta != 0 {
+				// 团队 Key 却没有结算钩子（构建缺了 service 的注册）：不能退回个人钱包。
+				return ErrBillingOperationConflict
+			}
+		} else {
+			charged = debitCap
 			if delta > 0 {
-				charged = max(0, min(balance, delta))
+				charged = max(0, min(balance, debitCap))
 			}
 			if err := applyUserQuotaDeltaTx(tx, &user, -charged, common.BatchUpdateEnabled && common.RedisEnabled); err != nil {
 				return err
@@ -263,29 +307,24 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		//   同一笔 operation 只会结算一次，这个额度同时也是站点运营钱包
 		//   （AdtyAfterPrincipalSpentTx）能扣的上限：站点侧不能比用户真实消耗
 		//   多付钱。
-		// R5-007: Lock and update Token BEFORE locking AdtySiteWallet(earnings/margin/operating)
-		// so every settlement obeys canonical User -> Token -> AdtySiteWallet lock order.
 		row.TokenAppliedQuota = 0
 		tokenDelta := 0
-		if row.TokenId > 0 {
-			var tokens []Token
-			if err := lockForUpdate(tx).Where("id = ?", row.TokenId).Limit(1).Find(&tokens).Error; err != nil {
-				return err
-			}
+		if row.TokenId > 0 && len(lockedTokens) > 0 {
 			// Deleted tokens cannot be used again. They must not prevent a wallet
 			// refund; an error writing an existing token still rolls everything back.
-			if len(tokens) > 0 {
-				if tokens[0].UserId != row.UserId {
-					return ErrBillingOperationConflict
-				}
-				if tokenBase != row.ActualQuota {
-					if err := applyTokenQuotaDeltaTx(tx, &tokens[0], tokenBase-row.ActualQuota, common.BatchUpdateEnabled && common.RedisEnabled); err != nil {
-						return err
-					}
-				}
-				row.TokenAppliedQuota = row.ActualQuota
-				tokenDelta = tokenBase - row.ActualQuota
+			targetTokenQuota := tokenBase
+			if delta > 0 {
+				targetTokenQuota = tokenBase + charged
+			} else if delta < 0 {
+				targetTokenQuota = min(row.ActualQuota, tokenBase)
 			}
+			if tokenBase != targetTokenQuota {
+				if err := applyTokenQuotaDeltaTx(tx, &lockedTokens[0], tokenBase-targetTokenQuota, common.BatchUpdateEnabled && common.RedisEnabled); err != nil {
+					return err
+				}
+			}
+			row.TokenAppliedQuota = targetTokenQuota
+			tokenDelta = tokenBase - targetTokenQuota
 		}
 		// R4-005 / R6-008: Pre-lock all involved site earnings wallets in ascending
 		// site_id order BEFORE fund-batch settlement/reversal (which may lock margin

@@ -166,7 +166,7 @@ func adtyMailWhen(unix int64) string {
 	if unix <= 0 {
 		return ""
 	}
-	return time.Unix(unix, 0).Format("2006-01-02 15:04 MST")
+	return time.Unix(unix, 0).In(adtyFixedBusinessLocation()).Format("2006-01-02 15:04 MST")
 }
 
 func adtyMarkupRaisedDetail(raised []model.AdtySitePrice, lang string) (string, int64) {

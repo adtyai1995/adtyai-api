@@ -203,8 +203,13 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				(channel.IsRSA() && (existing.MerchantPrivateKey != channel.MerchantPrivateKey || existing.PlatformPublicKey != channel.PlatformPublicKey)) ||
 				(!channel.IsRSA() && existing.MerchantKey != channel.MerchantKey)
 			identityChanged = existing.Status == AdtyEpayStatusRevoked || !existing.SamePaymentIdentity(channel)
-			if identityChanged {
+			verificationChanged := existing.Status == AdtyEpayStatusRevoked || !existing.PreservesOrderVerificationIdentity(channel)
+			if verificationChanged {
 				channel.ConfigVersion = existing.ConfigVersion + 1
+			} else {
+				channel.ConfigVersion = existing.ConfigVersion
+			}
+			if identityChanged {
 				channel.UnpaidStreak = 0
 				channel.ProbeFailCount = 0
 				channel.ProbeOkCount = 0
@@ -212,8 +217,6 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 				for i := range methods {
 					methods[i].ReturnType = ""
 				}
-			} else {
-				channel.ConfigVersion = existing.ConfigVersion
 			}
 			// Status writes use their own operation; do not restore a stale status read
 			// before acquiring the row lock. Re-configuring a revoked channel restores it

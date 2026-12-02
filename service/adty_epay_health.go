@@ -153,7 +153,7 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 	applyCommonFilters := func(q *gorm.DB) *gorm.DB {
 		if hasChannelTable {
 			q = q.Joins(
-				"JOIN adty_epay_channels c ON c.id = a.channel_id AND TRIM(c.gateway_url) <> '' AND c.status <> ? AND (COALESCE(a.team_id, 0) > 0 OR UPPER(TRIM(c.sign_type)) = ? OR LOWER(TRIM(c.gateway_url)) LIKE 'https://%')",
+				"JOIN adty_epay_channels c ON c.id = a.channel_id AND TRIM(c.gateway_url) <> '' AND c.status <> ? AND (c.config_version <= 0 OR a.channel_config_version = c.config_version) AND (COALESCE(a.team_id, 0) > 0 OR UPPER(TRIM(c.sign_type)) = ? OR LOWER(TRIM(c.gateway_url)) LIKE 'https://%')",
 				model.AdtyEpayStatusRevoked, model.AdtyEpaySignTypeRSA,
 			)
 		}
@@ -242,7 +242,7 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 			continue
 		}
 		channel, chErr := model.GetAdtyEpayChannel(ext.ChannelId)
-		if chErr != nil || channel == nil || strings.TrimSpace(channel.GatewayURL) == "" || !model.AdtyEpayOrderMatchesChannelMerchantGateway(&ext, channel) {
+		if chErr != nil || channel == nil || strings.TrimSpace(channel.GatewayURL) == "" || !model.AdtyEpayOrderMatchesChannelMerchantGateway(&ext, channel) || (channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion) {
 			continue
 		}
 		httpsQueryable := adtyEpayChannelHTTPSQueryable(channel)
@@ -538,6 +538,13 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 	return nil
 }
 
+// ErrAdtyEpayChannelConfigChanged reports that an order's frozen Epay channel
+// credentials/gateway/config version no longer matches the channel's current
+// configuration, so remote query cannot verify this order against the current
+// channel (distinct from model.ErrPaymentMethodMismatch returned on actual
+// gateway fact conflicts so unpaid orders never generate false payment_query orphans).
+var ErrAdtyEpayChannelConfigChanged = errors.New("epay channel configuration changed")
+
 func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*model.AdtyPaymentFacts, error) {
 	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay {
 		return nil, model.ErrPaymentMethodMismatch
@@ -550,10 +557,10 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 		return nil, common.NewMessage("This payment channel's credentials have been revoked")
 	}
 	if !model.AdtyEpayOrderMatchesChannelMerchantGateway(ext, channel) {
-		return nil, errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel merchant or gateway changed"))
+		return nil, fmt.Errorf("channel merchant or gateway changed: %w", ErrAdtyEpayChannelConfigChanged)
 	}
 	if channel.ConfigVersion > 0 && ext.ChannelConfigVersion != channel.ConfigVersion {
-		return nil, errors.Join(model.ErrPaymentMethodMismatch, errors.New("channel configuration changed"))
+		return nil, fmt.Errorf("channel configuration changed: %w", ErrAdtyEpayChannelConfigChanged)
 	}
 	if queryErr := adtyEpayChannelQueryError(channel); queryErr != nil {
 		return nil, queryErr

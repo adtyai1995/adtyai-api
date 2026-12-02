@@ -382,7 +382,7 @@ func registerAdtyEpayRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/user/epay/notify/:channelId", middleware.AnonymousRequestBodyLimit(), controller.AdtyEpayNotify)
 
 	admin := apiRouter.Group("/adty/admin/epay", middleware.AdminAuth())
-	handlePermissionRoute(admin, http.MethodGet, "/channels", authz.AdtyPaymentRead, controller.GetAdtyEpayChannels)
+	handleAnyPermissionRoute(admin, http.MethodGet, "/channels", authz.AdtyPaymentRead, []authz.Permission{authz.AdtyPaymentOperate}, controller.GetAdtyEpayChannels)
 	handleSessionPermissionRoute(admin, http.MethodPost, "/channels/:id/status", authz.AdtyPaymentOperate, controller.SetAdtyEpayChannelStatus)
 	handlePermissionRoute(admin, http.MethodPost, "/channels/:id/test", authz.AdtyPaymentOperate, controller.TestAdtyEpayChannel)
 
@@ -527,7 +527,7 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/withdrawals", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtySiteWithdrawals}},
 		{http.MethodPost, "/withdrawals", "session", []gin.HandlerFunc{controller.PostAdtySiteWithdrawal}},
 		{http.MethodPost, "/withdrawals/qr", ownerOrdWrite, []gin.HandlerFunc{controller.PostAdtySiteWithdrawalQR}},
-		{http.MethodPost, "/withdrawals/:id/cancel", ownerOrdWrite, []gin.HandlerFunc{controller.PostAdtySiteWithdrawalCancel}},
+		{http.MethodPost, "/withdrawals/:id/cancel", "session", []gin.HandlerFunc{controller.PostAdtySiteWithdrawalCancel}},
 		{http.MethodGet, "/margin-refunds", ownerOrdRead, []gin.HandlerFunc{controller.GetAdtySiteMarginRefunds}},
 		{http.MethodPost, "/margin-refunds", "session", []gin.HandlerFunc{controller.PostAdtySiteMarginRefund}},
 		{http.MethodPost, "/margin-refunds/:id/cancel", "session", []gin.HandlerFunc{controller.PostAdtySiteMarginRefundCancel}},
@@ -703,29 +703,32 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	for _, route := range []struct {
 		method, path string
 		permission   authz.Permission
+		extraPerms   []authz.Permission
 		sessionOnly  bool
 		handler      gin.HandlerFunc
 	}{
-		{http.MethodGet, "/sites", authz.AdtySiteRead, false, controller.GetAdtyAdminSites},
+		{http.MethodGet, "/sites", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSites},
 		// 静态路径写在 /sites/:id 前面，gin 静态段优先。
-		{http.MethodGet, "/sites/overview", authz.AdtySiteRead, false, controller.GetAdtyAdminSitesOverview},
-		{http.MethodGet, "/sites/flagged-customers", authz.AdtySiteRead, false, controller.GetAdtyAdminFlaggedCustomers},
-		{http.MethodGet, "/sites/reports", authz.AdtySiteRead, false, controller.GetAdtyAdminSiteReports},
-		{http.MethodPost, "/sites/reports/:id/handle", authz.AdtySiteReview, false, controller.HandleAdtyAdminSiteReport},
-		{http.MethodGet, "/sites/:id/stats", authz.AdtySiteRead, false, controller.GetAdtyAdminSiteStats},
-		{http.MethodGet, "/sites/:id", authz.AdtySiteRead, false, controller.GetAdtyAdminSite},
-		{http.MethodGet, "/sites/:id/customers", authz.AdtySiteRead, false, controller.GetAdtyAdminSiteCustomers},
-		{http.MethodPost, "/sites/customers/:id/review", authz.AdtySiteReview, false, controller.ReviewAdtySiteCustomer},
-		{http.MethodPut, "/sites/:id", authz.AdtySiteAdjust, true, controller.AdjustAdtyAdminSite},
-		{http.MethodPost, "/sites/:id/settlement/resume", authz.AdtySiteAdjust, true, controller.ResumeAdtySiteSettlement},
-		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, false, controller.DisableAdtyAdminSiteDomain},
-		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, false, controller.ClearAdtyAdminSiteNotice},
-		{http.MethodGet, "/reseller/usage", authz.AdtySiteRead, false, controller.GetAdtyResellerUsage},
-		{http.MethodGet, "/reseller/settings", authz.AdtySiteSettingsRead, false, controller.GetAdtyResellerSettings},
-		{http.MethodGet, "/reseller/edge/status", authz.AdtySiteSettingsRead, false, controller.GetAdtyAdminEdgeStatus},
+		{http.MethodGet, "/sites/overview", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSitesOverview},
+		{http.MethodGet, "/sites/flagged-customers", authz.AdtySiteRead, []authz.Permission{authz.AdtySiteReview}, false, controller.GetAdtyAdminFlaggedCustomers},
+		{http.MethodGet, "/sites/reports", authz.AdtySiteRead, []authz.Permission{authz.AdtySiteReview}, false, controller.GetAdtyAdminSiteReports},
+		{http.MethodPost, "/sites/reports/:id/handle", authz.AdtySiteReview, nil, false, controller.HandleAdtyAdminSiteReport},
+		{http.MethodGet, "/sites/:id/stats", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSiteStats},
+		{http.MethodGet, "/sites/:id", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSite},
+		{http.MethodGet, "/sites/:id/customers", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSiteCustomers},
+		{http.MethodPost, "/sites/customers/:id/review", authz.AdtySiteReview, nil, false, controller.ReviewAdtySiteCustomer},
+		{http.MethodPut, "/sites/:id", authz.AdtySiteAdjust, nil, true, controller.AdjustAdtyAdminSite},
+		{http.MethodPost, "/sites/:id/settlement/resume", authz.AdtySiteAdjust, nil, true, controller.ResumeAdtySiteSettlement},
+		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, nil, false, controller.DisableAdtyAdminSiteDomain},
+		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, nil, false, controller.ClearAdtyAdminSiteNotice},
+		{http.MethodGet, "/reseller/usage", authz.AdtySiteRead, nil, false, controller.GetAdtyResellerUsage},
+		{http.MethodGet, "/reseller/settings", authz.AdtySiteSettingsRead, nil, false, controller.GetAdtyResellerSettings},
+		{http.MethodGet, "/reseller/edge/status", authz.AdtySiteSettingsRead, nil, false, controller.GetAdtyAdminEdgeStatus},
 	} {
 		if route.sessionOnly {
 			handleSessionPermissionRoute(admin, route.method, route.path, route.permission, route.handler)
+		} else if len(route.extraPerms) > 0 {
+			handleAnyPermissionRoute(admin, route.method, route.path, route.permission, route.extraPerms, route.handler)
 		} else {
 			handlePermissionRoute(admin, route.method, route.path, route.permission, route.handler)
 		}

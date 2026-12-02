@@ -46,6 +46,28 @@ func LatestAdtyOrderPaymentEvent(ext *PaymentOrder, source string) *AdtyOrderPay
 	return nil
 }
 
+// LatestAdtyOrderPaymentOutcomeEvent returns the newest non-"received" payment
+// outcome event matching source (or any source when source is empty), so
+// subsequent verified callback receipt records ("received") cannot mask an
+// earlier substantive outcome such as "confirming".
+func LatestAdtyOrderPaymentOutcomeEvent(ext *PaymentOrder, source string) *AdtyOrderPaymentEvent {
+	if ext == nil || len(ext.PaymentEvents) == 0 {
+		return nil
+	}
+	for i := len(ext.PaymentEvents) - 1; i >= 0; i-- {
+		ev := ext.PaymentEvents[i]
+		if source != "" && ev.Source != source {
+			continue
+		}
+		if ev.Outcome == "received" {
+			continue
+		}
+		cp := ev
+		return &cp
+	}
+	return nil
+}
+
 // AppendAdtyOrderPaymentEventRawTx appends a pre-built event onto an order's
 // payment_events column inside tx (used internally and by test fixtures).
 func AppendAdtyOrderPaymentEventRawTx(tx *gorm.DB, ext *PaymentOrder, event AdtyOrderPaymentEvent) error {
@@ -149,12 +171,26 @@ func RecordAdtyPaymentAttempt(tradeNo, provider, source, outcome string, operato
 		}
 		// Deduplicate repeated automated "pending", "confirming", "failed", and "rejected"
 		// attempts so repeated background polls/callbacks do not bloat the slice,
-		// while preserving state transitions and manual operator queries.
+		// while preserving state transitions, manual operator queries, and fresh
+		// "confirming" timestamps after any newer query/unpaid or other status event.
 		if operatorID == 0 && (outcome == "pending" || outcome == "confirming" || outcome == "failed" || outcome == "rejected") {
 			for i := len(ext.PaymentEvents) - 1; i >= 0; i-- {
 				ev := ext.PaymentEvents[i]
 				if ev.Source == source && ev.Outcome != "received" {
 					if ev.Outcome == outcome {
+						if outcome == "confirming" {
+							newerOther := false
+							for j := i + 1; j < len(ext.PaymentEvents); j++ {
+								other := ext.PaymentEvents[j]
+								if other.Outcome != "received" && (other.Source != source || other.Outcome != "confirming") {
+									newerOther = true
+									break
+								}
+							}
+							if newerOther {
+								break
+							}
+						}
 						return nil
 					}
 					break

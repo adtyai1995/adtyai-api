@@ -237,7 +237,10 @@ func verifyExpiredOrdersUnpaidBeforeExpire(parentCtx context.Context, now int64)
 		}
 		latest := model.LatestAdtyOrderPaymentEvent(ext, model.AdtyPaymentSourceQuery)
 		if latest != nil && latest.Id > 0 && latest.Outcome == "unpaid" && latest.CreatedAt >= ext.ExpireAt {
-			continue
+			latestCallback := model.LatestAdtyOrderPaymentOutcomeEvent(ext, model.AdtyPaymentSourceCallback)
+			if latestCallback == nil || (latestCallback.Outcome != "confirming" && latestCallback.Outcome != "paid") || latestCallback.CreatedAt < latest.CreatedAt {
+				continue
+			}
 		}
 		_ = model.UpdateAdtyTopupOrderFields(ext.TradeNo, map[string]any{"last_query_at": now})
 		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)

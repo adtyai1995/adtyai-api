@@ -120,7 +120,12 @@ func GetAccountDeletionPrecheck(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	mode, hasTwoFA := resolveAccountDeletionVerificationMode(c, account)
+	mode, twoFA, err := resolveAccountDeletionVerificationMode(c, account)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
+		return
+	}
+	hasTwoFA := twoFA != nil && twoFA.IsEnabled
 	common.ApiSuccess(c, gin.H{
 		"can_delete":                summary.CanDelete,
 		"block_reason":              summary.BlockReason,
@@ -140,10 +145,11 @@ func GetAccountDeletionPrecheck(c *gin.Context) {
 
 // resolveAccountDeletionVerificationMode returns "password_2fa_fallback" ONLY
 // when the user has no bound email OR the current site's mail transport is
-// explicitly unconfigured (never on transient mail delivery errors).
-func resolveAccountDeletionVerificationMode(c *gin.Context, account *model.User) (mode string, hasTwoFA bool) {
+// explicitly unconfigured (never on transient mail delivery errors). Database
+// errors while loading 2FA status fail closed rather than silently disabling 2FA.
+func resolveAccountDeletionVerificationMode(c *gin.Context, account *model.User) (mode string, twoFA *model.TwoFA, err error) {
 	if account == nil {
-		return "email_code", false
+		return "email_code", nil, nil
 	}
 	email := model.NormalizeEmail(account.Email)
 	site := service.AdtySiteForRequest(c)
@@ -151,12 +157,13 @@ func resolveAccountDeletionVerificationMode(c *gin.Context, account *model.User)
 	noEmail := email == "" || !strings.Contains(email, "@")
 	mailUnconfigured := errors.Is(mailErr, service.ErrAdtySiteMailNotConfigured) || errors.Is(mailErr, service.ErrAdtyMainSiteMailNotConfigured)
 	if noEmail || mailUnconfigured {
-		if twoFA, err := model.GetTwoFAByUserId(account.Id); err == nil && twoFA != nil && twoFA.IsEnabled {
-			hasTwoFA = true
+		twoFA, err = model.GetTwoFAByUserId(account.Id)
+		if err != nil {
+			return "", nil, err
 		}
-		return "password_2fa_fallback", hasTwoFA
+		return "password_2fa_fallback", twoFA, nil
 	}
-	return "email_code", false
+	return "email_code", nil, nil
 }
 
 type accountDeletionRequestBody struct {
@@ -176,7 +183,11 @@ func decodeAccountDeletionRequestBody(c *gin.Context) accountDeletionRequestBody
 }
 
 func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody) bool {
-	mode, hasTwoFA := resolveAccountDeletionVerificationMode(c, account)
+	mode, twoFA, err := resolveAccountDeletionVerificationMode(c, account)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
+		return false
+	}
 	if mode == "password_2fa_fallback" {
 		// GAP-P1-12: Fallback to password (+ 2FA if enabled) ONLY when user has no
 		// bound email or site mail is explicitly unconfigured.
@@ -191,12 +202,7 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 				return false
 			}
 		}
-		if hasTwoFA {
-			twoFA, err := model.GetTwoFAByUserId(account.Id)
-			if err != nil || twoFA == nil || !twoFA.IsEnabled {
-				common.ApiErrorT(c, "Two-factor verification failed")
-				return false
-			}
+		if twoFA != nil && twoFA.IsEnabled {
 			if err := service.VerifyTwoFactorCode(twoFA, strings.TrimSpace(body.TwoFACode)); err != nil {
 				common.ApiErrorT(c, "Two-factor verification failed")
 				return false

@@ -6,10 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -105,7 +108,9 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 			regAcct.Contact = []string{"mailto:" + configuredEmail}
 		}
 		acct, regErr := client.Register(ctx, regAcct, acme.AcceptTOS)
+		recoveredExisting := false
 		if errors.Is(regErr, acme.ErrAccountAlreadyExists) {
+			recoveredExisting = true
 			acct, regErr = client.GetReg(ctx, "")
 		}
 		if regErr != nil {
@@ -114,25 +119,48 @@ func adtyLoadOrRegisterACMEAccount(ctx context.Context, env string) (*acme.Clien
 		if acct != nil {
 			row.AccountURI = strings.TrimSpace(acct.URI)
 			if len(acct.Contact) > 0 {
-				row.ContactEmail = strings.TrimPrefix(strings.TrimSpace(acct.Contact[0]), "mailto:")
-			} else if configuredEmail != "" {
+				row.ContactEmail = adtyExtractACMEContactEmail(acct.Contact)
+			} else if !recoveredExisting && configuredEmail != "" {
 				row.ContactEmail = configuredEmail
+			} else {
+				// Recovered existing account has no contact on CA; keep empty so
+				// the sync block below calls UpdateReg instead of falsely recording configuredEmail.
+				row.ContactEmail = ""
 			}
 		}
 		needSave = true
-	} else if !strings.EqualFold(strings.TrimSpace(row.ContactEmail), configuredEmail) {
-		contacts := []string{}
+	}
+	if strings.TrimSpace(row.AccountURI) != "" && !strings.EqualFold(strings.TrimSpace(row.ContactEmail), configuredEmail) {
+		var (
+			remoteEmail string
+			updErr      error
+		)
 		if configuredEmail != "" {
-			contacts = []string{"mailto:" + configuredEmail}
+			var updatedAcct *acme.Account
+			updatedAcct, updErr = client.UpdateReg(ctx, &acme.Account{
+				URI:     strings.TrimSpace(row.AccountURI),
+				Contact: []string{"mailto:" + configuredEmail},
+			})
+			if updErr == nil {
+				if updatedAcct != nil {
+					remoteEmail = adtyExtractACMEContactEmail(updatedAcct.Contact)
+				} else {
+					remoteEmail = configuredEmail
+				}
+			}
+		} else {
+			// golang.org/x/crypto/acme UpdateReg omits empty Contact slices via
+			// json:"contact,omitempty"; send an explicit RFC 8555 §7.3.2
+			// {"contact":[]} JWS request and persist the CA's authoritative contact.
+			remoteEmail, updErr = adtyClearACMEAccountContact(ctx, client, key, strings.TrimSpace(row.AccountURI))
 		}
-		if _, updErr := client.UpdateReg(ctx, &acme.Account{
-			URI:     strings.TrimSpace(row.AccountURI),
-			Contact: contacts,
-		}); updErr != nil {
+		if updErr != nil {
 			common.SysError(common.LogText("edge acme account contact update failed env=%s: %s", env, updErr.Error()))
 		} else {
-			row.ContactEmail = configuredEmail
-			_ = model.UpdateAdtyEdgeACMEAccountContact(model.DB.WithContext(ctx), env, configuredEmail)
+			row.ContactEmail = remoteEmail
+			if !needSave {
+				_ = model.UpdateAdtyEdgeACMEAccountContact(model.DB.WithContext(ctx), env, remoteEmail)
+			}
 		}
 	}
 
@@ -327,4 +355,117 @@ func adtyIssueEdgeCert(ctx context.Context, cfg *adty_setting.ResellerSetting, c
 		NotAfter:     leaf.NotAfter.Unix(),
 		Environment:  env,
 	}, nil
+}
+
+func adtyExtractACMEContactEmail(contacts []string) string {
+	for _, c := range contacts {
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" {
+			continue
+		}
+		if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "mailto:") {
+			return strings.TrimSpace(trimmed[7:])
+		}
+		return trimmed
+	}
+	return ""
+}
+
+// adtyClearACMEAccountContact sends an explicit RFC 8555 §7.3.2 {"contact":[]}
+// account update JWS request because golang.org/x/crypto/acme's UpdateReg
+// omits empty Contact slices via json:"contact,omitempty".
+func adtyClearACMEAccountContact(ctx context.Context, client *acme.Client, key *ecdsa.PrivateKey, accountURI string) (string, error) {
+	if client == nil || key == nil || strings.TrimSpace(accountURI) == "" {
+		return "", errors.New("acme clear contact requires client, key, and account URI")
+	}
+	dir, err := client.Discover(ctx)
+	if err != nil {
+		return "", fmt.Errorf("discover acme directory: %w", err)
+	}
+	nonceURL := strings.TrimSpace(dir.NonceURL)
+	if nonceURL == "" {
+		return "", errors.New("acme directory missing newNonce URL")
+	}
+	httpClient := client.HTTPClient
+	if httpClient == nil {
+		httpClient = adtyACMEHTTPClient()
+	}
+	fetchNonce := func() (string, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodHead, nonceURL, nil)
+		if reqErr != nil {
+			return "", reqErr
+		}
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return "", doErr
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		nonce := strings.TrimSpace(resp.Header.Get("Replay-Nonce"))
+		if nonce == "" {
+			return "", fmt.Errorf("acme newNonce missing Replay-Nonce header (status=%d)", resp.StatusCode)
+		}
+		return nonce, nil
+	}
+	nonce, err := fetchNonce()
+	if err != nil {
+		return "", err
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString([]byte(`{"contact":[]}`))
+	for attempt := 0; attempt < 2; attempt++ {
+		protJSON, mErr := common.Marshal(map[string]string{
+			"alg":   "ES256",
+			"kid":   accountURI,
+			"nonce": nonce,
+			"url":   accountURI,
+		})
+		if mErr != nil {
+			return "", mErr
+		}
+		protB64 := base64.RawURLEncoding.EncodeToString(protJSON)
+		signingInput := protB64 + "." + payloadB64
+		digest := sha256.Sum256([]byte(signingInput))
+		r, s, signErr := ecdsa.Sign(rand.Reader, key, digest[:])
+		if signErr != nil {
+			return "", signErr
+		}
+		sigBytes := make([]byte, 64)
+		r.FillBytes(sigBytes[:32])
+		s.FillBytes(sigBytes[32:])
+		jwsBody, mErr := common.Marshal(map[string]string{
+			"protected": protB64,
+			"payload":   payloadB64,
+			"signature": base64.RawURLEncoding.EncodeToString(sigBytes),
+		})
+		if mErr != nil {
+			return "", mErr
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, accountURI, bytes.NewReader(jwsBody))
+		if reqErr != nil {
+			return "", reqErr
+		}
+		req.Header.Set("Content-Type", "application/jose+json")
+		resp, doErr := httpClient.Do(req)
+		if doErr != nil {
+			return "", doErr
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		nextNonce := strings.TrimSpace(resp.Header.Get("Replay-Nonce"))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			var parsed struct {
+				Contact []string `json:"contact"`
+			}
+			if uErr := common.Unmarshal(body, &parsed); uErr != nil {
+				return "", fmt.Errorf("decode acme account update response: %w", uErr)
+			}
+			return adtyExtractACMEContactEmail(parsed.Contact), nil
+		}
+		if attempt == 0 && resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), "badNonce") && nextNonce != "" {
+			nonce = nextNonce
+			continue
+		}
+		return "", fmt.Errorf("acme account contact clear failed status=%d", resp.StatusCode)
+	}
+	return "", errors.New("acme account contact clear failed after badNonce retry")
 }

@@ -23,12 +23,14 @@ func siteEmailLockKey(email string, siteID int) string {
 }
 
 // PasswordResetCodeKey binds a password-reset challenge to one account: the
-// site-scoped email, unique user_id, username, and inherited-site mapping.
+// site-scoped email, unique user_id, username, inherited-site mapping, and
+// current auth_version so password changes, revocations, or Root Break-Glass
+// immediately invalidate any pre-existing reset token.
 func PasswordResetCodeKey(user *User) string {
 	if user == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s:%d:%s:%d", SiteEmailCodeKey(user.Email, user.SiteId), user.Id, NormalizeUsername(user.Username), user.InheritedFromSiteId)
+	return fmt.Sprintf("%s:%d:%s:%d:%d", SiteEmailCodeKey(user.Email, user.SiteId), user.Id, NormalizeUsername(user.Username), user.InheritedFromSiteId, user.AuthVersion)
 }
 
 func findSiteOwnerForEmailChallenge(email string, siteID int) (*User, error) {

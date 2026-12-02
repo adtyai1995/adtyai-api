@@ -234,6 +234,13 @@ func validateAdtySiteOwnedAsset(siteID int, urlPath string, invalidErr error) er
 	return nil
 }
 
+// ValidateAdtyHomePageContent enforces the shared <=200 KiB limit, Unicode
+// whitespace/Cc/Cf stripping, dangerous-scheme rejection, https-only URL check,
+// and platform-domain exclusion for both main-site and subsite custom home pages.
+func ValidateAdtyHomePageContent(rawHome string) error {
+	return validateAdtySiteHomePageContent(rawHome)
+}
+
 func validateAdtySiteHomePageContent(rawHome string) error {
 	rawHome = strings.TrimSpace(rawHome)
 	if rawHome == "" {

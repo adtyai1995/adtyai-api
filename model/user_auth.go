@@ -172,7 +172,7 @@ func resetUserPasswordWithOutcome(user *User, password string) (PasswordResetOut
 			}
 			return err
 		}
-		if NormalizeEmail(current.Email) != NormalizeEmail(email) || current.SiteId != siteID || current.Status != common.UserStatusEnabled {
+		if NormalizeEmail(current.Email) != NormalizeEmail(email) || current.SiteId != siteID || current.Status != common.UserStatusEnabled || current.AuthVersion != user.AuthVersion {
 			return ErrEmailNotFound
 		}
 		currentUsername = current.Username

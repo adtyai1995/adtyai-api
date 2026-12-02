@@ -250,6 +250,47 @@ func (channel *AdtyEpayChannel) SamePaymentIdentity(other *AdtyEpayChannel) bool
 	return channel.MerchantKey == other.MerchantKey
 }
 
+// PreservesOrderVerificationIdentity reports whether updating channel to other
+// preserves callback/query verification compatibility for existing in-flight
+// orders (same merchant, gateway, sign type, credentials, and unchanged
+// TypeCode for every existing method; switching OrderMode or adding new
+// methods preserves existing order verification).
+func (channel *AdtyEpayChannel) PreservesOrderVerificationIdentity(other *AdtyEpayChannel) bool {
+	if other == nil || channel.Id != other.Id ||
+		strings.TrimSpace(channel.MerchantId) != strings.TrimSpace(other.MerchantId) ||
+		strings.TrimSpace(channel.GatewayURL) != strings.TrimSpace(other.GatewayURL) ||
+		channel.EffectiveSignType() != other.EffectiveSignType() ||
+		channel.PlatformPublicKey != other.PlatformPublicKey {
+		return false
+	}
+	if channel.IsRSA() {
+		if channel.MerchantPrivateKey != other.MerchantPrivateKey {
+			return false
+		}
+	} else if channel.MerchantKey != other.MerchantKey {
+		return false
+	}
+	nextCodes := make(map[string]string, len(other.Methods))
+	for _, method := range other.Methods {
+		code := method.TypeCode
+		if code == "" {
+			code = method.Method
+		}
+		nextCodes[method.Method] = code
+	}
+	for _, method := range channel.Methods {
+		code := method.TypeCode
+		if code == "" {
+			code = method.Method
+		}
+		nextCode, ok := nextCodes[method.Method]
+		if !ok || nextCode != code {
+			return false
+		}
+	}
+	return true
+}
+
 // AdtyEpayOrderMatchesChannelMerchantGateway reports whether an order's frozen
 // merchant ID and gateway URL still match the channel's current configuration.
 func AdtyEpayOrderMatchesChannelMerchantGateway(ext *PaymentOrder, channel *AdtyEpayChannel) bool {

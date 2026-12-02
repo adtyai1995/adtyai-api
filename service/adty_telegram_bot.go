@@ -364,14 +364,14 @@ func SaveAdtyTelegramBot(purpose, token string, enabled bool, audits ...model.Au
 			preVerifyComplete bool
 		)
 		if token == "" && enabled {
-			var current model.AdtyTelegramBot
-			res := model.DB.Where("purpose = ?", purpose).Limit(1).Find(&current)
-			if res.Error != nil {
-				return nil, res.Error
+			currentPtr, found, getErr := model.GetAdtyTelegramBot(model.DB, purpose)
+			if getErr != nil {
+				return nil, getErr
 			}
-			if res.RowsAffected == 0 {
+			if !found || currentPtr == nil {
 				return nil, ErrAdtyTelegramInvalid
 			}
+			current := *currentPtr
 			if !current.IdentityVerified || strings.TrimSpace(current.Username) == "" {
 				// Perform token decryption and external Telegram getMe HTTP call outside
 				// the DB transaction so no row lock or connection is held across network I/O (R1-P1-20).

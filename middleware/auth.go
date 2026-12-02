@@ -72,8 +72,9 @@ func authHelper(c *gin.Context, minRole int) {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}
-	// R1-012: Platform admin / root endpoints are strictly restricted to the main site domain.
-	if minRole >= common.RoleAdminUser && service.AdtyRequestSiteID(c) != 0 {
+	// R1-012 / R4-P1-12: Platform admin / root endpoints are strictly restricted
+	// to the main site web domain (blocked on subsites and dedicated main API host).
+	if minRole >= common.RoleAdminUser && (service.AdtyRequestSiteID(c) != 0 || (service.AdtyIsMainAPIHost(c.Request.Host) && !service.AdtyIsMainSiteHost(c.Request.Host))) {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_ADMIN_MAIN_SITE_ONLY", common.NewMessage("Platform administration endpoints are only accessible on the main site"))
 		return
 	}
@@ -423,6 +424,21 @@ func adtyDashboardSiteBound(c *gin.Context, user *model.UserBase, identity servi
 	issued, ok := identity.IssuedSite()
 	if !ok {
 		if requestSiteID == 0 {
+			// R4-P1-13: Active/closing site owners are locked to their own subsite domain
+			// (site_login_only); block their PATs on the main site domain too.
+			if user.Role < common.RoleAdminUser {
+				if lookup := requestAccessTokenLookup(c); lookup != nil && lookup.token != nil && model.DB != nil {
+					hasSiteTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{})
+					if tblErr != nil {
+						return false
+					}
+					if hasSiteTable {
+						if activeOwner, err := service.AdtyIsSiteOwnerStrict(user.Id); err != nil || activeOwner {
+							return false
+						}
+					}
+				}
+			}
 			return true
 		}
 		// Scoped PATs do not carry an issuance-site claim; allow a site owner's
@@ -497,6 +513,20 @@ func RequirePermission(permission authz.Permission) func(c *gin.Context) {
 		if authz.Can(userID, role, permission) {
 			c.Next()
 			return
+		}
+		abortWithWebMessage(c, http.StatusForbidden, "ADTY_PERMISSION_DENIED", common.NewMessage("Unauthorized, insufficient privileges"))
+	}
+}
+
+func RequireAnyPermission(permissions ...authz.Permission) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		role := c.GetInt("role")
+		userID := c.GetInt("id")
+		for _, permission := range permissions {
+			if authz.Can(userID, role, permission) {
+				c.Next()
+				return
+			}
 		}
 		abortWithWebMessage(c, http.StatusForbidden, "ADTY_PERMISSION_DENIED", common.NewMessage("Unauthorized, insufficient privileges"))
 	}

@@ -108,7 +108,7 @@ func TestRound3P1_13_EpayConfigVersionStartsAtOneAndBlocksLegacyZeroMismatch(t *
 	assert.False(t, reqRemote, "version mismatch 0 != 1 must not query mismatched credentials")
 
 	_, qErr := (adtyEpayProvider{}).Query(context.Background(), legacyOrder)
-	require.ErrorIs(t, qErr, model.ErrPaymentMethodMismatch)
+	require.ErrorIs(t, qErr, ErrAdtyEpayChannelConfigChanged)
 }
 
 func TestRound3P1_15_And_P2_07_NotificationsAndAnomalyDisposition(t *testing.T) {

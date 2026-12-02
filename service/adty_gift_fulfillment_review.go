@@ -180,7 +180,7 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		// must never be expired/released even past the remote-failure max-age cap.
 		return false, nil
 	}
-	latestCallback := model.LatestAdtyOrderPaymentEvent(ext, model.AdtyPaymentSourceCallback)
+	latestCallback := model.LatestAdtyOrderPaymentOutcomeEvent(ext, model.AdtyPaymentSourceCallback)
 	if latestCallback != nil && latestCallback.Id > 0 && (latestCallback.Outcome == "confirming" || latestCallback.Outcome == "paid") {
 		// R3-P1-14: BEpusdt status=5 webhook records source=callback, outcome=confirming.
 		// Hold expiry unless a newer post-expiry remote query explicitly confirmed unpaid.

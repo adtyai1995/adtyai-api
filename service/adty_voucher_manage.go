@@ -104,15 +104,15 @@ func adtyVoucherManageAllowedTx(tx *gorm.DB, actor *model.User, voucher *model.A
 	return nil
 }
 
-func FreezeAdtyVoucherWithAudit(actorId int, voucherId int64) (string, error) {
-	return freezeAdtyVoucherWithScope(actorId, voucherId, false, 0)
+func FreezeAdtyVoucherWithAudit(actorId int, voucherId int64, clientIP ...string) (string, error) {
+	return freezeAdtyVoucherWithScope(actorId, voucherId, false, 0, firstAdtyAuditIP(clientIP...))
 }
 
-func FreezeAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64) (string, error) {
-	return freezeAdtyVoucherWithScope(actorId, voucherId, true, siteID)
+func FreezeAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64, clientIP ...string) (string, error) {
+	return freezeAdtyVoucherWithScope(actorId, voucherId, true, siteID, firstAdtyAuditIP(clientIP...))
 }
 
-func freezeAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int) (string, error) {
+func freezeAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int, clientIP string) (string, error) {
 	var event model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var stub struct {
@@ -162,7 +162,7 @@ func freezeAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		if updated.RowsAffected != 1 {
 			return common.NewMessage("Invalid parameters")
 		}
-		event, err = prepareAdtyVoucherStatusAudit(*actor, voucher, "adty.voucher.freeze", "", model.AdtyVoucherStatusPending, model.AdtyVoucherStatusFrozen)
+		event, err = prepareAdtyVoucherStatusAudit(*actor, voucher, "adty.voucher.freeze", "", model.AdtyVoucherStatusPending, model.AdtyVoucherStatusFrozen, clientIP)
 		if err != nil {
 			return err
 		}
@@ -196,15 +196,15 @@ func InheritAdtyVouchersOnCloseTx(tx *gorm.DB, siteId int, movedUserIDs []int) e
 	return nil
 }
 
-func CancelAdtyVoucherWithAudit(actorId int, voucherId int64) (string, error) {
-	return cancelAdtyVoucherWithScope(actorId, voucherId, false, 0)
+func CancelAdtyVoucherWithAudit(actorId int, voucherId int64, clientIP ...string) (string, error) {
+	return cancelAdtyVoucherWithScope(actorId, voucherId, false, 0, firstAdtyAuditIP(clientIP...))
 }
 
-func CancelAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64) (string, error) {
-	return cancelAdtyVoucherWithScope(actorId, voucherId, true, siteID)
+func CancelAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64, clientIP ...string) (string, error) {
+	return cancelAdtyVoucherWithScope(actorId, voucherId, true, siteID, firstAdtyAuditIP(clientIP...))
 }
 
-func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int) (string, error) {
+func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int, clientIP string) (string, error) {
 	var event model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var stub struct {
@@ -247,7 +247,7 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		if err := cancelAdtyVoucherTx(tx, &voucher); err != nil {
 			return err
 		}
-		event, err = prepareAdtyVoucherStatusAudit(*actor, voucher, "adty.voucher.cancel", "", beforeStatus, model.AdtyVoucherStatusCancelled)
+		event, err = prepareAdtyVoucherStatusAudit(*actor, voucher, "adty.voucher.cancel", "", beforeStatus, model.AdtyVoucherStatusCancelled, clientIP)
 		if err != nil {
 			return err
 		}
@@ -416,13 +416,14 @@ func releaseAdtyVoucherSourceTx(tx *gorm.DB, voucher *model.AdtyVoucher) error {
 	return nil
 }
 
-func prepareAdtyVoucherStatusAudit(actor model.User, voucher model.AdtyVoucher, action, reason, beforeStatus, afterStatus string) (model.AuditLog, error) {
+func prepareAdtyVoucherStatusAudit(actor model.User, voucher model.AdtyVoucher, action, reason, beforeStatus, afterStatus string, clientIP ...string) (model.AuditLog, error) {
 	siteID := voucher.TargetSiteId
 	if siteID == 0 {
 		siteID = voucher.SourceSiteId
 	}
 	return model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
 		UserId: actor.Id, Username: actor.Username, ActorRole: actor.Role,
+		Ip:     strings.TrimSpace(firstAdtyAuditIP(clientIP...)),
 		SiteID: model.OfficialAuditSiteIDPointer(siteID), ObjectType: "voucher", ObjectID: strconv.FormatInt(voucher.Id, 10),
 		Action: action, Content: action, Reason: reason, Result: model.AuditResultSuccess, Success: true,
 		Before: map[string]any{

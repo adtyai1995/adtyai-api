@@ -230,7 +230,7 @@ func PostAdtyAdminVoucherFreeze(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherActionOperation("freeze", int64(id))) == nil {
 		return
 	}
-	eventID, err := service.FreezeAdtyVoucherWithAudit(c.GetInt("id"), int64(id))
+	eventID, err := service.FreezeAdtyVoucherWithAudit(c.GetInt("id"), int64(id), c.ClientIP())
 	if err != nil {
 		writeAdtyVoucherError(c, err)
 		return
@@ -251,7 +251,7 @@ func PostAdtyVoucherFreeze(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionVoucherFreeze, id) {
 		return
 	}
-	eventID, err := service.FreezeAdtySiteVoucherWithAudit(c.GetInt("id"), site.Id, int64(id))
+	eventID, err := service.FreezeAdtySiteVoucherWithAudit(c.GetInt("id"), site.Id, int64(id), c.ClientIP())
 	if err != nil {
 		writeAdtyVoucherError(c, err)
 		return
@@ -272,7 +272,7 @@ func PostAdtyVoucherCancel(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionVoucherCancel, id) {
 		return
 	}
-	eventID, err := service.CancelAdtySiteVoucherWithAudit(c.GetInt("id"), site.Id, int64(id))
+	eventID, err := service.CancelAdtySiteVoucherWithAudit(c.GetInt("id"), site.Id, int64(id), c.ClientIP())
 	if err != nil {
 		writeAdtyVoucherError(c, err)
 		return
@@ -398,7 +398,7 @@ func PostAdtyAdminVoucherCancel(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherActionOperation("cancel", int64(id))) == nil {
 		return
 	}
-	eventID, err := service.CancelAdtyVoucherWithAudit(c.GetInt("id"), int64(id))
+	eventID, err := service.CancelAdtyVoucherWithAudit(c.GetInt("id"), int64(id), c.ClientIP())
 	if err != nil {
 		common.ApiError(c, err)
 		return

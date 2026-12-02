@@ -608,6 +608,11 @@ func UpdateOption(c *gin.Context) {
 		option.Value = normalized
 	case setting.BEpusdtOptionKeySecret:
 		option.Value = strings.TrimSpace(option.Value.(string))
+	case "HomePageContent":
+		if valErr := service.ValidateAdtyHomePageContent(option.Value.(string)); valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
 	case "console_setting.uptime_kuma_groups":
 		err = console_setting.ValidateConsoleSettings(option.Value.(string), "UptimeKumaGroups")
 		if err != nil {

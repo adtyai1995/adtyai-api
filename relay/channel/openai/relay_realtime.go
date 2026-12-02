@@ -33,6 +33,8 @@ func realtimeWSReadIdleTimeout() time.Duration {
 type realtimeReaderResult struct {
 	fromClient bool
 	err        error
+	closeCode  int
+	clientErr  *types.OpenAIError
 }
 
 func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
@@ -125,12 +127,15 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 	common.RelayGo(func() {
 		var readerErr error
+		var closeCode int
+		var clientErr *types.OpenAIError
 		defer readers.Done()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				readerErr = fmt.Errorf("panic in client reader: %v", recovered)
+				closeCode = websocket.CloseInternalServerErr
 			}
-			readerResults <- realtimeReaderResult{fromClient: true, err: readerErr}
+			readerResults <- realtimeReaderResult{fromClient: true, err: readerErr, closeCode: closeCode, clientErr: clientErr}
 		}()
 		lastAccessCheck := time.Now()
 		for {
@@ -150,6 +155,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				if err := common.Unmarshal(message, realtimeEvent); err != nil {
 					readerErr = fmt.Errorf("error unmarshalling message: %v", err)
+					closeCode = websocket.CloseInvalidFramePayloadData
+					clientErr = &types.OpenAIError{
+						Message: "Invalid JSON payload",
+						Type:    "invalid_request_error",
+						Code:    "invalid_json",
+					}
 					return
 				}
 
@@ -163,6 +174,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if mustCheck {
 					if accessErr := service.RevalidateRealtimeTurnAccess(c, info); accessErr != nil {
 						readerErr = accessErr
+						closeCode = websocket.ClosePolicyViolation
+						clientErr = &types.OpenAIError{
+							Message: accessErr.Error(),
+							Type:    "invalid_request_error",
+							Code:    "access_denied",
+						}
 						return
 					}
 					lastAccessCheck = time.Now()
@@ -196,13 +213,16 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 	common.RelayGo(func() {
 		var readerErr error
+		var closeCode int
+		var clientErr *types.OpenAIError
 		clientWritable := true
 		defer readers.Done()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				readerErr = fmt.Errorf("panic in target reader: %v", recovered)
+				closeCode = websocket.CloseInternalServerErr
 			}
-			readerResults <- realtimeReaderResult{err: readerErr}
+			readerResults <- realtimeReaderResult{err: readerErr, closeCode: closeCode, clientErr: clientErr}
 		}()
 		for {
 			select {
@@ -221,6 +241,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				realtimeEvent := &dto.RealtimeEvent{}
 				if err := common.Unmarshal(message, realtimeEvent); err != nil {
 					readerErr = fmt.Errorf("error unmarshalling message: %v", err)
+					closeCode = websocket.CloseInternalServerErr
+					clientErr = &types.OpenAIError{
+						Message: "Upstream returned invalid JSON",
+						Type:    "server_error",
+						Code:    "upstream_error",
+					}
 					return
 				}
 
@@ -278,6 +304,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if pendingCharge != nil {
 					if err := service.PreWssConsumeQuota(c, info, pendingCharge); err != nil {
 						readerErr = fmt.Errorf("error consume usage: %v", err)
+						closeCode = websocket.ClosePolicyViolation
+						clientErr = &types.OpenAIError{
+							Message: err.Error(),
+							Type:    "insufficient_quota",
+							Code:    "quota_exceeded",
+						}
 						return
 					}
 				}
@@ -307,9 +339,29 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		if firstResult.err != nil {
 			logger.LogError(c, common.LogText("realtime error: %s", firstResult.err.Error()))
 		}
+		if firstResult.clientErr != nil || firstResult.closeCode != 0 {
+			clientWriteMu.Lock()
+			if firstResult.clientErr != nil {
+				_ = clientConn.SetWriteDeadline(time.Now().Add(time.Second))
+				helper.WssError(c, clientConn, *firstResult.clientErr)
+			}
+			code := firstResult.closeCode
+			if code == 0 {
+				code = websocket.ClosePolicyViolation
+			}
+			reason := ""
+			if firstResult.clientErr != nil {
+				reason = firstResult.clientErr.Message
+				if len(reason) > 120 {
+					reason = reason[:120]
+				}
+			}
+			writeRealtimeCloseCode(clientConn, code, reason)
+			clientWriteMu.Unlock()
+		}
 		if firstResult.fromClient {
 			writeRealtimeClose(targetConn)
-		} else {
+		} else if firstResult.clientErr == nil && firstResult.closeCode == 0 {
 			writeRealtimeClose(clientConn)
 		}
 		timer := time.NewTimer(realtimeWSCloseDrainTimeout)
@@ -355,9 +407,13 @@ func writeRealtimeMessage(c *gin.Context, conn *websocket.Conn, body []byte) err
 }
 
 func writeRealtimeClose(conn *websocket.Conn) {
+	writeRealtimeCloseCode(conn, websocket.CloseNormalClosure, "")
+}
+
+func writeRealtimeCloseCode(conn *websocket.Conn, code int, text string) {
 	_ = conn.WriteControl(
 		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+		websocket.FormatCloseMessage(code, text),
 		time.Now().Add(time.Second),
 	)
 }

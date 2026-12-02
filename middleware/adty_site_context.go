@@ -132,6 +132,12 @@ func AdtySiteContext() gin.HandlerFunc {
 				adtyAbortRelayOnWebHost(c)
 				return
 			}
+			// R4-P1-12: Dedicated main API domain must block platform admin APIs
+			// (matching subsite API domains; admin control plane stays on main site host).
+			if service.AdtyIsMainAPIHost(host) && !service.AdtyIsMainSiteHost(host) && adtyPlatformSubdomainAdminAPI(path) {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
 			c.Next()
 			return
 		}

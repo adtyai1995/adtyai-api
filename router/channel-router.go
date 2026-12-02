@@ -24,6 +24,16 @@ func handlePermissionRoute(group *gin.RouterGroup, method, relativePath string, 
 	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
 }
 
+// handleAnyPermissionRoute registers an authz-guarded route that succeeds when
+// the caller holds primaryPermission or any permission in extraPermissions.
+func handleAnyPermissionRoute(group *gin.RouterGroup, method, relativePath string, primaryPermission authz.Permission, extraPermissions []authz.Permission, handlers ...gin.HandlerFunc) {
+	middleware.DeclareAccessTokenPermissionRoute(method, joinPaths(group.BasePath(), relativePath), primaryPermission)
+	allPerms := make([]authz.Permission, 0, 1+len(extraPermissions))
+	allPerms = append(allPerms, primaryPermission)
+	allPerms = append(allPerms, extraPermissions...)
+	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequireAnyPermission(allPerms...)}, handlers...)...)
+}
+
 // handleSessionPermissionRoute registers an authz-guarded route that requires a
 // live browser session and strictly rejects Personal Access Tokens (PATs).
 func handleSessionPermissionRoute(group *gin.RouterGroup, method, relativePath string, permission authz.Permission, handlers ...gin.HandlerFunc) {

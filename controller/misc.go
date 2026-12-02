@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -243,15 +244,32 @@ func GetPrivacyPolicy(c *gin.Context) {
 
 func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || len(trimmed) > 200*1024 {
+		return ""
+	}
+	// Strip all Unicode whitespace, control (Cc), and format (Cf) characters before
+	// checking dangerous URI prefixes or standalone URL targets so obfuscated inputs
+	// like "\u200bhttps://..." or "java\tscript:..." cannot bypass sanitization.
+	compact := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, trimmed)
+	lowerCompact := strings.ToLower(compact)
+	for _, blocked := range []string{"javascript:", "vbscript:", "data:", "file:", "blob:"} {
+		if strings.HasPrefix(lowerCompact, blocked) {
+			return ""
+		}
+	}
+	if strings.HasPrefix(compact, "//") {
 		return ""
 	}
 	// If HomePageContent looks like a standalone URL (custom iframe mode), ensure it
 	// is strictly https:// and never targets the current host, platform root domains,
 	// or dedicated API domains.
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		parsed, err := url.Parse(trimmed)
+	if strings.HasPrefix(lowerCompact, "http://") || strings.HasPrefix(lowerCompact, "https://") {
+		parsed, err := url.Parse(compact)
 		if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
 			return ""
 		}

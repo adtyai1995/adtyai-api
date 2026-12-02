@@ -73,6 +73,10 @@ func adtyOwnerDashboardAllowed(c *gin.Context, user *model.UserBase) bool {
 	}
 
 	if archivedOnly {
+		if c.GetBool("use_access_token") {
+			abortWithWebMessage(c, http.StatusForbidden, "AUTH_SESSION_REQUIRED", common.NewMessage("This operation requires a browser login session"))
+			return false
+		}
 		if !adtyArchivedOwnerPathAllowed(method, rawPath, fullPath) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Archived site owner accounts are restricted to historical billing, security, withdrawals, margin refund, and domain unbinding"))
 			c.Abort()

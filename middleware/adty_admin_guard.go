@@ -102,6 +102,10 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 	switch key {
 	case "GET /api/group/":
 		return can(authz.AdtyUserRead, authz.AdtyLogRead, authz.AdtyModelRead, authz.ChannelRead)
+	case "GET /api/adty/admin/sites/flagged-customers", "GET /api/adty/admin/sites/reports":
+		return can(authz.AdtySiteRead, authz.AdtySiteReview)
+	case "GET /api/adty/admin/epay/channels":
+		return can(authz.AdtyPaymentRead, authz.AdtyPaymentOperate)
 	case "POST /api/models/sync_upstream":
 		return can(authz.AdtyModelCreate, authz.AdtyModelWrite)
 	case "POST /api/vendors/operations":

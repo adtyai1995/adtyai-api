@@ -528,12 +528,22 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 				var deletedUser model.User
 				if uErr := tx.Unscoped().Select("id", "deleted_at").Where("id = ?", peek.UserId).Limit(1).Find(&deletedUser).Error; uErr == nil &&
 					(deletedUser.Id == 0 || deletedUser.DeletedAt.Valid) {
+					cancelReason := "canceled: customer account deleted"
+					nowUnix := time.Now().Unix()
+					history := adtyGiftFulfillmentHistory(peek.History, map[string]any{
+						"at":          nowUnix,
+						"action":      "auto_cancel_deleted_user",
+						"operator_id": 0,
+						"status":      model.AdtyGiftFulfillmentCanceled,
+						"reason":      cancelReason,
+					})
 					if cErr := tx.Model(&model.AdtyGiftFulfillment{}).
 						Where("id = ? AND status = ?", peek.Id, model.AdtyGiftFulfillmentPending).
 						Updates(map[string]any{
-							"status":        model.AdtyGiftFulfillmentCanceled,
-							"review_reason": "canceled: customer account deleted",
-							"updated_at":    time.Now().Unix(),
+							"status":     model.AdtyGiftFulfillmentCanceled,
+							"reason":     cancelReason,
+							"history":    history,
+							"updated_at": nowUnix,
 						}).Error; cErr != nil {
 						return cErr
 					}
