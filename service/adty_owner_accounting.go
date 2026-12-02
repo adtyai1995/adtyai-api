@@ -124,6 +124,24 @@ func adtySiteInvitePendingNegativeTx(tx *gorm.DB, siteID, inviterID int, lock bo
 	return total.Round(8), nil
 }
 
+// GetAdtyMainReferralPendingNegativeUSD returns the unlocked cross-bucket
+// PendingNegativeUSD total for affiliateID for profile/withdrawable display.
+func GetAdtyMainReferralPendingNegativeUSD(affiliateID int) (decimal.Decimal, error) {
+	if model.DB == nil || affiliateID <= 0 {
+		return decimal.Zero, nil
+	}
+	return adtyMainReferralPendingNegativeTx(model.DB, affiliateID, false)
+}
+
+// GetAdtySiteInvitePendingNegativeUSD returns the unlocked cross-bucket
+// PendingNegativeUSD total for (siteID, inviterID) for commission/withdrawable display.
+func GetAdtySiteInvitePendingNegativeUSD(siteID, inviterID int) (decimal.Decimal, error) {
+	if model.DB == nil || siteID <= 0 || inviterID <= 0 {
+		return decimal.Zero, nil
+	}
+	return adtySiteInvitePendingNegativeTx(model.DB, siteID, inviterID, false)
+}
+
 // applySiteOwnerCrossBucketOffsetTx offsets a site-owner earnings delta against
 // ALL negative carry-forward buckets owned by siteID (both site_earning 'site:<id>'
 // and site_partner 'partner:<id>:*') under FOR UPDATE locks in (scope ASC, owner_key ASC)

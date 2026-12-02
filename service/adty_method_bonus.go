@@ -70,7 +70,12 @@ func AdtyPaymentMethodBonus(site *model.AdtySite, method string, faceUSD decimal
 	if err != nil || rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(1)) {
 		return decimal.Zero, decimal.Zero, err
 	}
-	return rate, faceUSD.Mul(rate).Round(8), nil
+	bonusUSD := faceUSD.Mul(rate).Round(8)
+	// Zero out sub-quota bonuses so a subsite order never freezes frozen_usd with no bonus batch (R5-P1-07).
+	if !bonusUSD.Mul(common.QuotaPerUnitDecimal()).Floor().IsPositive() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+	return rate, bonusUSD, nil
 }
 
 func adtyMethodBonusRule(site *model.AdtySite, key string) (adty_setting.MethodBonusRule, bool) {
@@ -264,7 +269,7 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 		return nil
 	}
 	bonus := adtyBonusUSDForSite(ext)
-	if !bonus.IsPositive() {
+	if !bonus.IsPositive() || !bonus.Mul(common.QuotaPerUnitDecimal()).Floor().IsPositive() {
 		return nil
 	}
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {

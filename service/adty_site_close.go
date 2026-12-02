@@ -428,6 +428,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 			if err != nil {
 				return err
 			}
+			shortfallHit := false
 			if hasWalletTable {
 				if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
 					return err
@@ -479,6 +480,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 										}
 									}
 									if postDelta.Abs().GreaterThan(availOp) {
+										shortfallHit = true
 										shortfall := postDelta.Abs().Sub(availOp).Round(8)
 										if availOp.IsPositive() {
 											postDelta = availOp.Neg()
@@ -555,6 +557,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 					}
 					debitUSD := requestedUSD
 					if debitUSD.GreaterThan(availOp) {
+						shortfallHit = true
 						shortfall := debitUSD.Sub(availOp).Round(8)
 						debitUSD = availOp
 						common.SysError(common.LogText(
@@ -649,7 +652,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 					return err
 				}
 			}
-			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(map[string]any{
+			siteCloseUpdates := map[string]any{
 				"status":                      model.AdtySiteStatusClosed,
 				"closed_at":                   closeAt,
 				"close_transfer_to":           target,
@@ -657,7 +660,12 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				"pending_cost_factor_at":      0,
 				"pending_tier_cost_factor":    gorm.Expr("NULL"),
 				"pending_tier_cost_factor_at": 0,
-			}).Error; err != nil {
+			}
+			if shortfallHit && (strings.TrimSpace(site.SettleHoldReason) == "" || site.SettleHoldReason == model.AdtyEarningReviewHoldReason) {
+				siteCloseUpdates["settle_hold_reason"] = AdtyAnomalyOperatingShortfall
+				site.SettleHoldReason = AdtyAnomalyOperatingShortfall
+			}
+			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(siteCloseUpdates).Error; err != nil {
 				return err
 			}
 			if err := StopAdtySitePartnerReferralsOnCloseTx(tx, site.Id, closeAt); err != nil {

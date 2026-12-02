@@ -69,15 +69,9 @@ func (s jsonRawString) MarshalJSON() ([]byte, error) {
 func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustment) error {
 	kind := ""
 	marginExcessOnly := false
-	operatorID := 0
 	switch row.FundingSource {
 	case model.AdtyStaffFundingSourceEarnings:
 		kind = model.AdtySiteWalletEarnings
-		var site model.AdtySite
-		if err := tx.Select("id", "owner_user_id").First(&site, row.SiteId).Error; err != nil {
-			return err
-		}
-		operatorID = site.OwnerUserId
 	case model.AdtyStaffFundingSourceMargin:
 		kind = model.AdtySiteWalletMargin
 		marginExcessOnly = true
@@ -92,7 +86,7 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 	amount := decimal.NewFromInt(row.DeltaQuota).Div(common.QuotaPerUnitDecimal())
 	if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, kind, amount.Neg(), AdtySiteWalletChange{
 		Type: "financial_adjustment", RefType: "financial_adjustment", RefID: ref,
-		OperatorID: operatorID, Reason: row.Reason, IdempotencyKey: key + ":fund",
+		OperatorID: row.ExecutorId, Reason: row.Reason, IdempotencyKey: key + ":fund",
 		MarginExcessOnly: marginExcessOnly,
 	}); err != nil {
 		return err

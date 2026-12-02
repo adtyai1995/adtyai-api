@@ -396,21 +396,80 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		return nil
 	}
 	var orders []model.PaymentOrder
-	if err := tx.Select("trade_no", "team_id", "provider", "business").
+	if err := tx.Select("trade_no", "site_id", "team_id", "provider", "business").
 		Where("trade_no IN ?", candidates).
 		Find(&orders).Error; err != nil {
 		return err
 	}
 	qualifying := make(map[string]bool, len(orders))
+	orderSite := make(map[string]int, len(orders))
 	for i := range orders {
 		ord := &orders[i]
 		if ord.TeamId == 0 && ord.Business != model.AdtyBusinessTeamTopup &&
 			ord.Provider != model.AdtyVoucherProvider && !ord.IsOwnerBusiness() {
 			qualifying[ord.TradeNo] = true
+			orderSite[ord.TradeNo] = ord.SiteId
 		}
 	}
 	if len(qualifying) == 0 {
 		return nil
+	}
+	opKey := strings.TrimSpace(operationKey)
+	if strings.HasPrefix(opKey, "violation:") {
+		// Violation/moderation fees never generate referral or site-invite commissions (NEW-P1-15 / A.7).
+		return nil
+	}
+	// R5-P1-11: Preserve original subsite attribution for pre-close site tasks/refunds
+	// whose batches were migrated to site_id=0 during site close, without touching the
+	// closed site's operating wallet. Post-close main-site usage has BillingOperation.SiteId == 0
+	// and remains attributed to main site (site_id=0).
+	opSiteID := 0
+	opSiteResolved := false
+	resolveOpSiteID := func() (int, error) {
+		if opSiteResolved {
+			return opSiteID, nil
+		}
+		opSiteResolved = true
+		if opKey == "" {
+			return 0, nil
+		}
+		hasBO, boErr := model.AdtyTableExists(tx, &model.BillingOperation{})
+		if boErr != nil || !hasBO {
+			return 0, boErr
+		}
+		var bo struct {
+			SiteId         int
+			EarningRootKey string
+		}
+		res := tx.Model(&model.BillingOperation{}).
+			Select("site_id", "earning_root_key").
+			Where("operation_key = ?", opKey).
+			Limit(1).
+			Find(&bo)
+		if res.Error != nil {
+			return 0, res.Error
+		}
+		if res.RowsAffected > 0 {
+			if bo.SiteId > 0 {
+				opSiteID = bo.SiteId
+				return opSiteID, nil
+			}
+			if rootKey := strings.TrimSpace(bo.EarningRootKey); rootKey != "" && rootKey != opKey {
+				var rootBO struct {
+					SiteId int
+				}
+				if rRes := tx.Model(&model.BillingOperation{}).
+					Select("site_id").
+					Where("operation_key = ?", rootKey).
+					Limit(1).
+					Find(&rootBO); rRes.Error != nil {
+					return 0, rRes.Error
+				} else if rRes.RowsAffected > 0 && rootBO.SiteId > 0 {
+					opSiteID = rootBO.SiteId
+				}
+			}
+		}
+		return opSiteID, nil
 	}
 	type aggKey struct {
 		siteID    int
@@ -428,6 +487,15 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		siteID := d.SiteId
 		if siteID < 0 {
 			siteID = 0
+		}
+		if siteID == 0 && orderSite[src] > 0 {
+			resolvedOpSite, err := resolveOpSiteID()
+			if err != nil {
+				return err
+			}
+			if resolvedOpSite > 0 && orderSite[src] == resolvedOpSite {
+				siteID = resolvedOpSite
+			}
 		}
 		dir := "spend"
 		if d.Quota < 0 {
@@ -448,11 +516,6 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		}
 		return keys[i].direction < keys[j].direction
 	})
-	opKey := strings.TrimSpace(operationKey)
-	if strings.HasPrefix(opKey, "violation:") {
-		// Violation/moderation fees never generate referral or site-invite commissions (NEW-P1-15 / A.7).
-		return nil
-	}
 	if opKey == "" {
 		opKey = "direct:" + common.GetUUID()
 	}

@@ -493,7 +493,8 @@ func TestEpayFollowUpQueuesManualReviewOnGatewayRefundedStatus2(t *testing.T) {
 	runAdtyEpayFollowUpQueries(now)
 
 	var orphan model.PaymentOrphanEvent
-	require.NoError(t, db.Where("event_id = ?", "hosted-query:EPY_REFUND_STATUS_2").First(&orphan).Error)
+	require.NoError(t, db.Where("event_id = ?", "reversal:epay-query:EPY_REFUND_STATUS_2").First(&orphan).Error)
+	assert.Equal(t, "payment_reversal", orphan.EventType)
 	assert.Equal(t, model.PaymentOrphanStatusPendingReview, orphan.Status)
 	assert.Contains(t, orphan.Error, ErrAdtyEpayOrderRefunded.Error())
 

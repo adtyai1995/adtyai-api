@@ -432,6 +432,8 @@ type TokenMetadataUpdate struct {
 // UpdateTokenStatus atomically updates ONLY the status column under row lock.
 // A concurrent metadata edit cannot revert a disable and this call never writes
 // unrelated columns.
+var errRetryTokenStatusGroupLock = errors.New("retry token status group pre-lock")
+
 func UpdateTokenStatus(userID, tokenID, newStatus int, validate func(current *Token) error, audits ...AuditLog) (*Token, error) {
 	if userID <= 0 || tokenID <= 0 {
 		return nil, common.NewMessage("Token ID or user ID is empty")
@@ -439,51 +441,89 @@ func UpdateTokenStatus(userID, tokenID, newStatus int, validate func(current *To
 	if newStatus != common.TokenStatusEnabled && newStatus != common.TokenStatusDisabled {
 		return nil, common.NewMessage("Invalid parameters")
 	}
+	// Pre-lock adty_groups BEFORE locking tokens when enabling a token so canonical
+	// lock order (adty_groups -> users -> tokens) holds against MigrateAdtyGroup and
+	// ApplyTokenMetadataUpdate without PG18 AB-BA deadlocks (R5-P1-04).
+	hintedGroup := ""
+	hasHint := false
+	if newStatus == common.TokenStatusEnabled {
+		var peek struct {
+			Group string
+		}
+		res := DB.Model(&Token{}).Select(commonGroupCol).Where("id = ? AND user_id = ?", tokenID, userID).Limit(1).Scan(&peek)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected > 0 {
+			hintedGroup = peek.Group
+			hasHint = true
+		}
+	}
 	var updated Token
 	key := ""
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		var current Token
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
-			return err
-		}
-		if err := projectTokenQuota(&current); err != nil {
-			return err
-		}
-		if newStatus == common.TokenStatusEnabled {
-			if err := lockAssignableAdtyGroupsTx(tx, []string{current.Group}); err != nil {
-				return err
-			}
-			if validate != nil {
-				if err := validate(&current); err != nil {
+	var err error
+	maxAttempts := 1
+	if newStatus == common.TokenStatusEnabled {
+		maxAttempts = 2
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		updated = Token{}
+		key = ""
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			if newStatus == common.TokenStatusEnabled && hasHint {
+				if err := lockAssignableAdtyGroupsTx(tx, []string{hintedGroup}); err != nil {
 					return err
 				}
 			}
-			if err := ValidateAdtyTeamTokenTx(tx, &current); err != nil {
+			var current Token
+			if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
 				return err
 			}
-		}
-		key = current.Key
-		if err := invalidateTokenCacheForMutation(key); err != nil {
-			return err
-		}
-		before := current
-		if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Update("status", newStatus).Error; err != nil {
-			return err
-		}
-		current.Status = newStatus
-		updated = current
-		for _, event := range audits {
-			if event.Other.Op != nil {
-				event.Other.Op.Params["name"] = current.Name
-				event.Other.Op.Params["from"] = before.Status
-				event.Other.Op.Params["to"] = current.Status
+			if newStatus == common.TokenStatusEnabled && (!hasHint || strings.TrimSpace(current.Group) != strings.TrimSpace(hintedGroup)) {
+				hintedGroup = current.Group
+				hasHint = true
+				return errRetryTokenStatusGroupLock
 			}
-			if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+			if err := projectTokenQuota(&current); err != nil {
 				return err
 			}
+			if newStatus == common.TokenStatusEnabled {
+				if validate != nil {
+					if err := validate(&current); err != nil {
+						return err
+					}
+				}
+				if err := ValidateAdtyTeamTokenTx(tx, &current); err != nil {
+					return err
+				}
+			}
+			key = current.Key
+			if err := invalidateTokenCacheForMutation(key); err != nil {
+				return err
+			}
+			before := current
+			if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Update("status", newStatus).Error; err != nil {
+				return err
+			}
+			current.Status = newStatus
+			updated = current
+			for _, event := range audits {
+				if event.Other.Op != nil {
+					event.Other.Op.Params["name"] = current.Name
+					event.Other.Op.Params["from"] = before.Status
+					event.Other.Op.Params["to"] = current.Status
+				}
+				if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if errors.Is(err, errRetryTokenStatusGroupLock) {
+			continue
 		}
-		return nil
-	})
+		break
+	}
 	if err != nil {
 		return nil, err
 	}

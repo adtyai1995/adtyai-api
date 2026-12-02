@@ -293,15 +293,29 @@ func LockPaymentOrphanOrderTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, *Paym
 	}
 	if strings.TrimSpace(observed.ReferenceID) != "" {
 		var observedOrder struct {
-			SiteId int
+			SiteId    int
+			Provider  string
+			ChannelId int
 		}
-		if err := tx.Model(&PaymentOrder{}).Select("site_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
+		if err := tx.Model(&PaymentOrder{}).Select("site_id", "provider", "channel_id").Where("trade_no = ?", observed.ReferenceID).Limit(1).Scan(&observedOrder).Error; err != nil {
 			return nil, nil, err
 		}
 		if observedOrder.SiteId > 0 {
 			var site AdtySite
 			if err := lockForUpdate(tx).Where("id = ?", observedOrder.SiteId).Limit(1).Find(&site).Error; err != nil {
 				return nil, nil, err
+			}
+		}
+		// Lock AdtyEpayChannel BEFORE PaymentOrder / AdtyTeam / User to match canonical
+		// Lock Order #1 (AdtySite -> AdtyEpayChannel -> PaymentOrder -> AdtyTeam -> User).
+		if observedOrder.Provider == PaymentProviderAdtyEpay && observedOrder.ChannelId > 0 {
+			if hasCh, chErr := AdtyTableExists(tx, &AdtyEpayChannel{}); chErr != nil {
+				return nil, nil, chErr
+			} else if hasCh {
+				var ch AdtyEpayChannel
+				if err := lockForUpdate(tx).Select("id").Where("id = ?", observedOrder.ChannelId).Limit(1).Find(&ch).Error; err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -347,15 +361,29 @@ func LockOrderPaymentOrphansForCreditTx(tx *gorm.DB, tradeNo, provider string, e
 		return nil, nil, nil
 	}
 	var peekSite struct {
-		SiteId int
+		SiteId    int
+		Provider  string
+		ChannelId int
 	}
-	if err := tx.Model(&PaymentOrder{}).Select("site_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
+	if err := tx.Model(&PaymentOrder{}).Select("site_id", "provider", "channel_id").Where("trade_no = ?", tradeNo).Limit(1).Scan(&peekSite).Error; err != nil {
 		return nil, nil, err
 	}
 	if peekSite.SiteId > 0 {
 		var site AdtySite
 		if err := lockForUpdate(tx).Where("id = ?", peekSite.SiteId).Limit(1).Find(&site).Error; err != nil {
 			return nil, nil, err
+		}
+	}
+	// Lock AdtyEpayChannel BEFORE PaymentOrder / AdtyTeam / User to match canonical
+	// Lock Order #1 (AdtySite -> AdtyEpayChannel -> PaymentOrder -> AdtyTeam -> User).
+	if peekSite.Provider == PaymentProviderAdtyEpay && peekSite.ChannelId > 0 {
+		if hasCh, chErr := AdtyTableExists(tx, &AdtyEpayChannel{}); chErr != nil {
+			return nil, nil, chErr
+		} else if hasCh {
+			var ch AdtyEpayChannel
+			if err := lockForUpdate(tx).Select("id").Where("id = ?", peekSite.ChannelId).Limit(1).Find(&ch).Error; err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	order, err := lockPaymentOrderTx(tx, tradeNo)

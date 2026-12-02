@@ -258,7 +258,11 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 			err = nil
 		}
 		finalTeamCheck := ext.TeamId > 0 && (legacy || now >= deadline)
-		if err != nil && finalTeamCheck && httpsQueryable {
+		if err != nil && errors.Is(err, ErrAdtyEpayOrderRefunded) {
+			if reviewErr := recordAdtyEpayRefundedOrphan(&ext, err); reviewErr != nil {
+				continue
+			}
+		} else if err != nil && finalTeamCheck && httpsQueryable {
 			if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
 				Provider: ext.Provider, EventID: "team-query:" + ext.TradeNo, EventType: "team_payment_query",
 				ReferenceID: ext.TradeNo, SessionID: ext.GatewayTradeId,
@@ -274,21 +278,10 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 				if errors.Is(err, ErrAdtyEpayQueryRequiresHTTPS) {
 					common.SysLog(common.LogText("epay follow-up query unavailable trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 				}
-				if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch) || errors.Is(err, ErrAdtyEpayOrderRefunded)) {
-					sessionID := strings.TrimSpace(ext.GatewayTradeId)
-					payload := ""
-					var refundedErr *epayOrderRefundedError
-					if errors.As(err, &refundedErr) && strings.TrimSpace(refundedErr.GatewayTradeNo) != "" {
-						sessionID = strings.TrimSpace(refundedErr.GatewayTradeNo)
-						if encoded, mErr := common.Marshal(map[string]any{
-							"gateway_trade_no": sessionID,
-							"raw_status":       "2",
-							"trade_no":         ext.TradeNo,
-						}); mErr == nil {
-							payload = string(encoded)
-						}
-					}
-					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, sessionID, err.Error(), payload); reviewErr != nil {
+				if errors.Is(err, ErrAdtyEpayOrderRefunded) {
+					outcome = "rejected"
+				} else if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch)) {
+					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, strings.TrimSpace(ext.GatewayTradeId), err.Error(), ""); reviewErr != nil {
 						continue
 					}
 					outcome = "rejected"
@@ -324,6 +317,43 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 			}
 		}
 	}
+}
+
+// recordAdtyEpayRefundedOrphan persists an Epay status=2 refunded query finding
+// with the canonical "reversal:" prefix and "payment_reversal" event type so
+// late-callback credit blocks, orphan credit protection, manual-refund external
+// exposure X, and reconcile_orphan_id binding all engage properly (R5-P1-05).
+func recordAdtyEpayRefundedOrphan(ext *model.PaymentOrder, err error) error {
+	if ext == nil || model.DB == nil {
+		return nil
+	}
+	sessionID := strings.TrimSpace(ext.GatewayTradeId)
+	payload := ""
+	var refundedErr *epayOrderRefundedError
+	if errors.As(err, &refundedErr) && strings.TrimSpace(refundedErr.GatewayTradeNo) != "" {
+		sessionID = strings.TrimSpace(refundedErr.GatewayTradeNo)
+	}
+	if encoded, mErr := common.Marshal(map[string]any{
+		"gateway_trade_no": sessionID,
+		"raw_status":       "2",
+		"trade_no":         ext.TradeNo,
+	}); mErr == nil {
+		payload = string(encoded)
+	}
+	if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+		Provider:    ext.Provider,
+		EventID:     "reversal:epay-query:" + ext.TradeNo,
+		EventType:   "payment_reversal",
+		ReferenceID: ext.TradeNo,
+		SessionID:   sessionID,
+		Reason:      "Epay gateway query reported order refunded (status=2)",
+		Error:       err.Error(),
+		Payload:     payload,
+	}); reviewErr != nil {
+		common.SysError(common.LogText("record epay refunded reversal failed trade_no=%s: %s", ext.TradeNo, reviewErr.Error()))
+		return reviewErr
+	}
+	return nil
 }
 
 func adtyQueuePaymentReview(tradeNo, sessionID, cause, payload string) error {

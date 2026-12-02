@@ -122,7 +122,8 @@ func TestWave1B2EpayMD5HTTPSAndChannelCancelAndRefundedTradeNo(t *testing.T) {
 	err = RecoverAdtyHostedPayment(context.Background(), refOrder)
 	require.ErrorIs(t, err, ErrAdtyEpayOrderRefunded)
 	var refOrphan model.PaymentOrphanEvent
-	require.NoError(t, db.Where("event_id = ?", "hosted-query:EPY_STATUS2_GWNO").First(&refOrphan).Error)
+	require.NoError(t, db.Where("event_id = ?", "reversal:epay-query:EPY_STATUS2_GWNO").First(&refOrphan).Error)
+	assert.Equal(t, "payment_reversal", refOrphan.EventType)
 	assert.Equal(t, "GW_REFUND_TRADE_98765", refOrphan.SessionID)
 	assert.Contains(t, refOrphan.Payload, "GW_REFUND_TRADE_98765")
 }

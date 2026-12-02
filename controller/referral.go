@@ -78,6 +78,8 @@ type referralProfile struct {
 	Rate                 string                           `json:"rate"`
 	FreezeDays           int                              `json:"freeze_days"`
 	PendingHourUSD       string                           `json:"pending_hour_usd"`
+	PendingNegativeUSD   string                           `json:"pending_negative_usd"`
+	WithdrawableAmount   string                           `json:"withdrawable_amount"`
 	MinWithdrawUSD       *common.DecimalNumber            `json:"min_withdraw_usd"`  // null：未设置
 	USDTWithdrawFee      *common.DecimalNumber            `json:"usdt_withdraw_fee"` // null：未设置
 	WithdrawMethods      []string                         `json:"withdraw_methods"`
@@ -140,6 +142,20 @@ func GetReferralProfile(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	pendingNegUSD, err := service.GetAdtyMainReferralPendingNegativeUSD(affiliate.Id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	withdrawable := decimal.Zero
+	if account != nil {
+		withdrawable = account.AvailableAmount.Sub(pendingNegUSD).Round(6)
+		if withdrawable.IsNegative() {
+			withdrawable = decimal.Zero
+		}
+	}
+	profile.PendingNegativeUSD = pendingNegUSD.Round(6).String()
+	profile.WithdrawableAmount = withdrawable.String()
 	if pendingHourUSD.IsNegative() {
 		pendingHourUSD = decimal.Zero
 	}

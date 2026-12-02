@@ -266,11 +266,31 @@ func GetAdtySiteCommissions(c *gin.Context) {
 		ids = append(ids, view.InviterId, view.InviteeId)
 	}
 	names := loadAdtyUserDisplayMap(ids...)
+	negBySite := make(map[int]decimal.Decimal)
+	for _, view := range views {
+		if _, seen := negBySite[view.SiteId]; seen {
+			continue
+		}
+		neg, negErr := service.GetAdtySiteInvitePendingNegativeUSD(view.SiteId, view.InviterId)
+		if negErr != nil {
+			common.ApiError(c, negErr)
+			return
+		}
+		negBySite[view.SiteId] = neg
+	}
+	totalNeg := decimal.Zero
+	for _, neg := range negBySite {
+		totalNeg = totalNeg.Add(neg)
+	}
 	items := make([]adtySiteCommissionCustomerItem, len(views))
 	for i, view := range views {
 		pendingWithdrawal := view.FrozenUSD.Sub(view.PendingPayoutClawUSD)
 		if pendingWithdrawal.IsNegative() {
 			pendingWithdrawal = decimal.Zero
+		}
+		withdrawable := service.SiteInviteCommissionWithdrawableAmount(&view.AdtySiteInviteCommission, now).Sub(negBySite[view.SiteId]).Round(8)
+		if withdrawable.IsNegative() {
+			withdrawable = decimal.Zero
 		}
 		items[i] = adtySiteCommissionCustomerItem{
 			Id:                   view.Id,
@@ -288,7 +308,7 @@ func GetAdtySiteCommissions(c *gin.Context) {
 			WithdrawnUSD:         view.WithdrawnUSD,
 			FrozenUSD:            view.FrozenUSD,
 			PendingWithdrawalUSD: pendingWithdrawal,
-			WithdrawableUSD:      service.SiteInviteCommissionWithdrawableAmount(&view.AdtySiteInviteCommission, now),
+			WithdrawableUSD:      withdrawable,
 			RecoveryUSD:          view.RecoveryUSD,
 			Status:               view.Status,
 			ObservationDays:      view.ObservationDays,
@@ -300,7 +320,7 @@ func GetAdtySiteCommissions(c *gin.Context) {
 			InviteeUsername:      names[view.InviteeId],
 		}
 	}
-	common.ApiSuccess(c, gin.H{"items": items})
+	common.ApiSuccess(c, gin.H{"items": items, "pending_negative_usd": totalNeg.Round(8).String()})
 }
 
 func PostAdtySiteCommissionConvert(c *gin.Context) {

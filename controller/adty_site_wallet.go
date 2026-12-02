@@ -237,9 +237,12 @@ func adtySiteWalletResponse(c *gin.Context, siteID int, ledger bool, hideOperati
 			items, total, queryErr = service.ListAdtyOwnerSiteWalletLedger(siteID, c.Query("kind"), page.GetStartIdx(), page.GetPageSize())
 			if queryErr == nil {
 				callerID := c.GetInt("id")
-				// R4-042: Redact Root operator IDs and internal platform remarks on owner wallet ledger views.
+				// R4-042 / R5-P2-02: Redact Root operator IDs and internal platform remarks
+				// (including financial_adjustment and margin_root_credit) on owner wallet ledger views.
 				for i := range items {
-					if items[i].OperatorId > 0 && items[i].OperatorId != callerID {
+					if (items[i].OperatorId > 0 && items[i].OperatorId != callerID) ||
+						items[i].Type == "financial_adjustment" ||
+						items[i].Type == "margin_root_credit" {
 						items[i].OperatorId = 0
 						items[i].Reason = ""
 					}

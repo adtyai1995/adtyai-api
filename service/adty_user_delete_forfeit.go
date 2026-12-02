@@ -44,6 +44,26 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 		return nil
 	}
 	siteSet := map[int]struct{}{}
+	if extraVal, ok := tx.InstanceGet(model.AdtyUserDeleteExtraSitesKey); ok {
+		if extraMap, ok := extraVal.(map[int]struct{}); ok {
+			for sid := range extraMap {
+				if sid > 0 {
+					siteSet[sid] = struct{}{}
+				}
+			}
+		}
+	}
+	// Always include the user's current site_id (if > 0) so concurrently created
+	// batches or site-invite commissions on the user's home site are already covered.
+	var userSite struct {
+		SiteId int
+	}
+	if err := tx.Unscoped().Model(&model.User{}).Select("site_id").Where("id = ?", userId).Limit(1).Scan(&userSite).Error; err != nil {
+		return err
+	}
+	if userSite.SiteId > 0 {
+		siteSet[userSite.SiteId] = struct{}{}
+	}
 	if hasBatch, err := model.AdtyTableExists(tx, &model.AdtyFundBatch{}); err != nil {
 		return err
 	} else if hasBatch {
@@ -117,6 +137,7 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 			}
 		}
 	}
+	tx.InstanceSet(model.AdtyUserDeletePreLockedSitesKey, siteSet)
 	return preLockAdtyTeamForUserDelete(tx, userId)
 }
 
@@ -135,31 +156,12 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 	}
 	perUnit := common.QuotaPerUnitDecimal()
 
-	// 1. Collect all sites touched by remaining batches or unpaid site_invite commissions
-	// and pre-lock their wallets in canonical order (site_id ASC, earnings -> margin -> operating).
+	// 1. Collect all sites touched by unpaid site_invite commissions or remaining batches
+	// in canonical lock order: ReferralCommission (id ASC) -> AdtyFundBatch (id ASC) ->
+	// AdtySiteWallet (site_id ASC, earnings -> margin -> operating).
+	// AdtySite rows must already be locked by preLockAdtyUserDeleteHook; if a concurrent tx
+	// created a new site-scoped row after pre-lock, abort & retry with the missing site pre-locked.
 	siteSet := map[int]struct{}{}
-	var batches []model.AdtyFundBatch
-	hasBatch, err := model.AdtyTableExists(tx, &model.AdtyFundBatch{})
-	if err != nil {
-		return err
-	}
-	if hasBatch {
-		if err := model.AdtyLockForUpdate(tx).
-			Where("user_id = ? AND remaining > 0", userId).
-			Order("id ASC").Find(&batches).Error; err != nil {
-			return err
-		}
-		for i := range batches {
-			sid, sErr := adtyBonusOriginSiteIDTx(tx, &batches[i])
-			if sErr != nil {
-				return sErr
-			}
-			if sid > 0 {
-				siteSet[sid] = struct{}{}
-			}
-		}
-	}
-
 	var comms []model.ReferralCommission
 	hasComm, err := model.AdtyTableExists(tx, &model.ReferralCommission{})
 	if err != nil {
@@ -185,6 +187,28 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 		}
 	}
 
+	var batches []model.AdtyFundBatch
+	hasBatch, err := model.AdtyTableExists(tx, &model.AdtyFundBatch{})
+	if err != nil {
+		return err
+	}
+	if hasBatch {
+		if err := model.AdtyLockForUpdate(tx).
+			Where("user_id = ? AND remaining > 0", userId).
+			Order("id ASC").Find(&batches).Error; err != nil {
+			return err
+		}
+		for i := range batches {
+			sid, sErr := adtyBonusOriginSiteIDTx(tx, &batches[i])
+			if sErr != nil {
+				return sErr
+			}
+			if sid > 0 {
+				siteSet[sid] = struct{}{}
+			}
+		}
+	}
+
 	siteStatus := map[int]string{}
 	if len(siteSet) > 0 {
 		siteIDs := make([]int, 0, len(siteSet))
@@ -192,11 +216,30 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			siteIDs = append(siteIDs, sid)
 		}
 		sort.Ints(siteIDs)
+		prelockedVal, hasPreLock := tx.InstanceGet(model.AdtyUserDeletePreLockedSitesKey)
+		if hasPreLock {
+			prelocked, _ := prelockedVal.(map[int]struct{})
+			var missing []int
+			for _, sid := range siteIDs {
+				if _, ok := prelocked[sid]; !ok {
+					missing = append(missing, sid)
+				}
+			}
+			if len(missing) > 0 {
+				return &model.AdtyUserDeleteRetrySiteError{SiteIDs: missing}
+			}
+		}
 		if hasSite, sErr := model.AdtyTableExists(tx, &model.AdtySite{}); sErr != nil {
 			return sErr
 		} else if hasSite {
 			var sites []model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).Where("id IN ?", siteIDs).Order("id ASC").Find(&sites).Error; err != nil {
+			// When preLockAdtyUserDeleteHook ran, these AdtySite rows are already FOR UPDATE locked
+			// at transaction start, so reading status without re-locking avoids any lock inversion.
+			q := tx.Select("id", "status")
+			if !hasPreLock {
+				q = model.AdtyLockForUpdate(tx).Select("id", "status")
+			}
+			if err := q.Where("id IN ?", siteIDs).Order("id ASC").Find(&sites).Error; err != nil {
 				return err
 			}
 			for _, s := range sites {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -71,34 +72,6 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEsti
 }
 
 const adtyEstimateInChunkSize = 1000
-
-// adtyReadCommissionOffsetsBatch bulk-loads pending negative offsets for ownerKeys
-// in bounded chunks (<=1000) to avoid N+1 queries and PG 65535 parameter limits (B2-P1-08).
-func adtyReadCommissionOffsetsBatch(scope string, ownerKeys []string) (map[string]decimal.Decimal, error) {
-	out := make(map[string]decimal.Decimal, len(ownerKeys))
-	if model.DB == nil || scope == "" || len(ownerKeys) == 0 {
-		return out, nil
-	}
-	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyCommissionOffset{})
-	if err != nil || !hasTable {
-		return out, err
-	}
-	for start := 0; start < len(ownerKeys); start += adtyEstimateInChunkSize {
-		end := min(start+adtyEstimateInChunkSize, len(ownerKeys))
-		var rows []model.AdtyCommissionOffset
-		if err := model.DB.Select("owner_key", "pending_negative_usd").
-			Where("scope = ? AND owner_key IN ?", scope, ownerKeys[start:end]).
-			Find(&rows).Error; err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if row.PendingNegativeUSD.IsPositive() {
-				out[row.OwnerKey] = row.PendingNegativeUSD
-			}
-		}
-	}
-	return out, nil
-}
 
 func adtyReadCommissionOffsetPending(scope, ownerKey string) (decimal.Decimal, error) {
 	if model.DB == nil || scope == "" || ownerKey == "" {
@@ -220,6 +193,48 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 			total = total.Add(eff)
 		}
 	}
+	// Apply cross-bucket site-owner PendingNegativeUSD (site:<ref> + other partner:<ref>:* buckets)
+	// matching real hourly settlement cross-bucket offset behavior (R5-P2-03).
+	if total.IsPositive() {
+		totalOwnerNeg, negErr := adtySiteOwnerPendingNegativeTx(model.DB, referrerSiteID, false)
+		if negErr != nil {
+			return decimal.Zero, bySite, negErr
+		}
+		usedOwn := decimal.Zero
+		childIDs := make([]int, 0, len(bySite))
+		for cid := range bySite {
+			childIDs = append(childIDs, cid)
+		}
+		sort.Ints(childIDs)
+		for _, cid := range childIDs {
+			ownNeg, oErr := adtyReadCommissionOffsetPending(
+				model.AdtyCommissionOffsetScopeSitePartner,
+				fmt.Sprintf("partner:%d:%d", referrerSiteID, cid),
+			)
+			if oErr != nil {
+				return decimal.Zero, bySite, oErr
+			}
+			usedOwn = usedOwn.Add(ownNeg)
+		}
+		crossNeg := totalOwnerNeg.Sub(usedOwn).Round(8)
+		if crossNeg.IsPositive() {
+			total = decimal.Zero
+			for _, cid := range childIDs {
+				rem := bySite[cid]
+				if crossNeg.IsPositive() {
+					if rem.LessThanOrEqual(crossNeg) {
+						crossNeg = crossNeg.Sub(rem).Round(8)
+						delete(bySite, cid)
+						continue
+					}
+					rem = rem.Sub(crossNeg).Round(8)
+					crossNeg = decimal.Zero
+					bySite[cid] = rem
+				}
+				total = total.Add(rem)
+			}
+		}
+	}
 	return total.Round(8), bySite, nil
 }
 
@@ -326,28 +341,22 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 		}
 	}
 
-	offsetKeys := make([]string, 0, len(netByUser))
-	for uid, netUSD := range netByUser {
-		if netUSD.IsPositive() {
-			offsetKeys = append(offsetKeys, fmt.Sprintf("mref:%d:%d", affiliate.Id, uid))
-		}
-	}
-	offsets, err := adtyReadCommissionOffsetsBatch(model.AdtyCommissionOffsetScopeMainReferral, offsetKeys)
-	if err != nil {
-		return decimal.Zero, err
-	}
-
 	total := decimal.Zero
-	for uid, netUSD := range netByUser {
+	for _, netUSD := range netByUser {
 		if !netUSD.IsPositive() {
 			continue
 		}
 		// B2-P1-07: Match actual main-site settlement rounding (.Round(6) in referral_commission.go).
-		rawComm := netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
-		pendingNeg := offsets[fmt.Sprintf("mref:%d:%d", affiliate.Id, uid)]
-		eff := rawComm.Sub(pendingNeg).Round(6)
-		if eff.IsPositive() {
-			total = total.Add(eff)
+		total = total.Add(netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6))
+	}
+	if total.IsPositive() {
+		totalNeg, negErr := adtyMainReferralPendingNegativeTx(model.DB, affiliate.Id, false)
+		if negErr != nil {
+			return decimal.Zero, negErr
+		}
+		total = total.Sub(totalNeg).Round(6)
+		if total.IsNegative() {
+			total = decimal.Zero
 		}
 	}
 	return total.Round(6), nil
@@ -432,27 +441,21 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 		}
 	}
 
-	offsetKeys := make([]string, 0, len(netByUser))
-	for uid, netUSD := range netByUser {
-		if netUSD.IsPositive() {
-			offsetKeys = append(offsetKeys, fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, uid))
-		}
-	}
-	offsets, err := adtyReadCommissionOffsetsBatch(model.AdtyCommissionOffsetScopeSiteInvite, offsetKeys)
-	if err != nil {
-		return decimal.Zero, err
-	}
-
 	total := decimal.Zero
-	for uid, netUSD := range netByUser {
+	for _, netUSD := range netByUser {
 		if !netUSD.IsPositive() {
 			continue
 		}
-		rawComm := netUSD.Mul(rate).Round(8)
-		pendingNeg := offsets[fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, uid)]
-		eff := rawComm.Sub(pendingNeg).Round(8)
-		if eff.IsPositive() {
-			total = total.Add(eff)
+		total = total.Add(netUSD.Mul(rate).Round(8))
+	}
+	if total.IsPositive() {
+		totalNeg, negErr := adtySiteInvitePendingNegativeTx(model.DB, siteID, inviterID, false)
+		if negErr != nil {
+			return decimal.Zero, negErr
+		}
+		total = total.Sub(totalNeg).Round(8)
+		if total.IsNegative() {
+			total = decimal.Zero
 		}
 	}
 	return total.Round(8), nil

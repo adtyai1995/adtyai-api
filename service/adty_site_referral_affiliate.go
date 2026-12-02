@@ -30,23 +30,24 @@ type AdtySiteCustomerReferralInvitee struct {
 }
 
 type AdtySiteCustomerReferralProfile struct {
-	SiteId            int                               `json:"site_id"`
-	SiteName          string                            `json:"site_name"`
-	SiteStatus        string                            `json:"site_status"`
-	Enabled           bool                              `json:"enabled"`
-	AffiliateDisabled bool                              `json:"affiliate_disabled,omitempty"`
-	RateConfigured    bool                              `json:"rate_configured"`
-	Rate              string                            `json:"rate,omitempty"`
-	RatePercent       string                            `json:"rate_percent,omitempty"`
-	ObservationDays   *int64                            `json:"observation_days,omitempty"`
-	PendingHourUSD    string                            `json:"pending_hour_usd"`
-	InviteCode        string                            `json:"invite_code"`
-	InviteURL         string                            `json:"invite_url"`
-	InvitedCount      int64                             `json:"invited_count"`
-	Invites           []AdtySiteCustomerReferralInvitee `json:"invites"`
-	HasInviter        bool                              `json:"has_inviter"`
-	InviterUsername   string                            `json:"inviter_username,omitempty"`
-	CanBind           bool                              `json:"can_bind"`
+	SiteId             int                               `json:"site_id"`
+	SiteName           string                            `json:"site_name"`
+	SiteStatus         string                            `json:"site_status"`
+	Enabled            bool                              `json:"enabled"`
+	AffiliateDisabled  bool                              `json:"affiliate_disabled,omitempty"`
+	RateConfigured     bool                              `json:"rate_configured"`
+	Rate               string                            `json:"rate,omitempty"`
+	RatePercent        string                            `json:"rate_percent,omitempty"`
+	ObservationDays    *int64                            `json:"observation_days,omitempty"`
+	PendingHourUSD     string                            `json:"pending_hour_usd"`
+	PendingNegativeUSD string                            `json:"pending_negative_usd"`
+	InviteCode         string                            `json:"invite_code"`
+	InviteURL          string                            `json:"invite_url"`
+	InvitedCount       int64                             `json:"invited_count"`
+	Invites            []AdtySiteCustomerReferralInvitee `json:"invites"`
+	HasInviter         bool                              `json:"has_inviter"`
+	InviterUsername    string                            `json:"inviter_username,omitempty"`
+	CanBind            bool                              `json:"can_bind"`
 }
 
 func generateAdtySiteCustomerInviteCode() (string, error) {
@@ -245,24 +246,29 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 	if pendingHourUSD.IsNegative() {
 		pendingHourUSD = decimal.Zero
 	}
+	pendingNegUSD, negErr := GetAdtySiteInvitePendingNegativeUSD(site.Id, user.Id)
+	if negErr != nil {
+		return nil, negErr
+	}
 	enabled := rateConfigured && rateRow.Enabled && effectiveRate.IsPositive() && !affiliateDisabled
 	siteOpen := site.Status != model.AdtySiteStatusClosed && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusDeleting
 	profile := &AdtySiteCustomerReferralProfile{
-		SiteId:            site.Id,
-		SiteName:          siteName,
-		SiteStatus:        site.Status,
-		Enabled:           enabled,
-		AffiliateDisabled: affiliateDisabled,
-		RateConfigured:    rateConfigured,
-		ObservationDays:   site.MarketingPolicy.ObservationDays,
-		PendingHourUSD:    pendingHourUSD.Round(8).String(),
-		InviteCode:        code,
-		InviteURL:         inviteURL,
-		InvitedCount:      invitedCount,
-		Invites:           invites,
-		HasInviter:        hasInviter,
-		InviterUsername:   inviterUsername,
-		CanBind:           !hasInviter && paid == 0 && IsAdtyReferralEnabledForSite(site.Id) && siteOpen,
+		SiteId:             site.Id,
+		SiteName:           siteName,
+		SiteStatus:         site.Status,
+		Enabled:            enabled,
+		AffiliateDisabled:  affiliateDisabled,
+		RateConfigured:     rateConfigured,
+		ObservationDays:    site.MarketingPolicy.ObservationDays,
+		PendingHourUSD:     pendingHourUSD.Round(8).String(),
+		PendingNegativeUSD: pendingNegUSD.Round(8).String(),
+		InviteCode:         code,
+		InviteURL:          inviteURL,
+		InvitedCount:       invitedCount,
+		Invites:            invites,
+		HasInviter:         hasInviter,
+		InviterUsername:    inviterUsername,
+		CanBind:            !hasInviter && paid == 0 && IsAdtyReferralEnabledForSite(site.Id) && siteOpen,
 	}
 	if rateConfigured {
 		profile.Rate = effectiveRate.String()

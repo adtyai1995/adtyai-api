@@ -854,10 +854,13 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				// Negative consumption refunds arriving after referral disablement, affiliate
 				// suspension/site-owner transition, or zero-rate change must still record
 				// clawback into adty_commission_offsets using the last settled rate for this pair.
+				// Exclude voided, already-clawed-back, risk-held, and pending rows so uncredited
+				// or already-reclaimed commissions never fabricate negative debt.
 				var priorComms []model.ReferralCommission
 				if err := tx.Select("id", "rate", "commission_amount").
-					Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ?",
-						model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID).
+					Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND status NOT IN ?",
+						model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID,
+						[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack, model.ReferralCommissionStatusRiskHeld, model.ReferralCommissionStatusPending}).
 					Order("id DESC").
 					Find(&priorComms).Error; err != nil {
 					return err
@@ -897,8 +900,10 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			var priorRows []decimal.Decimal
 			tradePrefix := fmt.Sprintf("consume:%s:u%d:", hourSlot, inviteeUserID)
 			if err := tx.Model(&model.ReferralCommission{}).
-				Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND rate = ? AND (hour_slot = ? OR source_trade_no LIKE ?)",
-					model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID, rateRounded, hourSlot, tradePrefix+"%").
+				Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND rate = ? AND status NOT IN ? AND (hour_slot = ? OR source_trade_no LIKE ?)",
+					model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID, rateRounded,
+					[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack},
+					hourSlot, tradePrefix+"%").
 				Pluck("settlement_base_amount", &priorRows).Error; err != nil {
 				return err
 			}
@@ -912,22 +917,31 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
 				rawComm = priorSettledCap.Neg().Round(6)
 			}
-			effective, _, err := applyMainReferralCrossBucketOffsetTx(
-				tx,
-				affiliate.Id,
-				inviteeUserID,
-				rawComm,
-			)
-			if err != nil {
-				return err
-			}
-			effective = normalizeReferralMoney(effective)
-			if !effective.IsPositive() {
-				return markSettled()
-			}
+			// Lock AdtyAccount BEFORE AdtyCommissionOffset so canonical lock order
+			// AdtyAccount -> AdtyCommissionOffset holds across settlement, risk release, and withdrawal.
 			account, err := lockReferralAccountTx(tx, affiliate.Id)
 			if err != nil {
 				return err
+			}
+			var effective decimal.Decimal
+			if rawComm.IsPositive() && !affiliate.SettlementEnabled {
+				// Risk-frozen affiliates must NOT consume cross-bucket PendingNegativeUSD before
+				// admin review; otherwise voiding a fraudulent commission would permanently erase debt.
+				effective = normalizeReferralMoney(rawComm)
+			} else {
+				effective, _, err = applyMainReferralCrossBucketOffsetTx(
+					tx,
+					affiliate.Id,
+					inviteeUserID,
+					rawComm,
+				)
+				if err != nil {
+					return err
+				}
+				effective = normalizeReferralMoney(effective)
+			}
+			if !effective.IsPositive() {
+				return markSettled()
 			}
 			commission := &model.ReferralCommission{
 				AffiliateId:          affiliate.Id,
@@ -1060,11 +1074,32 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 			return err
 		}
 		amount := normalizeReferralMoney(commission.CommissionAmount)
-		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(map[string]any{
-			"status":       model.ReferralCommissionStatusAvailable,
+		effective := decimal.Zero
+		offsetApplied := decimal.Zero
+		if amount.IsPositive() {
+			var offErr error
+			effective, offsetApplied, offErr = applyMainReferralCrossBucketOffsetTx(tx, affiliate.Id, commission.InviteeUserId, amount)
+			if offErr != nil {
+				return offErr
+			}
+			effective = normalizeReferralMoney(effective)
+		}
+		finalStatus := model.ReferralCommissionStatusAvailable
+		updates := map[string]any{
+			"status":       finalStatus,
 			"settle_at":    now,
 			"available_at": now,
-		}).Error; err != nil {
+		}
+		if amount.IsPositive() && !effective.IsPositive() {
+			finalStatus = model.ReferralCommissionStatusClawedBack
+			updates = map[string]any{
+				"status":    finalStatus,
+				"settle_at": now,
+			}
+		} else if offsetApplied.IsPositive() {
+			updates["commission_amount"] = effective
+		}
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
 			return err
 		}
 		remark := strings.TrimSpace(reason)
@@ -1076,7 +1111,7 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 			refType = model.ReferralSourceConsume
 		}
 		if amount.IsPositive() {
-			if err := AdjustAccountTx(tx, account, amount.Neg(), amount, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
+			if err := AdjustAccountTx(tx, account, amount.Neg(), effective, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
 				CommissionId:  commission.Id,
 				Type:          "commission_risk_release",
 				RefType:       refType,
@@ -1091,7 +1126,7 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		return recordReferralAuditTx(
 			tx, "commission_risk_release", affiliate.UserId, affiliate.Id, adminID, reason, ip, ua,
 			map[string]any{"commission_id": commission.Id, "status": model.ReferralCommissionStatusRiskHeld, "amount": amount.String()},
-			map[string]any{"commission_id": commission.Id, "status": model.ReferralCommissionStatusAvailable, "amount": amount.String()},
+			map[string]any{"commission_id": commission.Id, "status": finalStatus, "amount": effective.String(), "offset_applied": offsetApplied.String()},
 		)
 	})
 }

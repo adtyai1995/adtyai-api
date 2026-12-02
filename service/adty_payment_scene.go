@@ -781,6 +781,9 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 				return common.NewMessage("Invalid parameters")
 			}
 			recalcBonusRate, recalcBonusUSD = rate, ext.FaceUSD.Mul(rate).Round(8)
+			if !recalcBonusUSD.Mul(common.QuotaPerUnitDecimal()).Floor().IsPositive() {
+				recalcBonusRate, recalcBonusUSD = decimal.Zero, decimal.Zero
+			}
 		}
 		credit, err := common.WalletQuotaFromDecimalStrict(ext.FaceUSD.Add(recalcBonusUSD).Mul(common.QuotaPerUnitDecimal()).Floor())
 		if err != nil || credit <= 0 {

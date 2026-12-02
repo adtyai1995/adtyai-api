@@ -26,6 +26,25 @@ func DeleteUserById(id int) (int64, error) {
 // attempts to mutate an administrator/root account.
 var ErrAdminTargetSessionRequired = errors.New("admin target mutation requires browser session")
 
+// GORM transaction instance keys used to coordinate AdtySite pre-locking across
+// AdtyPreLockUserDeleteHook and forfeitUserAssetsOnDeleteTx without ever
+// locking AdtySite after User / ReferralCommission.
+const (
+	AdtyUserDeletePreLockedSitesKey = "adty_user_delete_prelocked_sites"
+	AdtyUserDeleteExtraSitesKey     = "adty_user_delete_extra_sites"
+)
+
+// AdtyUserDeleteRetrySiteError signals that a concurrent transaction created
+// a new site-scoped batch or commission for the deleting user after
+// AdtyPreLockUserDeleteHook ran; the outer transaction retries with SiteIDs pre-locked.
+type AdtyUserDeleteRetrySiteError struct {
+	SiteIDs []int
+}
+
+func (e *AdtyUserDeleteRetrySiteError) Error() string {
+	return "adty: retry user delete with additional pre-locked sites"
+}
+
 // HardDeleteUserById permanently deletes a user and returns how many scoped
 // access tokens were deleted with it.
 func HardDeleteUserById(id int) (int64, error) {
@@ -362,87 +381,111 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 	var nextAuthVersion int64
 	var revokedAccessTokens int64
 	var postEffects AdtyUserDeletePostEffects
-	if err := DB.Transaction(func(tx *gorm.DB) error {
-		// R5-008: Pre-lock AdtyTeam / AdtyTeamMember rows BEFORE ValidateAuthSessionWithTx
-		// locks users(user.Id), preserving canonical adty_teams -> adty_team_members -> users order.
-		if AdtyPreLockUserDeleteHook != nil {
-			if err := AdtyPreLockUserDeleteHook(tx, user.Id); err != nil {
+	extraSites := map[int]struct{}{}
+	var txErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		nextAuthVersion = 0
+		revokedAccessTokens = 0
+		postEffects = AdtyUserDeletePostEffects{}
+		txErr = DB.Transaction(func(tx *gorm.DB) error {
+			if len(extraSites) > 0 {
+				tx.InstanceSet(AdtyUserDeleteExtraSitesKey, extraSites)
+			}
+			// R5-008: Pre-lock AdtySite -> AdtyTeam / AdtyTeamMember rows BEFORE ValidateAuthSessionWithTx
+			// locks users(user.Id), preserving canonical adty_sites -> adty_teams -> adty_team_members -> users order.
+			if AdtyPreLockUserDeleteHook != nil {
+				if err := AdtyPreLockUserDeleteHook(tx, user.Id); err != nil {
+					return err
+				}
+			}
+			if identity != nil {
+				if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
+					return err
+				}
+			}
+			var lockedUser User
+			if err := lockForUpdate(tx).Select("id", "role").First(&lockedUser, user.Id).Error; err != nil {
 				return err
 			}
-		}
-		if identity != nil {
-			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
-				return err
+			if lockedUser.Role == common.RoleRootUser {
+				return ErrCannotDeleteRootUser
 			}
-		}
-		var lockedUser User
-		if err := lockForUpdate(tx).Select("id", "role").First(&lockedUser, user.Id).Error; err != nil {
-			return err
-		}
-		if lockedUser.Role == common.RoleRootUser {
-			return ErrCannotDeleteRootUser
-		}
-		if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= lockedUser.Role {
-			return ErrUserQuotaPermission
-		}
-		if denyAdminTarget && lockedUser.Role >= common.RoleAdminUser {
-			return ErrAdminTargetSessionRequired
-		}
-		ownsSite, err := userOwnsOpenSite(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		if ownsSite {
-			return ErrSiteOwnerCannotDelete
-		}
-		if err := rejectUserDeletePreconditions(tx, user.Id); err != nil {
-			return err
-		}
-		if identity != nil {
-			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, waiveAssets); err != nil {
-				return err
+			if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= lockedUser.Role {
+				return ErrUserQuotaPermission
 			}
-		} else {
-			// R2-P1-02: Admin deletion must also release subsite operating principal,
-			// gift holds, and commission holds so deleting a customer with balance never
-			// strands frozen owner funds or triggers permanent operating balance gaps.
-			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
-				return err
+			if denyAdminTarget && lockedUser.Role >= common.RoleAdminUser {
+				return ErrAdminTargetSessionRequired
 			}
-		}
-		if AdtyBeforeUserDeleteHook != nil {
-			effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)
+			ownsSite, err := userOwnsOpenSite(tx, user.Id)
 			if err != nil {
 				return err
 			}
-			postEffects.DisabledEmployeeIDs = append(postEffects.DisabledEmployeeIDs, effects.DisabledEmployeeIDs...)
-			postEffects.KeyOwnerIDs = append(postEffects.KeyOwnerIDs, effects.KeyOwnerIDs...)
-			postEffects.AuthzCleared = postEffects.AuthzCleared || effects.AuthzCleared
-			postEffects.TicketAudits = append(postEffects.TicketAudits, effects.TicketAudits...)
+			if ownsSite {
+				return ErrSiteOwnerCannotDelete
+			}
+			if err := rejectUserDeletePreconditions(tx, user.Id); err != nil {
+				return err
+			}
+			// Lock and disable ReferralAffiliate rows BEFORE forfeitUserAssetsOnDeleteTx locks
+			// ReferralCommission / AdtyAccount, matching canonical Lock Order #8
+			// (AdtySite -> User -> ReferralAffiliate -> ReferralCommission -> AdtyAccount).
+			if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
+				return err
+			}
+			if identity != nil {
+				if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, waiveAssets); err != nil {
+					return err
+				}
+			} else {
+				// R2-P1-02: Admin deletion must also release subsite operating principal,
+				// gift holds, and commission holds so deleting a customer with balance never
+				// strands frozen owner funds or triggers permanent operating balance gaps.
+				if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
+					return err
+				}
+			}
+			if AdtyBeforeUserDeleteHook != nil {
+				effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)
+				if err != nil {
+					return err
+				}
+				postEffects.DisabledEmployeeIDs = append(postEffects.DisabledEmployeeIDs, effects.DisabledEmployeeIDs...)
+				postEffects.KeyOwnerIDs = append(postEffects.KeyOwnerIDs, effects.KeyOwnerIDs...)
+				postEffects.AuthzCleared = postEffects.AuthzCleared || effects.AuthzCleared
+				postEffects.TicketAudits = append(postEffects.TicketAudits, effects.TicketAudits...)
+			}
+			nextAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
+			if err != nil {
+				return err
+			}
+			revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
+			if err != nil {
+				return err
+			}
+			if err := revokeLiveAPIKeysWithTx(tx, user.Id); err != nil {
+				return err
+			}
+			if err := clearSoftDeletedUserAuthArtifactsTx(tx, user.Id); err != nil {
+				return err
+			}
+			if err := releaseSoftDeletedIdentity(tx, user.Id); err != nil {
+				return err
+			}
+			return tx.Delete(user).Error
+		})
+		var retryErr *AdtyUserDeleteRetrySiteError
+		if errors.As(txErr, &retryErr) && len(retryErr.SiteIDs) > 0 {
+			for _, sid := range retryErr.SiteIDs {
+				if sid > 0 {
+					extraSites[sid] = struct{}{}
+				}
+			}
+			continue
 		}
-		if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
-			return err
-		}
-		nextAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		if err := revokeLiveAPIKeysWithTx(tx, user.Id); err != nil {
-			return err
-		}
-		if err := clearSoftDeletedUserAuthArtifactsTx(tx, user.Id); err != nil {
-			return err
-		}
-		if err := releaseSoftDeletedIdentity(tx, user.Id); err != nil {
-			return err
-		}
-		return tx.Delete(user).Error
-	}); err != nil {
-		return 0, err
+		break
+	}
+	if txErr != nil {
+		return 0, txErr
 	}
 	if err := publishCommittedUserAuthVersion(user.Id, nextAuthVersion); err != nil {
 		common.SysError(common.LogText("failed to publish auth tombstone after deleting user %d: %v", user.Id, err))
@@ -506,71 +549,92 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 	var deletedAuthVersion int64
 	var revokedAccessTokens int64
 	var postEffects AdtyUserDeletePostEffects
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		// R6-007: Pre-lock AdtyTeam / AdtyTeamMember / affected User rows in canonical
-		// order before AdtyBeforeUserDeleteHook touches tokens or users.
-		if AdtyPreLockUserDeleteHook != nil {
-			if err := AdtyPreLockUserDeleteHook(tx, user.Id); err != nil {
+	extraSites := map[int]struct{}{}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		tokens = nil
+		deletedAuthVersion = 0
+		revokedAccessTokens = 0
+		postEffects = AdtyUserDeletePostEffects{}
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			if len(extraSites) > 0 {
+				tx.InstanceSet(AdtyUserDeleteExtraSitesKey, extraSites)
+			}
+			// R6-007: Pre-lock AdtySite -> AdtyTeam / AdtyTeamMember / affected User rows in canonical
+			// order before AdtyBeforeUserDeleteHook touches tokens or users.
+			if AdtyPreLockUserDeleteHook != nil {
+				if err := AdtyPreLockUserDeleteHook(tx, user.Id); err != nil {
+					return err
+				}
+			}
+			var lockedUser User
+			if err := lockForUpdate(tx.Unscoped()).Select("id", "role").First(&lockedUser, user.Id).Error; err != nil {
 				return err
 			}
-		}
-		var lockedUser User
-		if err := lockForUpdate(tx.Unscoped()).Select("id", "role").First(&lockedUser, user.Id).Error; err != nil {
-			return err
-		}
-		if lockedUser.Role == common.RoleRootUser {
-			return ErrCannotDeleteRootUser
-		}
-		if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= lockedUser.Role {
-			return ErrUserQuotaPermission
-		}
-		if denyAdminTarget && lockedUser.Role >= common.RoleAdminUser {
-			return ErrAdminTargetSessionRequired
-		}
-		ownsSite, err := userOwnsOpenSite(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		if ownsSite {
-			return ErrSiteOwnerCannotDelete
-		}
-		if err := rejectUserDeletePreconditions(tx, user.Id); err != nil {
-			return err
-		}
-		if AdtyBeforeUserDeleteHook != nil {
-			effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)
+			if lockedUser.Role == common.RoleRootUser {
+				return ErrCannotDeleteRootUser
+			}
+			if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= lockedUser.Role {
+				return ErrUserQuotaPermission
+			}
+			if denyAdminTarget && lockedUser.Role >= common.RoleAdminUser {
+				return ErrAdminTargetSessionRequired
+			}
+			ownsSite, err := userOwnsOpenSite(tx, user.Id)
 			if err != nil {
 				return err
 			}
-			postEffects.DisabledEmployeeIDs = append(postEffects.DisabledEmployeeIDs, effects.DisabledEmployeeIDs...)
-			postEffects.KeyOwnerIDs = append(postEffects.KeyOwnerIDs, effects.KeyOwnerIDs...)
-			postEffects.AuthzCleared = postEffects.AuthzCleared || effects.AuthzCleared
-			postEffects.TicketAudits = append(postEffects.TicketAudits, effects.TicketAudits...)
-		}
-		if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
-			return err
-		}
-		if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
-			return err
-		}
-		deletedAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
-		if err != nil {
-			return err
-		}
-		if common.RedisEnabled {
-			if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&tokens).Error; err != nil {
+			if ownsSite {
+				return ErrSiteOwnerCannotDelete
+			}
+			if err := rejectUserDeletePreconditions(tx, user.Id); err != nil {
 				return err
 			}
+			if AdtyBeforeUserDeleteHook != nil {
+				effects, err := AdtyBeforeUserDeleteHook(tx, user.Id, actorID, reason)
+				if err != nil {
+					return err
+				}
+				postEffects.DisabledEmployeeIDs = append(postEffects.DisabledEmployeeIDs, effects.DisabledEmployeeIDs...)
+				postEffects.KeyOwnerIDs = append(postEffects.KeyOwnerIDs, effects.KeyOwnerIDs...)
+				postEffects.AuthzCleared = postEffects.AuthzCleared || effects.AuthzCleared
+				postEffects.TicketAudits = append(postEffects.TicketAudits, effects.TicketAudits...)
+			}
+			if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
+				return err
+			}
+			if err := forfeitUserAssetsOnDeleteTx(tx, user.Id, true); err != nil {
+				return err
+			}
+			deletedAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
+			if err != nil {
+				return err
+			}
+			revokedAccessTokens, err = DeleteUserAccessTokensWithTx(tx, user.Id)
+			if err != nil {
+				return err
+			}
+			if common.RedisEnabled {
+				if err := tx.Unscoped().Select("id", commonKeyCol).Where("user_id = ?", user.Id).Find(&tokens).Error; err != nil {
+					return err
+				}
+			}
+			if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
+				return err
+			}
+			return tx.Unscoped().Delete(user).Error
+		})
+		var retryErr *AdtyUserDeleteRetrySiteError
+		if errors.As(err, &retryErr) && len(retryErr.SiteIDs) > 0 {
+			for _, sid := range retryErr.SiteIDs {
+				if sid > 0 {
+					extraSites[sid] = struct{}{}
+				}
+			}
+			continue
 		}
-		if err := deleteUserAuthenticationData(tx, user.Id); err != nil {
-			return err
-		}
-		return tx.Unscoped().Delete(user).Error
-	})
+		break
+	}
 	if err != nil {
 		return 0, err
 	}

@@ -731,6 +731,9 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if err := checkAdtySiteCloseBlockersTx(tx, site.Id); err != nil {
 			return err
 		}
+		if err := checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id); err != nil {
+			return err
+		}
 
 		// One-shot full refund of the entire remaining margin balance.
 		amount := margin.Balance
@@ -756,7 +759,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, decimal.Zero, AdtySiteWalletChange{
 			Type: "margin_refund_freeze", HoldDelta: amount, SkipMarginCycleCheck: true,
 			IdempotencyKey: adtySiteWithdrawLedgerKey("site-margin-refund:", site.Id, scopedKey),
-			OperatorID: input.OwnerID, RefType: "site_margin_refund", RefID: scopedKey,
+			OperatorID:     input.OwnerID, RefType: "site_margin_refund", RefID: scopedKey,
 		}); err != nil {
 			return err
 		}
@@ -787,6 +790,121 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	return created, err
 }
 
+// checkAdtySiteMarginRefundPendingSettlementTx blocks final full margin refund
+// while any unsettled earnings, daily rows, principal events, or in-flight billing
+// operations for the closed site (or unprojected negative child-site earnings where
+// this site is the referrer) remain unresolved (R5-P1-12).
+func checkAdtySiteMarginRefundPendingSettlementTx(tx *gorm.DB, siteID int) error {
+	if tx == nil || siteID <= 0 {
+		return nil
+	}
+	if hasEarn, err := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); err != nil {
+		return err
+	} else if hasEarn {
+		var unprojected int64
+		if err := tx.Model(&model.AdtySiteEarningEvent{}).
+			Where("site_id = ? AND projected = ?", siteID, false).
+			Count(&unprojected).Error; err != nil {
+			return err
+		}
+		if unprojected > 0 {
+			return ErrAdtySiteCloseBlocked
+		}
+		if hasSite, sErr := model.AdtyTableExists(tx, &model.AdtySite{}); sErr != nil {
+			return sErr
+		} else if hasSite {
+			var childSiteIDs []int
+			if err := tx.Model(&model.AdtySite{}).
+				Where("referrer_site_id = ?", siteID).
+				Pluck("id", &childSiteIDs).Error; err != nil {
+				return err
+			}
+			if len(childSiteIDs) > 0 {
+				var childNeg int64
+				if err := tx.Model(&model.AdtySiteEarningEvent{}).
+					Where("site_id IN ? AND projected = ? AND quota < 0", childSiteIDs, false).
+					Count(&childNeg).Error; err != nil {
+					return err
+				}
+				if childNeg > 0 {
+					return ErrAdtySiteCloseBlocked
+				}
+			}
+		}
+	}
+	if hasDaily, err := model.AdtyTableExists(tx, &model.AdtySiteEarningDaily{}); err != nil {
+		return err
+	} else if hasDaily {
+		var pendingDaily int64
+		if err := tx.Model(&model.AdtySiteEarningDaily{}).
+			Where("site_id = ? AND status = ? AND kind IN ?", siteID, model.AdtySiteEarningPending, []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund}).
+			Count(&pendingDaily).Error; err != nil {
+			return err
+		}
+		if pendingDaily > 0 {
+			return ErrAdtySiteCloseBlocked
+		}
+	}
+	if hasOp, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{}); err != nil {
+		return err
+	} else if hasOp {
+		var unsettledOp int64
+		if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+			Where("site_id = ? AND settled = ?", siteID, false).
+			Count(&unsettledOp).Error; err != nil {
+			return err
+		}
+		if unsettledOp > 0 {
+			return ErrAdtySiteCloseBlocked
+		}
+	}
+	if hasBO, err := model.AdtyTableExists(tx, &model.BillingOperation{}); err != nil {
+		return err
+	} else if hasBO {
+		var inFlight int64
+		if err := tx.Model(&model.BillingOperation{}).
+			Where("site_id = ? AND state IN ?", siteID, []string{
+				model.BillingReserved,
+				model.BillingSettlePending,
+				model.BillingRefundPending,
+			}).
+			Count(&inFlight).Error; err != nil {
+			return err
+		}
+		if inFlight > 0 {
+			return ErrAdtySiteCloseBlocked
+		}
+	}
+	return nil
+}
+
+// verifyAdtySiteMarginRefundPayoutTx re-validates that an archived full margin refund
+// still has zero settle holds, zero cross-bucket pending negative balance, zero open
+// close blockers, and zero pending/in-flight settlements before moving to paying/paid.
+// Callers must already hold AdtySite -> AdtyWithdrawal locks in canonical order.
+func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error {
+	if tx == nil || site == nil || site.Id <= 0 {
+		return nil
+	}
+	if strings.TrimSpace(site.SettleHoldReason) != "" {
+		return ErrAdtySiteSettlementHeld
+	}
+	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
+	negTotal, negErr := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)
+	if negErr != nil {
+		return negErr
+	}
+	if negTotal.IsPositive() {
+		return common.NewMessage("Outstanding negative balance must be cleared before margin refund")
+	}
+	if err := checkAdtySiteCloseBlockersTx(tx, site.Id); err != nil {
+		return err
+	}
+	return checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id)
+}
+
 func CancelAdtySiteMarginRefund(siteID, ownerID int, id int64, clientIP ...string) error {
 	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, model.AdtyWithdrawalDomainSiteOwnerMarginRefund, firstAdtyAuditIP(clientIP...))
 }
@@ -799,6 +917,23 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// Pre-lock AdtySite BEFORE AdtyWithdrawal for archived margin refunds so canonical
+		// Lock Order #8 (AdtySite -> AdtyWithdrawal -> AdtySiteWallet -> AdtyCommissionOffset) holds.
+		var peek struct {
+			Domain string
+			SiteId int
+		}
+		if err := tx.Model(&model.AdtyWithdrawal{}).Select("domain", "site_id").Where("id = ?", id).Limit(1).Scan(&peek).Error; err != nil {
+			return err
+		}
+		var lockedSite *model.AdtySite
+		if peek.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund && peek.SiteId > 0 {
+			var s model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).First(&s, peek.SiteId).Error; err != nil {
+				return err
+			}
+			lockedSite = &s
+		}
 		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
@@ -821,6 +956,14 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: ownerID}); err != nil {
 			return err
+		}
+		if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+			if lockedSite == nil || lockedSite.Id != row.SiteId {
+				return ErrAdtySiteWithdrawLocked
+			}
+			if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+				return err
+			}
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		now := time.Now().Unix()
@@ -988,6 +1131,23 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// Pre-lock AdtySite BEFORE AdtyWithdrawal for archived margin refunds so canonical
+		// Lock Order #8 (AdtySite -> AdtyWithdrawal -> AdtySiteWallet -> AdtyCommissionOffset) holds.
+		var peek struct {
+			Domain string
+			SiteId int
+		}
+		if err := tx.Model(&model.AdtyWithdrawal{}).Select("domain", "site_id").Where("id = ?", id).Limit(1).Scan(&peek).Error; err != nil {
+			return err
+		}
+		var lockedSite *model.AdtySite
+		if peek.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund && peek.SiteId > 0 {
+			var s model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).First(&s, peek.SiteId).Error; err != nil {
+				return err
+			}
+			lockedSite = &s
+		}
 		lockedRaw, err := findAdtyOwnerWithdrawalTx(tx, id, true)
 		if err != nil {
 			return err
@@ -1017,6 +1177,14 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: ownerID}); err != nil {
 			return err
 		}
+		if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+			if lockedSite == nil || lockedSite.Id != row.SiteId {
+				return ErrAdtySiteWithdrawLocked
+			}
+			if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+				return err
+			}
+		}
 		reference := txID
 		if reference == "" {
 			if canonical, ok := CanonicalReferralAssetURL(proof); ok {
@@ -1037,7 +1205,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, row.AmountUSD.Neg(), AdtySiteWalletChange{
 			Type: paidType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(paidPrefix, row.SiteId, row.IdempotencyKey),
-			OperatorID: reviewerID, Reason: proof, RefType: refType, RefID: row.IdempotencyKey,
+			OperatorID:     reviewerID, Reason: proof, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}
@@ -1091,7 +1259,7 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string, 
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
 			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),
-			OperatorID: reviewerID, Reason: reason, RefType: refType, RefID: row.IdempotencyKey,
+			OperatorID:     reviewerID, Reason: reason, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}
@@ -1143,7 +1311,7 @@ func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status s
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
 			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),
-			OperatorID: ownerID, RefType: refType, RefID: row.IdempotencyKey,
+			OperatorID:     ownerID, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
 			return err
 		}

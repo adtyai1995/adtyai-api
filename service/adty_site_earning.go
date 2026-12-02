@@ -583,7 +583,7 @@ func adtyBonusUSDForSite(ext *model.PaymentOrder) decimal.Decimal {
 // 只用 OnConflict DoUpdate 写，不做可能失败的查询（审阅重点 10）。
 func adtySiteBonusAfterCreditTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	bonus := adtyBonusUSDForSite(ext)
-	if bonus.IsZero() {
+	if !bonus.IsPositive() || !bonus.Mul(common.QuotaPerUnitDecimal()).Floor().IsPositive() {
 		return nil
 	}
 	// R5-053: Only book site bonus expense when the gift is actually credited now.
