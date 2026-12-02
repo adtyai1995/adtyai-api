@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -28,6 +29,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useCountdown } from '@/hooks/use-countdown'
 import { api } from '@/lib/api'
+import { clearAuthenticatedClientState } from '@/lib/auth-session'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
@@ -36,9 +38,35 @@ import {
 } from '@/lib/password-policy'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AuthLayout } from '../auth-layout'
 import { clearResetCredentialsCache } from './use-reset-credentials'
+
+function shouldClearActiveSessionAfterPasswordReset(
+  resetEmail: string,
+  resetUsername?: string
+): boolean {
+  const currentUser = useAuthStore.getState().auth.user
+  if (!currentUser) return false
+  const normalizedResetEmail = resetEmail.trim().toLowerCase()
+  const normalizedCurrentEmail = (currentUser.email ?? '').trim().toLowerCase()
+  if (
+    normalizedCurrentEmail &&
+    normalizedCurrentEmail === normalizedResetEmail
+  ) {
+    return true
+  }
+  const normalizedResetUsername = (resetUsername ?? '').trim().toLowerCase()
+  const normalizedCurrentUsername = currentUser.username.trim().toLowerCase()
+  if (
+    normalizedResetUsername &&
+    normalizedCurrentUsername === normalizedResetUsername
+  ) {
+    return true
+  }
+  return !normalizedCurrentEmail && !normalizedResetUsername
+}
 
 function isRateLimitedError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
@@ -67,6 +95,7 @@ export function ResetPasswordConfirm({
 }: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [password, setPassword] = useState('')
   const [done, setDone] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -103,6 +132,17 @@ export function ResetPasswordConfirm({
       )
 
       if (res?.data?.success) {
+        if (shouldClearActiveSessionAfterPasswordReset(email, username)) {
+          const sid = useAuthStore.getState().auth.session?.sid
+          clearAuthenticatedClientState(queryClient)
+          void api
+            .post('/api/user/auth/logout', undefined, {
+              headers: sid ? { 'X-Auth-Session': sid } : undefined,
+              skipAuthRefresh: true,
+              skipBusinessError: true,
+            } as Record<string, unknown>)
+            .catch(() => {})
+        }
         setPassword('')
         clearResetCredentialsCache()
         setDone(true)
