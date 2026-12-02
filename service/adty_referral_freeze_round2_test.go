@@ -802,3 +802,323 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 	assert.Equal(t, model.AdtySiteCommissionAvailable, afterSubMat.Status, "matured subsite risk_held release must immediately become available")
 	assert.Equal(t, int64(7), afterSubMat.ObservationDays)
 }
+
+func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.T) {
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtySiteCustomer{},
+		&model.AdtySiteWallet{},
+		&model.AdtySiteWalletLedger{},
+		&model.AdtySiteReferralRate{},
+		&model.ReferralAffiliate{},
+		&model.ReferralBinding{},
+		&model.ReferralCommission{},
+		&model.AdtyAccount{},
+		&model.AdtyAccountLedger{},
+		&model.AdtyCommissionOffset{},
+		&model.AdtyOperatingPrincipalEvent{},
+	)
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	setTestReferralFreezeDays(t, 0)
+	require.NoError(t, model.ApplyOptionValues(map[string]string{
+		"adty_referral_setting.enabled":      "true",
+		"adty_referral_setting.default_rate": "10",
+	}))
+	t.Cleanup(func() {
+		_ = model.ApplyOptionValues(map[string]string{"adty_referral_setting.enabled": "false"})
+	})
+
+	now := time.Now().Unix()
+
+	// === Part 1: Main Referral infinite-drain exploit & reverse rate-increase double-clawback ===
+	for _, u := range []model.User{
+		{Id: 56001, Username: "p03_maff", Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56002, Username: "p03_mu1", Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56003, Username: "p03_mu2", Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+	} {
+		require.NoError(t, db.Create(&u).Error)
+	}
+	rate10 := common.NewDecimalNumberPtr(decimal.NewFromInt(10))
+	require.NoError(t, db.Create(&model.ReferralAffiliate{
+		Id: 5601, SiteId: 0, UserId: 56001, InviteCode: "P03MAFF",
+		Status: model.ReferralAffiliateStatusApproved, RateOverride: rate10,
+		SettlementEnabled: true, WithdrawalEnabled: true,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyAccount{
+		Domain: model.AdtyAccountDomainMainReferral, SiteId: 0, OwnerId: 5601,
+		Kind: model.AdtyAccountKindCommission, UserId: 56001, Currency: "USD",
+	}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5601, InviterUserId: 56001, InviteeUserId: 56002}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5601, InviterUserId: 56001, InviteeUserId: 56003}).Error)
+
+	// 1. U1 consumes $100 -> +$10 available.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03m-u1-spend", Direction: "spend",
+		SiteId: 0, UserId: 56002, AmountUSD: decimal.NewFromInt(100), CreatedAt: now - 40,
+	}).Error)
+	_, err := settleMainReferralConsumeHourTx("2026-09-01T01", now, now)
+	require.NoError(t, err)
+	// 2. U1 refunds -$100 -> mref:5601:56002 = $10.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03m-u1-ref", Direction: "refund",
+		SiteId: 0, UserId: 56002, AmountUSD: decimal.NewFromInt(-100), CreatedAt: now - 30,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-01T02", now, now)
+	require.NoError(t, err)
+	// 3. U2 consumes $100 -> wipes U1's $10 debt (effective=$0, offsetApplied=$10).
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03m-u2-spend", Direction: "spend",
+		SiteId: 0, UserId: 56003, AmountUSD: decimal.NewFromInt(100), CreatedAt: now - 20,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-01T03", now, now)
+	require.NoError(t, err)
+	negMid, err := GetAdtyMainReferralPendingNegativeUSD(5601)
+	require.NoError(t, err)
+	require.True(t, negMid.IsZero(), "U2 spend must clear U1 $10 debt")
+	// 4. U2 refunds -$100 -> net spend across U1+U2 is $0 while aff holds $10 available -> MUST write $10 debt!
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03m-u2-ref", Direction: "refund",
+		SiteId: 0, UserId: 56003, AmountUSD: decimal.NewFromInt(-100), CreatedAt: now - 10,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-01T04", now, now)
+	require.NoError(t, err)
+	negAfter, err := GetAdtyMainReferralPendingNegativeUSD(5601)
+	require.NoError(t, err)
+	assert.True(t, negAfter.Equal(decimal.NewFromInt(10)), "NEW-P0-03 main_referral: U2 refund must restore $10 debt, got %s", negAfter)
+
+	// 5. Reverse bug check (rate increase 5% -> 10% + cross-invitee offset): U1 cannot be double-clawed after U2 wiped U1's debt!
+	require.NoError(t, db.Create(&model.User{Id: 56011, Username: "p03_maff2", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 56012, Username: "p03_mu3", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 56013, Username: "p03_mu4", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	rate5 := common.NewDecimalNumberPtr(decimal.NewFromInt(5))
+	require.NoError(t, db.Create(&model.ReferralAffiliate{
+		Id: 5602, SiteId: 0, UserId: 56011, InviteCode: "P03MAFF2",
+		Status: model.ReferralAffiliateStatusApproved, RateOverride: rate5,
+		SettlementEnabled: true, WithdrawalEnabled: true,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyAccount{
+		Domain: model.AdtyAccountDomainMainReferral, SiteId: 0, OwnerId: 5602,
+		Kind: model.AdtyAccountKindCommission, UserId: 56011, Currency: "USD",
+	}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5602, InviterUserId: 56011, InviteeUserId: 56012}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5602, InviterUserId: 56011, InviteeUserId: 56013}).Error)
+	// U3 spends $100 @ 5% = $5.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-sp", Direction: "spend",
+		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(100), CreatedAt: now - 40,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-02T01", now, now)
+	require.NoError(t, err)
+	// Rate increases to 10%.
+	require.NoError(t, db.Model(&model.ReferralAffiliate{}).Where("id = ?", 5602).Update("rate_override", decimal.NewFromInt(10)).Error)
+	// U3 refunds -$50 @ 10% = -$5 (hits U3's lifetime cap of $5).
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref1", Direction: "refund",
+		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 30,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-02T02", now, now)
+	require.NoError(t, err)
+	// U4 spends $50 @ 10% = +$5 (wipes U3's $5 debt).
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u4-sp", Direction: "spend",
+		SiteId: 0, UserId: 56013, AmountUSD: decimal.NewFromInt(50), CreatedAt: now - 20,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-02T03", now, now)
+	require.NoError(t, err)
+	// U3 refunds remaining -$50 @ 10% -> U3 already suffered full $5 clawback, MUST NOT double-claw!
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref2", Direction: "refund",
+		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 10,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-02T04", now, now)
+	require.NoError(t, err)
+	negRev, err := GetAdtyMainReferralPendingNegativeUSD(5602)
+	require.NoError(t, err)
+	assert.True(t, negRev.IsZero(), "NEW-P0-03 reverse bug: U3 must not be double-clawed beyond $5 earned, got debt=%s", negRev)
+
+	// === Part 2: Subsite Invite infinite-drain exploit (accrual-time + maturity-time) ===
+	site := model.AdtySite{Id: 5601, OwnerUserId: 56021, Subdomain: "p03sinv", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+	for _, u := range []model.User{
+		{Id: 56021, Username: "p03_sowner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56022, Username: "p03_sinviter", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56023, Username: "p03_su1", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56024, Username: "p03_su2", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+	} {
+		require.NoError(t, db.Create(&u).Error)
+	}
+	require.NoError(t, db.Create(&model.AdtySiteWallet{
+		Domain: model.AdtyAccountDomainSiteOwner, SiteId: site.Id, Kind: model.AdtySiteWalletEarnings, Balance: decimal.NewFromInt(200),
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{
+		Domain: model.AdtyAccountDomainSiteOwner, SiteId: site.Id, Kind: model.AdtySiteWalletMargin, Balance: decimal.NewFromInt(100),
+	}).Error)
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("observation_days", int64(0)).Error)
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{SiteId: site.Id, Enabled: true, Rate: decimal.RequireFromString("0.10")}))
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: site.Id, InviterUserId: 56022, InviteeUserId: 56023}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: site.Id, InviterUserId: 56022, InviteeUserId: 56024}).Error)
+
+	// U1 spends $100 -> covered, then ReleaseAdtySiteInviteCommissions moves it to available (+$10).
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03s-u1-sp", Direction: "spend",
+		SiteId: site.Id, UserId: 56023, AmountUSD: decimal.NewFromInt(100), CreatedAt: now - 40,
+	}).Error)
+	cnt1, err := settleSiteInviteConsumeHourTx("2026-09-03T01", now, now, site.Id)
+	require.NoError(t, err)
+	require.Equal(t, 1, cnt1, "setup: U1 spend must settle 1 site_invite commission")
+	var u1Comms []model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, 56023).Find(&u1Comms).Error)
+	require.Len(t, u1Comms, 1)
+	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)))
+	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, site.Id, 56023).Find(&u1Comms).Error)
+	require.Equal(t, model.AdtySiteCommissionAvailable, u1Comms[0].Status, "setup: U1 row must be available, got status=%s covered=%s amount=%s", u1Comms[0].Status, u1Comms[0].CoveredUSD, u1Comms[0].CommissionAmount)
+	// U1 refunds -$100 -> sinv:5601:56022:56023 = $10.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03s-u1-ref", Direction: "refund",
+		SiteId: site.Id, UserId: 56023, AmountUSD: decimal.NewFromInt(-100), CreatedAt: now - 30,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-03T02", now, now, site.Id)
+	require.NoError(t, err)
+	siteNegAfterU1Ref, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56022)
+	require.NoError(t, err)
+	require.True(t, siteNegAfterU1Ref.Equal(decimal.NewFromInt(10)), "setup: U1 refund must create $10 debt, got %s", siteNegAfterU1Ref)
+	// U2 spends $100 -> wipes U1's $10 debt at accrual.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03s-u2-sp", Direction: "spend",
+		SiteId: site.Id, UserId: 56024, AmountUSD: decimal.NewFromInt(100), CreatedAt: now - 20,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-03T03", now, now, site.Id)
+	require.NoError(t, err)
+	siteNegAfterU2Sp, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56022)
+	require.NoError(t, err)
+	require.True(t, siteNegAfterU2Sp.IsZero(), "setup: U2 spend must offset U1 debt to 0, got %s", siteNegAfterU2Sp)
+	// U2 refunds -$100 -> MUST restore $10 debt!
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03s-u2-ref", Direction: "refund",
+		SiteId: site.Id, UserId: 56024, AmountUSD: decimal.NewFromInt(-100), CreatedAt: now - 10,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-03T04", now, now, site.Id)
+	require.NoError(t, err)
+	siteNegAfter, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56022)
+	require.NoError(t, err)
+	assert.True(t, siteNegAfter.Equal(decimal.NewFromInt(10)), "NEW-P0-03 site_invite: U2 refund must restore $10 debt, got %s", siteNegAfter)
+
+	// U2 second refund (-$100) must NOT double-claw beyond U2's $10 earned!
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03s-u2-ref2", Direction: "refund",
+		SiteId: site.Id, UserId: 56024, AmountUSD: decimal.NewFromInt(-100), CreatedAt: now - 5,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-03T05", now, now, site.Id)
+	require.NoError(t, err)
+	siteNegAfterDoubleRef, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56022)
+	require.NoError(t, err)
+	assert.True(t, siteNegAfterDoubleRef.Equal(decimal.NewFromInt(10)), "NEW-P0-03 site_invite reverse: U2 must not be double-clawed beyond $10, got %s", siteNegAfterDoubleRef)
+
+	// === Part 3: Maturity-time cross-invitee offset conservation (main_referral freezeDays=7 & site_invite observationDays=7) ===
+	setTestReferralFreezeDays(t, 7)
+	require.NoError(t, db.Create(&model.User{Id: 56031, Username: "p03m_aff", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 56032, Username: "p03m_u1", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 56033, Username: "p03m_u2", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.ReferralAffiliate{
+		Id: 5603, SiteId: 0, UserId: 56031, InviteCode: "P03M01",
+		Status: model.ReferralAffiliateStatusApproved, RateOverride: rate10,
+		SettlementEnabled: true, WithdrawalEnabled: true,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyAccount{
+		Domain: model.AdtyAccountDomainMainReferral, SiteId: 0, OwnerId: 5603,
+		Kind: model.AdtyAccountKindCommission, UserId: 56031, Currency: "USD",
+	}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5603, InviterUserId: 56031, InviteeUserId: 56032}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 5603, InviterUserId: 56031, InviteeUserId: 56033}).Error)
+	// t0: U1 spends $100 (pending, settles at t0+7d), U2 spends $100 at t0+1d (pending, settles at t0+8d).
+	t0 := now - 10*86400
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03mat-u1-sp", Direction: "spend",
+		SiteId: 0, UserId: 56032, AmountUSD: decimal.NewFromInt(100), CreatedAt: t0 - 10,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-04T01", t0, t0)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03mat-u2-sp", Direction: "spend",
+		SiteId: 0, UserId: 56033, AmountUSD: decimal.NewFromInt(100), CreatedAt: t0 + 86400 - 10,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-05T01", t0+86400, t0+86400)
+	require.NoError(t, err)
+	// t0+7d: U1 matures -> available ($10).
+	mainSiteZero := 0
+	_, _, err = RunReferralSettlementOnceBatchForSite(t0+7*86400, 100, &mainSiteZero, nil)
+	require.NoError(t, err)
+	// t0+7d+1h: U1 refunds -$100 -> debt $10.
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03mat-u1-ref", Direction: "refund",
+		SiteId: 0, UserId: 56032, AmountUSD: decimal.NewFromInt(-100), CreatedAt: t0 + 7*86400 + 100,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-11T02", t0+7*86400+3600, t0+7*86400+3600)
+	require.NoError(t, err)
+	// t0+8d: U2 matures -> offsets U1's $10 debt!
+	_, _, err = RunReferralSettlementOnceBatchForSite(t0+8*86400, 100, &mainSiteZero, nil)
+	require.NoError(t, err)
+	mNegAfterMature, err := GetAdtyMainReferralPendingNegativeUSD(5603)
+	require.NoError(t, err)
+	require.True(t, mNegAfterMature.IsZero(), "setup: U2 maturity must offset U1 debt, got %s", mNegAfterMature)
+	// t0+9d: U2 refunds -$100 -> MUST restore $10 debt!
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03mat-u2-ref", Direction: "refund",
+		SiteId: 0, UserId: 56033, AmountUSD: decimal.NewFromInt(-100), CreatedAt: t0 + 9*86400 - 10,
+	}).Error)
+	_, err = settleMainReferralConsumeHourTx("2026-09-13T01", t0+9*86400, t0+9*86400)
+	require.NoError(t, err)
+	mNegFinal, err := GetAdtyMainReferralPendingNegativeUSD(5603)
+	require.NoError(t, err)
+	assert.True(t, mNegFinal.Equal(decimal.NewFromInt(10)), "NEW-P0-03 main maturity: U2 refund must restore $10 debt, got %s", mNegFinal)
+
+	// Site invite maturity-time (observationDays=7)
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("observation_days", int64(7)).Error)
+	for _, u := range []model.User{
+		{Id: 56041, Username: "p03sm_inv", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56042, Username: "p03sm_u1", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+		{Id: 56043, Username: "p03sm_u2", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
+	} {
+		require.NoError(t, db.Create(&u).Error)
+	}
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: site.Id, InviterUserId: 56041, InviteeUserId: 56042}).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: site.Id, InviterUserId: 56041, InviteeUserId: 56043}).Error)
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03sm-u1-sp", Direction: "spend",
+		SiteId: site.Id, UserId: 56042, AmountUSD: decimal.NewFromInt(100), CreatedAt: t0 - 10,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-04T01", t0, t0, site.Id)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03sm-u2-sp", Direction: "spend",
+		SiteId: site.Id, UserId: 56043, AmountUSD: decimal.NewFromInt(100), CreatedAt: t0 + 86400 - 10,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-05T01", t0+86400, t0+86400, site.Id)
+	require.NoError(t, err)
+	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Unix(t0+7*86400, 0)))
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03sm-u1-ref", Direction: "refund",
+		SiteId: site.Id, UserId: 56042, AmountUSD: decimal.NewFromInt(-100), CreatedAt: t0 + 7*86400 + 100,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-11T02", t0+7*86400+3600, t0+7*86400+3600, site.Id)
+	require.NoError(t, err)
+	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Unix(t0+8*86400, 0)))
+	smNegAfterMature, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56041)
+	require.NoError(t, err)
+	require.True(t, smNegAfterMature.IsZero(), "setup: site invite U2 maturity must offset U1 debt, got %s", smNegAfterMature)
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03sm-u2-ref", Direction: "refund",
+		SiteId: site.Id, UserId: 56043, AmountUSD: decimal.NewFromInt(-100), CreatedAt: t0 + 9*86400 - 10,
+	}).Error)
+	_, err = settleSiteInviteConsumeHourTx("2026-09-13T01", t0+9*86400, t0+9*86400, site.Id)
+	require.NoError(t, err)
+	smNegFinal, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 56041)
+	require.NoError(t, err)
+	assert.True(t, smNegFinal.Equal(decimal.NewFromInt(10)), "NEW-P0-03 site_invite maturity: U2 refund must restore $10 debt, got %s", smNegFinal)
+}

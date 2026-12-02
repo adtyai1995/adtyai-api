@@ -1617,3 +1617,116 @@ func TestPartnerV2Round2AuditFixesRegression(t *testing.T) {
 	require.NoError(t, db.Where("kind = ? AND ref = ?", AdtyAnomalyBalanceLedgerGap, fmt.Sprintf("site:%d:close-negative", siteA.Id)).First(&anom).Error)
 	assert.Equal(t, "resolved", anom.Status, "P1-10: releasing partner commission that clears closed-site debt must resolve close-negative anomaly")
 }
+
+func TestModeF_P0_PartnerReReleaseIdempotencyAndSameHourNonWalletClawback(t *testing.T) {
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtySiteWallet{},
+		&model.AdtySiteWalletLedger{},
+		&model.AdtySiteEarningEvent{},
+		&model.ReferralCommission{},
+		&model.AdtyCommissionOffset{},
+		&model.AdtyAnomalyDisposition{},
+	)
+	setTestPartnerFreezeDays(t, 7)
+
+	rate10 := decimal.NewFromInt(10)
+	require.NoError(t, db.Create(&model.User{Id: 9201, Username: "p0refowner", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 9202, Username: "p0childowner", Status: common.UserStatusEnabled}).Error)
+	siteA := &model.AdtySite{Id: 921, OwnerUserId: 9201, Subdomain: "p0ref", Status: model.AdtySiteStatusActive}
+	siteB := &model.AdtySite{Id: 922, OwnerUserId: 9202, Subdomain: "p0child", Status: model.AdtySiteStatusActive, ReferrerSiteId: siteA.Id, ReferrerRate: &rate10, ReferrerBoundAt: 1}
+	require.NoError(t, db.Create(siteA).Error)
+	require.NoError(t, db.Create(siteB).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{
+		Domain: model.AdtyAccountDomainSiteOwner, SiteId: siteA.Id, Kind: model.AdtySiteWalletEarnings, Currency: "USD", Balance: decimal.Zero,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteWallet{
+		Domain: model.AdtyAccountDomainSiteOwner, SiteId: siteA.Id, Kind: model.AdtySiteWalletMargin, Currency: "USD", Balance: decimal.Zero,
+	}).Error)
+
+	// --- Case A (NEW-P0-01): Re-released hour slot after wallet clawback back to CreditedUSD=0 ---
+	// 1. H1 earns +$10 (supply +$100 @ 10%), matures and releases +$10 to earnings wallet.
+	ok, err := settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T01", decimal.NewFromInt(100), "h1-init", 1000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	rel, err := ReleaseAdtySitePartnerCommissions(1000 + 7*86400 + 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rel)
+
+	var earnA model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	require.True(t, earnA.Balance.Equal(decimal.NewFromInt(10)), "after 1st release balance=%s", earnA.Balance)
+
+	// 2. Same-hour refund -$100 claws -$10 from earnings wallet -> balance=0, CreditedUSD=0.
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T01", decimal.NewFromInt(-100), "h1-refund", 2000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	require.True(t, earnA.Balance.IsZero(), "after wallet clawback balance=%s", earnA.Balance)
+
+	// 3. Same-hour positive catch-up +$100 reopens H1 as pending ($10), then matures -> MUST credit +$10 (not silently swallow!).
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T01", decimal.NewFromInt(100), "h1-catchup-same", 3000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	rel, err = ReleaseAdtySitePartnerCommissions(3000 + 7*86400 + 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rel)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	assert.True(t, earnA.Balance.Equal(decimal.NewFromInt(10)), "NEW-P0-01: same-amount re-release must credit $10, got %s", earnA.Balance)
+
+	// 4. Refund -$100 again then catch-up DIFFERENT amount (+$50 -> +$5) -> MUST NOT fail with idempotency conflict!
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T01", decimal.NewFromInt(-100), "h1-refund2", 4000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T01", decimal.NewFromInt(50), "h1-catchup-diff", 5000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	rel, err = ReleaseAdtySitePartnerCommissions(5000 + 7*86400 + 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rel)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	assert.True(t, earnA.Balance.Equal(decimal.NewFromInt(5)), "NEW-P0-01: different-amount re-release must credit $5, got %s", earnA.Balance)
+
+	// --- Case B (NEW-P0-02): Same-hour negative-then-positive settlement via non-wallet clawback ---
+	// 1. Seed H2 pending +$100 (supply +$1000 @ 10%).
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T02", decimal.NewFromInt(1000), "h2-pos", 6000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	// 2. New row H3 starts negative (-$1000 supply -> -$100), fully collected by clawing H2 pending ($100 -> H2.ClawedUSD=100, wallet untouched!).
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T03", decimal.NewFromInt(-1000), "h3-neg", 6100, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	// 3. Same-hour positive catch-up arrives in H3 (+$1000 supply -> +$100). Net supply across H2+H3 is +$1000 (+$100 deserved),
+	//    H2 was already clawed to 0, so H3 MUST release full +$100 (not 0!).
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T03", decimal.NewFromInt(1000), "h3-pos", 6200, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	rel, err = ReleaseAdtySitePartnerCommissions(6200 + 7*86400 + 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rel)
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).First(&earnA).Error)
+	assert.True(t, earnA.Balance.Equal(decimal.NewFromInt(105)), "NEW-P0-02: H3 catch-up must credit full $100 (total 5+100=105), got %s", earnA.Balance)
+
+	// --- Case C (NEW-P0-02 settled row + offset carry): H4 settled & withdrawn, then -$100 offset carry, then +$100 catch-up ---
+	// Zero out wallet to simulate full withdrawal of prior earnings.
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletEarnings).Update("balance", decimal.Zero).Error)
+	// H3 is now settled with CreditedUSD=100; hit H3 with -$1000 refund -> wallet empty -> $100 goes to adty_commission_offsets.
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T03", decimal.NewFromInt(-1000), "h3-neg2", 7000, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	// Now H3 gets +$1000 positive catch-up -> must reopen pending for $100, and on release MUST wipe the $100 offset debt!
+	ok, err = settleSitePartnerHourTxWithCutoff(db, siteA, siteB, "2026-12-02T03", decimal.NewFromInt(1000), "h3-pos2", 7100, true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	rel, err = ReleaseAdtySitePartnerCommissions(7100 + 7*86400 + 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, rel)
+	var remainingOff decimal.Decimal
+	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).
+		Select("COALESCE(SUM(pending_negative_usd), 0)").
+		Where("scope = ? AND owner_key LIKE ?", model.AdtyCommissionOffsetScopeSitePartner, fmt.Sprintf("partner:%d:%%", siteA.Id)).
+		Scan(&remainingOff).Error)
+	assert.True(t, remainingOff.IsZero(), "NEW-P0-02: H3 settled-row catch-up must pay off $100 offset debt, remaining=%s", remainingOff)
+}

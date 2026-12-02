@@ -2021,9 +2021,8 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				newClawed = newClawed.Sub(reduceClawed).Round(8)
 				nonWalletDeficit = nonWalletDeficit.Sub(reduceClawed).Round(8)
 			}
-			if nonWalletDeficit.IsPositive() && newOffset.IsPositive() {
-				reduceOff := decimal.Min(nonWalletDeficit, newOffset).Round(8)
-				newOffset = newOffset.Sub(reduceOff).Round(8)
+			if nonWalletDeficit.IsPositive() {
+				newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
 			}
 			newComm = newComm.Sub(remainingDeficit).Round(8)
 		}
@@ -2216,14 +2215,20 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		newOffset := existing.OffsetAppliedUSD.Add(offsetApplied).Round(8)
 		newCredited := existing.CreditedUSD.Add(credited).Round(8)
 		newClawed := existing.ClawedUSD
-		if grossUSD.IsNegative() && existing.Status == model.ReferralCommissionStatusPending && hadExternalClawback {
-			// P0-3: Subtract the portion of existing.ClawedUSD shifted off this row via non-wallet
-			// external clawback (other pending rows / carry-forward offset) so late same-hour positive
-			// catch-up is never double-deducted. Wallet clawbacks already reduce newCredited directly.
+		if grossUSD.IsNegative() && hadExternalClawback {
+			// Record every externally collected non-wallet deficit (other pending rows / carry-forward
+			// offset) on this row's settled-side accounting so late same-hour positive catch-up is
+			// never double-deducted, whether existing was pending or settled (or had ClawedUSD == 0).
 			nonWalletDeficit := externalDeficit.Sub(externalWalletDeducted).Round(8)
-			if nonWalletDeficit.IsPositive() && newClawed.IsPositive() {
-				movedClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
-				newClawed = newClawed.Sub(movedClawed).Round(8)
+			if nonWalletDeficit.IsPositive() {
+				if existing.Status == model.ReferralCommissionStatusPending && newClawed.IsPositive() {
+					movedClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
+					newClawed = newClawed.Sub(movedClawed).Round(8)
+					nonWalletDeficit = nonWalletDeficit.Sub(movedClawed).Round(8)
+				}
+				if nonWalletDeficit.IsPositive() {
+					newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
+				}
 			}
 		}
 		newPendingNet := newComm.Sub(newOffset).Sub(newCredited).Sub(newClawed).Round(8)
@@ -2275,6 +2280,12 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		rowStatus = model.ReferralCommissionStatusPending
 		rowAvailableAt = now + int64(freezeDays)*86400
 	}
+	newRowOffset := offsetApplied
+	if grossUSD.IsNegative() && hadExternalClawback {
+		if nonWalletDeficit := externalDeficit.Sub(externalWalletDeducted).Round(8); nonWalletDeficit.IsPositive() {
+			newRowOffset = newRowOffset.Sub(nonWalletDeficit).Round(8)
+		}
+	}
 	earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
 		HourSlot:           hourSlot,
 		ReferrerSiteId:     referrerSite.Id,
@@ -2282,7 +2293,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		SupplyNetUSD:       rawDeltaSupply.Round(8),
 		RatePercent:        storedRate,
 		GrossCommissionUSD: grossUSD,
-		OffsetAppliedUSD:   offsetApplied,
+		OffsetAppliedUSD:   newRowOffset,
 		CreditedUSD:        credited,
 		Status:             rowStatus,
 		AvailableAt:        rowAvailableAt,
@@ -2403,15 +2414,20 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 				effective = effective.Round(8)
 				offsetApplied = offsetApplied.Round(8)
 				if effective.IsPositive() {
-					idemKey := fmt.Sprintf("site-partner-release:%d", row.Id)
-					if row.CreditedUSD.IsPositive() {
-						var dupCount int64
-						if err := tx.Model(&model.AdtySiteWalletLedger{}).Where("idempotency_key = ?", idemKey).Count(&dupCount).Error; err != nil {
-							return err
-						}
-						if dupCount > 0 {
-							idemKey = fmt.Sprintf("site-partner-release:%d:%s", row.Id, row.CreditedUSD.StringFixed(8))
-						}
+					// Allocate a strictly monotonic per-commission release idempotency key under
+					// the row FOR UPDATE lock so an hour slot reopened after a wallet clawback
+					// never collides with an earlier release ledger (silent skip or permanent error).
+					baseKey := fmt.Sprintf("site-partner-release:%d", row.Id)
+					var priorReleaseCount int64
+					if err := tx.Model(&model.AdtySiteWalletLedger{}).
+						Where("site_id = ? AND wallet_kind = ? AND (idempotency_key = ? OR idempotency_key LIKE ?)",
+							referrerSite.Id, model.AdtySiteWalletEarnings, baseKey, baseKey+":%").
+						Count(&priorReleaseCount).Error; err != nil {
+						return err
+					}
+					idemKey := baseKey
+					if priorReleaseCount > 0 {
+						idemKey = fmt.Sprintf("%s:seq:%d", baseKey, priorReleaseCount+1)
 					}
 					if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
 						Type:           "site_referral_earning",

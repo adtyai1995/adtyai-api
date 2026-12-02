@@ -385,11 +385,11 @@ func applySiteInviteCrossBucketOffsetTx(tx *gorm.DB, siteID, inviterID, inviteeI
 	)
 }
 
-// getAdtyCommissionOffsetPendingNegativeTx locks and reads the existing
-// PendingNegativeUSD for one exact (scope, ownerKey) bucket so multi-hour
-// historical-rate refund clawbacks never fabricate negative debt exceeding
-// lifetime settled commissions for that pair.
-func getAdtyCommissionOffsetPendingNegativeTx(tx *gorm.DB, scope, ownerKey string) (decimal.Decimal, error) {
+// getAdtyCommissionOffsetTotalNegativeTx locks and reads the monotonic cumulative
+// overflow clawback total for one exact (scope, ownerKey) bucket. Falls back to
+// PendingNegativeUSD for rows created before TotalNegativeUSD existed so
+// cross-invitee debt repayment never reopens per-invitee refund clawback caps.
+func getAdtyCommissionOffsetTotalNegativeTx(tx *gorm.DB, scope, ownerKey string) (decimal.Decimal, error) {
 	scope = strings.TrimSpace(scope)
 	ownerKey = strings.TrimSpace(ownerKey)
 	if tx == nil || scope == "" || ownerKey == "" {
@@ -406,10 +406,17 @@ func getAdtyCommissionOffsetPendingNegativeTx(tx *gorm.DB, scope, ownerKey strin
 		Find(&rows).Error; err != nil {
 		return decimal.Zero, err
 	}
-	if len(rows) == 0 || !rows[0].PendingNegativeUSD.IsPositive() {
+	if len(rows) == 0 {
 		return decimal.Zero, nil
 	}
-	return rows[0].PendingNegativeUSD.Round(8), nil
+	total := rows[0].TotalNegativeUSD.Round(8)
+	if pending := rows[0].PendingNegativeUSD.Round(8); pending.GreaterThan(total) {
+		total = pending
+	}
+	if !total.IsPositive() {
+		return decimal.Zero, nil
+	}
+	return total, nil
 }
 
 // addSiteOwnerNegativeCarryTx adds deficitUSD (> 0) to (scope, ownerKey) in adty_commission_offsets.
@@ -444,9 +451,17 @@ func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD
 		base = decimal.Zero
 	}
 	next := base.Add(deficitUSD).Round(8)
+	baseTotal := row.TotalNegativeUSD.Round(8)
+	if base.GreaterThan(baseTotal) {
+		baseTotal = base
+	}
+	nextTotal := baseTotal.Add(deficitUSD).Round(8)
 	return tx.Model(&model.AdtyCommissionOffset{}).
 		Where("id = ?", row.Id).
-		Update("pending_negative_usd", next).Error
+		Updates(map[string]any{
+			"pending_negative_usd": next,
+			"total_negative_usd":   nextTotal,
+		}).Error
 }
 
 // settleAdtySiteCloseResidualNegativeTx forcibly settles any residual site-owner
@@ -806,10 +821,11 @@ func settleClosedSiteInviteOffsetsTx(tx *gorm.DB, site *model.AdtySite, refSuffi
 			remHold := inv.EarningsHoldUSD.Add(inv.MarginHoldUSD).Round(8)
 			settled := inv.WithdrawnUSD.Add(inv.ConvertedUSD).Round(8)
 			updates := map[string]any{
-				"clawed_usd":        newClawed,
-				"covered_usd":       newCovered,
-				"earnings_hold_usd": inv.EarningsHoldUSD,
-				"margin_hold_usd":   inv.MarginHoldUSD,
+				"clawed_usd":         newClawed,
+				"offset_applied_usd": raw.OffsetAppliedUSD.Add(take).Round(8),
+				"covered_usd":        newCovered,
+				"earnings_hold_usd":  inv.EarningsHoldUSD,
+				"margin_hold_usd":    inv.MarginHoldUSD,
 			}
 			if !remHold.IsPositive() && !settled.IsPositive() && !inv.FrozenUSD.IsPositive() {
 				updates["status"] = model.AdtySiteCommissionClawedBack

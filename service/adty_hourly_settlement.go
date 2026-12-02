@@ -173,10 +173,21 @@ func applyAdtyCommissionOffsetTx(tx *gorm.DB, scope, ownerKey string, rawDelta d
 	if newPending.IsNegative() {
 		newPending = decimal.Zero
 	}
+	updates := map[string]any{}
 	if !newPending.Equal(row.PendingNegativeUSD) {
+		updates["pending_negative_usd"] = newPending
+	}
+	if rawDelta.IsNegative() {
+		baseTotal := row.TotalNegativeUSD.Round(8)
+		if pending.GreaterThan(baseTotal) {
+			baseTotal = pending
+		}
+		updates["total_negative_usd"] = baseTotal.Add(rawDelta.Abs()).Round(8)
+	}
+	if len(updates) > 0 {
 		if err := tx.Model(&model.AdtyCommissionOffset{}).
 			Where("id = ?", row.Id).
-			Update("pending_negative_usd", newPending).Error; err != nil {
+			Updates(updates).Error; err != nil {
 			return decimal.Zero, decimal.Zero, err
 		}
 	}

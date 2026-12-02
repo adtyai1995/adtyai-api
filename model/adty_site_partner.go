@@ -222,6 +222,7 @@ type AdtyCommissionOffset struct {
 	Scope              string          `json:"scope" gorm:"type:varchar(32);uniqueIndex:ux_adty_comm_offset,priority:1;not null"`
 	OwnerKey           string          `json:"owner_key" gorm:"type:varchar(64);uniqueIndex:ux_adty_comm_offset,priority:2;not null"`
 	PendingNegativeUSD decimal.Decimal `json:"pending_negative_usd" gorm:"type:decimal(20,8);not null;default:0"`
+	TotalNegativeUSD   decimal.Decimal `json:"total_negative_usd" gorm:"type:decimal(20,8);not null;default:0"`
 	UpdatedAt          int64           `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
