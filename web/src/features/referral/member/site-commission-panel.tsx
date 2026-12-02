@@ -39,53 +39,17 @@ import {
   formatCustomerCommissionRef,
   officialCommissionStateLabel,
   officialCommissionStates,
-  type OfficialCommissionStateAmount,
 } from './commission-states'
+import {
+  listSiteCommissions,
+  siteCommissionsQueryKey,
+  type SiteCommission,
+} from './site-commissions-api'
 import { SiteInviteWithdrawPanel } from './site-invite-withdraw-panel'
 
-export type SiteCommission = {
-  site_id?: number
-  id: number
-  trade_no: string
-  display_ref?: string
-  status: string
-  amount_usd: string
-  rate: string
-  clawed_usd: string
-  converted_usd: string
-  converted_clawed_usd?: string
-  withdrawn_usd: string
-  frozen_usd?: string
-  pending_withdrawal_usd?: string
-  withdrawable_usd?: string
-  recovery_usd?: string
-  available_at: number
-  official_states?: OfficialCommissionStateAmount[]
-}
+export type { SiteCommission }
 
 type ApiResponse<T> = { success: boolean; data: T }
-
-type SiteCommissionListResult = {
-  items: SiteCommission[]
-  netWithdrawableBySite: Record<string, string>
-  pendingNegativeBySite: Record<string, string>
-}
-
-async function listSiteCommissions(): Promise<SiteCommissionListResult> {
-  const res = await api.get<
-    ApiResponse<{
-      items?: SiteCommission[]
-      net_withdrawable_by_site?: Record<string, string>
-      pending_negative_by_site?: Record<string, string>
-    }>
-  >('/api/adty/site-commissions')
-  const data = requireServerSuccess(res.data).data
-  return {
-    items: data.items ?? [],
-    netWithdrawableBySite: data.net_withdrawable_by_site ?? {},
-    pendingNegativeBySite: data.pending_negative_by_site ?? {},
-  }
-}
 
 async function convertSiteCommission(
   id: number,
@@ -108,7 +72,7 @@ export function SiteCommissionPanel(props: {
   const { t } = useTranslation()
   const client = useQueryClient()
   const rows = useAuthQuery({
-    queryKey: ['adty-site-commissions'],
+    queryKey: siteCommissionsQueryKey,
     queryFn: listSiteCommissions,
   })
   return (

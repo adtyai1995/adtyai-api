@@ -94,6 +94,8 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
       return t('Principal adjustment debit')
     case 'principal_site_close_migrate':
       return t('Site-close principal migration')
+    case 'principal_refund':
+      return t('Operating principal returned')
     case 'site_earning_settlement':
       return t('Earnings settlement')
     case 'site_referral_earning':
@@ -112,6 +114,12 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
       return t('Margin online top-up')
     case 'margin_cycle_open':
       return t('Margin cycle opened')
+    case 'margin_refund_freeze':
+      return t('Margin refund held')
+    case 'margin_refund_release':
+      return t('Margin refund returned')
+    case 'margin_refund_paid':
+      return t('Margin refund paid')
     case 'commission_freeze':
       return t('Commission held')
     case 'commission_release':

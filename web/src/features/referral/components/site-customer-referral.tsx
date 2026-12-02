@@ -35,10 +35,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { SiteCommissionPanel } from '@/features/referral/member/site-commission-panel'
 import {
-  SiteCommissionPanel,
+  listSiteCommissions,
+  siteCommissionsQueryKey,
   type SiteCommission,
-} from '@/features/referral/member/site-commission-panel'
+} from '@/features/referral/member/site-commissions-api'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
@@ -52,27 +54,15 @@ import type { SiteCustomerReferralProfile } from '../types'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
 
-type CustomerSiteCommission = SiteCommission & {
-  face_usd?: string
-  created_at?: number
-}
+type CustomerSiteCommission = SiteCommission
 
 const siteReferralProfileKey = ['adty-site-referral', 'profile'] as const
-const siteCommissionsKey = ['adty-site-commissions'] as const
 
 async function getSiteReferralProfile(): Promise<SiteCustomerReferralProfile> {
   const res = await api.get<ApiResponse<SiteCustomerReferralProfile>>(
     '/api/adty/site-referral/profile'
   )
   return requireServerSuccess(res.data).data
-}
-
-async function listCustomerCommissions(): Promise<CustomerSiteCommission[]> {
-  const res = await api.get<ApiResponse<{ items?: CustomerSiteCommission[] }>>(
-    '/api/adty/site-commissions'
-  )
-  if (!res?.data) return []
-  return requireServerSuccess(res.data).data.items ?? []
 }
 
 async function bindSiteInviteCode(inviteCode: string): Promise<void> {
@@ -147,8 +137,8 @@ export function SiteCustomerReferral() {
     queryFn: getSiteReferralProfile,
   })
   const commissionsQuery = useAuthQuery({
-    queryKey: siteCommissionsKey,
-    queryFn: listCustomerCommissions,
+    queryKey: siteCommissionsQueryKey,
+    queryFn: listSiteCommissions,
     enabled: profileQuery.isSuccess,
   })
   const bindMutation = useMutation({
@@ -172,9 +162,13 @@ export function SiteCustomerReferral() {
     ? profile.invite_url
     : `${window.location.origin}${profile.invite_url}`
   const invites = Array.isArray(profile.invites) ? profile.invites : []
-  const commissions = Array.isArray(commissionsQuery.data)
-    ? commissionsQuery.data
+  const commissions: CustomerSiteCommission[] = Array.isArray(
+    commissionsQuery.data?.items
+  )
+    ? commissionsQuery.data.items
     : []
+  const netWithdrawableBySite =
+    commissionsQuery.data?.netWithdrawableBySite ?? {}
   const rateText = profile.rate_percent
     ? `${profile.rate_percent}%`
     : t('Not set')
@@ -204,6 +198,18 @@ export function SiteCustomerReferral() {
         0
       )
       pendingHeldUsd += remaining
+    }
+  }
+  const siteKey = profile.site_id ? String(profile.site_id) : ''
+  if (siteKey !== '' && Object.hasOwn(netWithdrawableBySite, siteKey)) {
+    availableUsd = Math.max(parseAmount(netWithdrawableBySite[siteKey]), 0)
+  } else {
+    const netEntries = Object.values(netWithdrawableBySite)
+    if (netEntries.length > 0) {
+      availableUsd = netEntries.reduce(
+        (sum, val) => sum + Math.max(parseAmount(val), 0),
+        0
+      )
     }
   }
 
@@ -441,7 +447,7 @@ export function SiteCustomerReferral() {
                         queryKey: siteReferralProfileKey,
                       })
                       void queryClient.invalidateQueries({
-                        queryKey: siteCommissionsKey,
+                        queryKey: siteCommissionsQueryKey,
                       })
                       void queryClient.invalidateQueries({
                         queryKey: ['adty-topup', 'balance'],

@@ -127,12 +127,19 @@ export function SiteWalletLedger(props: {
     {
       id: 'reference',
       header: t('Reference'),
-      cell: (row: SiteWalletLedgerEntry) =>
-        financialDisplayText(row.ref_id) ? (
-          <code className='font-mono text-xs break-all'>{row.ref_id}</code>
+      cell: (row: SiteWalletLedgerEntry) => {
+        const isMarginRefund =
+          row.ref_type === 'site_margin_refund' ||
+          row.type.startsWith('margin_refund_')
+        const refText = isMarginRefund
+          ? row.ref_id.trim()
+          : financialDisplayText(row.ref_id)
+        return refText ? (
+          <code className='font-mono text-xs break-all'>{refText}</code>
         ) : (
           '—'
-        ),
+        )
+      },
     },
     ...(props.showOperator
       ? [

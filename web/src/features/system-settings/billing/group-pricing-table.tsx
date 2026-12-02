@@ -465,8 +465,12 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
         }}
       />
       <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
+        open={deleting !== null && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending && !verification.isActive) {
+            setDeleting(null)
+          }
+        }}
         title={t('Delete group')}
         desc={t(
           'Delete {{group}}? Legacy user group bindings will be cleared, associated channels and subsite authorizations will be cleaned up, and existing API keys will keep their original group name without being silently rebound. Historical logs will still show its name.',
@@ -474,7 +478,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
         )}
         confirmText={t('Delete')}
         destructive
-        isLoading={deleteMutation.isPending}
+        isLoading={deleteMutation.isPending || verification.isActive}
         handleConfirm={() => deleting && deleteMutation.mutate(deleting.id)}
       >
         {deletingRefs && deletingTotalRefs > 0 && (

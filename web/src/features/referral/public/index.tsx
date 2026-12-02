@@ -36,7 +36,8 @@ export function AffiliateProgram() {
   const user = useAuthStore((state) => state.auth.user)
   const signedIn = Boolean(user)
   const isAdmin = Boolean(user && user.role >= ROLE.ADMIN)
-  const isSiteOwner = user?.adty_site_owner === true
+  const isSiteOwner =
+    user?.adty_site_owner === true || user?.adty_archived_site_owner === true
   const isStaff = (user?.staff_site_id ?? 0) > 0
   const isTeamEmployee = user?.is_team_employee === true
   const settings = useQuery(publicReferralSettingsQueryOptions())

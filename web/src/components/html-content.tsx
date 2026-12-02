@@ -198,21 +198,71 @@ function scanAndStripCssUrlFunctions(css: string): string {
   return out
 }
 
+function stripCssCommentsOutsideStrings(css: string): string {
+  // CSS Syntax Level 3: comments only exist outside quoted string tokens and
+  // act as token separators (replaced with a single space so adjacent tokens
+  // never glue together). Backslash escapes outside strings must not enter
+  // string mode, and unescaped newlines terminate CSS string tokens.
+  let out = ''
+  let quote: '"' | "'" | null = null
+  let i = 0
+  while (i < css.length) {
+    const ch = css[i]
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < css.length) {
+        out += ch + css[i + 1]
+        i += 2
+        continue
+      }
+      if (ch === '\n') {
+        quote = null
+        out += ch
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '\\' && i + 1 < css.length) {
+      out += ch + css[i + 1]
+      i += 2
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2)
+      out += ' '
+      if (end === -1) {
+        break
+      }
+      i = end + 2
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
 function decodeCssEscapes(css: string): string {
-  return (
-    css
-      .replaceAll(/\r\n|\r|\f/g, '\n')
-      // CSS Syntax Level 3 comments act as token separators; replace with a space
-      // (never empty string) so `red/* */\75rl(...)` cannot glue into `redurl(...)`.
-      .replaceAll(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')
-      .replaceAll(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_, hex: string) => {
-        const code = Number.parseInt(hex, 16)
-        return Number.isInteger(code) && code > 0 && code <= 0x10ffff
-          ? String.fromCodePoint(code)
-          : ''
-      })
-      .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
-  )
+  const normalized = css.replaceAll(/\r\n|\r|\f/g, '\n')
+  return stripCssCommentsOutsideStrings(normalized)
+    .replaceAll(/\\([0-9a-fA-F]{1,6})[ \t\n]?/g, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ''
+    })
+    .replaceAll(/\\([^\n\r\f0-9a-fA-F])/g, '$1')
 }
 
 function escapeStyleRawText(css: string): string {
