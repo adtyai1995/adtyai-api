@@ -18,6 +18,7 @@ type AdtyOwnerSiteReferralOverview struct {
 	Bindings             int64  `json:"bindings"`
 	Pending              string `json:"pending"`
 	Available            string `json:"available"`
+	PendingNegativeUSD   string `json:"pending_negative_usd"`
 	Frozen               string `json:"frozen"`
 	Withdrawn            string `json:"withdrawn"`
 	PendingCoverageCount int64  `json:"pending_coverage_count"`
@@ -27,22 +28,23 @@ type AdtyOwnerSiteReferralOverview struct {
 
 // AdtySiteAffiliateRow is one inviter summary row for the subsite owner's referral console.
 type AdtySiteAffiliateRow struct {
-	UserId            int                   `json:"user_id"`
-	Username          string                `json:"username"`
-	DisplayName       string                `json:"display_name,omitempty"`
-	InviteCode        string                `json:"invite_code,omitempty"`
-	RateOverride      *common.DecimalNumber `json:"rate_override"`
-	Status            string                `json:"status"`
-	SettlementEnabled bool                  `json:"settlement_enabled"`
-	WithdrawalEnabled bool                  `json:"withdrawal_enabled"`
-	RiskReason        string                `json:"risk_reason,omitempty"`
-	RiskNote          string                `json:"risk_note,omitempty"`
-	InviteCount       int64                 `json:"invite_count"`
-	Pending           string                `json:"pending"`
-	Available         string                `json:"available"`
-	Frozen            string                `json:"frozen"`
-	Withdrawn         string                `json:"withdrawn"`
-	TotalEarned       string                `json:"total_earned"`
+	UserId             int                   `json:"user_id"`
+	Username           string                `json:"username"`
+	DisplayName        string                `json:"display_name,omitempty"`
+	InviteCode         string                `json:"invite_code,omitempty"`
+	RateOverride       *common.DecimalNumber `json:"rate_override"`
+	Status             string                `json:"status"`
+	SettlementEnabled  bool                  `json:"settlement_enabled"`
+	WithdrawalEnabled  bool                  `json:"withdrawal_enabled"`
+	RiskReason         string                `json:"risk_reason,omitempty"`
+	RiskNote           string                `json:"risk_note,omitempty"`
+	InviteCount        int64                 `json:"invite_count"`
+	Pending            string                `json:"pending"`
+	Available          string                `json:"available"`
+	PendingNegativeUSD string                `json:"pending_negative_usd"`
+	Frozen             string                `json:"frozen"`
+	Withdrawn          string                `json:"withdrawn"`
+	TotalEarned        string                `json:"total_earned"`
 }
 
 // AdtyOwnerSiteCommissionRow is one subsite invite commission row enriched for the site owner.
@@ -206,7 +208,7 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 	}
 
 	pendingTotal := decimal.Zero
-	availableTotal := decimal.Zero
+	availByUser := make(map[int]decimal.Decimal)
 	commConverted := decimal.Zero
 	commWithdrawn := decimal.Zero
 	var commBatch []model.ReferralCommission
@@ -229,13 +231,27 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 			}
 			pending, available, _ := classifySiteInviteCommissionRow(row, now)
 			pendingTotal = pendingTotal.Add(pending)
-			availableTotal = availableTotal.Add(available)
+			if available.IsPositive() {
+				availByUser[row.InviterId] = availByUser[row.InviterId].Add(available)
+			}
 			commConverted = commConverted.Add(row.ConvertedUSD)
 			commWithdrawn = commWithdrawn.Add(row.WithdrawnUSD)
 		}
 		return nil
 	}).Error; err != nil {
 		return out, err
+	}
+
+	negByUser, pendingNegTotal, err := loadSiteInvitePendingNegativesByInviter(siteID)
+	if err != nil {
+		return out, err
+	}
+	availableTotal := decimal.Zero
+	for uid, gross := range availByUser {
+		net := gross.Sub(negByUser[uid])
+		if net.IsPositive() {
+			availableTotal = availableTotal.Add(net)
+		}
 	}
 
 	frozenTotal := decimal.Zero
@@ -275,9 +291,46 @@ func LoadAdtyOwnerSiteReferralOverview(siteID int, now time.Time) (AdtyOwnerSite
 	out.Affiliates = int64(len(affiliatesSet))
 	out.Pending = pendingTotal.StringFixed(2)
 	out.Available = availableTotal.StringFixed(2)
+	out.PendingNegativeUSD = pendingNegTotal.StringFixed(2)
 	out.Frozen = frozenTotal.StringFixed(2)
 	out.Withdrawn = withdrawnTotal.StringFixed(2)
 	return out, nil
+}
+
+func loadSiteInvitePendingNegativesByInviter(siteID int) (map[int]decimal.Decimal, decimal.Decimal, error) {
+	byUser := make(map[int]decimal.Decimal)
+	total := decimal.Zero
+	if model.DB == nil || siteID <= 0 {
+		return byUser, total, nil
+	}
+	hasOffsetTable, err := model.AdtyTableExists(model.DB, &model.AdtyCommissionOffset{})
+	if err != nil || !hasOffsetTable {
+		return byUser, total, err
+	}
+	prefix := "sinv:" + strconv.Itoa(siteID) + ":%"
+	var rows []model.AdtyCommissionOffset
+	if err := model.DB.Select("owner_key", "pending_negative_usd").
+		Where("scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeSiteInvite, prefix).
+		Find(&rows).Error; err != nil {
+		return nil, decimal.Zero, err
+	}
+	for _, r := range rows {
+		if !r.PendingNegativeUSD.IsPositive() {
+			continue
+		}
+		parts := strings.Split(r.OwnerKey, ":")
+		if len(parts) != 4 || parts[0] != "sinv" {
+			continue
+		}
+		uid, convErr := strconv.Atoi(parts[2])
+		if convErr != nil || uid <= 0 {
+			continue
+		}
+		amt := r.PendingNegativeUSD.Round(8)
+		byUser[uid] = byUser[uid].Add(amt)
+		total = total.Add(amt)
+	}
+	return byUser, total.Round(8), nil
 }
 
 // ListAdtyOwnerSiteReferralAffiliates returns paginated subsite affiliates with per-user commission totals.
@@ -513,11 +566,21 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 		return nil, 0, err
 	}
 
+	negByUser, _, err := loadSiteInvitePendingNegativesByInviter(siteID)
+	if err != nil {
+		return nil, 0, err
+	}
+
 	items := make([]AdtySiteAffiliateRow, 0, len(pageIDs))
 	for _, uid := range pageIDs {
 		u := userSummaries[uid]
 		agg := totalsByUser[uid]
 		withdrawn := decimal.Max(agg.cashPaid, agg.commWithdrawn).Add(decimal.Max(agg.balancePaid, agg.commConverted))
+		pendingNeg := negByUser[uid]
+		netAvailable := agg.available.Sub(pendingNeg)
+		if netAvailable.IsNegative() {
+			netAvailable = decimal.Zero
+		}
 		status := model.AdtySiteAffiliateStatusApproved
 		settlementEnabled := true
 		withdrawalEnabled := true
@@ -537,22 +600,23 @@ func ListAdtyOwnerSiteReferralAffiliates(siteID int, q string, offset, limit int
 			}
 		}
 		items = append(items, AdtySiteAffiliateRow{
-			UserId:            uid,
-			Username:          u.Username,
-			DisplayName:       u.DisplayName,
-			InviteCode:        inviteCodes[uid],
-			RateOverride:      rateOverridePct,
-			Status:            status,
-			SettlementEnabled: settlementEnabled,
-			WithdrawalEnabled: withdrawalEnabled,
-			RiskReason:        riskReason,
-			RiskNote:          riskNote,
-			InviteCount:       inviteCounts[uid],
-			Pending:           agg.pending.StringFixed(2),
-			Available:         agg.available.StringFixed(2),
-			Frozen:            agg.frozen.StringFixed(2),
-			Withdrawn:         withdrawn.StringFixed(2),
-			TotalEarned:       agg.totalEarned.StringFixed(2),
+			UserId:             uid,
+			Username:           u.Username,
+			DisplayName:        u.DisplayName,
+			InviteCode:         inviteCodes[uid],
+			RateOverride:       rateOverridePct,
+			Status:             status,
+			SettlementEnabled:  settlementEnabled,
+			WithdrawalEnabled:  withdrawalEnabled,
+			RiskReason:         riskReason,
+			RiskNote:           riskNote,
+			InviteCount:        inviteCounts[uid],
+			Pending:            agg.pending.StringFixed(2),
+			Available:          netAvailable.StringFixed(2),
+			PendingNegativeUSD: pendingNeg.StringFixed(2),
+			Frozen:             agg.frozen.StringFixed(2),
+			Withdrawn:          withdrawn.StringFixed(2),
+			TotalEarned:        agg.totalEarned.StringFixed(2),
 		})
 	}
 	return items, total, nil

@@ -166,7 +166,13 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 		row.Status = model.AdtySiteCommissionClawedBack
 		updates["status"] = row.Status
 	}
-	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error
+	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
+		return err
+	}
+	if row.Status == model.AdtySiteCommissionClawedBack {
+		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully clawed back on refund")
+	}
+	return nil
 }
 
 func splitDecimalByWeights(total decimal.Decimal, weights []decimal.Decimal) []decimal.Decimal {

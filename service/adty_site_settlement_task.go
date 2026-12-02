@@ -137,6 +137,46 @@ func RunAdtySiteSettlementOnce(now time.Time) (int, error) {
 	return settled, first
 }
 
+// settlePendingAdtySiteEarningDailies settles any legacy/converted pending rows in
+// adty_site_earning_dailies (kind usage/refund) for siteID (or all sites when siteID == 0),
+// ensuring converted-skipped or fallback daily rows are never stranded or block archived margin refunds.
+func settlePendingAdtySiteEarningDailies(siteID int, now time.Time) error {
+	if model.DB == nil {
+		return nil
+	}
+	hasDaily, err := model.AdtyTableExists(model.DB, &model.AdtySiteEarningDaily{})
+	if err != nil || !hasDaily {
+		return err
+	}
+	loc, _, err := loadAdtyBusinessLocation()
+	if err != nil {
+		return err
+	}
+	cutoff := adtySettleCutoffDay(now.In(loc))
+	query := model.DB.Model(&model.AdtySiteEarningDaily{}).Distinct("site_id").
+		Where("status IN ? AND kind IN ?",
+			[]string{model.AdtySiteEarningPending, model.AdtySiteEarningAvailable},
+			[]string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund})
+	if siteID > 0 {
+		query = query.Where("site_id = ?", siteID)
+	}
+	var siteIDs []int
+	if err := query.Order("site_id ASC").Pluck("site_id", &siteIDs).Error; err != nil {
+		return err
+	}
+	var firstErr error
+	nowUnix := now.Unix()
+	for _, sid := range siteIDs {
+		if _, sErr := settleAdtySite(sid, cutoff, nowUnix); sErr != nil {
+			common.SysError(common.LogText("settle pending daily earnings failed site=%d: %s", sid, sErr.Error()))
+			if firstErr == nil {
+				firstErr = sErr
+			}
+		}
+	}
+	return firstErr
+}
+
 // settleAdtySite 结算一个站：先在锁外完成对账预检（避免持有 adty_sites 行锁期间扫描日志/事件），
 // 再锁站点和收益账户，汇总到期的行。
 func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {

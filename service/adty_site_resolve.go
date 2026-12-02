@@ -133,9 +133,32 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 		snapshot.loadErr = err
 		return snapshot
 	}
+	var closingSiteIDs []int
 	for i := range sites {
 		site := &sites[i]
 		snapshot.byId[site.Id] = site
+		if site.Status == model.AdtySiteStatusClosing {
+			closingSiteIDs = append(closingSiteIDs, site.Id)
+		}
+	}
+	if len(closingSiteIDs) > 0 {
+		if hasOutbox, tblErr := model.AdtyTableExists(model.DB, &model.AdtyOutboxDelivery{}); tblErr == nil && hasOutbox {
+			var revRows []struct {
+				SiteId int
+				Rev    int
+			}
+			if err := model.DB.Model(&model.AdtyOutboxDelivery{}).
+				Select("site_id, MAX(revision) AS rev").
+				Where("channel = ? AND site_id IN ?", model.AdtyOutboxChannelSiteCloseBatch, closingSiteIDs).
+				Group("site_id").
+				Scan(&revRows).Error; err == nil {
+				for _, r := range revRows {
+					if s := snapshot.byId[r.SiteId]; s != nil && r.Rev > 0 {
+						s.CloseRevision = r.Rev
+					}
+				}
+			}
+		}
 	}
 	fixedBySite := make(map[int]model.AdtySiteDomain)
 	platformSiteBySite := make(map[int]model.AdtySiteDomain)
@@ -943,7 +966,23 @@ func AdtyOverrideStatus(c *gin.Context, data map[string]any) {
 		data["privacy_policy_enabled"] = AdtyHasLegalText(legal.PrivacyPolicy)
 	}
 	data["server_address"] = AdtySiteAPIBaseURL(site)
-	data["adty_site"] = map[string]any{"id": site.Id, "status": site.Status, "subdomain": site.Subdomain}
+	sitePayload := map[string]any{"id": site.Id, "status": site.Status, "subdomain": site.Subdomain}
+	if site.Status == model.AdtySiteStatusClosing {
+		if site.CloseExecuteAt > 0 {
+			sitePayload["close_execute_at"] = site.CloseExecuteAt
+		}
+		rev := site.CloseRevision
+		if rev <= 0 && site.CloseExecuteAt > 0 {
+			rev = 1
+		}
+		if rev > 0 {
+			sitePayload["close_revision"] = rev
+		}
+		if mainURL := AdtySitePublicBaseURL(nil); mainURL != "" {
+			sitePayload["main_site_url"] = mainURL
+		}
+	}
+	data["adty_site"] = sitePayload
 	authCfg := AdtySiteAuthConfigFor(site)
 	data["password_login_enabled"] = authCfg.PasswordLoginEnabled
 	data["register_enabled"] = authCfg.RegisterEnabled

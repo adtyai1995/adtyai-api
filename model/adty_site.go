@@ -66,6 +66,7 @@ type AdtySite struct {
 	// 关站：站长申请时写 CloseRequestedAt；管理员定下客户去向后状态改 closing，到 CloseExecuteAt 由主节点执行。
 	CloseRequestedAt int64  `json:"close_requested_at"`
 	CloseMailBatchId int64  `json:"close_mail_batch_id,omitempty" gorm:"-"`
+	CloseRevision    int    `json:"close_revision,omitempty" gorm:"-"`
 	CloseExecuteAt   int64  `json:"close_execute_at" gorm:"index"`
 	CloseTransferTo  int    `json:"close_transfer_to"` // 新关站只记 0（由主站继承）；历史已转到其他站的已关闭行可能仍非 0
 	CloseClawBack    bool   `json:"close_claw_back"`

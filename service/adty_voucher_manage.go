@@ -2,9 +2,11 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -206,6 +208,7 @@ func CancelAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64, client
 
 func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int, clientIP string) (string, error) {
 	var event model.AuditLog
+	closedSiteID := 0
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var stub struct {
 			SourceSiteId int
@@ -231,6 +234,9 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 			if err != nil {
 				return err
 			}
+			if lockedSite != nil && lockedSite.Status == model.AdtySiteStatusClosed {
+				closedSiteID = lockedSite.Id
+			}
 		}
 		actor, err := lockAdtyVoucherUser(tx, actorId)
 		if err != nil {
@@ -255,6 +261,11 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 	})
 	if err == nil && event.EventId != "" {
 		deliverAdtyCommittedAudit(event)
+	}
+	if err == nil && closedSiteID > 0 {
+		if netErr := settleClosedSitesPendingInviteOffsets(closedSiteID, fmt.Sprintf("vch-cancel-%d-%d", voucherId, time.Now().UnixNano())); netErr != nil {
+			common.SysError(common.LogText("voucher cancel closed-site offset settle failed site=%d voucher=%d: %s", closedSiteID, voucherId, netErr.Error()))
+		}
 	}
 	return event.EventId, err
 }

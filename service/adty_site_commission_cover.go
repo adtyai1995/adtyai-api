@@ -333,12 +333,18 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	}
 	if !row.AmountUSD.Sub(row.ClawedUSD).IsPositive() {
 		row.Status = model.AdtySiteCommissionClawedBack
-		return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Update("status", row.Status).Error
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Update("status", row.Status).Error; err != nil {
+			return err
+		}
+		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission net amount zeroed; shortfall resolved")
 	}
 	target := siteCommissionNetTargetUSD(&row)
 	need := target.Sub(row.CoveredUSD)
 	if !need.IsPositive() {
-		return markSiteCommissionCovered(tx, &row, now, days)
+		if err := markSiteCommissionCovered(tx, &row, now, days); err != nil {
+			return err
+		}
+		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully covered; shortfall resolved")
 	}
 	// Pre-lock earnings -> margin BEFORE freezeSiteCommissionSourceTx locks AdtyCommissionOffset (Lock Order #3/#8).
 	if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
@@ -392,7 +398,13 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		}
 		return nil
 	}
-	return markSiteCommissionCovered(tx, &row, now, days)
+	if err := markSiteCommissionCovered(tx, &row, now, days); err != nil {
+		return err
+	}
+	if siteClosed {
+		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Closed-site invite commission fully covered")
+	}
+	return nil
 }
 
 func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal, tradeNo string, siteClosed bool) (decimal.Decimal, error) {

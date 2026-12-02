@@ -182,7 +182,8 @@ func GetReferralOverview(c *gin.Context) {
 	}
 	common.ApiSuccess(c, gin.H{
 		"affiliates": overview.Affiliates, "bindings": overview.Bindings, "pending": overview.Pending.StringFixed(2),
-		"available": overview.Available.StringFixed(2), "frozen": overview.Frozen.StringFixed(2), "withdrawn": overview.Withdrawn.StringFixed(2),
+		"available": overview.Available.StringFixed(2), "pending_negative_usd": overview.PendingNegativeUSD.StringFixed(2),
+		"frozen": overview.Frozen.StringFixed(2), "withdrawn": overview.Withdrawn.StringFixed(2),
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -229,12 +230,13 @@ func CollectAdtyReferralAdminBadges(userID int, tokenScopes ...[]string) (AdtyRe
 // AdtyReferralOverview is the referral admin overview totals, in the same
 // dollar fields GetReferralOverview already returns.
 type AdtyReferralOverview struct {
-	Affiliates int64
-	Bindings   int64
-	Pending    decimal.Decimal
-	Available  decimal.Decimal
-	Frozen     decimal.Decimal
-	Withdrawn  decimal.Decimal
+	Affiliates         int64
+	Bindings           int64
+	Pending            decimal.Decimal
+	Available          decimal.Decimal
+	PendingNegativeUSD decimal.Decimal
+	Frozen             decimal.Decimal
+	Withdrawn          decimal.Decimal
 }
 
 // CollectAdtyReferralOverview applies the same caller scope as
@@ -281,6 +283,69 @@ func countAdtyReferralOverview(siteID *int) (AdtyReferralOverview, error) {
 		return out, err
 	}
 	out.Pending, out.Available, out.Frozen, out.Withdrawn = sums.Pending, sums.Available, sums.Frozen, sums.Withdrawn
+	if hasOffset, oErr := model.AdtyTableExists(model.DB, &model.AdtyCommissionOffset{}); oErr != nil {
+		return out, oErr
+	} else if hasOffset {
+		var affRows []struct {
+			Id     int
+			UserId int
+		}
+		if err := scopeReferralUserQuery(model.DB.Model(&model.ReferralAffiliate{}).Where("site_id = 0"), "user_id", siteID).
+			Select("id", "user_id").Find(&affRows).Error; err != nil {
+			return out, err
+		}
+		affToUser := make(map[int]int, len(affRows))
+		for _, a := range affRows {
+			affToUser[a.Id] = a.UserId
+		}
+		var offRows []model.AdtyCommissionOffset
+		if err := model.DB.Select("owner_key", "pending_negative_usd").
+			Where("scope = ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeMainReferral).
+			Find(&offRows).Error; err != nil {
+			return out, err
+		}
+		negByUser := make(map[int]decimal.Decimal)
+		negTotal := decimal.Zero
+		for _, r := range offRows {
+			if !r.PendingNegativeUSD.IsPositive() {
+				continue
+			}
+			parts := strings.Split(r.OwnerKey, ":")
+			if len(parts) < 2 || parts[0] != "mref" {
+				continue
+			}
+			aid, convErr := strconv.Atoi(parts[1])
+			if convErr != nil || aid <= 0 {
+				continue
+			}
+			uid, ok := affToUser[aid]
+			if !ok || uid <= 0 {
+				continue
+			}
+			amt := r.PendingNegativeUSD.Round(8)
+			negByUser[uid] = negByUser[uid].Add(amt)
+			negTotal = negTotal.Add(amt)
+		}
+		out.PendingNegativeUSD = negTotal.Round(8)
+		if len(negByUser) > 0 {
+			var acctRows []struct {
+				UserId  int
+				Balance decimal.Decimal
+			}
+			if err := scopeReferralUserQuery(model.DB.Model(&model.AdtyAccount{}).Where("domain = ?", model.AdtyAccountDomainMainReferral), "user_id", siteID).
+				Select("user_id", "balance").Find(&acctRows).Error; err != nil {
+				return out, err
+			}
+			netAvail := decimal.Zero
+			for _, acct := range acctRows {
+				rem := acct.Balance.Sub(negByUser[acct.UserId])
+				if rem.IsPositive() {
+					netAvail = netAvail.Add(rem)
+				}
+			}
+			out.Available = netAvail
+		}
+	}
 	return out, nil
 }
 

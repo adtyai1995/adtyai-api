@@ -685,6 +685,21 @@ func startAdtySiteTierEvaluationTask() {
 	})
 }
 
+func startAdtySiteCostFactorTask() {
+	runAdtyTickerTaskWithOptions("site_cost_factor_due", 15*time.Second, 5*time.Minute, true, func(ctx context.Context) {
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now().Unix()
+		if _, err := ApplyDueAdtySiteCostFactors(now); err != nil && ctx.Err() == nil {
+			common.SysError(common.LogText("apply due site cost factors: %s", err.Error()))
+		}
+		if _, err := ApplyDueAdtySiteTierCostFactors(now); err != nil && ctx.Err() == nil {
+			common.SysError(common.LogText("apply due site tier cost factors: %s", err.Error()))
+		}
+	})
+}
+
 func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite, error) {
 	mode = strings.TrimSpace(mode)
 	code = strings.TrimSpace(code)

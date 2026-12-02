@@ -463,6 +463,9 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 					Updates(updates).Error; err != nil {
 					return err
 				}
+				if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, c.SiteId, int64(c.Id), 0, "Affiliate deleted; partially-settled commission finalized"); err != nil {
+					return err
+				}
 				continue
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
@@ -472,6 +475,9 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 					"earnings_hold_usd": decimal.Zero,
 					"margin_hold_usd":   decimal.Zero,
 				}).Error; err != nil {
+				return err
+			}
+			if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, c.SiteId, int64(c.Id), 0, "Affiliate deleted; unpaid commission voided"); err != nil {
 				return err
 			}
 			continue

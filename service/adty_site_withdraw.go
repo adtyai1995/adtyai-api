@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -1331,6 +1332,11 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string, 
 	if err == nil && auditEvent != nil {
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
+		if auditEvent.SiteId != nil && *auditEvent.SiteId > 0 {
+			if netErr := settleClosedSitesPendingInviteOffsets(*auditEvent.SiteId, fmt.Sprintf("wd-rej-%d-%d", id, time.Now().UnixNano())); netErr != nil {
+				common.SysError(common.LogText("withdrawal reject closed-site offset settle failed site=%d wd=%d: %s", *auditEvent.SiteId, id, netErr.Error()))
+			}
+		}
 	}
 	return eventID, err
 }
@@ -1379,6 +1385,11 @@ func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status s
 	})
 	if err == nil && auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
+		if siteID > 0 {
+			if netErr := settleClosedSitesPendingInviteOffsets(siteID, fmt.Sprintf("wd-cancel-%d-%d", id, time.Now().UnixNano())); netErr != nil {
+				common.SysError(common.LogText("withdrawal cancel closed-site offset settle failed site=%d wd=%d: %s", siteID, id, netErr.Error()))
+			}
+		}
 	}
 	return err
 }

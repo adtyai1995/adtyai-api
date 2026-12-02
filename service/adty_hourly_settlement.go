@@ -425,10 +425,11 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	}
 	summary := &AdtyHourlySettlementSummary{HourSlot: latestSlot}
 	nowUnix := now.Unix()
-	if len(slots) == 0 {
-		deferredPartners, defErr := reconcileAllDeferredPartnerHoursLocked(nowUnix)
-		summary.PartnerSettled += deferredPartners
-		return summary, defErr
+	if _, cfErr := ApplyDueAdtySiteCostFactors(nowUnix); cfErr != nil {
+		common.SysError(common.LogText("hourly settlement apply due site cost factors failed: %s", cfErr.Error()))
+	}
+	if _, tcfErr := ApplyDueAdtySiteTierCostFactors(nowUnix); tcfErr != nil {
+		common.SysError(common.LogText("hourly settlement apply due site tier cost factors failed: %s", tcfErr.Error()))
 	}
 
 	hasTaskTable, err := model.AdtyTableExists(model.DB, &model.SystemTask{})
@@ -537,15 +538,19 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	if defErr != nil && firstErr == nil {
 		firstErr = defErr
 	}
-	// R10-P1-03 / R10-P1-04: Release covered site_invite commissions for active affiliates
-	// and net any pending sinv: negative offsets on closed sites against unreserved holds.
+	// R10-P1-03 / R10-P1-04 / Post-R10 P1-03 & P1-07:
+	// Settle any pending legacy/converted daily earning rows, release covered site_invite
+	// commissions for active affiliates, and settle closed-site negative offsets (sinv: + site:/partner:).
+	if dailyErr := settlePendingAdtySiteEarningDailies(0, now); dailyErr != nil && firstErr == nil {
+		firstErr = dailyErr
+	}
 	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(nowUnix, 0)); relErr != nil {
 		common.SysError(common.LogText("hourly settlement release site invite commissions failed: %s", relErr.Error()))
 		if firstErr == nil {
 			firstErr = relErr
 		}
 	}
-	if netErr := settleClosedSitesPendingInviteOffsets(0, fmt.Sprintf("hourly-%d", nowUnix)); netErr != nil && firstErr == nil {
+	if netErr := settleClosedSitesPendingInviteOffsets(0, fmt.Sprintf("hourly-%d-%d", nowUnix, time.Now().UnixNano())); netErr != nil && firstErr == nil {
 		firstErr = netErr
 	}
 
@@ -626,6 +631,9 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
 		common.SysError(common.LogText("close flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
 	}
+	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {
+		firstErr = dailyErr
+	}
 
 	return firstErr
 }
@@ -686,6 +694,9 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 	}
 	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
 		common.SysError(common.LogText("post-close tail flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
+	}
+	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {
+		firstErr = dailyErr
 	}
 	// Settle any final in-flight negative offsets left after post-close tail flush.
 	// Run closed-site sinv: netting FIRST (canonical order: AdtySite -> ReferralCommission -> AdtySiteWallet -> AdtyCommissionOffset)

@@ -891,9 +891,13 @@ func ListAdtyOwnerCustomerTopUps(site *model.AdtySite, userId, offset, limit int
 	}
 	items := make([]AdtyOwnerTopUp, 0, len(orders))
 	for _, order := range orders {
+		status := order.Status
+		if status == model.TopUpStatusRefunded {
+			status = "closed"
+		}
 		items = append(items, AdtyOwnerTopUp{
 			TradeNo: order.TradeNo, FaceUSD: order.FaceUSD, BonusRate: order.BonusRate, BonusUSD: order.BonusUSD, CreditQuota: order.CreditQuota,
-			Method: order.Method, Status: order.Status, CreatedAt: order.CreatedAt,
+			Method: order.Method, Status: status, CreatedAt: order.CreatedAt,
 		})
 	}
 	return items, total, nil

@@ -154,6 +154,11 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 			}
 		}
 	}
+	if clearedHold {
+		if dailyErr := settlePendingAdtySiteEarningDailies(event.SiteId, time.Unix(nowUnix, 0)); dailyErr != nil {
+			common.SysError(common.LogText("earning review pending daily settlement failed site=%d: %s", event.SiteId, dailyErr.Error()))
+		}
+	}
 	return eventID, replayed, nil
 }
 

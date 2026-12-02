@@ -204,6 +204,7 @@ func initAdtyMasterTasks() {
 		startAdtySiteCloseMailRetryTask,
 		startAdtySiteSettlementSheetTask,
 		startAdtySiteTierEvaluationTask,
+		startAdtySiteCostFactorTask,
 		startAdtyTelegramDeliveryTask,
 		startAdtyTicketNoticeSyncTask,
 		startTicketTranslationWorker,

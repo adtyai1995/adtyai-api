@@ -396,6 +396,10 @@ func UpdateChannel(c *gin.Context) {
 	}
 	baseURLFromPluginDefault := effectiveType == constant.ChannelTypeTaskPlugin &&
 		(candidate.BaseURL == nil || strings.TrimSpace(*candidate.BaseURL) == "")
+	if effectiveType != originChannel.Type && !constant.IsActiveChannelType(effectiveType) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if err := validateChannel(&candidate, false); err != nil {
 		common.ApiError(c, err)
 		return
@@ -717,9 +721,8 @@ func CopyChannel(c *gin.Context) {
 		clone.UsedQuota = 0
 	}
 
-	if err := clone.ValidateSettings(); err != nil {
-		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))
-		common.ApiErrorT(c, "Failed to copy channel: invalid channel settings")
+	if err := validateChannel(&clone, true); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 

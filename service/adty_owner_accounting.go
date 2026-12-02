@@ -489,7 +489,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 	}
 	totalPending = totalPending.Round(8)
 	if !totalPending.IsPositive() {
-		return nil
+		return resolveSiteCloseNegativeAnomalyTx(tx, site.Id)
 	}
 
 	remaining := totalPending
@@ -622,8 +622,25 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 				return err
 			}
 		}
+		return nil
 	}
-	return nil
+	return resolveSiteCloseNegativeAnomalyTx(tx, site.Id)
+}
+
+func resolveSiteCloseNegativeAnomalyTx(tx *gorm.DB, siteID int) error {
+	if tx == nil || siteID <= 0 {
+		return nil
+	}
+	hasAnomalyTable, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
+	if err != nil || !hasAnomalyTable {
+		return err
+	}
+	return tx.Model(&model.AdtyAnomalyDisposition{}).
+		Where("kind = ? AND ref = ? AND status IN ?", AdtyAnomalyBalanceLedgerGap, fmt.Sprintf("site:%d:close-negative", siteID), []string{"open", "reviewing"}).
+		Updates(map[string]any{
+			"status": "resolved",
+			"note":   "Site close residual pending_negative_usd settled to zero",
+		}).Error
 }
 
 func ownerEarningsWalletWithLockTx(tx *gorm.DB, siteID, ownerID int, wallet *model.AdtySiteWallet, lockOffset bool) (decimal.Decimal, decimal.Decimal, error) {
@@ -834,8 +851,9 @@ func settleClosedSiteInviteOffsetsTx(tx *gorm.DB, site *model.AdtySite, refSuffi
 }
 
 // settleClosedSitesPendingInviteOffsets scans closed sites with positive
-// site_invite pending_negative_usd offsets (or onlySiteID when > 0) and runs
-// settleClosedSiteInviteOffsetsTx in clean per-site transactions.
+// site_invite, site_earning, or site_partner pending_negative_usd offsets
+// (or onlySiteID when > 0) and runs settleClosedSiteInviteOffsetsTx followed by
+// settleAdtySiteCloseResidualNegativeTx in clean per-site transactions.
 func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) error {
 	if model.DB == nil {
 		return nil
@@ -852,19 +870,35 @@ func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) err
 	if onlySiteID > 0 {
 		siteIDs = []int{onlySiteID}
 	} else {
-		var keys []string
+		var rows []struct {
+			Scope    string
+			OwnerKey string
+		}
 		if err := model.DB.Model(&model.AdtyCommissionOffset{}).
-			Where("scope = ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeSiteInvite).
-			Pluck("owner_key", &keys).Error; err != nil {
+			Select("scope", "owner_key").
+			Where("scope IN ? AND pending_negative_usd > 0", []string{
+				model.AdtyCommissionOffsetScopeSiteInvite,
+				model.AdtyCommissionOffsetScopeSiteEarning,
+				model.AdtyCommissionOffsetScopeSitePartner,
+			}).
+			Find(&rows).Error; err != nil {
 			return err
 		}
 		seen := make(map[int]struct{})
-		for _, key := range keys {
-			parts := strings.Split(key, ":")
-			if len(parts) != 4 || parts[0] != "sinv" {
+		for _, r := range rows {
+			parts := strings.Split(r.OwnerKey, ":")
+			var sid int
+			var convErr error
+			switch {
+			case r.Scope == model.AdtyCommissionOffsetScopeSiteInvite && len(parts) == 4 && parts[0] == "sinv":
+				sid, convErr = strconv.Atoi(parts[1])
+			case r.Scope == model.AdtyCommissionOffsetScopeSiteEarning && len(parts) == 2 && parts[0] == "site":
+				sid, convErr = strconv.Atoi(parts[1])
+			case r.Scope == model.AdtyCommissionOffsetScopeSitePartner && len(parts) >= 2 && parts[0] == "partner":
+				sid, convErr = strconv.Atoi(parts[1])
+			default:
 				continue
 			}
-			sid, convErr := strconv.Atoi(parts[1])
 			if convErr != nil || sid <= 0 {
 				continue
 			}
@@ -883,9 +917,12 @@ func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) err
 			if res.Error != nil || res.RowsAffected == 0 || site.Status != model.AdtySiteStatusClosed {
 				return res.Error
 			}
-			return settleClosedSiteInviteOffsetsTx(tx, &site, refSuffix)
+			if err := settleClosedSiteInviteOffsetsTx(tx, &site, refSuffix); err != nil {
+				return err
+			}
+			return settleAdtySiteCloseResidualNegativeTx(tx, &site, refSuffix)
 		}); err != nil {
-			common.SysError(common.LogText("settle closed site invite offsets failed site=%d: %s", sid, err.Error()))
+			common.SysError(common.LogText("settle closed site pending offsets failed site=%d: %s", sid, err.Error()))
 			if firstErr == nil {
 				firstErr = err
 			}

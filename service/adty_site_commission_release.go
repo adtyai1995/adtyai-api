@@ -576,11 +576,29 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
-		if row.Status != model.AdtySiteCommissionRiskHeld {
-			return common.NewMessage("Only risk-held commissions can be released")
+		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionCovered {
+			return common.NewMessage("Only risk-held or covered commissions can be released")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
 			return err
+		}
+		if row.Status == model.AdtySiteCommissionCovered {
+			nowUnix := time.Now().Unix()
+			updates := map[string]any{
+				"status":           model.AdtySiteCommissionAvailable,
+				"observation_days": int64(0),
+			}
+			if row.AvailableAt <= 0 {
+				updates["available_at"] = nowUnix
+			}
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+			return recordSiteReferralAuditTx(
+				tx, site.Id, "commission_risk_release", row.InviterId, ownerID, reason, ip, ua,
+				map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionCovered, "amount_usd": row.AmountUSD.String()},
+				map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionAvailable, "amount_usd": row.AmountUSD.String()},
+			)
 		}
 		// Pre-lock site wallets (earnings -> margin) BEFORE AdtyCommissionOffset to match canonical Lock Order #3/#8.
 		if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
@@ -657,18 +675,43 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
-		if row.Status != model.AdtySiteCommissionRiskHeld {
-			return common.NewMessage("Only risk-held commissions can be voided")
+		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionCovered {
+			return common.NewMessage("Only risk-held or covered commissions can be voided")
 		}
-		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-			"status":     model.AdtySiteCommissionClawedBack,
-			"clawed_usd": row.AmountUSD,
-		}).Error; err != nil {
-			return err
+		beforeStatus := row.Status
+		if row.Status == model.AdtySiteCommissionCovered {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+				return err
+			}
+			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+			holdTotal := row.EarningsHoldUSD.Add(row.MarginHoldUSD).Round(8)
+			if holdTotal.IsPositive() {
+				if err := consumeSiteCommissionHoldTx(tx, &row, holdTotal, true, fmt.Sprintf("owner-risk-void:%d", row.Id)); err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
+				"status":            model.AdtySiteCommissionClawedBack,
+				"clawed_usd":        row.AmountUSD,
+				"covered_usd":       decimal.Zero,
+				"earnings_hold_usd": decimal.Zero,
+				"margin_hold_usd":   decimal.Zero,
+			}).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
+				"status":     model.AdtySiteCommissionClawedBack,
+				"clawed_usd": row.AmountUSD,
+			}).Error; err != nil {
+				return err
+			}
 		}
 		return recordSiteReferralAuditTx(
 			tx, site.Id, "commission_risk_void", row.InviterId, ownerID, reason, ip, ua,
-			map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionRiskHeld, "amount_usd": row.AmountUSD.String()},
+			map[string]any{"commission_id": row.Id, "status": beforeStatus, "amount_usd": row.AmountUSD.String()},
 			map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "clawed_usd": row.AmountUSD.String()},
 		)
 	})

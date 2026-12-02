@@ -317,11 +317,16 @@ func SaveAdtyDataRetentionRunState(run *AdtyDataRetentionRun, items []AdtyDataRe
 	if err != nil {
 		return err
 	}
-	return DB.Model(&SystemTask{}).Where("id = ? AND type = ?", run.Id, SystemTaskTypeDataRetentionRun).Updates(map[string]any{
+	updatedAt := max(common.GetTimestamp(), run.FinishedAt)
+	updates := map[string]any{
 		"status":     status,
 		"result":     string(raw),
-		"updated_at": run.FinishedAt,
-	}).Error
+		"updated_at": updatedAt,
+	}
+	if status == SystemTaskStatusSucceeded {
+		updates["error"] = ""
+	}
+	return DB.Model(&SystemTask{}).Where("id = ? AND type = ?", run.Id, SystemTaskTypeDataRetentionRun).Updates(updates).Error
 }
 
 func ListAdtyDataRetentionRuns(limit int) ([]AdtyDataRetentionRun, map[int64][]AdtyDataRetentionRunItem, error) {

@@ -260,6 +260,8 @@ func (filter SystemTaskFilter) query() *gorm.DB {
 	}
 	if filter.Type != "" {
 		query = query.Where("type = ?", filter.Type)
+	} else {
+		query = query.Where("type <> ?", SystemTaskTypeDataRetentionRun)
 	}
 	if filter.Status != "" {
 		query = query.Where("status = ?", filter.Status)
@@ -282,11 +284,15 @@ func ListSystemTasks(filter SystemTaskFilter, offset, limit int) ([]*SystemTask,
 }
 
 // DeleteSystemTaskHistory preserves the latest row of every type because the
-// scheduler uses it to determine when the next run is due. Active rows and rows
-// created after this cleanup's snapshot are never removed.
+// scheduler uses it to determine when the next run is due. Active rows, rows
+// created after this cleanup's snapshot, and compliance data_retention_run
+// records are never removed.
 func DeleteSystemTaskHistory(filter SystemTaskFilter) (int64, error) {
+	if filter.Type == SystemTaskTypeDataRetentionRun {
+		return 0, nil
+	}
 	var latestIDs []int64
-	if err := DB.Model(&SystemTask{}).Select("MAX(id)").Group("type").Pluck("MAX(id)", &latestIDs).Error; err != nil {
+	if err := DB.Model(&SystemTask{}).Select("MAX(id)").Where("type <> ?", SystemTaskTypeDataRetentionRun).Group("type").Pluck("MAX(id)", &latestIDs).Error; err != nil {
 		return 0, err
 	}
 	if len(latestIDs) == 0 {
@@ -297,7 +303,7 @@ func DeleteSystemTaskHistory(filter SystemTaskFilter) (int64, error) {
 		newestID = max(newestID, id)
 	}
 	filter.Scope = "history"
-	result := filter.query().Where("id < ? AND id NOT IN ?", newestID, latestIDs).Delete(&SystemTask{})
+	result := filter.query().Where("type <> ? AND id < ? AND id NOT IN ?", SystemTaskTypeDataRetentionRun, newestID, latestIDs).Delete(&SystemTask{})
 	return result.RowsAffected, result.Error
 }
 
@@ -485,7 +491,7 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 	}
 	const orphanRunningGraceSeconds = 120
 	if err := DB.Model(&SystemTask{}).
-		Where("status = ? AND locked_until = 0 AND updated_at < ?", SystemTaskStatusRunning, now-orphanRunningGraceSeconds).
+		Where("status = ? AND locked_until = 0 AND type <> ? AND updated_at < ?", SystemTaskStatusRunning, SystemTaskTypeDataRetentionRun, now-orphanRunningGraceSeconds).
 		Updates(map[string]any{
 			"status":       SystemTaskStatusFailed,
 			"active_key":   nil,
