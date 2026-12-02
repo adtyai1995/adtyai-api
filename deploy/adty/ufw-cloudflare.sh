@@ -25,6 +25,25 @@ validate_public_cidrs() {
     bash "$CIDR_VALIDATOR" any "$file" "$min_v4" "$min_v6"
 }
 
+# Match ufw's own address normalization (/32 -> bare IPv4, /128 -> bare IPv6,
+# compressed lowercase IPv6, canonical network address) so diffing `ufw show added`
+# never deletes freshly added /32, /128, or non-canonical CIDR rules.
+normalize_ufw_cidr() {
+    python3 - "$1" <<'PY'
+import ipaddress, sys
+raw = sys.argv[1].strip()
+try:
+    net = ipaddress.ip_network(raw, strict=False)
+except ValueError:
+    print(raw)
+    sys.exit(0)
+if (net.version == 4 and net.prefixlen == 32) or (net.version == 6 and net.prefixlen == 128):
+    print(str(net.network_address))
+else:
+    print(str(net))
+PY
+}
+
 tr -d '\r' <"$CF_IP_LIST" | awk '{ gsub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !seen[$0]++' >"$work/cf"
 mapfile -t wanted <"$work/cf"
 [ "${#wanted[@]}" -gt 0 ] || {
@@ -50,8 +69,13 @@ fi
 mapfile -t wanted_edge <"$work/edge"
 
 declare -A is_wanted=()
+wanted_norm=()
 for cidr in "${wanted[@]}"; do
-    is_wanted["$cidr"]=1
+    norm="$(normalize_ufw_cidr "$cidr")"
+    if [ -z "${is_wanted[$norm]:-}" ]; then
+        is_wanted["$norm"]=1
+        wanted_norm+=("$norm")
+    fi
 done
 
 # 先放行 SSH 再启用 ufw，不会把自己锁在外面
@@ -59,7 +83,7 @@ ufw allow "$SSH_PORT/tcp" comment "ssh"
 ufw default deny incoming
 ufw default allow outgoing
 
-for cidr in "${wanted[@]}"; do
+for cidr in "${wanted_norm[@]}"; do
     ufw allow proto tcp from "$cidr" to any port 443 comment "$TAG" >/dev/null
 done
 
@@ -67,7 +91,8 @@ done
 #   ufw allow proto tcp from 173.245.48.0/20 to any port 443 comment 'adtyai-cloudflare'
 while read -r cidr; do
     [ -n "$cidr" ] || continue
-    if [ -z "${is_wanted[$cidr]:-}" ]; then
+    norm="$(normalize_ufw_cidr "$cidr")"
+    if [ -z "${is_wanted[$norm]:-}" ]; then
         ufw delete allow proto tcp from "$cidr" to any port 443 >/dev/null
         echo "ufw-cloudflare: 删除已不在列表里的网段 $cidr"
     fi
@@ -78,13 +103,17 @@ declare -A is_wanted_edge=()
 edge_count=0
 for cidr in "${wanted_edge[@]}"; do
     [ -n "$cidr" ] || continue
-    is_wanted_edge["$cidr"]=1
-    ufw allow proto tcp from "$cidr" to any port 443 comment "$EDGE_TAG" >/dev/null
-    edge_count=$((edge_count + 1))
+    norm="$(normalize_ufw_cidr "$cidr")"
+    if [ -z "${is_wanted_edge[$norm]:-}" ]; then
+        is_wanted_edge["$norm"]=1
+        ufw allow proto tcp from "$norm" to any port 443 comment "$EDGE_TAG" >/dev/null
+        edge_count=$((edge_count + 1))
+    fi
 done
 while read -r cidr; do
     [ -n "$cidr" ] || continue
-    if [ -z "${is_wanted_edge[$cidr]:-}" ]; then
+    norm="$(normalize_ufw_cidr "$cidr")"
+    if [ -z "${is_wanted_edge[$norm]:-}" ]; then
         ufw delete allow proto tcp from "$cidr" to any port 443 >/dev/null
         echo "ufw-cloudflare: 删除已不在边缘列表里的地址 $cidr"
     fi

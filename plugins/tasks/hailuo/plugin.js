@@ -906,7 +906,12 @@ export const protocols = {
       else if (Object.prototype.hasOwnProperty.call(req, "resolution")) requestBody.size = req.resolution;
       const comboModel = trimmed(ctx.upstreamModel) || model;
       const comboDuration = requestBody.duration === undefined ? undefined : Number(requestBody.duration);
-      validateHailuoCombo(comboModel, comboDuration, outboundResolution(requestBody, comboModel), images.length > 0);
+      if (isH3(comboModel)) {
+        h3Duration(comboDuration, comboModel);
+        h3Resolution(requestBody, comboModel);
+      } else {
+        validateHailuoCombo(comboModel, comboDuration, outboundResolution(requestBody, comboModel), images.length > 0);
+      }
       return { kind: "submit", model: model, action: images.length ? "image_to_video" : "text_to_video", requestBody: requestBody };
     },
     renderEvents: function (ctx, task, previousState) {
@@ -943,7 +948,12 @@ export const protocols = {
       const hasImage = hasHailuoImage(req, hasInputReferenceFile);
       const duration = req.duration === undefined ? undefined : Number(req.duration);
       const comboModel = trimmed(ctx.upstreamModel) || model;
-      validateHailuoCombo(comboModel, duration, outboundResolution(req, comboModel), hasImage);
+      if (isH3(comboModel)) {
+        h3Duration(duration, comboModel);
+        h3Resolution(req, comboModel);
+      } else {
+        validateHailuoCombo(comboModel, duration, outboundResolution(req, comboModel), hasImage);
+      }
       delete req.vendorBody;
       return {
         kind: "submit",

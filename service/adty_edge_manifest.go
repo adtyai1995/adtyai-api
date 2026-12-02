@@ -70,20 +70,20 @@ type AdtyEdgeManifestCustomDomain struct {
 
 // AdtyEdgeManifest is the canonical state consumed by mainland edge nodes.
 type AdtyEdgeManifest struct {
-	Version                    string                         `json:"version"`
-	GeneratedAt                int64                          `json:"generated_at"`
-	EdgeMainlandEnabled        bool                           `json:"edge_mainland_enabled"`
-	PlatformRootDomains        []string                       `json:"platform_root_domains"`
+	Version                        string                         `json:"version"`
+	GeneratedAt                    int64                          `json:"generated_at"`
+	EdgeMainlandEnabled            bool                           `json:"edge_mainland_enabled"`
+	PlatformRootDomains            []string                       `json:"platform_root_domains"`
 	PlatformSubdomainsEnforced     bool                           `json:"platform_subdomains_enforced"`
 	PlatformSubdomains             []string                       `json:"platform_subdomains"`
 	RedirectOnlyPlatformSubdomains []string                       `json:"redirect_only_platform_subdomains,omitempty"`
 	MainSiteHost                   string                         `json:"main_site_host,omitempty"`
-	RejectedHosts              []string                       `json:"rejected_hosts,omitempty"`
-	APISubdomainRegex          string                         `json:"api_subdomain_regex"`
-	FallbackOrigin             string                         `json:"fallback_origin"`
-	CloudflareCnameTarget      string                         `json:"cloudflare_cname_target"`
-	DomainMainlandTarget       string                         `json:"domain_mainland_target"`
-	EdgeNodeIPs                []string                       `json:"edge_node_ips"`
+	RejectedHosts                  []string                       `json:"rejected_hosts,omitempty"`
+	APISubdomainRegex              string                         `json:"api_subdomain_regex"`
+	FallbackOrigin                 string                         `json:"fallback_origin"`
+	CloudflareCnameTarget          string                         `json:"cloudflare_cname_target"`
+	DomainMainlandTarget           string                         `json:"domain_mainland_target"`
+	EdgeNodeIPs                    []string                       `json:"edge_node_ips"`
 	WildcardCerts                  []AdtyEdgeManifestWildcardCert `json:"wildcard_certs"`
 	WildcardDegradedRoots          []string                       `json:"wildcard_degraded_roots,omitempty"`
 	CustomDomains                  []AdtyEdgeManifestCustomDomain `json:"custom_domains"`
@@ -338,18 +338,18 @@ type adtyEdgeManifestCustomDigest struct {
 }
 
 type adtyEdgeManifestDigestPayload struct {
-	EdgeMainlandEnabled        bool                             `json:"edge_mainland_enabled"`
-	PlatformRootDomains        []string                         `json:"platform_root_domains"`
+	EdgeMainlandEnabled            bool                             `json:"edge_mainland_enabled"`
+	PlatformRootDomains            []string                         `json:"platform_root_domains"`
 	PlatformSubdomainsEnforced     bool                             `json:"platform_subdomains_enforced"`
 	PlatformSubdomains             []string                         `json:"platform_subdomains"`
 	RedirectOnlyPlatformSubdomains []string                         `json:"redirect_only_platform_subdomains,omitempty"`
 	MainSiteHost                   string                           `json:"main_site_host,omitempty"`
-	RejectedHosts              []string                         `json:"rejected_hosts,omitempty"`
-	APISubdomainRegex          string                           `json:"api_subdomain_regex"`
-	FallbackOrigin             string                           `json:"fallback_origin"`
-	CloudflareCnameTarget      string                           `json:"cloudflare_cname_target"`
-	DomainMainlandTarget       string                           `json:"domain_mainland_target"`
-	EdgeNodeIPs                []string                         `json:"edge_node_ips"`
+	RejectedHosts                  []string                         `json:"rejected_hosts,omitempty"`
+	APISubdomainRegex              string                           `json:"api_subdomain_regex"`
+	FallbackOrigin                 string                           `json:"fallback_origin"`
+	CloudflareCnameTarget          string                           `json:"cloudflare_cname_target"`
+	DomainMainlandTarget           string                           `json:"domain_mainland_target"`
+	EdgeNodeIPs                    []string                         `json:"edge_node_ips"`
 	WildcardCerts                  []adtyEdgeManifestWildcardDigest `json:"wildcard_certs"`
 	WildcardDegradedRoots          []string                         `json:"wildcard_degraded_roots,omitempty"`
 	CustomDomains                  []adtyEdgeManifestCustomDigest   `json:"custom_domains"`
@@ -615,6 +615,20 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			Order("adty_site_domains.hostname ASC").Scan(&subRows).Error; err != nil {
 			return nil, "", false, err
 		}
+		// Track every site that already has a materialized platform site-domain row
+		// (regardless of status/desired_state) so never-activated/removed closed
+		// domains are never re-admitted by the legacy adty_sites fallback loop.
+		var materializedIDs []int
+		if err := model.DB.WithContext(ctx).Table("adty_site_domains").
+			Distinct("site_id").
+			Where("managed_by = ? AND role = ?", "platform", model.AdtySiteDomainRoleSite).
+			Pluck("site_id", &materializedIDs).Error; err != nil {
+			return nil, "", false, err
+		}
+		materializedSiteSet := make(map[int]bool, len(materializedIDs))
+		for _, sid := range materializedIDs {
+			materializedSiteSet[sid] = true
+		}
 		subSeen := make(map[string]bool, len(subRows))
 		subs := make([]string, 0, len(subRows))
 		redirectSeen := make(map[string]bool)
@@ -628,9 +642,10 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			if !ok || firstLabel == "" || !rootSet[rest] {
 				continue
 			}
-			// GAP-P2-05: Closed platform subdomains (and redirect_only platform subdomains)
-			// must be emitted under redirect_only_platform_subdomains (never cached/served as active).
+			// GAP-P2-05 / R6-P2-07: Closed platform subdomains (and redirect_only platform subdomains)
+			// must be emitted ONLY under redirect_only_platform_subdomains (mark subSeen to prevent dual emission).
 			if r.SiteStatus == model.AdtySiteStatusClosed || r.DesiredState == "redirect_only" {
+				subSeen[h] = true
 				if !redirectSeen[h] {
 					redirectSeen[h] = true
 					redirectSubs = append(redirectSubs, h)
@@ -641,21 +656,25 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			subs = append(subs, h)
 		}
 		// Also include active/closing/closed sites' default platform subdomains directly from adty_sites
-		// so subsites without a materialized adty_site_domains platform row are properly routed.
+		// ONLY for legacy/non-automated subsites that have no materialized platform site-domain row.
 		type activeSiteSubRow struct {
+			Id         int    `gorm:"column:id"`
 			Subdomain  string `gorm:"column:subdomain"`
 			RootDomain string `gorm:"column:root_domain"`
 			Status     string `gorm:"column:status"`
 		}
 		var siteRows []activeSiteSubRow
 		if err := model.DB.WithContext(ctx).Table("adty_sites").
-			Select("subdomain, root_domain, status").
+			Select("id, subdomain, root_domain, status").
 			Where("status IN ? AND subdomain <> ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing, model.AdtySiteStatusClosed}, "").
 			Find(&siteRows).Error; err != nil {
 			return nil, "", false, err
 		}
 		primaryRoot := roots[0]
 		for _, sr := range siteRows {
+			if materializedSiteSet[sr.Id] {
+				continue
+			}
 			label := strings.ToLower(strings.TrimSpace(sr.Subdomain))
 			root := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(sr.RootDomain)), ".")
 			if root == "" {
@@ -750,21 +769,21 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 
 	// Build canonical digest payload without decrypting private keys.
 	digestPayload := adtyEdgeManifestDigestPayload{
-		EdgeMainlandEnabled:        manifest.EdgeMainlandEnabled,
-		PlatformRootDomains:        manifest.PlatformRootDomains,
+		EdgeMainlandEnabled:            manifest.EdgeMainlandEnabled,
+		PlatformRootDomains:            manifest.PlatformRootDomains,
 		PlatformSubdomainsEnforced:     manifest.PlatformSubdomainsEnforced,
 		PlatformSubdomains:             manifest.PlatformSubdomains,
 		RedirectOnlyPlatformSubdomains: manifest.RedirectOnlyPlatformSubdomains,
 		MainSiteHost:                   manifest.MainSiteHost,
-		RejectedHosts:              manifest.RejectedHosts,
-		APISubdomainRegex:          manifest.APISubdomainRegex,
-		FallbackOrigin:             manifest.FallbackOrigin,
-		CloudflareCnameTarget:      manifest.CloudflareCnameTarget,
-		DomainMainlandTarget:       manifest.DomainMainlandTarget,
-		EdgeNodeIPs:                manifest.EdgeNodeIPs,
-		WildcardCerts:              make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows)),
-		WildcardDegradedRoots:      manifest.WildcardDegradedRoots,
-		CustomDomains:              make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
+		RejectedHosts:                  manifest.RejectedHosts,
+		APISubdomainRegex:              manifest.APISubdomainRegex,
+		FallbackOrigin:                 manifest.FallbackOrigin,
+		CloudflareCnameTarget:          manifest.CloudflareCnameTarget,
+		DomainMainlandTarget:           manifest.DomainMainlandTarget,
+		EdgeNodeIPs:                    manifest.EdgeNodeIPs,
+		WildcardCerts:                  make([]adtyEdgeManifestWildcardDigest, 0, len(usableWildcardRows)),
+		WildcardDegradedRoots:          manifest.WildcardDegradedRoots,
+		CustomDomains:                  make([]adtyEdgeManifestCustomDigest, 0, len(candidates)),
 	}
 	for _, cert := range usableWildcardRows {
 		digestPayload.WildcardCerts = append(digestPayload.WildcardCerts, adtyEdgeManifestWildcardDigest{

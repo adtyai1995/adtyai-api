@@ -136,13 +136,13 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 	for i := range sites {
 		site := &sites[i]
 		snapshot.byId[site.Id] = site
-		snapshot.byHost[strings.ToLower(site.Subdomain+"."+site.RootDomain)] = site
 	}
 	fixedBySite := make(map[int]model.AdtySiteDomain)
-	// S05-P1-07: Coalesce all 3 adty_site_domains queries into one table scan.
+	platformSiteBySite := make(map[int]model.AdtySiteDomain)
+	// S05-P1-07 / R6-P2-07: Coalesce all adty_site_domains queries into one table scan.
 	var allDomains []model.AdtySiteDomain
 	if err := model.DB.Select("id", "site_id", "hostname", "managed_by", "role", "status", "desired_state").
-		Where("status = ? OR (managed_by = ? AND role = ?)", model.AdtySiteDomainActive, "platform", model.AdtySiteDomainRoleBaseURL).
+		Where("status = ? OR (managed_by = ? AND role IN ?)", model.AdtySiteDomainActive, "platform", []string{model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainRoleSite}).
 		Order("id ASC").
 		Find(&allDomains).Error; err != nil {
 		common.SysError(common.LogText("load adty site domains failed: %s", err.Error()))
@@ -154,6 +154,9 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 		if domain.ManagedBy == "platform" && domain.Role == model.AdtySiteDomainRoleBaseURL {
 			fixedBySite[domain.SiteId] = domain
 		}
+		if domain.ManagedBy == "platform" && domain.Role == model.AdtySiteDomainRoleSite {
+			platformSiteBySite[domain.SiteId] = domain
+		}
 		if domain.Status == model.AdtySiteDomainActive {
 			if domain.ManagedBy != "platform" {
 				if site, ok := snapshot.byId[domain.SiteId]; ok && host != "" {
@@ -164,6 +167,16 @@ func buildAdtySiteSnapshot(now time.Time, redisVer string) *adtySiteSnapshot {
 				snapshot.apiOnly[host] = true
 			}
 		}
+	}
+	for i := range sites {
+		site := &sites[i]
+		ps := platformSiteBySite[site.Id]
+		if ps.Id > 0 && (ps.DesiredState == "removed" || ps.Status == model.AdtySiteDomainRemoved ||
+			(site.Status == model.AdtySiteStatusClosed && ps.Status != model.AdtySiteDomainActive)) {
+			// Never-activated or removed platform site domains must return 404 rather than 302.
+			continue
+		}
+		snapshot.byHost[strings.ToLower(site.Subdomain+"."+site.RootDomain)] = site
 	}
 	cnameTarget := resellerSetting().CnameTarget
 	fallbackOrigin := resellerSetting().FallbackOrigin

@@ -267,20 +267,37 @@ func GetAdtySiteCommissions(c *gin.Context) {
 	}
 	names := loadAdtyUserDisplayMap(ids...)
 	negBySite := make(map[int]decimal.Decimal)
-	for _, view := range views {
-		if _, seen := negBySite[view.SiteId]; seen {
-			continue
+	freeBySite := make(map[int]decimal.Decimal)
+	rowFree := make([]decimal.Decimal, len(views))
+	for i, view := range views {
+		if _, seen := negBySite[view.SiteId]; !seen {
+			neg, negErr := service.GetAdtySiteInvitePendingNegativeUSD(view.SiteId, view.InviterId)
+			if negErr != nil {
+				common.ApiError(c, negErr)
+				return
+			}
+			negBySite[view.SiteId] = neg
 		}
-		neg, negErr := service.GetAdtySiteInvitePendingNegativeUSD(view.SiteId, view.InviterId)
-		if negErr != nil {
-			common.ApiError(c, negErr)
-			return
+		free := service.SiteInviteCommissionWithdrawableAmount(&view.AdtySiteInviteCommission, now).Round(8)
+		if free.IsNegative() {
+			free = decimal.Zero
 		}
-		negBySite[view.SiteId] = neg
+		rowFree[i] = free
+		freeBySite[view.SiteId] = freeBySite[view.SiteId].Add(free)
 	}
+	netBySite := make(map[int]decimal.Decimal, len(freeBySite))
+	netBySiteStr := make(map[string]string, len(freeBySite))
+	negBySiteStr := make(map[string]string, len(negBySite))
 	totalNeg := decimal.Zero
-	for _, neg := range negBySite {
+	for siteID, neg := range negBySite {
 		totalNeg = totalNeg.Add(neg)
+		negBySiteStr[strconv.Itoa(siteID)] = neg.Round(8).String()
+		net := freeBySite[siteID].Sub(neg).Round(8)
+		if net.IsNegative() {
+			net = decimal.Zero
+		}
+		netBySite[siteID] = net
+		netBySiteStr[strconv.Itoa(siteID)] = net.String()
 	}
 	items := make([]adtySiteCommissionCustomerItem, len(views))
 	for i, view := range views {
@@ -288,7 +305,12 @@ func GetAdtySiteCommissions(c *gin.Context) {
 		if pendingWithdrawal.IsNegative() {
 			pendingWithdrawal = decimal.Zero
 		}
-		withdrawable := service.SiteInviteCommissionWithdrawableAmount(&view.AdtySiteInviteCommission, now).Sub(negBySite[view.SiteId]).Round(8)
+		// Per-row withdrawable is capped by the site's net withdrawable total
+		// (site-level pending_negative_usd deducted ONCE across the site, not per row).
+		withdrawable := rowFree[i]
+		if siteNet := netBySite[view.SiteId]; withdrawable.GreaterThan(siteNet) {
+			withdrawable = siteNet
+		}
 		if withdrawable.IsNegative() {
 			withdrawable = decimal.Zero
 		}
@@ -320,7 +342,12 @@ func GetAdtySiteCommissions(c *gin.Context) {
 			InviteeUsername:      names[view.InviteeId],
 		}
 	}
-	common.ApiSuccess(c, gin.H{"items": items, "pending_negative_usd": totalNeg.Round(8).String()})
+	common.ApiSuccess(c, gin.H{
+		"items":                    items,
+		"pending_negative_usd":     totalNeg.Round(8).String(),
+		"pending_negative_by_site": negBySiteStr,
+		"net_withdrawable_by_site": netBySiteStr,
+	})
 }
 
 func PostAdtySiteCommissionConvert(c *gin.Context) {
