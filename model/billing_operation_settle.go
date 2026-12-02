@@ -16,6 +16,33 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 	applied := false
 	var reviewHoldSiteID int
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// R9-P1-01: Pre-lock the entire request billing family (request:*, direct:*,
+		// violation:*, hold:*) in strict ascending operation_key order BEFORE acquiring
+		// any single row lock, matching syncAdtyBillingHoldForOperationTx to prevent
+		// AB-BA deadlocks across concurrent settlements and hold backfill sweeps.
+		var peek struct {
+			UserId int
+		}
+		if err := tx.Model(&BillingOperation{}).Select("user_id").Where("operation_key = ?", key).Limit(1).Scan(&peek).Error; err != nil {
+			return err
+		}
+		if peek.UserId > 0 {
+			if reqID := billingHoldRequestIDFromOperationKey(key); reqID != "" {
+				rootKey := "request:" + reqID
+				holdKey := "hold:" + reqID
+				directPrefix := "direct:" + reqID + ":%"
+				violationPrefix := "violation:" + reqID + ":%"
+				var familyPreLock []BillingOperation
+				if err := lockForUpdate(tx).
+					Select("operation_key").
+					Where("user_id = ? AND (operation_key IN ? OR operation_key LIKE ? OR operation_key LIKE ? OR earning_root_key IN ?)",
+						peek.UserId, []string{rootKey, reqID, holdKey, key}, directPrefix, violationPrefix, []string{reqID, rootKey}).
+					Order("operation_key ASC").
+					Find(&familyPreLock).Error; err != nil {
+					return err
+				}
+			}
+		}
 		if err := lockForUpdate(tx).Where("operation_key = ?", key).First(&row).Error; err != nil {
 			return err
 		}

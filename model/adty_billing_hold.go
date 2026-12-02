@@ -73,6 +73,7 @@ func RecordAdtyBillingHoldTx(tx *gorm.DB, userID int, requestID string, shortfal
 	var existing []BillingOperation
 	if err := lockForUpdate(tx).
 		Where("operation_key IN ?", []string{rootKey, requestID, holdKey}).
+		Order("operation_key ASC").
 		Find(&existing).Error; err != nil {
 		return err
 	}
@@ -91,6 +92,7 @@ func RecordAdtyBillingHoldTx(tx *gorm.DB, userID int, requestID string, shortfal
 		}
 		if err := lockForUpdate(tx).
 			Where("operation_key IN ?", []string{rootKey, requestID, holdKey}).
+			Order("operation_key ASC").
 			Find(&existing).Error; err != nil {
 			return err
 		}
@@ -157,38 +159,10 @@ func syncAdtyBillingHoldForOperationTx(tx *gorm.DB, op *BillingOperation, fromBa
 	directPrefix := "direct:" + reqID + ":%"
 	violationPrefix := "violation:" + reqID + ":%"
 
-	var rootOps []BillingOperation
-	if err := tx.Select("operation_key", "state", "shortfall", "stream_wallet_quota").
-		Where("user_id = ? AND operation_key IN ? AND state IN ?",
-			op.UserId, []string{rootKey, reqID}, []string{BillingSettled, BillingRefunded}).
-		Find(&rootOps).Error; err != nil {
-		return err
-	}
-	totalShortfall := max(0, op.Shortfall)
-	rootFinalized := false
-	if len(rootOps) > 0 {
-		rootFinalized = true
-		var sum int64
-		q := tx.Model(&BillingOperation{}).
-			Select("COALESCE(SUM(shortfall), 0)").
-			Where("user_id = ? AND state = ? AND shortfall > 0 AND kind <> ? AND (operation_key = ? OR operation_key = ? OR (earning_root_key IN ? AND operation_key NOT LIKE ?))",
-				op.UserId, BillingSettled, BillingKindHold, reqID, rootKey, []string{reqID, rootKey}, "direct:%")
-		if err := q.Scan(&sum).Error; err != nil {
-			return err
-		}
-		totalShortfall = int(max(0, sum))
-	} else {
-		var sum int64
-		if err := tx.Model(&BillingOperation{}).
-			Select("COALESCE(SUM(shortfall), 0)").
-			Where("user_id = ? AND state = ? AND shortfall > 0 AND kind <> ? AND (operation_key = ? OR operation_key = ? OR operation_key LIKE ? OR earning_root_key IN ?)",
-				op.UserId, BillingSettled, BillingKindHold, reqID, rootKey, directPrefix, []string{reqID, rootKey}).
-			Scan(&sum).Error; err != nil {
-			return err
-		}
-		totalShortfall = int(max(0, sum))
-	}
-
+	// R9-P1-01: Acquire the unified ascending operation_key FOR UPDATE lock across
+	// the entire request family FIRST, then derive rootFinalized and totalShortfall
+	// from the locked rows so concurrent settlements and backfill sweeps never suffer
+	// AB-BA deadlocks or stale unlocked-read overwrites.
 	var family []BillingOperation
 	if err := lockForUpdate(tx).
 		Where("user_id = ? AND (operation_key IN ? OR operation_key LIKE ? OR operation_key LIKE ? OR earning_root_key IN ?)",
@@ -200,6 +174,25 @@ func syncAdtyBillingHoldForOperationTx(tx *gorm.DB, op *BillingOperation, fromBa
 	if len(family) == 0 {
 		return nil
 	}
+	rootFinalized := false
+	for _, row := range family {
+		if (row.OperationKey == rootKey || row.OperationKey == reqID) &&
+			(row.State == BillingSettled || row.State == BillingRefunded) {
+			rootFinalized = true
+			break
+		}
+	}
+	var sum int64
+	for _, row := range family {
+		if row.State != BillingSettled || row.Shortfall <= 0 || row.Kind == BillingKindHold {
+			continue
+		}
+		if rootFinalized && strings.HasPrefix(row.OperationKey, "direct:") {
+			continue
+		}
+		sum += int64(row.Shortfall)
+	}
+	totalShortfall := int(max(0, sum))
 	target := pickCanonicalBillingHoldOp(family, rootKey, reqID, holdKey)
 	if target.OperationKey == "" {
 		target = *op
@@ -312,12 +305,19 @@ func HasOpenAdtyBillingHoldTx(tx *gorm.DB, userID int) (bool, error) {
 		Where("user_id = ? AND (payer_kind = '' OR payer_kind = ? OR payer_kind IS NULL)", userID, BillingPayerPersonal).
 		Where("(hold_status = ? OR (state = ? AND shortfall > 0 AND hold_status <> ?))",
 			AdtyBillingHoldOpen, BillingSettled, AdtyBillingHoldResolved)
-	// Exclude direct:* chunks whose root request:<id> is already settled/refunded (or resolved).
+	// Exclude direct:* chunks whose root request:<id> is already settled/refunded,
+	// and exclude violation:* children whose canonical root request:<id> already
+	// carries the family hold_status (open or resolved) (R9-P1-02).
 	q = q.Where("NOT (billing_operations.operation_key LIKE 'direct:%' AND EXISTS ("+
 		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id "+
 		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' "+
 		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%')))",
 		BillingSettled, BillingRefunded)
+	q = q.Where("NOT (billing_operations.operation_key LIKE 'violation:%' AND EXISTS ("+
+		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id "+
+		"AND root.hold_status IN (?, ?) AND root.operation_key LIKE 'request:%' "+
+		"AND (root.operation_key = billing_operations.earning_root_key OR billing_operations.operation_key LIKE ('violation:' || SUBSTR(root.operation_key, 9) || ':%'))))",
+		AdtyBillingHoldOpen, AdtyBillingHoldResolved)
 	return adtyRowExists(q)
 }
 
@@ -338,13 +338,21 @@ func BackfillMissingAdtyBillingHolds(ctx context.Context, limit int) error {
 		limit = 100
 	}
 	var ops []BillingOperation
+	// R9-P1-02: Exclude both direct:* and violation:* child rows whose canonical
+	// root request:<id> already holds open/resolved hold_status (or settled/refunded
+	// for direct:*) so resolved/synced violation:* rows never starve the LIMIT 100 queue.
 	directRootMatchExpr := "billing_operations.operation_key LIKE 'direct:%' AND EXISTS (" +
 		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id " +
-		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' " +
+		"AND (root.state IN (?, ?) OR root.hold_status IN (?, ?)) AND root.operation_key LIKE 'request:%' " +
 		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%'))"
+	violationRootMatchExpr := "billing_operations.operation_key LIKE 'violation:%' AND EXISTS (" +
+		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id " +
+		"AND root.hold_status IN (?, ?) AND root.operation_key LIKE 'request:%' " +
+		"AND (root.operation_key = billing_operations.earning_root_key OR billing_operations.operation_key LIKE ('violation:' || SUBSTR(root.operation_key, 9) || ':%')))"
 	if err := DB.WithContext(ctx).
 		Where("state = ? AND shortfall > 0 AND hold_status = ''", BillingSettled).
-		Where("NOT ("+directRootMatchExpr+")", BillingSettled, BillingRefunded).
+		Where("NOT ("+directRootMatchExpr+")", BillingSettled, BillingRefunded, AdtyBillingHoldOpen, AdtyBillingHoldResolved).
+		Where("NOT ("+violationRootMatchExpr+")", AdtyBillingHoldOpen, AdtyBillingHoldResolved).
 		Order("updated_at, operation_key").
 		Limit(limit).
 		Find(&ops).Error; err != nil {

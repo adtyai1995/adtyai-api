@@ -710,8 +710,8 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
-		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage {
-			return common.NewMessage("Only risk-held or pending-coverage commissions can be released")
+		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage && row.Status != model.AdtySiteCommissionCovered {
+			return common.NewMessage("Only risk-held, pending-coverage, or covered commissions can be released")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
 			return err
@@ -734,6 +734,9 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 					"clawed_usd":       row.AmountUSD,
 					"observation_days": int64(0),
 				}).Error; err != nil {
+					return err
+				}
+				if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {
 					return err
 				}
 				var auditErr error
@@ -765,8 +768,10 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 				return err
 			}
 		}
-		if err := coverAdtySiteInviteCommissionTx(tx, row.Id, time.Now(), true); err != nil {
-			return err
+		if row.Status != model.AdtySiteCommissionCovered {
+			if err := coverAdtySiteInviteCommissionTx(tx, row.Id, time.Now(), true); err != nil {
+				return err
+			}
 		}
 		var afterRaw model.ReferralCommission
 		if err := tx.First(&afterRaw, row.Id).Error; err != nil {
@@ -774,10 +779,20 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 		}
 		after := afterRaw.ToAdtySiteInviteCommission()
 		if after.Status == model.AdtySiteCommissionCovered {
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Update("status", model.AdtySiteCommissionAvailable).Error; err != nil {
+			nowUnix := time.Now().Unix()
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Updates(map[string]any{
+				"status":           model.AdtySiteCommissionAvailable,
+				"observation_days": int64(0),
+				"available_at":     nowUnix,
+			}).Error; err != nil {
 				return err
 			}
 			after.Status = model.AdtySiteCommissionAvailable
+		}
+		if after.Status == model.AdtySiteCommissionAvailable || after.Status == model.AdtySiteCommissionClawedBack {
+			if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {
+				return err
+			}
 		}
 		var auditErr error
 		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, adminID, site.Id, "site_invite_commission", strconv.FormatInt(row.Id, 10),
@@ -841,8 +856,8 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			return err
 		}
 		row := rawRow.ToAdtySiteInviteCommission()
-		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage {
-			return common.NewMessage("Only risk-held or pending-coverage commissions can be voided")
+		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage && row.Status != model.AdtySiteCommissionCovered {
+			return common.NewMessage("Only risk-held, pending-coverage, or covered commissions can be voided")
 		}
 		beforeStatus := row.Status
 		now := time.Now()
@@ -855,6 +870,32 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			}).Error; err != nil {
 				return err
 			}
+		} else if row.Status == model.AdtySiteCommissionCovered {
+			// R9-P1-06: Closed-site covered commissions (e.g. affiliate settlement_enabled=false)
+			// must be voidable by platform admins, releasing any held owner wallet funds back
+			// so margin refunds and archived owner deletion are never permanently deadlocked.
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+				return err
+			}
+			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+			holdTotal := row.EarningsHoldUSD.Add(row.MarginHoldUSD).Round(8)
+			if holdTotal.IsPositive() {
+				if err := consumeSiteCommissionHoldTx(tx, &row, holdTotal, true, fmt.Sprintf("closed-void:%d", row.Id)); err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
+				"status":            finalStatus,
+				"clawed_usd":        newClawed,
+				"covered_usd":       decimal.Zero,
+				"earnings_hold_usd": decimal.Zero,
+				"margin_hold_usd":   decimal.Zero,
+			}).Error; err != nil {
+				return err
+			}
+			row.CoveredUSD = decimal.Zero
 		} else {
 			target := siteCommissionNetTargetUSD(&row)
 			uncovered := target.Sub(row.CoveredUSD)
@@ -882,6 +923,9 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 				}
 			}
 		}
+		if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {
+			return err
+		}
 		var auditErr error
 		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, adminID, site.Id, "site_invite_commission", strconv.FormatInt(row.Id, 10),
 			"adty.site_invite_commission.closed_void", strings.TrimSpace(reason), "", ip,
@@ -907,6 +951,34 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	return nil
+}
+
+// resolveClosedSiteCommissionShortfallAnomalyTx closes any open/reviewing
+// closed_site_commission_shortfall disposition once the underlying closed-site
+// invite commission reaches a terminal or available state (R5-C1-01).
+func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, commissionID int64, adminID int, reason string) error {
+	if tx == nil || siteID <= 0 || commissionID <= 0 {
+		return nil
+	}
+	hasAnom, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
+	if err != nil || !hasAnom {
+		return err
+	}
+	ref := fmt.Sprintf("site:%d:comm:%d", siteID, commissionID)
+	note := strings.TrimSpace(reason)
+	if note == "" {
+		note = "Closed-site invite commission resolved by admin"
+	}
+	if len(note) > 255 {
+		note = note[:255]
+	}
+	return tx.Model(&model.AdtyAnomalyDisposition{}).
+		Where("kind = ? AND ref = ? AND status IN ?", "closed_site_commission_shortfall", ref, []string{"open", "reviewing"}).
+		Updates(map[string]any{
+			"status":      "resolved",
+			"operator_id": adminID,
+			"note":        note,
+		}).Error
 }
 
 // ReleaseAdtySiteInviteCommissions marks covered rows available after observation.

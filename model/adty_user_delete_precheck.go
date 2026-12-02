@@ -80,6 +80,14 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 	} else if blocked {
 		return ErrUserDeleteInFlightBilling
 	}
+	// R9-P1-07: Block deletion while unsettled operating/consume principal events
+	// remain for this user so forfeiture cannot drift operating wallet balances or
+	// swallow earned referral commissions prior to hourly settlement.
+	if blocked, err := userDeleteHasRows(tx, &AdtyOperatingPrincipalEvent{}, "user_id = ? AND settled = ?", userId, false); err != nil {
+		return err
+	} else if blocked {
+		return ErrUserDeleteInFlightBilling
+	}
 	if hasHold, err := HasOpenAdtyBillingHoldTx(tx, userId); err != nil {
 		return err
 	} else if hasHold {
@@ -255,6 +263,11 @@ func userHasOpenTeamShortfallTx(tx *gorm.DB, userId int, teamIDs []int64) (bool,
 		"AND root.state IN (?, ?) AND root.operation_key LIKE 'request:%' "+
 		"AND billing_operations.operation_key LIKE ('direct:' || SUBSTR(root.operation_key, 9) || ':%')))",
 		BillingSettled, BillingRefunded)
+	opQ = opQ.Where("NOT (billing_operations.operation_key LIKE 'violation:%' AND EXISTS ("+
+		"SELECT 1 FROM billing_operations root WHERE root.user_id = billing_operations.user_id "+
+		"AND root.hold_status IN (?, ?) AND root.operation_key LIKE 'request:%' "+
+		"AND (root.operation_key = billing_operations.earning_root_key OR billing_operations.operation_key LIKE ('violation:' || SUBSTR(root.operation_key, 9) || ':%'))))",
+		AdtyBillingHoldOpen, AdtyBillingHoldResolved)
 	return adtyRowExists(opQ)
 }
 
@@ -412,7 +425,7 @@ func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, err
 		return false, nil
 	}
 	return adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
-		Joins("JOIN payment_orders ON payment_orders.trade_no = adty_payment_orphan_events.reference_id").
+		Joins("JOIN payment_orders ON (payment_orders.trade_no = adty_payment_orphan_events.reference_id OR adty_payment_orphan_events.reference_id LIKE ('channel:%:' || payment_orders.trade_no))").
 		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND payment_orders.user_id = ? AND payment_orders.status IN ?",
 			PaymentOrphanStatusPendingReview, "", userId, userDeleteUnfinishedTopUpStatuses,
 		))
@@ -495,8 +508,8 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 			continue
 		}
 		exists, err := adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
-			Where("status = ? AND (reference_id IS NULL OR reference_id = ?) AND provider = ? AND session_id IN ?",
-				PaymentOrphanStatusPendingReview, "", provider, uniqueVouchers,
+			Where("status = ? AND (reference_id IS NULL OR reference_id = ? OR reference_id LIKE ?) AND provider = ? AND session_id IN ?",
+				PaymentOrphanStatusPendingReview, "", "channel:%", provider, uniqueVouchers,
 			))
 		if err != nil {
 			return false, err
@@ -654,7 +667,7 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 	if hasOrphan && hasOrder {
 		var openOrphans int64
 		if err := tx.Model(&PaymentOrphanEvent{}).
-			Where("status = ? AND EXISTS (SELECT 1 FROM payment_orders a WHERE a.site_id IN ? AND (a.trade_no = adty_payment_orphan_events.reference_id OR (adty_payment_orphan_events.session_id <> '' AND a.trade_no = adty_payment_orphan_events.session_id)))",
+			Where("status = ? AND EXISTS (SELECT 1 FROM payment_orders a WHERE a.site_id IN ? AND (a.trade_no = adty_payment_orphan_events.reference_id OR adty_payment_orphan_events.reference_id LIKE ('channel:%:' || a.trade_no) OR (adty_payment_orphan_events.session_id <> '' AND (a.trade_no = adty_payment_orphan_events.session_id OR (a.provider = adty_payment_orphan_events.provider AND (a.gateway_trade_id = adty_payment_orphan_events.session_id OR a.paid_tx_hash = adty_payment_orphan_events.session_id))))))",
 				PaymentOrphanStatusPendingReview, closedSiteIDs).
 			Count(&openOrphans).Error; err != nil {
 			return err
@@ -663,7 +676,7 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
 	}
-	// 5b. No pending/pending_review gift fulfillments or pending_coverage/risk_held site_invite commissions.
+	// 5b. No pending/pending_review gift fulfillments or pending_coverage/risk_held/covered site_invite commissions.
 	if hasGift, err := AdtyTableExists(tx, &AdtyGiftFulfillment{}); err != nil {
 		return err
 	} else if hasGift {
@@ -683,7 +696,7 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 		var openComms int64
 		if err := tx.Model(&ReferralCommission{}).
 			Where("program_kind = ? AND site_id IN ? AND status IN ?",
-				ReferralProgramSiteInvite, closedSiteIDs, []string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld}).
+				ReferralProgramSiteInvite, closedSiteIDs, []string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld, AdtySiteCommissionCovered}).
 			Count(&openComms).Error; err != nil {
 			return err
 		}

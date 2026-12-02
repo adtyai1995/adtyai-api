@@ -715,7 +715,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("program_kind = ? AND site_id = ? AND status IN ?",
 					model.ReferralProgramSiteInvite, site.Id,
-					[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld}).
+					[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld, model.AdtySiteCommissionCovered}).
 				Count(&openSiteInviteComms).Error; err != nil {
 				return err
 			}

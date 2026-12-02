@@ -130,15 +130,27 @@ func lockAdtyRefundOrderForActorTx(tx *gorm.DB, tradeNo string, actor AdtyRefund
 		}
 	}
 	var inviterID int
-	if ext.TeamId == 0 && ext.SiteId > 0 {
-		hasSiteInviteCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
+	if ext.TeamId == 0 {
+		hasCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
 		if err != nil {
 			return nil, err
 		}
-		if hasSiteInviteCommTable {
+		if hasCommTable {
 			var commStub ReferralCommission
-			if err := tx.Select("affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
-				return nil, err
+			if ext.SiteId > 0 {
+				if err := tx.Select("affiliate_user_id").Where("program_kind = ? AND source_trade_no = ?", ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&commStub).Error; err != nil {
+					return nil, err
+				}
+			} else {
+				// R9-P2-07: Pre-lock legacy R-49-pre main-site topup affiliate in ascending
+				// user_id order BEFORE AdtyManualRefund so adtyReferralAfterRefundTx never
+				// back-locks User descending after AdtyManualRefund.
+				if err := tx.Select("affiliate_user_id").
+					Where("program_kind IN ? AND source_type = ? AND source_trade_no = ?",
+						[]string{"", ReferralProgramMain}, "topup", ext.TradeNo).
+					Limit(1).Find(&commStub).Error; err != nil {
+					return nil, err
+				}
 			}
 			if commStub.AffiliateUserId > 0 && commStub.AffiliateUserId != ext.UserId {
 				inviterID = commStub.AffiliateUserId

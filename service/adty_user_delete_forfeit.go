@@ -335,6 +335,30 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 					return err
 				}
 			}
+			// R9-P1-07: Never silently drop an operating principal deficit during account
+			// deletion forfeiture; surface any uncovered gap as an operating_shortfall anomaly.
+			if shortfall := requestedUSD.Sub(debitUSD).Round(8); shortfall.IsPositive() {
+				if hasAnom, anomErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); anomErr != nil {
+					return anomErr
+				} else if hasAnom {
+					if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
+						Kind:       AdtyAnomalyOperatingShortfall,
+						Ref:        fmt.Sprintf("site:%d:del-forfeit:%d", sid, userId),
+						SiteID:     sid,
+						AccountID:  userId,
+						Difference: shortfall.String(),
+						Evidence: mustAnomalyEvidence(map[string]any{
+							"site_id":       sid,
+							"user_id":       userId,
+							"requested_usd": requestedUSD.String(),
+							"debited_usd":   debitUSD.String(),
+							"shortfall_usd": shortfall.String(),
+						}),
+					}); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 

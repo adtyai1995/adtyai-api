@@ -216,6 +216,15 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 				if over.IsPositive() {
 					marginGap = over
 				}
+				// R9-P2-02: Also flag negative margin balance or total holds exceeding
+				// balance on active/closing sites (not only closed sites).
+				totalFrozen := wallet.FrozenUSD.Add(wallet.ExcessFrozenUSD)
+				if wallet.Balance.IsNegative() {
+					marginGap = decimal.Max(marginGap, wallet.Balance.Abs())
+				}
+				if totalFrozen.GreaterThan(wallet.Balance) {
+					marginGap = decimal.Max(marginGap, totalFrozen.Sub(wallet.Balance))
+				}
 			}
 		}
 	}

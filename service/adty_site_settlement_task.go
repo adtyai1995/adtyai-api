@@ -204,9 +204,20 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 				holdPositive = true
 			}
 		}
-		// R7-004: Pre-lock earnings wallet BEFORE AdtySiteEarningDaily so lock order
-		// matches ApplyBillingSettlement / upsertAdtySiteEarningTx.
-		if err := preLockAdtySiteWalletsTx(tx, siteId, model.AdtySiteWalletEarnings); err != nil {
+		// R9-P2-03: Ensure the site owner's ReferralAffiliate row exists BEFORE locking
+		// AdtySiteWallet / AdtySiteEarningDaily to preserve Canonical Lock Order #8.
+		if site.OwnerUserId > 0 {
+			if err := ensureAdtyOwnerAffiliateTx(tx, site.OwnerUserId); err != nil {
+				return err
+			}
+		}
+		// R7-004 / R9-P2-03: Pre-lock earnings (and margin for closed sites so residual
+		// negative settlement can settle against unoccupied margin) BEFORE AdtySiteEarningDaily.
+		walletKinds := []string{model.AdtySiteWalletEarnings}
+		if site.Status == model.AdtySiteStatusClosed {
+			walletKinds = append(walletKinds, model.AdtySiteWalletMargin)
+		}
+		if err := preLockAdtySiteWalletsTx(tx, siteId, walletKinds...); err != nil {
 			return err
 		}
 		var rows []model.AdtySiteEarningDaily
@@ -230,12 +241,6 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 			return err
 		}
 		for _, group := range groups {
-			// 仍然确保站长有推广员行：`SiteOwnerSince` 是「停止计佣」的判据
-			// （`service/referral_commission.go:71`），这条不能省。
-			// **但不往那个佣金账户记钱**——见下面。
-			if _, err := adtyOwnerAccountTx(tx, group.OwnerID); err != nil {
-				return err
-			}
 			walletTotal := decimal.Zero
 			ids := make([]int64, 0, len(group.Rows))
 			for _, row := range group.Rows {
@@ -304,6 +309,11 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 					if carry.IsPositive() {
 						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
 							return err
+						}
+						if site.Status == model.AdtySiteStatusClosed {
+							if err := settleAdtySiteCloseResidualNegativeTx(tx, &site, fmt.Sprintf("legacy-settle:%d:%x", site.Id, sha256.Sum256([]byte(batchKey)))); err != nil {
+								return err
+							}
 						}
 					}
 				}
@@ -708,6 +718,39 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 		return nil, eventID, err
 	}
 	return &site, eventID, nil
+}
+
+// ensureAdtyOwnerAffiliateTx ensures the site owner has a main-site ReferralAffiliate
+// row (setting SiteOwnerSince as the referral-commission stop marker) without locking
+// any ReferralCommissionAccount wallet rows, so callers can invoke it BEFORE locking
+// AdtySiteWallet / AdtySiteEarningDaily under Canonical Lock Order #8 (R9-P2-03).
+func ensureAdtyOwnerAffiliateTx(tx *gorm.DB, ownerUserId int) error {
+	if tx == nil || ownerUserId <= 0 {
+		return nil
+	}
+	hasAff, tblErr := model.AdtyTableExists(tx, &model.ReferralAffiliate{})
+	if tblErr != nil || !hasAff {
+		return tblErr
+	}
+	var affiliates []model.ReferralAffiliate
+	if err := tx.Where("site_id = 0 AND user_id = ?", ownerUserId).Limit(1).Find(&affiliates).Error; err != nil {
+		return err
+	}
+	if len(affiliates) > 0 {
+		return nil
+	}
+	code, err := newInviteCode()
+	if err != nil {
+		return err
+	}
+	affiliate := model.ReferralAffiliate{
+		UserId: ownerUserId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "site",
+		AcquisitionEnabled: true, SettlementEnabled: true, WithdrawalEnabled: true, ApprovedAt: time.Now().Unix(), SiteOwnerSince: time.Now().Unix(),
+	}
+	if err := tx.Create(&affiliate).Error; err != nil {
+		return err
+	}
+	return model.CreateReferralCommissionAccountTx(tx, &model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: ownerUserId, SettlementCurrency: "USD"})
 }
 
 // adtyOwnerAccountTx 锁站长的佣金账户；还没有推广员记录时建一个（开站前用户可能没走过 P6）。

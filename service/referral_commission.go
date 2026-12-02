@@ -795,7 +795,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			binding := bindings[0]
 			if !isNegative {
 				var invitee model.User
-				if err := tx.Select("id", "site_id", "role").Where("id = ?", inviteeUserID).First(&invitee).Error; err != nil {
+				if err := tx.Unscoped().Select("id", "site_id", "role").Where("id = ?", inviteeUserID).First(&invitee).Error; err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
 						return markSettled()
 					}

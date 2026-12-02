@@ -221,7 +221,7 @@ func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int) error {
 			return ordErr
 		} else if hasOrders {
 			if err := tx.Model(&model.PaymentOrphanEvent{}).
-				Where("status = ? AND EXISTS (SELECT 1 FROM payment_orders a WHERE a.site_id = ? AND (a.trade_no = adty_payment_orphan_events.reference_id OR (adty_payment_orphan_events.session_id <> '' AND a.trade_no = adty_payment_orphan_events.session_id)))",
+				Where("status = ? AND EXISTS (SELECT 1 FROM payment_orders a WHERE a.site_id = ? AND (a.trade_no = adty_payment_orphan_events.reference_id OR adty_payment_orphan_events.reference_id LIKE ('channel:%:' || a.trade_no) OR (adty_payment_orphan_events.session_id <> '' AND (a.trade_no = adty_payment_orphan_events.session_id OR (a.provider = adty_payment_orphan_events.provider AND (a.gateway_trade_id = adty_payment_orphan_events.session_id OR a.paid_tx_hash = adty_payment_orphan_events.session_id))))))",
 					model.PaymentOrphanStatusPendingReview, siteID).
 				Count(&orphanCount).Error; err != nil {
 				return err
