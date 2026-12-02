@@ -54,6 +54,7 @@ type Draft = {
   min_principal_usd: string
   cost_factor: string
   deposit_usd: string
+  partner_referral_rate: string
   sort_order: string
   enabled: boolean
 }
@@ -64,12 +65,22 @@ const EMPTY_DRAFT: Draft = {
   min_principal_usd: '0',
   cost_factor: '',
   deposit_usd: '0',
+  partner_referral_rate: '',
   sort_order: '0',
   enabled: true,
 }
 
 const DECIMAL = /^\d+(\.\d+)?$/
+const RATE_DECIMAL = /^\d+(\.\d{1,6})?$/
 const INTEGER = /^\d+$/
+
+function isPartnerReferralRateValid(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed === '') return true
+  if (!RATE_DECIMAL.test(trimmed)) return false
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 50
+}
 
 function draftOf(tier: SiteTier): Draft {
   return {
@@ -78,6 +89,7 @@ function draftOf(tier: SiteTier): Draft {
     min_principal_usd: tier.min_principal_usd,
     cost_factor: tier.cost_factor ?? '',
     deposit_usd: tier.deposit_usd,
+    partner_referral_rate: tier.partner_referral_rate ?? '',
     sort_order: String(tier.sort_order),
     enabled: tier.enabled,
   }
@@ -95,7 +107,8 @@ function draftReady(draft: Draft) {
       DECIMAL.test(value.trim())
     ) &&
     DECIMAL.test(discount) &&
-    Number(discount) > 0
+    Number(discount) > 0 &&
+    isPartnerReferralRateValid(draft.partner_referral_rate)
   )
 }
 
@@ -139,6 +152,10 @@ export function SiteTiersPanel() {
           min_consumption_usd: '0',
           cost_factor: draft.cost_factor.trim(),
           deposit_usd: draft.deposit_usd.trim(),
+          partner_referral_rate:
+            draft.partner_referral_rate.trim() === ''
+              ? null
+              : draft.partner_referral_rate.trim(),
           sort_order: Number(draft.sort_order.trim()),
           enabled: draft.enabled,
         },
@@ -164,13 +181,23 @@ export function SiteTiersPanel() {
   const field = (
     key: keyof Omit<Draft, 'enabled'>,
     label: string,
-    options: { decimal?: boolean; readOnly?: boolean; hint?: string } = {}
+    options: {
+      decimal?: boolean
+      readOnly?: boolean
+      hint?: string
+      placeholder?: string
+      error?: string
+    } = {}
   ) => {
     const hintText =
       key === 'code'
         ? t('Level codes can contain up to 32 characters.')
         : options.hint
-    const hintId = hintText ? `site-tier-${key}-hint` : undefined
+    const helperText = options.error || hintText
+    const helperId = helperText ? `site-tier-${key}-hint` : undefined
+    const isInvalid =
+      Boolean(options.error) ||
+      (key === 'code' && [...(draft?.code.trim() ?? '')].length > 32)
     return (
       <div className='flex flex-col gap-1'>
         <Label htmlFor={`site-tier-${key}`}>{label}</Label>
@@ -178,27 +205,37 @@ export function SiteTiersPanel() {
           id={`site-tier-${key}`}
           value={draft?.[key] ?? ''}
           readOnly={options.readOnly}
-          aria-describedby={hintId}
-          aria-invalid={
-            key === 'code' && [...(draft?.code.trim() ?? '')].length > 32
-          }
+          placeholder={options.placeholder}
+          aria-describedby={helperId}
+          aria-invalid={isInvalid}
           inputMode={options.decimal ? 'decimal' : undefined}
           onChange={(event) => setDraft({ [key]: event.target.value })}
         />
-        {hintText && (
-          <p id={hintId} className='text-muted-foreground text-xs'>
-            {hintText}
+        {options.error ? (
+          <p id={helperId} className='text-destructive text-xs'>
+            {options.error}
           </p>
+        ) : (
+          hintText && (
+            <p id={helperId} className='text-muted-foreground text-xs'>
+              {hintText}
+            </p>
+          )
         )}
       </div>
     )
   }
 
+  const partnerRateError =
+    draft && !isPartnerReferralRateValid(draft.partner_referral_rate)
+      ? t('Partner referral rate must be between 0% and 50%')
+      : ''
+
   return (
     <ContentSection
       title={t('Site levels')}
       description={t(
-        'Automatic sites get the highest enabled level whose cumulative net customer top-up principal threshold is met. Levels cannot be deleted; disable a level instead.'
+        'Automatic sites get the highest enabled level where both cumulative net customer top-up principal and margin wallet balance thresholds are met. A level with both thresholds at 0 is the default starter tier on open. Levels cannot be deleted; disable a level instead.'
       )}
       actions={
         <Button
@@ -215,7 +252,7 @@ export function SiteTiersPanel() {
         <LoadingState />
       ) : (
         <StaticDataTable
-          tableClassName='min-w-[860px]'
+          tableClassName='min-w-[980px]'
           tableProps={{ 'aria-label': t('Site levels') }}
           data={rows}
           getRowKey={(row) => row.code}
@@ -238,14 +275,31 @@ export function SiteTiersPanel() {
             {
               id: 'thresholds',
               header: t('Upgrade threshold'),
-              cell: (row) => (
-                <div className='flex flex-col text-xs tabular-nums'>
-                  <span>
-                    {t('Customer net top-up principal')} ≥{' '}
-                    {row.min_principal_usd} USD
-                  </span>
-                </div>
-              ),
+              cell: (row) => {
+                if (
+                  Number(row.min_principal_usd) === 0 &&
+                  Number(row.deposit_usd) === 0
+                ) {
+                  return (
+                    <span className='text-xs font-medium'>
+                      {t('Default starter tier (instant on open)')}
+                    </span>
+                  )
+                }
+                return (
+                  <div className='flex flex-col text-xs tabular-nums'>
+                    <span>
+                      {t('Customer net top-up principal')} ≥{' '}
+                      {row.min_principal_usd} USD
+                    </span>
+                    {Number(row.deposit_usd) > 0 && (
+                      <span className='text-muted-foreground'>
+                        {t('Margin balance')} ≥ {row.deposit_usd} USD
+                      </span>
+                    )}
+                  </div>
+                )
+              },
             },
             {
               id: 'cost',
@@ -258,6 +312,16 @@ export function SiteTiersPanel() {
               header: t('Margin requirement'),
               cellClassName: 'tabular-nums',
               cell: (row) => `${row.deposit_usd} USD`,
+            },
+            {
+              id: 'partner_referral_rate',
+              header: t('Partner referral rate (%)'),
+              cellClassName: 'tabular-nums',
+              cell: (row) =>
+                row.partner_referral_rate != null &&
+                row.partner_referral_rate !== ''
+                  ? `${row.partner_referral_rate}%`
+                  : t('Global default'),
             },
             {
               id: 'status',
@@ -298,7 +362,7 @@ export function SiteTiersPanel() {
         }}
         title={editing?.isNew ? t('Add level') : t('Edit level')}
         description={t(
-          'Saving updates the supply cost factor and margin requirement for sites on this level.'
+          'Saving updates the supply cost factor, margin requirement, and partner referral rate for sites on this level.'
         )}
         contentHeight='auto'
         bodyClassName='grid gap-3 sm:grid-cols-2'
@@ -372,6 +436,16 @@ export function SiteTiersPanel() {
             'Deposit target required in the owner margin wallet; enter 0 if none.'
           ),
         })}
+        <div className='sm:col-span-2'>
+          {field('partner_referral_rate', t('Partner referral rate (%)'), {
+            decimal: true,
+            placeholder: t('Global default'),
+            hint: t(
+              'Optional (0–50%). Leave blank to use the global default rate.'
+            ),
+            error: partnerRateError || undefined,
+          })}
+        </div>
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />
     </ContentSection>

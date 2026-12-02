@@ -28,6 +28,7 @@ import { toast } from 'sonner'
 import type { StaticDataTableColumn } from '@/components/data-table/static/static-data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -50,6 +51,8 @@ import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { formatUsd } from '@/lib/money-bigint'
+import { decimalRateToPercentString } from '@/lib/rate-format'
+import { parsePositiveIntId } from '@/lib/url-validation'
 
 import {
   ADMIN_REFERRAL_PAGE_SIZE,
@@ -58,6 +61,7 @@ import {
   releaseAdminReferralCommission,
   voidAdminReferralCommission,
   type AdminReferralCommission,
+  type AdminReferralCommissionProgramKind,
 } from '../api'
 
 const COMMISSION_STATUSES: ReferralCommissionStatus[] = [
@@ -69,6 +73,42 @@ const COMMISSION_STATUSES: ReferralCommissionStatus[] = [
   'void',
   'clawed_back',
 ]
+
+const CLOSED_SITE_COMMISSION_STATUSES: ReferralCommissionStatus[] = [
+  'risk_held',
+  'pending_coverage',
+  'covered',
+  'available',
+  'frozen',
+  'paid',
+  'void',
+  'clawed_back',
+]
+
+function isActionableCommissionStatus(
+  programKind: AdminReferralCommissionProgramKind,
+  status: string
+): boolean {
+  if (programKind === 'site_invite_closed') {
+    return (
+      status === 'risk_held' ||
+      status === 'pending_coverage' ||
+      status === 'covered'
+    )
+  }
+  return status === 'risk_held'
+}
+
+function formatCommissionRate(
+  rate: number,
+  programKind: AdminReferralCommissionProgramKind
+): string {
+  if (programKind === 'site_invite_closed' && Number.isFinite(rate) && rate <= 1) {
+    const pct = decimalRateToPercentString(String(rate))
+    return pct ? `${pct}%` : `${rate}%`
+  }
+  return `${rate}%`
+}
 
 export type CommissionAffiliateFilter = {
   affiliateId?: number
@@ -86,6 +126,9 @@ export function CommissionsPanel(props: {
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
   const canAdjust = Boolean(props.canAdjust)
+  const [programKind, setProgramKind] =
+    useState<AdminReferralCommissionProgramKind>('main_referral')
+  const [siteIdInput, setSiteIdInput] = useState('')
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
@@ -94,23 +137,37 @@ export function CommissionsPanel(props: {
 
   const affiliateId = props.affiliateFilter?.affiliateId
   const affiliateUserId = props.affiliateFilter?.userId
+  const isClosedSiteMode = programKind === 'site_invite_closed'
 
   useEffect(() => {
+    if (affiliateId || affiliateUserId) {
+      setProgramKind('main_referral')
+      setSiteIdInput('')
+      setStatus('')
+    }
     setPage(1)
   }, [affiliateId, affiliateUserId])
+
+  const trimmedSiteId = siteIdInput.trim()
+  const parsedSiteId = parsePositiveIntId(trimmedSiteId)
+  const siteIdInvalid =
+    isClosedSiteMode && trimmedSiteId !== '' && parsedSiteId === null
 
   const params = {
     p: page,
     page_size: ADMIN_REFERRAL_PAGE_SIZE,
+    program_kind: programKind,
+    site_id: isClosedSiteMode ? (parsedSiteId ?? undefined) : undefined,
     status: status || undefined,
-    affiliate_id: affiliateId,
-    affiliate_user_id: affiliateUserId,
+    affiliate_id: isClosedSiteMode ? undefined : affiliateId,
+    affiliate_user_id: isClosedSiteMode ? undefined : affiliateUserId,
     q: search || undefined,
   }
 
   const query = useAuthQuery({
     queryKey: adminReferralKeys.list('commissions', params),
     queryFn: () => fetchAdminReferralCommissions(params),
+    enabled: !siteIdInvalid,
     placeholderData: keepPreviousData,
   })
 
@@ -120,6 +177,24 @@ export function CommissionsPanel(props: {
       action: CommissionRiskActionKind
       reason: string
     }) => {
+      let description: string
+      if (isClosedSiteMode) {
+        description =
+          input.action === 'release'
+            ? t(
+                'Releasing a closed-site invite commission requires a fresh verification.'
+              )
+            : t(
+                'Voiding a closed-site invite commission requires a fresh verification.'
+              )
+      } else {
+        description =
+          input.action === 'release'
+            ? t(
+                'Releasing a risk-held commission requires a fresh verification.'
+              )
+            : t('Voiding a risk-held commission requires a fresh verification.')
+      }
       const proof = await verification.requestVerification({
         scope: 'adty.referral.admin.write',
         context: {
@@ -130,14 +205,7 @@ export function CommissionsPanel(props: {
           target_id: input.id,
         },
         title: t('Confirm it is you'),
-        description:
-          input.action === 'release'
-            ? t(
-                'Releasing a risk-held commission requires a fresh verification.'
-              )
-            : t(
-                'Voiding a risk-held commission requires a fresh verification.'
-              ),
+        description,
       })
       if (!proof?.proof_token) return { cancelled: true as const }
       if (input.action === 'release') {
@@ -157,11 +225,19 @@ export function CommissionsPanel(props: {
     },
     onSuccess: (outcome, variables) => {
       if (outcome.cancelled) return
-      toast.success(
-        variables.action === 'release'
-          ? t('Risk-held commission released')
-          : t('Risk-held commission voided')
-      )
+      let successMessage: string
+      if (isClosedSiteMode) {
+        successMessage =
+          variables.action === 'release'
+            ? t('Closed-site invite commission released')
+            : t('Closed-site invite commission voided')
+      } else {
+        successMessage =
+          variables.action === 'release'
+            ? t('Risk-held commission released')
+            : t('Risk-held commission voided')
+      }
+      toast.success(successMessage)
       setPendingAction(null)
       void queryClient.invalidateQueries({ queryKey: adminReferralKeys.all })
       void invalidateSidebarBadges(queryClient)
@@ -204,6 +280,7 @@ export function CommissionsPanel(props: {
           {row.source_type && (
             <span className='text-muted-foreground text-xs'>
               {commissionSourceLabel(t, row.source_type)}
+              {row.site_id && row.site_id > 0 ? ` · #${row.site_id}` : ''}
             </span>
           )}
         </div>
@@ -221,7 +298,7 @@ export function CommissionsPanel(props: {
       header: t('Rate'),
       className: 'text-right',
       cellClassName: 'text-right tabular-nums',
-      cell: (row) => `${row.rate}%`,
+      cell: (row) => formatCommissionRate(row.rate, programKind),
     },
     {
       id: 'commission_amount',
@@ -245,7 +322,10 @@ export function CommissionsPanel(props: {
       id: 'settle_at',
       header: t('Settles at'),
       cellClassName: 'tabular-nums whitespace-nowrap',
-      cell: (row) => (row.settle_at > 0 ? formatTimestamp(row.settle_at) : '-'),
+      cell: (row) => {
+        const ts = row.settle_at > 0 ? row.settle_at : (row.available_at ?? 0)
+        return ts > 0 ? formatTimestamp(ts) : '-'
+      },
     },
     ...(canAdjust
       ? [
@@ -255,7 +335,7 @@ export function CommissionsPanel(props: {
             className: 'text-right',
             cellClassName: 'text-right whitespace-nowrap',
             cell: (row: AdminReferralCommission) =>
-              row.status === 'risk_held' ? (
+              isActionableCommissionStatus(programKind, row.status) ? (
                 <div className='flex justify-end gap-1'>
                   <Button
                     size='sm'
@@ -263,13 +343,23 @@ export function CommissionsPanel(props: {
                     disabled={
                       riskActionMutation.isPending || verification.isActive
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      const amount = formatUsd(
+                        Number(row.commission_amount ?? 0),
+                        locale
+                      )
                       setPendingAction({
                         id: row.id,
                         amountUsd: Number(row.commission_amount ?? 0),
                         action: 'release',
+                        description: isClosedSiteMode
+                          ? t(
+                              'Release this closed-site invite commission ({{amount}}) into withdrawable balance?',
+                              { amount }
+                            )
+                          : undefined,
                       })
-                    }
+                    }}
                   >
                     {t('Release')}
                   </Button>
@@ -279,13 +369,23 @@ export function CommissionsPanel(props: {
                     disabled={
                       riskActionMutation.isPending || verification.isActive
                     }
-                    onClick={() =>
+                    onClick={() => {
+                      const amount = formatUsd(
+                        Number(row.commission_amount ?? 0),
+                        locale
+                      )
                       setPendingAction({
                         id: row.id,
                         amountUsd: Number(row.commission_amount ?? 0),
                         action: 'void',
+                        description: isClosedSiteMode
+                          ? t(
+                              'Permanently void or write off this closed-site invite commission ({{amount}})? This cannot be undone.',
+                              { amount }
+                            )
+                          : undefined,
                       })
-                    }
+                    }}
                   >
                     {t('Void')}
                   </Button>
@@ -296,13 +396,82 @@ export function CommissionsPanel(props: {
       : []),
   ]
 
+  const statusList = isClosedSiteMode
+    ? CLOSED_SITE_COMMISSION_STATUSES
+    : COMMISSION_STATUSES
+
+  const headerContent = (
+    <div className='flex flex-wrap items-center justify-between gap-2'>
+      <div
+        role='group'
+        aria-label={t('Commission view')}
+        className='flex flex-wrap items-center gap-2'
+      >
+        <Button
+          type='button'
+          size='sm'
+          variant={programKind === 'main_referral' ? 'brand' : 'outline'}
+          aria-pressed={programKind === 'main_referral'}
+          onClick={() => {
+            if (programKind === 'main_referral') return
+            setProgramKind('main_referral')
+            setSiteIdInput('')
+            setStatus('')
+            setPage(1)
+          }}
+        >
+          {t('Main referral')}
+        </Button>
+        <Button
+          type='button'
+          size='sm'
+          variant={programKind === 'site_invite_closed' ? 'brand' : 'outline'}
+          aria-pressed={programKind === 'site_invite_closed'}
+          onClick={() => {
+            if (programKind === 'site_invite_closed') return
+            setProgramKind('site_invite_closed')
+            setStatus('')
+            setPage(1)
+            if (props.affiliateFilter) {
+              props.onClearAffiliateFilter()
+            }
+          }}
+        >
+          {t('Closed-site invite commissions')}
+        </Button>
+      </div>
+      {isClosedSiteMode && (
+        <div className='flex flex-wrap items-center gap-2'>
+          <Input
+            className='w-40 tabular-nums'
+            inputMode='numeric'
+            value={siteIdInput}
+            aria-label={t('Filter by site ID')}
+            aria-invalid={siteIdInvalid}
+            placeholder={t('Site ID')}
+            onChange={(event) => {
+              setSiteIdInput(event.target.value)
+              setPage(1)
+            }}
+          />
+          {siteIdInvalid && (
+            <span className='text-destructive text-xs' role='alert'>
+              {t('Enter a positive site ID')}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <>
       <ReferralCommissionsShell
+        headerContent={headerContent}
         searchPlaceholder={t('Search by trade no, affiliate or invitee')}
         allStatusesLabel={t('All statuses')}
         statusSelectClassName='w-44'
-        statusOptions={COMMISSION_STATUSES.map((value) => ({
+        statusOptions={statusList.map((value) => ({
           value,
           label: commissionStatusLabel(t, value),
         }))}
@@ -310,7 +479,7 @@ export function CommissionsPanel(props: {
         search={search}
         onStatusChange={setStatus}
         onSearchChange={setSearch}
-        affiliateFilter={props.affiliateFilter}
+        affiliateFilter={isClosedSiteMode ? null : props.affiliateFilter}
         onClearAffiliateFilter={props.onClearAffiliateFilter}
         rows={rows}
         columns={columns}

@@ -122,6 +122,7 @@ export function ReviewsPanel() {
   const riskLabel = (flag: string) => {
     if (flag === 'self_use') return t('Possible self-use')
     if (flag === 'migration') return t('Possible main site migration')
+    if (flag === 'partner_overlap') return t('Partner overlap')
     return flag
   }
 

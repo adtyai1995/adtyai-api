@@ -209,7 +209,10 @@ func CancelAdtySiteVoucherWithAudit(actorId, siteID int, voucherId int64, client
 func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, expectedSiteID int, clientIP string) (string, error) {
 	var event model.AuditLog
 	closedSiteID := 0
+	tierRefreshSiteID := 0
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		closedSiteID = 0
+		tierRefreshSiteID = 0
 		var stub struct {
 			SourceSiteId int
 			TargetSiteId int
@@ -253,6 +256,14 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		if err := cancelAdtyVoucherTx(tx, &voucher); err != nil {
 			return err
 		}
+		// P1-16: Releasing ExcessFrozenUSD on an active/closing site increases effective
+		// qualifying margin (Balance - ExcessFrozenUSD), so refresh auto-tier after commit.
+		if voucher.SourceKind != model.AdtyVoucherSourcePlatform && voucher.SourceSiteId > 0 {
+			_, marginUSD, legacySingleMargin := adtyVoucherFrozenSplit(&voucher)
+			if marginUSD.IsPositive() && !legacySingleMargin {
+				tierRefreshSiteID = voucher.SourceSiteId
+			}
+		}
 		event, err = prepareAdtyVoucherStatusAudit(*actor, voucher, "adty.voucher.cancel", "", beforeStatus, model.AdtyVoucherStatusCancelled, clientIP)
 		if err != nil {
 			return err
@@ -265,6 +276,11 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 	if err == nil && closedSiteID > 0 {
 		if netErr := settleClosedSitesPendingInviteOffsets(closedSiteID, fmt.Sprintf("vch-cancel-%d-%d", voucherId, time.Now().UnixNano())); netErr != nil {
 			common.SysError(common.LogText("voucher cancel closed-site offset settle failed site=%d voucher=%d: %s", closedSiteID, voucherId, netErr.Error()))
+		}
+	}
+	if err == nil && tierRefreshSiteID > 0 && closedSiteID == 0 {
+		if _, tierErr := RefreshAdtySiteAutoTier(tierRefreshSiteID, time.Now().Unix()); tierErr != nil {
+			common.SysLog(common.LogText("site auto tier refresh after voucher cancel failed for site %d: %s", tierRefreshSiteID, tierErr.Error()))
 		}
 	}
 	return event.EventId, err

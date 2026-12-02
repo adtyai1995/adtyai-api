@@ -83,6 +83,7 @@ export type SiteCustomerReferralProfile = {
   rate_configured: boolean
   rate?: string
   rate_percent?: string
+  observation_days?: number | null
   pending_hour_usd?: string
   invite_code: string
   invite_url: string
@@ -95,6 +96,8 @@ export type SiteCustomerReferralProfile = {
 
 export type ReferralCommissionStatus =
   | 'pending'
+  | 'pending_coverage'
+  | 'covered'
   | 'risk_held'
   | 'available'
   | 'frozen'

@@ -95,6 +95,7 @@ export type ResellerDrafts = Record<RuleKey, string> &
     edge_node_ips: string
     partner_contact_telegram: string
     partner_referral_default_rate: string
+    partner_referral_freeze_days: string
     aliyun_id: string
     aliyun_secret: string
     clear_aliyun: boolean
@@ -162,6 +163,9 @@ export function toResellerDrafts(saved: ResellerSettings): ResellerDrafts {
       saved.partner_referral_default_rate == null
         ? ''
         : String(saved.partner_referral_default_rate),
+    partner_referral_freeze_days: String(
+      saved.partner_referral_freeze_days ?? 7
+    ),
     aliyun_id: '',
     aliyun_secret: '',
     clear_aliyun: false,
@@ -271,6 +275,17 @@ export function buildResellerUpdate(
       nextPartnerRate !== savedPartnerRate
     ) {
       body.partner_referral_default_rate = nextPartnerRate
+    }
+  }
+  const rawPartnerFreezeDays = drafts.partner_referral_freeze_days.trim()
+  const savedPartnerFreezeDays = saved.partner_referral_freeze_days ?? 7
+  if (rawPartnerFreezeDays !== '') {
+    const nextPartnerFreezeDays = Number(rawPartnerFreezeDays)
+    if (
+      Number.isInteger(nextPartnerFreezeDays) &&
+      nextPartnerFreezeDays !== savedPartnerFreezeDays
+    ) {
+      body.partner_referral_freeze_days = nextPartnerFreezeDays
     }
   }
   if (drafts.aliyun_id.trim()) {

@@ -234,9 +234,42 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 	return issued, eventID, nil
 }
 
+// AdtyTeamClientMeta carries request client metadata for team registration and
+// independent employee onboarding risk checks and fingerprint persistence.
+type AdtyTeamClientMeta struct {
+	IP         string
+	UserAgent  string
+	DeviceHash string
+}
+
+func firstAdtyTeamClientMeta(meta ...AdtyTeamClientMeta) AdtyTeamClientMeta {
+	if len(meta) == 0 {
+		return AdtyTeamClientMeta{}
+	}
+	return meta[0]
+}
+
+func recordAdtyTeamUserFingerprintTx(tx *gorm.DB, userId int, ipHash, deviceHash string) error {
+	if tx == nil || userId <= 0 || (ipHash == "" && deviceHash == "") {
+		return nil
+	}
+	hasFP, err := model.AdtyTableExists(tx, &model.AdtyUserFingerprint{})
+	if err != nil || !hasFP {
+		return err
+	}
+	return tx.Create(&model.AdtyUserFingerprint{
+		UserId:     userId,
+		IpHash:     ipHash,
+		DeviceHash: deviceHash,
+		Kind:       "register",
+		CreatedAt:  time.Now().Unix(),
+	}).Error
+}
+
 // CompleteAdtyTeamRegistration creates the team and leader from a one-time link.
 // requestedSiteID, when provided, must match the site frozen at issuance.
-func CompleteAdtyTeamRegistration(code, username, password, teamName string, requestedSiteID *int) (*AdtyTeamCreated, error) {
+func CompleteAdtyTeamRegistration(code, username, password, teamName string, requestedSiteID *int, meta ...AdtyTeamClientMeta) (*AdtyTeamCreated, error) {
+	clientMeta := firstAdtyTeamClientMeta(meta...)
 	code = strings.TrimSpace(code)
 	username = strings.TrimSpace(username)
 	teamName = strings.TrimSpace(teamName)
@@ -331,7 +364,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 					return ErrAdtyTeamForbidden
 				}
 			}
-			leaderID, createdUser, err := resolveAdtyTeamRegistrationLeader(tx, link.SiteId, username, password)
+			leaderID, createdUser, err := resolveAdtyTeamRegistrationLeader(tx, link.SiteId, username, password, clientMeta)
 			if err != nil {
 				return err
 			}
@@ -370,7 +403,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	return created, nil
 }
 
-func resolveAdtyTeamRegistrationLeader(tx *gorm.DB, siteId int, username, password string) (int, *model.User, error) {
+func resolveAdtyTeamRegistrationLeader(tx *gorm.DB, siteId int, username, password string, clientMeta AdtyTeamClientMeta) (int, *model.User, error) {
 	var existing model.User
 	lookup := tx.Unscoped().Where("LOWER(username) = ?", model.NormalizeUsername(username)).Limit(1).Find(&existing)
 	if lookup.Error != nil {
@@ -403,10 +436,15 @@ func resolveAdtyTeamRegistrationLeader(tx *gorm.DB, siteId int, username, passwo
 		}
 		return 0, nil, err
 	}
+	ipHash := HashReferralRiskValue(clientMeta.IP)
+	deviceHash := HashReferralRiskValue(clientMeta.DeviceHash)
 	if siteId > 0 {
-		if err := AdtyRecordSiteCustomerTx(tx, user.Id, siteId, "", "", ""); err != nil {
+		if err := adtyRecordSiteCustomerWithRiskLookupTx(tx, user.Id, siteId, ipHash, deviceHash, ""); err != nil {
 			return 0, nil, err
 		}
+	}
+	if err := recordAdtyTeamUserFingerprintTx(tx, user.Id, ipHash, deviceHash); err != nil {
+		return 0, nil, err
 	}
 	return user.Id, user, nil
 }

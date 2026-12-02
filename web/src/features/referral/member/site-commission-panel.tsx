@@ -28,6 +28,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
+import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -153,6 +154,7 @@ function CommissionRow(props: {
     onError: (error) => handleServerError(error),
   })
   const states = officialCommissionStates(props.row)
+  const isFrozenPeriod = props.row.status === 'covered'
   const hasClawedBack =
     Boolean(props.row.clawed_usd) && props.row.clawed_usd !== '0'
   return (
@@ -162,13 +164,23 @@ function CommissionRow(props: {
       </p>
       {states.length > 0 && (
         <ul className='text-sm tabular-nums'>
-          {states.map((item) => (
-            <li key={item.state}>
-              {t(officialCommissionStateLabel(item.state, 'customer'))}:{' '}
-              {item.amount_usd} USD
-            </li>
-          ))}
+          {states.map((item) => {
+            const label =
+              isFrozenPeriod && item.state === 'on_hold'
+                ? t('In freeze period')
+                : t(officialCommissionStateLabel(item.state, 'customer'))
+            return (
+              <li key={item.state}>
+                {label}: {item.amount_usd} USD
+              </li>
+            )
+          })}
         </ul>
+      )}
+      {isFrozenPeriod && props.row.available_at > 0 && (
+        <p className='text-muted-foreground text-xs tabular-nums'>
+          {t('Expected release')}: {formatTimestamp(props.row.available_at)}
+        </p>
       )}
       {hasClawedBack && (
         <ul className='text-muted-foreground text-sm tabular-nums'>

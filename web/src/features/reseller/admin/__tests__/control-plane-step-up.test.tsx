@@ -305,15 +305,25 @@ describe('Root reseller control-plane step-up verifications', () => {
     useAuthStore.getState().auth.reset()
   })
 
-  it('requires adty.admin.site.lifecycle create in OpenSiteDialog and preserves form on cancel', async () => {
+  it('requires adty.admin.site_create with bound fields (excluding password) in OpenSiteDialog and preserves form on cancel', async () => {
     renderWithQuery(
       <OpenSiteDialog open settings={baseSettings} onOpenChange={vi.fn()} />
     )
 
     const usernameInput = screen.getByLabelText(/Owner username/)
     const passwordInput = screen.getByLabelText(/Owner password/)
+    const emailInput = screen.getByLabelText('Owner email (optional)')
+    const displayNameInput = screen.getByLabelText('Display name (optional)')
+    const costFactorInput = screen.getByLabelText(
+      'Initial cost factor (optional)'
+    )
+    const contactInput = screen.getByLabelText('Owner contact (optional)')
     fireEvent.change(usernameInput, { target: { value: 'partner_new' } })
     fireEvent.change(passwordInput, { target: { value: 'SecretPass123!' } })
+    fireEvent.change(emailInput, { target: { value: 'owner@partner.test' } })
+    fireEvent.change(displayNameInput, { target: { value: 'Partner Owner' } })
+    fireEvent.change(costFactorInput, { target: { value: '0.85' } })
+    fireEvent.change(contactInput, { target: { value: '@partner_tg' } })
 
     const confirmCheckbox = await screen.findByRole('checkbox', {
       name: 'Confirm creating standalone site owner partner_new',
@@ -329,11 +339,26 @@ describe('Root reseller control-plane step-up verifications', () => {
     await waitFor(() => {
       expect(requestVerificationMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          scope: 'adty.admin.site.lifecycle',
-          context: { site_id: 0, action: 'create' },
+          scope: 'adty.admin.site_create',
+          context: {
+            owner_username: 'partner_new',
+            owner_email: 'owner@partner.test',
+            owner_display_name: 'Partner Owner',
+            root_domain: 'example.com',
+            cost_factor: '0.85',
+            contact_info: '@partner_tg',
+            idempotency_key: expect.stringMatching(/^open-/),
+          },
         })
       )
     })
+    const firstVerifyCall = requestVerificationMock.mock.calls.at(0)?.at(0) as
+      | { context?: Record<string, unknown> }
+      | undefined
+    expect(firstVerifyCall?.context).not.toHaveProperty('owner_password')
+    const expectedIdempotencyKey = String(
+      firstVerifyCall?.context?.idempotency_key ?? ''
+    )
     expect(createSiteMock).not.toHaveBeenCalled()
     expect((usernameInput as HTMLInputElement).value).toBe('partner_new')
 
@@ -345,8 +370,15 @@ describe('Root reseller control-plane step-up verifications', () => {
 
     await waitFor(() => {
       expect(createSiteMock).toHaveBeenCalledWith(
-        expect.objectContaining({ owner_username: 'partner_new' }),
-        expect.any(String),
+        expect.objectContaining({
+          owner_username: 'partner_new',
+          owner_email: 'owner@partner.test',
+          owner_display_name: 'Partner Owner',
+          root_domain: 'example.com',
+          cost_factor: '0.85',
+          contact_info: '@partner_tg',
+        }),
+        expectedIdempotencyKey,
         'proof-site-create'
       )
     })

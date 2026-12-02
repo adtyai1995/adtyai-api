@@ -28,21 +28,43 @@ type ApiResponse<T> = {
 
 export type PartnerContactChannel = 'telegram' | 'wechat' | 'email' | 'other'
 
+export interface PartnerPublicTier {
+  code: string
+  name: string
+  min_principal_usd: string
+  deposit_usd: string
+  cost_factor: string | null
+  partner_referral_rate: string
+  sort_order: number
+}
+
 export interface PartnerPublicConfig {
   enabled: boolean
   default_rate_percent: number
+  freeze_days: number
+  root_domain: string
+  email_verification_enabled: boolean
   turnstile_check: boolean
   turnstile_site_key: string
   has_ref_cookie: boolean
+  tiers: PartnerPublicTier[]
 }
 
 export interface PartnerLeadPayload {
+  owner_username: string
+  owner_password: string
+  owner_email: string
+  verification_code?: string
+  owner_display_name: string
+  desired_site_name: string
+  desired_subdomain: string
   contact_name: string
   contact_channel: PartnerContactChannel
   contact_value: string
   estimated_volume: string
   note: string
   referral_code: string
+  device_hash?: string
 }
 
 export interface PartnerLeadResult {
@@ -59,6 +81,20 @@ export async function getPartnerPublicConfig(): Promise<PartnerPublicConfig> {
     '/api/adty/partner/public'
   )
   return requireServerSuccess(res.data).data
+}
+
+export async function sendPartnerEmailCode(
+  email: string,
+  turnstileToken?: string
+): Promise<void> {
+  const trimmedToken = turnstileToken?.trim() ?? ''
+  const url = trimmedToken
+    ? `/api/adty/partner/send-email-code?turnstile=${encodeURIComponent(trimmedToken)}`
+    : '/api/adty/partner/send-email-code'
+  const res = await api.post<ApiResponse<{ ok?: boolean }>>(url, {
+    email: email.trim(),
+  })
+  requireServerSuccess(res.data)
 }
 
 export async function recordPartnerClick(code: string): Promise<void> {

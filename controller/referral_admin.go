@@ -200,7 +200,7 @@ func GetReferralSettings(c *gin.Context) {
 	} else {
 		cfg.WithdrawCNYRate, cfg.WithdrawCNYRateUpdatedAt = "", 0
 	}
-	cfg.FreezeDays = 0
+	cfg.FreezeDays = adty_setting.EffectiveReferralFreezeDays()
 	cfg.WithdrawMethods, cfg.WithdrawUSDTNetworks = cfg.EffectiveWithdrawConfig(hasRate)
 	common.ApiSuccess(c, cfg)
 }
@@ -263,13 +263,12 @@ func UpdateReferralSettings(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if body.FreezeDays != nil && *body.FreezeDays < 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	// 返佣冻结期已随小时级消费结算退役，写路径统一归一化为 0。
 	if body.FreezeDays != nil {
-		values["adty_referral_setting.freeze_days"] = "0"
+		if *body.FreezeDays < 0 || *body.FreezeDays > adty_setting.ReferralMaxFreezeDays {
+			common.ApiError(c, common.NewMessage("Freeze days must be between 0 and 90"))
+			return
+		}
+		values["adty_referral_setting.freeze_days"] = strconv.Itoa(*body.FreezeDays)
 	}
 	if !putDecimal("default_rate", body.DefaultRate, decimal.Zero) || !putInt("cookie_ttl_days", body.CookieTTLDays, 1) ||
 		!putDecimal("min_withdraw_usd", body.MinWithdrawUSD, decimal.Zero) ||
@@ -541,7 +540,15 @@ func UpdateReferralAffiliate(c *gin.Context) {
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: userID}); err != nil {
 				return err
 			}
-			if acc.AvailableAmount.Add(delta).IsNegative() {
+			if delta.IsNegative() {
+				pendingNeg, negErr := service.GetAdtyMainReferralPendingNegativeTx(tx, affiliate.Id, true)
+				if negErr != nil {
+					return negErr
+				}
+				if acc.AvailableAmount.Sub(pendingNeg).Add(delta).IsNegative() {
+					return service.ErrReferralInsufficient
+				}
+			} else if acc.AvailableAmount.Add(delta).IsNegative() {
 				return service.ErrReferralInsufficient
 			}
 			oldSnap = map[string]any{"available_amount": acc.AvailableAmount.Round(2).String()}

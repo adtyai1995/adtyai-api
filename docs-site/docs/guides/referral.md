@@ -1,6 +1,6 @@
 # Referral Program
 
-Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with **instant unlock (zero freeze period)** upon settlement. Live program terms for the current site are displayed directly below.
+Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with a **configurable settlement freeze period** (default **7 days**, configurable from **0–90 days**; when set to `0`, settled commissions unlock immediately). Live program terms and the active freeze window for the current site are displayed directly below.
 
 <ReferralSummary />
 
@@ -20,20 +20,20 @@ Always ask invitees to open your referral link and complete sign-up in the same 
 ## Hourly Settlement & Commission Basis
 
 - **Paid-principal consumption basis (finalized usage only)**: Commission is calculated strictly on net USD spent from referred users' paid personal online top-up principal once requests reach an irreversible finalized state (completed synchronous settlements or succeeded asynchronous tasks). Recharge bonuses, quota vouchers, commission-to-balance transfers, manual admin adjustments, and shared team balances do not generate commission.
-- **Hourly batch settlement & instant unlock**: Commissions settle automatically at the top of each hour with zero freeze period. Both balance transfers and external cash withdrawals can immediately use settled commissions after deducting any outstanding negative offsets. Meanwhile, the console **Referral** page displays live current-hour estimated earnings.
+- **Hourly batch settlement & configurable freeze period**: Commissions settle automatically at the top of each hour (while the console **Referral** page displays live current-hour estimated earnings). Settled commissions enter the site's configured freeze period (default **7 days**, configurable from **0–90 days**; when set to **0 days**, commissions unlock immediately upon hourly settlement) and auto-release once the freeze expires. Refunds or reversals during the freeze period offset unreleased frozen commissions first, with any remaining balance carried as pending negative offsets. Once released and net of any pending negative offsets, commissions become available for balance transfers or external cash withdrawals.
 - **Active-rate pricing**: Each hourly settlement uses the referral rate in effect at settlement time.
 - **Commission eligibility**: Top-ups and failed asynchronous tasks do not generate commissions.
 - **Risk review hold**: If an affiliate account is paused for risk review (such as suspected batch registration), hourly commissions are still recorded as pending review (`risk_held`) until an administrator releases or voids them after inspection.
 
 ## Redeeming Your Commission
 
-Settled commission (net of any pending negative offsets) can be redeemed in two ways, depending on site settings:
+Released commission—after the configured freeze period completes (or immediately upon hourly settlement when freeze days are set to `0`) and net of any pending negative offsets—can be redeemed in two ways, depending on site settings:
 
 ### 1. Transfer to Account Balance (Always Available)
 
 - **Fee**: **0%**
-- **Minimum amount**: **$0** (no minimum threshold for settled commission)
-- **Processing time**: **Instant**, with no manual approval required
+- **Minimum amount**: **$0** (no minimum threshold for released available commission)
+- **Processing time**: **Instant**, with no manual approval required (applies to released available commission net of any pending negative offsets)
 
 Converted funds enter your USD wallet balance immediately and can be spent on any model API request right away.
 

@@ -47,7 +47,12 @@ import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
-import { formatUsd } from '@/lib/money-bigint'
+import {
+  formatUsd,
+  formatUsdUnits,
+  maxBigInt,
+  parseUsdUnitsOrZero,
+} from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { SiteCustomerReferralProfile } from '../types'
@@ -95,6 +100,7 @@ function customerCommissionStatusLabel(t: TFunction, status: string): string {
     case 'pending_coverage':
       return t('Pending')
     case 'covered':
+      return t('In freeze period')
     case 'pending':
       return t('Settling')
     case 'available':
@@ -173,45 +179,64 @@ export function SiteCustomerReferral() {
     ? `${profile.rate_percent}%`
     : t('Not set')
 
-  const pendingHourUsd = Math.max(parseAmount(profile.pending_hour_usd), 0)
-  let availableUsd = 0
-  let pendingHeldUsd = 0
+  const pendingHourUnits = maxBigInt(
+    parseUsdUnitsOrZero(profile.pending_hour_usd),
+    0n
+  )
+  let availableUnits = 0n
+  let pendingHeldUnits = 0n
   for (const row of commissions) {
-    const withdrawable = Math.max(parseAmount(row.withdrawable_usd), 0)
-    const netAmount = Math.max(
-      parseAmount(row.amount_usd) - parseAmount(row.clawed_usd),
-      0
+    const withdrawableUnits = maxBigInt(
+      parseUsdUnitsOrZero(row.withdrawable_usd),
+      0n
+    )
+    const netUnits = maxBigInt(
+      parseUsdUnitsOrZero(row.amount_usd) - parseUsdUnitsOrZero(row.clawed_usd),
+      0n
     )
     if (row.status === 'available') {
-      availableUsd += withdrawable
+      availableUnits += withdrawableUnits
     } else if (
       row.status === 'risk_held' ||
       row.status === 'pending_coverage'
     ) {
-      pendingHeldUsd += netAmount
+      pendingHeldUnits += netUnits
     } else if (row.status === 'covered' || row.status === 'pending') {
-      const remaining = Math.max(
-        netAmount -
-          parseAmount(row.converted_usd) -
-          parseAmount(row.withdrawn_usd) -
-          parseAmount(row.frozen_usd),
-        0
+      const remainingUnits = maxBigInt(
+        netUnits -
+          parseUsdUnitsOrZero(row.converted_usd) -
+          parseUsdUnitsOrZero(row.withdrawn_usd) -
+          parseUsdUnitsOrZero(row.frozen_usd),
+        0n
       )
-      pendingHeldUsd += remaining
+      pendingHeldUnits += remainingUnits
     }
   }
   const siteKey = profile.site_id ? String(profile.site_id) : ''
   if (siteKey !== '' && Object.hasOwn(netWithdrawableBySite, siteKey)) {
-    availableUsd = Math.max(parseAmount(netWithdrawableBySite[siteKey]), 0)
+    availableUnits = maxBigInt(
+      parseUsdUnitsOrZero(netWithdrawableBySite[siteKey]),
+      0n
+    )
   } else {
     const netEntries = Object.values(netWithdrawableBySite)
     if (netEntries.length > 0) {
-      availableUsd = netEntries.reduce(
-        (sum, val) => sum + Math.max(parseAmount(val), 0),
-        0
+      availableUnits = netEntries.reduce(
+        (sum, val) => sum + maxBigInt(parseUsdUnitsOrZero(val), 0n),
+        0n
       )
     }
   }
+  const pendingHourUsd = Number(formatUsdUnits(pendingHourUnits))
+  const availableUsd = Number(formatUsdUnits(availableUnits))
+  const pendingHeldUsd = Number(formatUsdUnits(pendingHeldUnits))
+
+  const freezeDays =
+    typeof profile.observation_days === 'number' &&
+    Number.isFinite(profile.observation_days) &&
+    profile.observation_days >= 0
+      ? Math.floor(profile.observation_days)
+      : 7
 
   return (
     <div className='flex flex-col gap-4'>
@@ -273,7 +298,9 @@ export function SiteCustomerReferral() {
                   {t('Settlement')}
                 </dt>
                 <dd className='text-xl font-semibold'>
-                  {t('Hourly (no freeze)')}
+                  {freezeDays > 0
+                    ? t('Hourly, {{days}}-day freeze', { days: freezeDays })
+                    : t('Hourly (no freeze)')}
                 </dd>
               </div>
               <div>
@@ -508,9 +535,14 @@ export function SiteCustomerReferral() {
                   )}
                 </li>
                 <li>
-                  {t(
-                    'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
-                  )}
+                  {freezeDays > 0
+                    ? t(
+                        'Commissions settle hourly on the hour, frozen for {{days}} days before auto-releasing. Risk-flagged settlements are held for review.',
+                        { days: freezeDays }
+                      )
+                    : t(
+                        'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
+                      )}
                 </li>
                 <li>
                   {t(

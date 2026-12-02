@@ -168,9 +168,9 @@ func appendAdtyMarginWalletOfficialAuditTx(tx *gorm.DB, ledger *model.AdtySiteWa
 	}
 	switch change.Type {
 	case "gift_reserve", "gift_release", "gift_spend", "voucher_margin", "voucher_freeze",
-		"voucher_release", "voucher_spend", "margin_root_credit",
+		"voucher_release", "voucher_spend", "margin_root_credit", "margin_root_debit",
 		"owner_customer_balance", "owner_team_balance", "staff_balance", "financial_adjustment":
-		// Parent gift, voucher, margin deposit, or manual balance operations write the official record.
+		// Parent gift, voucher, margin deposit/debit, or manual balance operations write the official record.
 		return nil, nil
 	}
 	return appendAdtyOfficialAuditTx(tx, change.OperatorID, ledger.SiteId, "margin", strconv.Itoa(ledger.SiteId), "adty.margin."+change.Type, change.Reason, "",

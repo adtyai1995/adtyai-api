@@ -148,7 +148,7 @@ func TestR37SubsiteReferralRulesAndAuditLogs(t *testing.T) {
 	require.NotNil(t, view.CookieTTLDays)
 	assert.Equal(t, int64(14), *view.CookieTTLDays)
 	require.NotNil(t, view.ObservationDays)
-	assert.Equal(t, int64(0), *view.ObservationDays)
+	assert.Equal(t, int64(7), *view.ObservationDays)
 	require.NotNil(t, view.CancelWindowMinutes)
 	assert.Equal(t, int64(30), *view.CancelWindowMinutes)
 	require.NotNil(t, view.SelfInviteWindowDays)
@@ -175,6 +175,7 @@ func TestR37SubsiteReferralRulesAndAuditLogs(t *testing.T) {
 	for _, bad := range []AdtySiteMarketingUpdate{
 		{CookieTTLDays: strPtr("0")},
 		{ObservationDays: strPtr("-1")},
+		{ObservationDays: strPtr("91")},
 		{CancelWindowMinutes: strPtr("-1")},
 		{SelfInviteWindowDays: strPtr("0")},
 		{BatchRegisterThreshold: strPtr("-1")},

@@ -631,7 +631,7 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 			(row.WalletKind != model.AdtySiteWalletOperating &&
 				(row.Type == "financial_adjustment" || row.Type == "staff_balance" ||
 					row.Type == "owner_customer_balance" || row.Type == "owner_team_balance" ||
-					row.Type == "site_close_negative_settle")) {
+					row.Type == "site_close_negative_settle" || row.Type == "margin_root_debit")) {
 			sheet.AdjustmentUSD = sheet.AdjustmentUSD.Add(row.Delta)
 		}
 		if row.Type == "gift_reserve" {

@@ -38,6 +38,8 @@ export type SiteCommission = {
   pending_withdrawal_usd?: string
   withdrawable_usd?: string
   recovery_usd?: string
+  observation_days?: number
+  covered_at?: number
   available_at: number
   created_at?: number
   official_states?: OfficialCommissionStateAmount[]

@@ -185,6 +185,31 @@ export function freeCommissionAmountUnits(
   )
 }
 
+export function frozenPendingCommissionAmountUnits(
+  row: SiteCommission,
+  nowSeconds: number
+): bigint {
+  const isFrozenPeriod =
+    row.status === 'covered' ||
+    (row.status === 'available' &&
+      row.available_at > 0 &&
+      row.available_at > nowSeconds)
+  if (!isFrozenPeriod) {
+    return 0n
+  }
+  const amount = parseUsdUnitsOrZero(row.amount_usd)
+  const converted = parseUsdUnitsOrZero(row.converted_usd)
+  const withdrawn = parseUsdUnitsOrZero(row.withdrawn_usd)
+  const pendingWithdrawal = parseUsdUnitsOrZero(
+    row.pending_withdrawal_usd ?? row.frozen_usd
+  )
+  const clawed = parseUsdUnitsOrZero(row.clawed_usd)
+  return maxBigInt(
+    0n,
+    amount - converted - withdrawn - pendingWithdrawal - clawed
+  )
+}
+
 export function siteInviteMethodLabel(method: string): string {
   if (method in WITHDRAWAL_TARGET_LABELS) {
     return WITHDRAWAL_TARGET_LABELS[

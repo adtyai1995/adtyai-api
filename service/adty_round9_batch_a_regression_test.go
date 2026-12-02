@@ -23,8 +23,11 @@ func TestRound9P0_01_SitePartnerZeroRateLocksHourSlotAgainstRetroactiveRaise(t *
 		&model.AuditLog{},
 		&model.AuditIntent{},
 	)
+	setTestPartnerFreezeDays(t, 0)
 	r0 := decimal.Zero
 	r5 := decimal.NewFromInt(5)
+	require.NoError(t, db.Create(&model.User{Id: 92010, Username: "r9refowner", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 92020, Username: "r9childowner", Status: common.UserStatusEnabled}).Error)
 	refSite := &model.AdtySite{Id: 9201, Subdomain: "r9ref", OwnerUserId: 92010, Status: model.AdtySiteStatusActive}
 	childSite := &model.AdtySite{Id: 9202, Subdomain: "r9child", OwnerUserId: 92020, Status: model.AdtySiteStatusActive, ReferrerSiteId: 9201, ReferrerRate: &r0}
 	require.NoError(t, db.Create(refSite).Error)

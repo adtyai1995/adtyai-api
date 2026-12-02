@@ -823,6 +823,7 @@ func IsAdtyReferralEnabledForSite(siteID int) bool {
 type AdtyPublicReferralInfo struct {
 	Enabled              bool     `json:"enabled"`
 	DefaultRatePercent   string   `json:"default_rate_percent,omitempty"`
+	FreezeDays           int      `json:"freeze_days"`
 	MinWithdrawUSD       string   `json:"min_withdraw_usd,omitempty"`
 	USDTWithdrawFeeUSD   string   `json:"usdt_withdraw_fee_usd,omitempty"`
 	WithdrawMethods      []string `json:"withdraw_methods"`
@@ -857,6 +858,7 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 		}
 		info := AdtyPublicReferralInfo{
 			Enabled:              true,
+			FreezeDays:           adty_setting.EffectiveReferralFreezeDays(),
 			WithdrawMethods:      []string{},
 			WithdrawUSDTNetworks: []string{},
 		}
@@ -919,6 +921,7 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 	}
 	info := AdtyPublicReferralInfo{
 		Enabled:              true,
+		FreezeDays:           int(effectiveSiteInviteObservationDays(site.MarketingPolicy)),
 		WithdrawMethods:      []string{},
 		WithdrawUSDTNetworks: []string{},
 	}

@@ -2,11 +2,13 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 )
 
@@ -96,7 +98,9 @@ func adtyReadCommissionOffsetPending(scope, ownerKey string) (decimal.Decimal, e
 }
 
 // GetAdtySitePartnerPendingHourUSD returns the estimated partner referral commission pending
-// hourly settlement for referrerSiteID (total and per referred site).
+// hourly settlement for referrerSiteID (total and per referred site), aligning with
+// settlement eligibility windows (bound/stop/close cutoffs, original root consumption
+// timestamp for refunds) and already-locked hour-slot commission rates.
 func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[int]decimal.Decimal, error) {
 	bySite := make(map[int]decimal.Decimal)
 	if referrerSiteID <= 0 || model.DB == nil {
@@ -106,8 +110,16 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 	if err != nil || !hasEventTable {
 		return decimal.Zero, bySite, err
 	}
+	hasCommTable, err := model.AdtyTableExists(model.DB, &model.ReferralCommission{})
+	if err != nil {
+		return decimal.Zero, bySite, err
+	}
+	loc, _, err := loadAdtyBusinessLocation()
+	if err != nil {
+		return decimal.Zero, bySite, err
+	}
 	var referrerSite model.AdtySite
-	res := model.DB.Select("id", "status").Where("id = ?", referrerSiteID).Limit(1).Find(&referrerSite)
+	res := model.DB.Select("id", "status", "closed_at").Where("id = ?", referrerSiteID).Limit(1).Find(&referrerSite)
 	if res.Error != nil {
 		return decimal.Zero, bySite, res.Error
 	}
@@ -116,8 +128,8 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 	}
 
 	var referredSites []model.AdtySite
-	if err := model.DB.Select("id", "referrer_rate", "referrer_bound_at").
-		Where("referrer_site_id = ? AND referrer_stopped_at = 0 AND id <> ?", referrerSiteID, referrerSiteID).
+	if err := model.DB.Select("id", "tier_code", "referrer_rate", "referrer_bound_at", "referrer_stopped_at").
+		Where("referrer_site_id = ? AND id <> ?", referrerSiteID, referrerSiteID).
 		Find(&referredSites).Error; err != nil {
 		return decimal.Zero, bySite, err
 	}
@@ -125,29 +137,24 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 		return decimal.Zero, bySite, nil
 	}
 
-	defaultRate := decimal.NewFromInt(5)
-	if cfg := adty_setting.GetResellerSetting(); cfg != nil && cfg.PartnerReferralDefaultRate != nil {
-		defaultRate = decimal.NewFromFloat(*cfg.PartnerReferralDefaultRate)
-	}
-
 	total := decimal.Zero
-	for _, child := range referredSites {
-		ratePercent := defaultRate
-		if child.ReferrerRate != nil {
-			ratePercent = *child.ReferrerRate
+	usedOwn := decimal.Zero
+	for i := range referredSites {
+		child := referredSites[i]
+		liveRatePercent, _, rateErr := resolveAdtyPartnerRatePercentTx(model.DB, &child)
+		if rateErr != nil {
+			return decimal.Zero, bySite, rateErr
 		}
-		if !ratePercent.IsPositive() {
-			continue
+		stopCutoff := child.ReferrerStoppedAt
+		if referrerSite.ClosedAt > 0 && (stopCutoff == 0 || referrerSite.ClosedAt < stopCutoff) {
+			stopCutoff = referrerSite.ClosedAt
 		}
-		supplyNet := decimal.Zero
+		supplyBySlot := make(map[string]decimal.Decimal)
 		const batchSize = 500
 		lastOpKey := ""
 		for {
 			q := model.DB.Where("site_id = ? AND projected = ? AND (review_status IS NULL OR review_status NOT IN ?) AND operation_key > ?",
 				child.Id, false, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped}, lastOpKey)
-			if child.ReferrerBoundAt > 0 {
-				q = q.Where("created_at >= ?", child.ReferrerBoundAt)
-			}
 			var events []model.AdtySiteEarningEvent
 			if err := q.Order("operation_key ASC").Limit(batchSize).Find(&events).Error; err != nil {
 				return decimal.Zero, bySite, err
@@ -160,26 +167,111 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 			if err != nil {
 				return decimal.Zero, bySite, err
 			}
-			for i := range events {
+			rootCreated, err := adtyBatchLoadPartnerRootCreatedAtTx(model.DB, events)
+			if err != nil {
+				return decimal.Zero, bySite, err
+			}
+			for j := range events {
+				ev := &events[j]
+				partnerAt := adtyPartnerCutoffTime(ev, rootCreated)
+				if child.ReferrerBoundAt > 0 && partnerAt < child.ReferrerBoundAt {
+					continue
+				}
+				if stopCutoff > 0 && partnerAt > stopCutoff {
+					continue
+				}
 				var opPtr *model.BillingOperation
-				if op, found := opsByKey[events[i].OperationKey]; found {
+				if op, found := opsByKey[ev.OperationKey]; found {
 					opCopy := op
 					opPtr = &opCopy
 				}
-				_, platform, _, err := adtyDurableEarningSplitWithOp(&events[i], opPtr)
+				_, platform, _, err := adtyDurableEarningSplitWithOp(ev, opPtr)
 				if err != nil {
 					return decimal.Zero, bySite, err
 				}
-				supplyNet = supplyNet.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
+				eligible := adtyPartnerEligibleSupplyUSD(ev, platform)
+				if eligible.IsZero() {
+					continue
+				}
+				slot := strings.TrimSpace(ev.HourSlot)
+				if slot == "" && ev.CreatedAt > 0 {
+					slot = time.Unix(ev.CreatedAt, 0).In(loc).Format("2006-01-02T15")
+				}
+				supplyBySlot[slot] = supplyBySlot[slot].Add(eligible)
 			}
 			if len(events) < batchSize {
 				break
 			}
 		}
-		if !supplyNet.IsPositive() {
+		if len(supplyBySlot) == 0 {
 			continue
 		}
-		gross := supplyNet.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+		slots := make([]string, 0, len(supplyBySlot))
+		for s := range supplyBySlot {
+			slots = append(slots, s)
+		}
+		slices.Sort(slots)
+
+		lockedBySlot := make(map[string]model.ReferralCommission)
+		if hasCommTable {
+			nonEmptySlots := make([]string, 0, len(slots))
+			for _, s := range slots {
+				if s != "" {
+					nonEmptySlots = append(nonEmptySlots, s)
+				}
+			}
+			for start := 0; start < len(nonEmptySlots); start += adtyEstimateInChunkSize {
+				end := min(start+adtyEstimateInChunkSize, len(nonEmptySlots))
+				var rows []model.ReferralCommission
+				if err := model.DB.Select("hour_slot", "rate", "status", "commission_amount", "offset_applied_usd", "credited_usd", "clawed_usd").
+					Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND hour_slot IN ?",
+						model.ReferralProgramSitePartner, referrerSiteID, child.Id, nonEmptySlots[start:end]).
+					Find(&rows).Error; err != nil {
+					return decimal.Zero, bySite, err
+				}
+				for _, r := range rows {
+					lockedBySlot[r.HourSlot] = r
+				}
+			}
+		}
+
+		gross := decimal.Zero
+		for _, slot := range slots {
+			slotSupply := supplyBySlot[slot].Round(8)
+			if slotSupply.IsZero() {
+				continue
+			}
+			if locked, ok := lockedBySlot[slot]; ok {
+				if locked.Status == model.ReferralCommissionStatusVoid {
+					if slotSupply.IsPositive() {
+						continue
+					}
+					if locked.Rate.IsPositive() {
+						slotDelta := slotSupply.Mul(locked.Rate).Div(decimal.NewFromInt(100)).Round(8)
+						voidedResidual := locked.CommissionAmount.Sub(locked.OffsetAppliedUSD).Sub(locked.CreditedUSD).Sub(locked.ClawedUSD).Round(8)
+						if voidedResidual.IsNegative() {
+							voidedResidual = decimal.Zero
+						}
+						excess := slotDelta.Abs().Sub(voidedResidual).Round(8)
+						if excess.IsPositive() {
+							gross = gross.Sub(excess)
+						}
+					}
+					continue
+				}
+				if locked.Rate.IsPositive() {
+					gross = gross.Add(slotSupply.Mul(locked.Rate).Div(decimal.NewFromInt(100)).Round(8))
+				}
+				continue
+			}
+			if liveRatePercent.IsPositive() {
+				gross = gross.Add(slotSupply.Mul(liveRatePercent).Div(decimal.NewFromInt(100)).Round(8))
+			}
+		}
+		gross = gross.Round(8)
+		if !gross.IsPositive() {
+			continue
+		}
 		pendingNeg, err := adtyReadCommissionOffsetPending(
 			model.AdtyCommissionOffsetScopeSitePartner,
 			fmt.Sprintf("partner:%d:%d", referrerSiteID, child.Id),
@@ -187,6 +279,7 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 		if err != nil {
 			return decimal.Zero, bySite, err
 		}
+		usedOwn = usedOwn.Add(decimal.Min(gross, pendingNeg)).Round(8)
 		eff := gross.Sub(pendingNeg).Round(8)
 		if eff.IsPositive() {
 			bySite[child.Id] = eff
@@ -194,28 +287,17 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 		}
 	}
 	// Apply cross-bucket site-owner PendingNegativeUSD (site:<ref> + other partner:<ref>:* buckets)
-	// matching real hourly settlement cross-bucket offset behavior (R5-P2-03).
+	// matching real hourly settlement cross-bucket offset behavior (R5-P2-03 / P2-03).
 	if total.IsPositive() {
 		totalOwnerNeg, negErr := adtySiteOwnerPendingNegativeTx(model.DB, referrerSiteID, false)
 		if negErr != nil {
 			return decimal.Zero, bySite, negErr
 		}
-		usedOwn := decimal.Zero
 		childIDs := make([]int, 0, len(bySite))
 		for cid := range bySite {
 			childIDs = append(childIDs, cid)
 		}
 		sort.Ints(childIDs)
-		for _, cid := range childIDs {
-			ownNeg, oErr := adtyReadCommissionOffsetPending(
-				model.AdtyCommissionOffsetScopeSitePartner,
-				fmt.Sprintf("partner:%d:%d", referrerSiteID, cid),
-			)
-			if oErr != nil {
-				return decimal.Zero, bySite, oErr
-			}
-			usedOwn = usedOwn.Add(ownNeg)
-		}
 		crossNeg := totalOwnerNeg.Sub(usedOwn).Round(8)
 		if crossNeg.IsPositive() {
 			total = decimal.Zero

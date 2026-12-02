@@ -60,8 +60,8 @@
 
 ### 4. 分站收益提现待审核（`site_withdrawals_pending`）
 
-- **待办定义**：站长收益提现处于 `AdtySiteWithdrawPending` 的申请（处理入口 `/site-admin/withdrawals`，`GET /api/adty/admin/site-withdrawals`）。打款中状态 `paying` 不计入待审核。
-- **数据来源**：`adty_withdrawals`（`domain = site_owner`，`status = 'pending'`）。
+- **待办定义**：站长收益提现及退保证金申请处于 `AdtySiteWithdrawPending` 的待审记录（处理入口 `/site-admin/withdrawals`，`GET /api/adty/admin/site-withdrawals`）。打款中状态 `paying` 不计入待审核。
+- **数据来源**：`adty_withdrawals`（`domain IN ('site_owner', 'site_owner_margin_refund')`，`status = 'pending'`）。
 - **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户省略。
 - **计数规则**：当前所有处于 `pending` 状态的待审条数（**状态驱动，不吃 `seen_at`**）。
 - **清零条件**：完成审核/推进状态离开 `pending` 后自然归零（点击或访问 `/site-admin` 不清零）。
@@ -87,7 +87,7 @@
 
 ### 7. 推广风控待审佣金 — 平台推广（`referral_commissions_frozen`）
 
-- **待办定义**：平台推广佣金因风控暂停结算而进入 **`risk_held`**（`ReferralCommissionStatusRiskHeld`）待管理员核查释放或作废的记录（注：`ReferralCommissionStatusFrozen` 为提现冻结现行状态而非废弃状态，侧边栏风控待审角标口径统一按 `risk_held` 统计，API 键名暂保持兼容）。
+- **待办定义**：平台推广佣金因风控暂停结算而进入 **`risk_held`**（`ReferralCommissionStatusRiskHeld`）待管理员核查释放或作废的记录（注：`ReferralCommissionStatusFrozen` 为提现冻结现行状态而非废弃状态，侧边栏风控待审角标口径统一按 `risk_held` 统计，API 键名暂保持兼容；三条返佣链路处于正常可配置冻结期默认 7 天的 `pending`/`covered` 待到期释放佣金**不计入**本角标）。
 - **数据来源**：`referral_commissions`（`program_kind IN ('', 'main')` 且 `status = 'risk_held'`，关联 `users.site_id`）。
 - **角色范围**：与第 2 项一致（Root 全局；具推广读取权限的普通管理员限主站）。
 - **计数规则**：范围内当前 `risk_held` 条数（**状态驱动，不吃 `seen_at`**）。
@@ -96,12 +96,12 @@
 
 ### 8. 财务异常（`fund_anomalies_open`）
 
-- **待办定义**：资金异常工作台已登记且处于 `open` 或 `reviewing` 状态的处置单（`CollectAdtyFundAnomalies` / `AdtyAnomalyDisposition`）。
+- **待办定义**：资金异常工作台已登记且处于 `open` 或 `reviewing` 状态的处置单（`CollectAdtyFundAnomalies` / `AdtyAnomalyDisposition`），包含定期/手动对账检测写入的资金异常、整点扣减触发的 `operating_shortfall` 以及站长提现跨站防套利检测自动写入的 **`partner_payout_overlap`**（推荐站与被推荐站共用站长提现/退保证金收款账号时由 `detectAdtyPartnerPayoutOverlap` 实时登记为 `open`）。
 - **数据来源**：`adty_anomaly_dispositions.status`。
 - **角色范围**：仅 Root（主站，PAT `option:read`）。站长、员工、普通用户严格不可见。
 - **计数规则**：`status IN ('open', 'reviewing')` 的真实未结案条数（**状态驱动，不吃 `seen_at`**）。
-- **清零条件**：复核关闭（`closed`）后自然归零（点击或访问 `/site-admin` 不清零）。
-- **刷新机制**：通用规则。
+- **清零条件**：Root 在异常处置工作台复核关闭（`closed`）后自然归零（点击或访问 `/site-admin` 不清零）。
+- **刷新机制**：通用规则；与第 4、14 项同属主站「分站管理」（`/site-admin`）菜单项。
 
 ### 9. 客服工单待处理 — 员工工作台与兼容汇总（`tickets_pending`）
 
@@ -150,11 +150,11 @@
 
 ### 14. 分站合作开站申请待审核（`pending_partner_leads`）
 
-- **待办定义**：通过主站公开分站合作入口（`/partner`）提交且处于 `pending`（`AdtyPartnerLeadStatusPending`）待 Root 审核的开站意向申请（处理入口 `/site-admin/partner-leads`）。
+- **待办定义**：通过主站公开分站合作入口（`/partner`）提交且处于 `pending`（`AdtyPartnerLeadStatusPending`）待 Root 审核的开站申请（涵盖自助提交站长账密的新版申请单及历史无凭据意向单，列表自动标注跨站同源风控 `SameSourceRisk`；处理入口 `/site-admin/partner-leads`）。
 - **数据来源**：`adty_partner_leads.status`（`status = 'pending'`）。
 - **角色范围**：仅 Root（主站，PAT `option:read`）。普通管理员、站长、员工、客户严格省略。
-- **计数规则**：当前处于 `pending` 状态的待审开站意向条数（**状态驱动，不吃 `seen_at`**）。
-- **清零条件**：Root 审核驳回或「通过并开站」使状态离开 `pending` 后自然归零（点击或访问 `/site-admin` 不清零）。
+- **计数规则**：当前处于 `pending` 状态的待审开站申请条数（**状态驱动，不吃 `seen_at`**）。
+- **清零条件**：Root 执行一键审核自动开站（`POST /api/adty/admin/partner-leads/:id/approve`）、历史意向单手动开站关联或审核驳回（`POST /api/adty/admin/partner-leads/:id/reject`）使状态离开 `pending` 后自然归零（点击或访问 `/site-admin` 不清零；前端审批或驳回成功后调用 `invalidateSidebarBadges` 立即刷新）。
 - **刷新机制**：通用规则；与第 4、8 项同属主站「分站管理」（`/site-admin`）菜单项。
 
 ---
@@ -166,8 +166,8 @@
 1. **充值订单待处理**：未明确应统计全部 `pending` 待支付订单、仅需人工补单订单还是失败/过期组合，及对应角色范围。
 2. **孤儿事件外的其他支付异常**：未明确无 `PaymentOrphanEvent` 记录的失败/过期/金额不符充值是否独立出角标。
 3. **团队通知未读的 `team_id` 过滤**：当前公告表与回执表按 `user_id + site_id` 存储，不含 `team_id`。
-4. **分站待处理事项**：自助开站已退役，未明确 `AdtySiteStatusPending` 或关站中状态是否需独立 Root 角标。
-5. **分站邀请佣金「冻结中」派生状态**：分站邀请佣金为派生冻结额（`FrozenUSD`），未明确按行数或金额计标，禁止与平台 `referral_commissions_frozen` 混算。
+4. **分站待处理事项**：旧版站内自助建站（`POST /api/adty/site/apply`）已退役，现行 `/partner` 合作申请统一由 `pending_partner_leads` 统计；未明确 `AdtySiteStatusPending` 或关站中状态是否需独立 Root 角标。
+5. **分站邀请佣金「冻结中」派生状态与常规冻结期返佣**：分站邀请佣金为派生冻结额（`FrozenUSD`），未明确按行数或金额计标；三条返佣链路处于正常可配置冻结期（默认 7 天）的待到期佣金（主站 `pending`、分站邀请 `covered`、老站长推荐 `pending`）均由定时任务自动释放，不作为人工待办角标，禁止与平台 `referral_commissions_frozen`（`risk_held`）混算。
 6. **分站收益提现 `paying` 状态**：当前仅统计 `pending` 待审核，未决定是否单独展示「待打款」角标。
 7. **统一轮询间隔**：当前仅在页面聚焦、路由切换与写操作失效时刷新（前端配 `staleTime: 30_000`），未约定强制全局高频轮询周期。
 

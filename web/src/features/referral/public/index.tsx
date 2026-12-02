@@ -45,6 +45,7 @@ export function AffiliateProgram() {
   // A program without a rate pays nothing yet, so it is shown as not open (adty convention I).
   const rate = data?.enabled ? data.default_rate : null
   const open = data !== undefined && rate !== null
+  const freezeDays = Math.max(data?.freeze_days ?? 0, 0)
 
   let cta = null
   if (!signedIn) {
@@ -76,10 +77,15 @@ export function AffiliateProgram() {
           )}
           {!settings.isPending && !settings.isError && open && (
             <p className='text-muted-foreground mx-auto max-w-2xl text-lg'>
-              {t(
-                'Earn {{rate}}% of the paid consumption made by the people you invite, settled hourly with no freeze.',
-                { rate }
-              )}
+              {freezeDays > 0
+                ? t(
+                    'Earn {{rate}}% of the paid consumption made by the people you invite, settled hourly and frozen for {{days}} days before auto-releasing.',
+                    { rate, days: freezeDays }
+                  )
+                : t(
+                    'Earn {{rate}}% of the paid consumption made by the people you invite, settled hourly with no freeze.',
+                    { rate }
+                  )}
             </p>
           )}
           {!settings.isPending && !settings.isError && !open && (

@@ -36,12 +36,14 @@ func parseOptionalDecimal(raw *string) (*decimal.Decimal, error) {
 // adtySiteAdminView 是后台列表和明细里的一行：站点加站长、客户数、本月数字和生效的 d。
 type adtySiteAdminView struct {
 	model.AdtySite
-	OwnerUsername         string `json:"owner_username"`
-	Host                  string `json:"host"`
-	ApiHost               string `json:"api_host,omitempty"`
-	Customers             int64  `json:"customers"`
-	EffectiveCostFactor   string `json:"effective_cost_factor"` // 当前生效的 d（单站 > 档位 > 全局，不低于下限）
-	ReferrerSiteSubdomain string `json:"referrer_site_subdomain,omitempty"`
+	OwnerUsername               string `json:"owner_username"`
+	Host                        string `json:"host"`
+	ApiHost                     string `json:"api_host,omitempty"`
+	Customers                   int64  `json:"customers"`
+	EffectiveCostFactor         string `json:"effective_cost_factor"` // 当前生效的 d（单站 > 档位 > 全局，不低于下限）
+	EffectiveReferrerRate       string `json:"effective_referrer_rate,omitempty"`
+	EffectiveReferrerRateSource string `json:"effective_referrer_rate_source,omitempty"`
+	ReferrerSiteSubdomain       string `json:"referrer_site_subdomain,omitempty"`
 	service.AdtySiteMonthTotals
 }
 
@@ -117,6 +119,42 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 	if err != nil {
 		return nil, err
 	}
+	tierPartnerRates := map[string]decimal.Decimal{}
+	hasTierTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySiteTier{})
+	if tblErr != nil {
+		return nil, tblErr
+	}
+	if hasTierTable {
+		tierCodes := make([]string, 0, len(sites))
+		tierCodeSeen := map[string]struct{}{}
+		for _, s := range sites {
+			code := strings.TrimSpace(s.TierCode)
+			if code != "" && s.ReferrerSiteId > 0 {
+				if _, ok := tierCodeSeen[code]; !ok {
+					tierCodeSeen[code] = struct{}{}
+					tierCodes = append(tierCodes, code)
+				}
+			}
+		}
+		if len(tierCodes) > 0 {
+			var tierRows []struct {
+				Code                string
+				PartnerReferralRate *decimal.Decimal
+			}
+			if err := model.DB.Model(&model.AdtySiteTier{}).
+				Select("code, partner_referral_rate").
+				Where("code IN ? AND enabled = ?", tierCodes, true).
+				Scan(&tierRows).Error; err != nil {
+				return nil, err
+			}
+			for _, tr := range tierRows {
+				if tr.PartnerReferralRate != nil {
+					tierPartnerRates[tr.Code] = *tr.PartnerReferralRate
+				}
+			}
+		}
+	}
+	defaultPartnerRate := decimal.NewFromFloat(service.AdtyPartnerDefaultRateFloat()).Round(6)
 	views := make([]adtySiteAdminView, 0, len(sites))
 	for _, site := range sites {
 		// R2-044: Prefer live active API host from AdtySiteAPIBaseURL first,
@@ -134,6 +172,18 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 			ApiHost: apiHost, Customers: counts[site.Id], ReferrerSiteSubdomain: referrerSubdomains[site.ReferrerSiteId], AdtySiteMonthTotals: totals[site.Id]}
 		if d, ok := service.AdtySiteCostFactor(&site); ok {
 			view.EffectiveCostFactor = d.String()
+		}
+		if site.ReferrerSiteId > 0 {
+			if site.ReferrerRate != nil {
+				view.EffectiveReferrerRate = site.ReferrerRate.String()
+				view.EffectiveReferrerRateSource = "site_override"
+			} else if tierRate, ok := tierPartnerRates[strings.TrimSpace(site.TierCode)]; ok {
+				view.EffectiveReferrerRate = tierRate.String()
+				view.EffectiveReferrerRateSource = "tier"
+			} else {
+				view.EffectiveReferrerRate = defaultPartnerRate.String()
+				view.EffectiveReferrerRateSource = "global_default"
+			}
 		}
 		views = append(views, view)
 	}

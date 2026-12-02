@@ -174,7 +174,7 @@ func (s *ReferralSetting) UsableWithdrawConfig(hasPositiveCNYRate bool) (methods
 
 var referralSetting = ReferralSetting{
 	CookieTTLDays:            30,
-	FreezeDays:               0,
+	FreezeDays:               7,
 	CancelWindowMinutes:      30,
 	SelfInviteWindowDays:     30,
 	BatchRegisterThreshold:   3,
@@ -196,4 +196,15 @@ func GetReferralSetting() *ReferralSetting {
 	snap.WithdrawUSDTNetworks = slices.Clone(referralSetting.WithdrawUSDTNetworks)
 	common.OptionMapRWMutex.RUnlock()
 	return &snap
+}
+
+const ReferralMaxFreezeDays = 90
+
+// EffectiveReferralFreezeDays returns the clamped [0, 90] main-site referral freeze period in days.
+func EffectiveReferralFreezeDays() int {
+	cfg := GetReferralSetting()
+	if cfg == nil {
+		return 7
+	}
+	return max(0, min(cfg.FreezeDays, ReferralMaxFreezeDays))
 }

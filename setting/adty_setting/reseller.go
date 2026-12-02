@@ -81,9 +81,10 @@ type ResellerSetting struct {
 	EdgeMainSiteHost      string   `json:"edge_main_site_host"`
 	EdgeMainSiteOriginSNI string   `json:"edge_main_site_origin_sni"`
 
-	// 老站长推荐开新分站（R-49）：官方招商 TG 与默认推荐佣金比例（默认 5%）。
+	// 老站长推荐开新分站（R-49）：官方招商 TG、默认推荐佣金比例（默认 5%）与返佣冻结期（默认 7 天）。
 	PartnerContactTelegram     string   `json:"partner_contact_telegram"`
 	PartnerReferralDefaultRate *float64 `json:"partner_referral_default_rate"`
+	PartnerReferralFreezeDays  int      `json:"partner_referral_freeze_days"`
 }
 
 // ResellerCostTier 是按站点上月客户消费额分档的 d。
@@ -151,6 +152,7 @@ func DefaultResellerSetting() ResellerSetting {
 		EdgeACMEAliasSuffix:        "acme.adtyaicf.top",
 		EdgeNodeIPs:                []string{},
 		PartnerReferralDefaultRate: defaultPartnerReferralRatePtr(),
+		PartnerReferralFreezeDays:  7,
 	}
 }
 
@@ -551,6 +553,9 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 50 {
 			return common.NewMessage("Partner referral default rate must be between 0% and 50%")
 		}
+	}
+	if touches("partner_referral_freeze_days") && (s.PartnerReferralFreezeDays < 0 || s.PartnerReferralFreezeDays > 90) {
+		return common.NewMessage("Partner referral freeze days must be between 0 and 90")
 	}
 	if touches("partner_contact_telegram") && len(strings.TrimSpace(s.PartnerContactTelegram)) > 200 {
 		return common.NewMessage("Official partner Telegram contact is too long")

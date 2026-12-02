@@ -47,6 +47,8 @@ export const COMMISSION_STATUS_VARIANTS: Record<
   StatusVariant
 > = {
   pending: 'warning',
+  pending_coverage: 'warning',
+  covered: 'warning',
   risk_held: 'danger',
   available: 'success',
   frozen: 'info',
@@ -60,6 +62,10 @@ export function commissionStatusLabel(t: TFunction, status: string): string {
   switch (status) {
     case 'pending':
       return t('Settling')
+    case 'pending_coverage':
+      return t('Pending coverage')
+    case 'covered':
+      return t('In freeze period')
     case 'risk_held':
       return t('Risk held')
     case 'available':
@@ -87,6 +93,8 @@ export function commissionSourceLabel(
       return t('Hourly consumption')
     case 'topup':
       return t('Top-up')
+    case 'site_invite':
+      return t('Site invite')
     default:
       return sourceType || '-'
   }

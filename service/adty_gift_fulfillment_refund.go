@@ -479,6 +479,9 @@ func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, take
 		}); err != nil {
 			return err
 		}
+		if !already {
+			scheduleAdtySiteAutoTierRefreshAfterTx(tx, ext.SiteId)
+		}
 	}
 	if !already && (relEarning.IsPositive() || relMargin.IsPositive()) {
 		if _, err := appendAdtyGiftOfficialAuditTx(tx, userID, ext.SiteId, tradeNo, "adty.gift.spend", "",
@@ -768,6 +771,9 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 			HoldDelta: restMargin, AllowOverdraft: true, ReleaseCycleUsed: releaseCycleUsed,
 		}); err != nil {
 			return err
+		}
+		if !already {
+			scheduleAdtySiteAutoTierRefreshAfterTx(tx, ext.SiteId)
 		}
 	}
 	if !already && (restEarning.IsPositive() || restMargin.IsPositive()) {

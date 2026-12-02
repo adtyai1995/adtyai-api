@@ -365,24 +365,149 @@ func rejectUnsettledSiteEarningsForDelete(tx *gorm.DB, userId int) error {
 	if pendingEvents > 0 {
 		return ErrUserDeleteUnsettledSiteEarning
 	}
-	var childSiteIDs []int
-	if err := tx.Model(&AdtySite{}).
-		Where("referrer_site_id IN ?", ownedSiteIDs).
-		Pluck("id", &childSiteIDs).Error; err != nil {
+	hasChildNeg, err := HasAdtyEligibleUnprojectedChildNegativesTx(tx, ownedSiteIDs)
+	if err != nil {
 		return err
 	}
-	if len(childSiteIDs) > 0 {
-		var childNeg int64
-		if err := tx.Model(&AdtySiteEarningEvent{}).
-			Where("site_id IN ? AND projected = ? AND quota < 0", childSiteIDs, false).
-			Count(&childNeg).Error; err != nil {
-			return err
-		}
-		if childNeg > 0 {
-			return ErrUserDeleteUnsettledSiteEarning
-		}
+	if hasChildNeg {
+		return ErrUserDeleteUnsettledSiteEarning
 	}
 	return nil
+}
+
+// HasAdtyEligibleUnprojectedChildNegativesTx reports whether any child site referred by
+// referrerSiteIDs has unprojected negative earning events that could still claw back
+// historical partner commissions earned before the referral stopped or referrer closed.
+func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []int) (bool, error) {
+	if tx == nil || len(referrerSiteIDs) == 0 {
+		return false, nil
+	}
+	hasEarnEvents, err := AdtyTableExists(tx, &AdtySiteEarningEvent{})
+	if err != nil || !hasEarnEvents {
+		return false, err
+	}
+	var referrers []AdtySite
+	if err := tx.Select("id", "closed_at").Where("id IN ?", referrerSiteIDs).Find(&referrers).Error; err != nil {
+		return false, err
+	}
+	closedAtByReferrer := make(map[int]int64, len(referrers))
+	for _, ref := range referrers {
+		closedAtByReferrer[ref.Id] = ref.ClosedAt
+	}
+	var children []AdtySite
+	if err := tx.Select("id", "referrer_site_id", "referrer_bound_at", "referrer_stopped_at").
+		Where("referrer_site_id IN ?", referrerSiteIDs).
+		Find(&children).Error; err != nil {
+		return false, err
+	}
+	if len(children) == 0 {
+		return false, nil
+	}
+	hasCommTable, err := AdtyTableExists(tx, &ReferralCommission{})
+	if err != nil {
+		return false, err
+	}
+	type pairKey struct {
+		referrer int
+		child    int
+	}
+	netCapByPair := make(map[pairKey]decimal.Decimal, len(children))
+	if hasCommTable {
+		childIDs := make([]int, 0, len(children))
+		for _, ch := range children {
+			childIDs = append(childIDs, ch.Id)
+		}
+		var rows []ReferralCommission
+		if err := tx.Select("site_id", "referred_site_id", "status", "commission_amount", "credited_usd", "offset_applied_usd").
+			Where("program_kind = ? AND site_id IN ? AND referred_site_id IN ? AND status <> ?",
+				ReferralProgramSitePartner, referrerSiteIDs, childIDs, ReferralCommissionStatusClawedBack).
+			Find(&rows).Error; err != nil {
+			return false, err
+		}
+		for _, r := range rows {
+			k := pairKey{referrer: r.SiteId, child: r.ReferredSiteId}
+			cur := netCapByPair[k]
+			if r.Status == ReferralCommissionStatusVoid {
+				cur = cur.Add(r.CreditedUSD).Add(r.OffsetAppliedUSD)
+			} else {
+				cur = cur.Add(r.CommissionAmount)
+			}
+			netCapByPair[k] = cur
+		}
+	}
+	for _, ch := range children {
+		cutoff := ch.ReferrerStoppedAt
+		if refClosed := closedAtByReferrer[ch.ReferrerSiteId]; refClosed > 0 && (cutoff == 0 || refClosed < cutoff) {
+			cutoff = refClosed
+		}
+		// If the referral has stopped or the referrer closed and there is zero positive
+		// historical net partner commission cap, no child refund can ever claw back funds.
+		if cutoff > 0 && hasCommTable {
+			if capVal := netCapByPair[pairKey{referrer: ch.ReferrerSiteId, child: ch.Id}]; !capVal.IsPositive() {
+				continue
+			}
+		}
+		if cutoff <= 0 {
+			var childNeg int64
+			if err := tx.Model(&AdtySiteEarningEvent{}).
+				Where("site_id = ? AND projected = ? AND quota < 0", ch.Id, false).
+				Count(&childNeg).Error; err != nil {
+				return false, err
+			}
+			if childNeg > 0 {
+				return true, nil
+			}
+			continue
+		}
+		var negEvents []AdtySiteEarningEvent
+		if err := tx.Select("operation_key", "root_operation_key", "created_at").
+			Where("site_id = ? AND projected = ? AND quota < 0", ch.Id, false).
+			Find(&negEvents).Error; err != nil {
+			return false, err
+		}
+		if len(negEvents) == 0 {
+			continue
+		}
+		rootKeys := make([]string, 0, len(negEvents))
+		seenRoot := make(map[string]struct{}, len(negEvents))
+		for _, evt := range negEvents {
+			if evt.CreatedAt <= cutoff {
+				return true, nil
+			}
+			rk := strings.TrimSpace(evt.RootOperationKey)
+			if rk == "" || strings.HasPrefix(rk, "legacy:") {
+				return true, nil
+			}
+			if _, ok := seenRoot[rk]; !ok {
+				seenRoot[rk] = struct{}{}
+				rootKeys = append(rootKeys, rk)
+			}
+		}
+		if len(rootKeys) == 0 {
+			continue
+		}
+		var roots []AdtySiteEarningEvent
+		if err := tx.Select("operation_key", "created_at").
+			Where("site_id = ? AND operation_key IN ?", ch.Id, rootKeys).
+			Find(&roots).Error; err != nil {
+			return false, err
+		}
+		rootCreated := make(map[string]int64, len(roots))
+		for _, r := range roots {
+			rootCreated[r.OperationKey] = r.CreatedAt
+		}
+		for _, rk := range rootKeys {
+			rc, ok := rootCreated[rk]
+			if !ok {
+				// Conservative: if original root consumption cannot be resolved, keep blocking.
+				return true, nil
+			}
+			if rc <= cutoff && (ch.ReferrerBoundAt <= 0 || rc >= ch.ReferrerBoundAt) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // userDeleteUnfinishedTopUpStatuses are the local order states that official
@@ -703,6 +828,16 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 		if openComms > 0 {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
+		var pendingPartnerComms int64
+		if err := tx.Model(&ReferralCommission{}).
+			Where("program_kind = ? AND site_id IN ? AND status = ?",
+				ReferralProgramSitePartner, closedSiteIDs, ReferralCommissionStatusPending).
+			Count(&pendingPartnerComms).Error; err != nil {
+			return err
+		}
+		if pendingPartnerComms > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
 	}
 	// 5c. No unprojected or needs_review R-49 earning events (or child-site unprojected negative events).
 	if hasEarnEvents, err := AdtyTableExists(tx, &AdtySiteEarningEvent{}); err != nil {
@@ -717,22 +852,12 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 		if pendingEvents > 0 {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
-		var childSiteIDs []int
-		if err := tx.Model(&AdtySite{}).
-			Where("referrer_site_id IN ?", closedSiteIDs).
-			Pluck("id", &childSiteIDs).Error; err != nil {
+		hasChildNeg, err := HasAdtyEligibleUnprojectedChildNegativesTx(tx, closedSiteIDs)
+		if err != nil {
 			return err
 		}
-		if len(childSiteIDs) > 0 {
-			var childNeg int64
-			if err := tx.Model(&AdtySiteEarningEvent{}).
-				Where("site_id IN ? AND projected = ? AND quota < 0", childSiteIDs, false).
-				Count(&childNeg).Error; err != nil {
-				return err
-			}
-			if childNeg > 0 {
-				return ErrUserDeleteArchivedSiteNotCleared
-			}
+		if hasChildNeg {
+			return ErrUserDeleteArchivedSiteNotCleared
 		}
 	}
 	// 5d. No unsettled operating principal events.

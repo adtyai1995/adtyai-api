@@ -136,7 +136,7 @@ export type OwnerCustomer = {
   balance?: number
   used_quota?: number
   wallet_lot_projection?: WalletLotProjection
-  risk_flag?: 'self_use' | 'migration'
+  risk_flag?: 'self_use' | 'migration' | 'partner_overlap'
   reviewed: boolean
 }
 

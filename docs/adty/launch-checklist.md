@@ -65,7 +65,7 @@
 
 ### 推广返佣
 
-- [ ] 先设默认返佣比例、最低提现、USDT 提现手续费、人民币提现汇率（`adty_referral_setting` 的 `default_rate`、`min_withdraw_usd`、`usdt_withdraw_fee`、`withdraw_cny_rate`）。
+- [ ] 先设默认返佣比例、最低提现、USDT 提现手续费、人民币提现汇率（`adty_referral_setting` 的 `default_rate`、`min_withdraw_usd`、`usdt_withdraw_fee`、`withdraw_cny_rate`），并核对主站返佣冻结期 `freeze_days`（`ReferralSetting.FreezeDays`，默认 `7` 天，可配 `0–90` 天；设 `0` 表示整点入账即刻可用）。
 - [ ] 再打开推广开关。没设默认比例时打不开。
 - [ ] 批量注册阈值（`batch_register_threshold`）先设 0，第 9 节真实 IP 验证通过后再改回 3。
 
@@ -93,7 +93,7 @@
 
 ## 7. 推广和后台权限实测
 
-- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（入账即可用、0 冻结期；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；营业中分站站长上传打款凭证后释放冻结、无 72 小时冷却，关站后由主站推广财务接管代付） → 核验主站、分站及 Root 后台均无客户站内充值退款入口残留，并实测外部支付商异常支付/拒付事件在 `/recharge-audit` 异常队列中的凭证核查与结案流程。
+- [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（验证主站推广 `freeze_days` 与分站客户邀请 `observation_days` 默认 7 天冻结期按配置落库 `pending`/`covered` 并到期经整点 `RunReferralSettlementOnce` / `ReleaseAdtySiteInviteCommissions` 自动释放，设 0 天时即时可用；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；营业中分站站长上传打款凭证后释放冻结、无 72 小时冷却，关站后由主站推广财务接管代付） → 核验主站、分站及 Root 后台均无客户站内充值退款入口残留，并实测外部支付商异常支付/拒付事件在 `/recharge-audit` 异常队列中的凭证核查与结案流程。
 - [ ] 推广管理（`/admin-referral`）的「佣金明细」与「后台操作记录」页签能对上这几步的每一笔佣金变动与审核记录（原「计佣任务」「佣金流水」前端页签已移除）。
 - [ ] 建一个管理员，分别套用客服、运营、财务预设，确认菜单和接口都按权限放行。
 
@@ -139,12 +139,12 @@
 
 - [ ] 在「分站管理 → 设置」配置至少一个已启用且含正数供货折扣的分站等级，并填好根域名后再打开分站总开关（已退役的全局供货倍率/下限、旧版加赠额外上限、旧版试用额度预算不再配置且拒绝写入）。
 - [ ] 分站开站协议与平台级分站客户条款（`site_customer_terms`）均已退役，无需再配置；主站维护主站用户协议和隐私政策，各分站在「站长中心 → 站点设置」独立维护本站多语言条款（严格隔离、不回退主站条款）。
-- [ ] 分站等级：在「分站管理 → 设置」的「分站等级」里建好等级（最低客户累计净充值本金门槛、供货折扣、保证金要求）；要手动指定的站点在分站详情里固定等级。
+- [ ] 分站等级与推荐返佣策略：在「分站管理 → 设置」的「分站等级」里建好等级（最低客户累计净充值本金门槛、供货折扣、保证金要求，以及可选等级推荐返佣比例 `partner_referral_rate` 0–50%、无有效期；建议配置双 0 起始档位作为新开分站默认等级），并核对全局推荐返佣默认比例与冻结期 `partner_referral_freeze_days`（默认 7 天，可配 0–90 天）；要手动指定的站点在分站详情里固定等级。
 
 ### 走一遍
 
-- [ ] 用测试账号：Root 创建分站（填写 `owner_username`/`owner_password` 创建全新独立纯管理端站长账号）→ 设全站倍率 → 在站长中心「充值赠送」配置本站 USDT 赠送比例 → 在分站注册客户 → 充值 → 调用（流式和非流式各一次）→ 核对当小时预估与整点小时结算后入账的可用收益和钱包流水 → 站长在「收益提现」页申请 USDT 收益提现，Root 在「分站管理 → 提现」标记打款中、记录打款 → 关站并把客户转回主站。每一步都核对一次「客户付 = 平台收 + 站长赚」；普通管理员创建/旧申请审批及用户自助申请均应被拒绝。
-- [ ] 分站合作与老站长推荐开站：确认主站公开 `/partner` 正常提交意向并展示招商 Telegram，分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容且无 favicon 泄露；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时终态净平台供货成本默认 5%（每小时整点批量结算、入账即可用、0 冻结期、仅见脱敏 `Site #ID`）结算进老站长收益钱包。
+- [ ] 用测试账号：Root 创建分站（填写 `owner_username`/`owner_password` 创建全新独立纯管理端站长账号）→ 设全站倍率 → 在站长中心「充值赠送」配置本站 USDT 赠送比例 → 在分站注册客户 → 充值 → 调用（流式和非流式各一次）→ 核对当小时预估与整点小时结算后入账的可用收益和钱包流水 → 核验站长概览页等级升级进度（`GET /api/adty/site/tier-progress`，继续确认不返回 `topup_usd` 且隐藏 `operating` 钱包）及充值/转保证金/保证金充值码核销/Root 保证金调账后的双条件实时自动升降级（`RefreshAdtySiteAutoTier`） → 核验活跃分站收益提现保证金底线校验（`margin.Balance >= required_balance`，低于底线时拒绝，补足或 0 保证金档位放行）与 Root 带理由扣减保证金（`POST /api/adty/admin/sites/:id/margin/debit`，不扣穿冻结担保、站长可见理由并隐藏操作人 ID、触发实时重评） → 站长在「收益提现」页申请 USDT 收益提现，Root 在「分站管理 → 提现」标记打款中、记录打款 → 关站并把客户转回主站。每一步都核对一次「客户付 = 平台收 + 站长赚」；普通管理员创建/旧申请审批及旧站内自助申请均应被拒绝。
+- [ ] 分站合作、一键审核开站与老站长推荐开站：确认主站公开 `/partner` 展示分站等级政策、支持自助提交站长账密（服务端 Argon2id 哈希存储、列表/响应绝不回传）并在主站开启邮箱验证时校验单次邮箱 OTP（`POST /api/adty/partner/send-email-code`，防枚举），提交成功后展示招商 Telegram；确认分站域名访问 `/partner`、`/docs/guides/partner`、`/docs/assets/guides_partner*.js` 与 `/api/adty/partner/*` 严格返回 404，分站 `/docs/` 搜索索引不含主站域名与分站合作内容且无 favicon 泄露；Root 在「分站管理 → 开站申请」查看 `SameSourceRisk` 同源风控信号，对自助申请单执行一键审核自动开站（`POST /api/adty/admin/partner-leads/:id/approve`，含二次验证、幂等键、可选初始保证金入账与不含明文密码的双语审核邮件，并兼容历史无凭据意向单手动开站）；确认老站长通过 `/partner?ref=<code>` 推荐开新分站后，按新站每小时终态净平台供货成本及「单站覆写 > 被推荐分站等级 `partner_referral_rate` > 全局默认 5%」优先级结算推荐返佣，按 `partner_referral_freeze_days`（默认 7 天）进入 `pending` 冻结期并在退款时优先冲减冻结行、到期经 `ReleaseAdtySitePartnerCommissions` 释放入收益钱包（仅见脱敏 `Site #ID`）；同时核验 Root 推荐返佣流水查询（`GET /api/adty/admin/sites/:id/partner-earnings`）、单笔冻结作废（`POST /api/adty/admin/partner-commissions/:id/void`）、停发时可选 `void_pending: true`，以及跨站客户注册 `partner_overlap` 与站长同收款账号提现 `partner_payout_overlap` 异常告警。
 - [ ] 自定义域名：按两种 role 各加一个测试域名。`role=site` 的域名可浏览、登录、充值、管密钥并拒绝模型调用（403）；`role=base_url` 的 API 地址验证模型中转（`/v1`、`/v1beta`、`/mj`；Playground 已删除，`/pg` 应 404）及本站页面/探活接口，且禁止访问平台管理接口（403）。两种域名都要验证主站 Key、其他分站 Key 和未知 Host 的请求被拒绝。
 - [ ] 邮件：分站客户的验证码、找回密码邮件，链接是分站地址，站名是分站站名；用伪造的 Host 请求找回密码，收到的链接仍然是用户所属站点的地址。
 - [ ] 支付：分站客户用支付宝付款，付完回到分站钱包。

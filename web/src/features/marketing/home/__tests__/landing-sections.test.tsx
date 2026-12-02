@@ -111,6 +111,18 @@ describe('adty home landing sections', () => {
     ).toBeTruthy()
   })
 
+  it('shows the freeze period in the referral card when freezeDays is positive', () => {
+    renderLanding('https://api.example.com', {
+      affiliate: { open: true, rate: 12, freezeDays: 7 },
+    })
+
+    expect(
+      screen.getByText(
+        'Earn 12% of the paid consumption from people you invite, settled hourly and frozen for 7 days before auto-releasing.'
+      )
+    ).toBeTruthy()
+  })
+
   it('describes chat relay vs asynchronous task data persistence truthfully in the FAQ', () => {
     renderLanding('https://api.example.com')
 

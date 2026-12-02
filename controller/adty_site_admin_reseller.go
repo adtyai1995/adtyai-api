@@ -65,6 +65,7 @@ type adtyResellerSettingsView struct {
 	EdgeMainSiteOriginSNI      string                                 `json:"edge_main_site_origin_sni"`
 	PartnerContactTelegram     string                                 `json:"partner_contact_telegram"`
 	PartnerReferralDefaultRate *float64                               `json:"partner_referral_default_rate"`
+	PartnerReferralFreezeDays  int                                    `json:"partner_referral_freeze_days"`
 	TurnstileWidgets           []adty_setting.ResellerTurnstileWidget `json:"turnstile_widgets"`
 	TurnstileWidgetSecret      map[string]string                      `json:"turnstile_widget_secret"`
 	CloudflareTokenConfigured  bool                                   `json:"cloudflare_token_configured"`
@@ -243,6 +244,7 @@ func GetAdtyResellerSettings(c *gin.Context) {
 		EdgeMainSiteOriginSNI:      cfg.EdgeMainSiteOriginSNI,
 		PartnerContactTelegram:     cfg.PartnerContactTelegram,
 		PartnerReferralDefaultRate: cfg.PartnerReferralDefaultRate,
+		PartnerReferralFreezeDays:  cfg.PartnerReferralFreezeDays,
 		TurnstileWidgets:           cfg.TurnstileWidgets,
 		CloudflareTokenConfigured:  strings.TrimSpace(cfg.CloudflareApiToken) != "",
 		WidgetSecretConfigured:     map[string]bool{},

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -85,14 +86,15 @@ func PostAdtyAdminSiteMargin(c *gin.Context) {
 	if key == "" {
 		key = strings.TrimSpace(body.IdempotencyKey)
 	}
-	if key == "" || strings.TrimSpace(body.Reason) == "" {
+	reason := strings.TrimSpace(body.Reason)
+	if key == "" || len(key) > 64 || reason == "" || utf8.RuneCountInString(reason) > 200 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteMarginOperation(id, amount.String(), body.Reason, key)) == nil {
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteMarginOperation(id, amount.String(), reason, key)) == nil {
 		return
 	}
-	ledger, eventID, replayed, err := service.CreditAdtySiteMarginByRootWithAudit(id, c.GetInt("id"), amount, body.Reason, key)
+	ledger, eventID, replayed, err := service.CreditAdtySiteMarginByRootWithAudit(id, c.GetInt("id"), amount, reason, key, c.ClientIP())
 	if err != nil {
 		writeAdtySiteWalletError(c, err)
 		return
@@ -100,6 +102,52 @@ func PostAdtyAdminSiteMargin(c *gin.Context) {
 	recordAdtyPreparedAudit(c, eventID, replayed)
 	common.ApiSuccess(c, gin.H{
 		"credited":       true,
+		"ledger_id":      ledger.Id,
+		"balance":        ledger.BalanceAfter.String(),
+		"balance_before": ledger.BalanceBefore.String(),
+		"balance_after":  ledger.BalanceAfter.String(),
+	})
+}
+
+func PostAdtyAdminSiteMarginDebit(c *gin.Context) {
+	id, ok := adtyPathId(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		AmountUSD      string `json:"amount_usd"`
+		Reason         string `json:"reason"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	amount, err := common.ParseBoundedDecimalString(body.AmountUSD, 12, 8)
+	if err != nil || !amount.IsPositive() {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if key == "" {
+		key = strings.TrimSpace(body.IdempotencyKey)
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if key == "" || len(key) > 64 || reason == "" || utf8.RuneCountInString(reason) > 200 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteMarginDebitOperation(id, amount.String(), reason, key)) == nil {
+		return
+	}
+	ledger, eventID, replayed, err := service.DebitAdtySiteMarginByRootWithAudit(id, c.GetInt("id"), amount, reason, key, c.ClientIP())
+	if err != nil {
+		writeAdtySiteWalletError(c, err)
+		return
+	}
+	recordAdtyPreparedAudit(c, eventID, replayed)
+	common.ApiSuccess(c, gin.H{
+		"debited":        true,
 		"ledger_id":      ledger.Id,
 		"balance":        ledger.BalanceAfter.String(),
 		"balance_before": ledger.BalanceBefore.String(),
@@ -239,7 +287,12 @@ func adtySiteWalletResponse(c *gin.Context, siteID int, ledger bool, hideOperati
 				callerID := c.GetInt("id")
 				// R4-042 / R5-P2-02: Redact Root operator IDs and internal platform remarks
 				// (including financial_adjustment and margin_root_credit) on owner wallet ledger views.
+				// For margin_root_debit, hide OperatorId while keeping Reason visible to the owner.
 				for i := range items {
+					if items[i].Type == "margin_root_debit" {
+						items[i].OperatorId = 0
+						continue
+					}
 					if (items[i].OperatorId > 0 && items[i].OperatorId != callerID) ||
 						items[i].Type == "financial_adjustment" ||
 						items[i].Type == "margin_root_credit" {

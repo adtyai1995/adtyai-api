@@ -121,6 +121,9 @@ export type SiteReferralCommissionItem = {
   remaining_usd: string
   status: string
   coverage_status: string
+  observation_days?: number
+  covered_at?: number
+  available_at?: number
   settle_at: number
   created_at: number
 }

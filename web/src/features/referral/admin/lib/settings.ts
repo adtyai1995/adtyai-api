@@ -27,10 +27,13 @@ export {
 export type MoneyKey = 'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
 export type RuleKey =
   | 'cookie_ttl_days'
+  | 'freeze_days'
   | 'cancel_window_minutes'
   | 'self_invite_window_days'
   | 'batch_register_threshold'
   | 'batch_register_window_hours'
+
+export const DEFAULT_FREEZE_DAYS = 7
 
 export const MONEY_KEYS: MoneyKey[] = [
   'default_rate',
@@ -39,6 +42,7 @@ export const MONEY_KEYS: MoneyKey[] = [
 ]
 export const RULE_KEYS: RuleKey[] = [
   'cookie_ttl_days',
+  'freeze_days',
   'cancel_window_minutes',
   'self_invite_window_days',
   'batch_register_threshold',
@@ -47,17 +51,25 @@ export const RULE_KEYS: RuleKey[] = [
 
 export const RULE_MIN: Record<RuleKey, number> = {
   cookie_ttl_days: 1,
+  freeze_days: 0,
   cancel_window_minutes: 0,
   self_invite_window_days: 1,
   batch_register_threshold: 0,
   batch_register_window_hours: 1,
 }
 
+export const RULE_MAX: Partial<Record<RuleKey, number>> = {
+  freeze_days: 90,
+}
+
 export function isValidRuleDraft(key: RuleKey, raw: string): boolean {
   const trimmed = raw.trim()
   if (trimmed === '') return false
   const value = Number(trimmed)
-  return Number.isInteger(value) && value >= RULE_MIN[key]
+  if (!Number.isInteger(value) || value < RULE_MIN[key]) return false
+  const max = RULE_MAX[key]
+  if (max !== undefined && value > max) return false
+  return true
 }
 
 export type Drafts = Record<MoneyKey | RuleKey, string> & { cny_rate: string }
@@ -69,7 +81,16 @@ export function toDrafts(settings: ReferralSettings): Drafts {
     drafts[key] = value === null || value === undefined ? '' : String(value)
   }
   for (const key of RULE_KEYS) {
-    drafts[key] = String(settings[key])
+    if (key === 'freeze_days') {
+      const rawFreeze = settings.freeze_days
+      const normalized =
+        rawFreeze === null || rawFreeze === undefined
+          ? DEFAULT_FREEZE_DAYS
+          : Math.max(rawFreeze, 0)
+      drafts[key] = String(normalized)
+    } else {
+      drafts[key] = String(settings[key])
+    }
   }
   return drafts
 }

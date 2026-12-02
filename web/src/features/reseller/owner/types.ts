@@ -28,6 +28,49 @@ import type {
 
 export type { OwnerCustomer, OwnerPage, OwnerTopUp, SiteDomain, SiteDomainRole }
 
+/** Customer risk flags shown in site owner customer lists. */
+export type OwnerCustomerRiskFlag = 'self_use' | 'migration' | 'partner_overlap'
+
+/** One enabled site tier entry in GET /api/adty/site/tier-progress. */
+export type OwnerSiteTierItem = {
+  code: string
+  name: string
+  min_principal_usd: string
+  deposit_usd: string
+  cost_factor: string
+  partner_referral_rate: string
+  is_default: boolean
+  is_current: boolean
+  principal_met: boolean
+  deposit_met: boolean
+  qualified: boolean
+}
+
+/** Next upgrade target tier in GET /api/adty/site/tier-progress. */
+export type OwnerSiteNextTier = {
+  code: string
+  name: string
+  cost_factor: string
+  min_principal_usd: string
+  deposit_usd: string
+  principal_remaining_usd: string
+  deposit_remaining_usd: string
+}
+
+/** GET /api/adty/site/tier-progress (service.AdtyOwnerSiteTierProgress). */
+export type OwnerSiteTierProgress = {
+  tier_code: string
+  tier_name: string
+  tier_mode: 'auto' | 'manual' | string
+  cost_factor: string
+  deposit_required_usd: string
+  partner_referral_rate: string
+  effective_principal_usd: string
+  margin_balance_usd: string
+  tiers: OwnerSiteTierItem[]
+  next_tier: OwnerSiteNextTier | null
+}
+
 /** Brand fields the owner may edit; rendered as plain text everywhere. */
 export type SiteBrand = {
   name: string
@@ -267,11 +310,15 @@ export type PricingResult = {
 export type OwnerPartnerOverview = {
   partner_code: string
   share_url: string
+  share_url_configured: boolean
   site_status: string
   link_active: boolean
   default_rate_percent: number
+  freeze_days: number
   referred_count: number
+  pending_lead_count: number
   total_earned_usd: string
+  frozen_usd: string
   pending_hour_usd: string
 }
 
@@ -283,8 +330,16 @@ export type OwnerPartnerSiteItem = {
   opened_at: number
   stopped_at: number
   pending_hour_usd: string
+  frozen_usd: string
   total_earned_usd: string
 }
+
+export type OwnerPartnerEarningStatus =
+  | 'pending'
+  | 'settled'
+  | 'available'
+  | 'void'
+  | string
 
 export type OwnerPartnerEarningItem = {
   id: number
@@ -297,5 +352,8 @@ export type OwnerPartnerEarningItem = {
   gross_commission_usd: string
   offset_applied_usd: string
   credited_usd: string
+  status: OwnerPartnerEarningStatus
+  available_at: number
   settled_at: number
+  created_at?: number
 }

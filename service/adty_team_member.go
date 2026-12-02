@@ -283,7 +283,8 @@ func ResetAdtyTeamEmployeePassword(leaderId int, teamId int64, memberUserId int,
 
 // CreateAdtyTeamEmployee creates a dedicated team employee sub-account owned by
 // the team's leader, isolated from site staff and ordinary reusable accounts.
-func CreateAdtyTeamEmployee(leaderId int, teamId int64, username, password, displayName string) (*AdtyTeamMemberView, error) {
+func CreateAdtyTeamEmployee(leaderId int, teamId int64, username, password, displayName string, meta ...AdtyTeamClientMeta) (*AdtyTeamMemberView, error) {
+	clientMeta := firstAdtyTeamClientMeta(meta...)
 	username = strings.TrimSpace(username)
 	displayName = strings.TrimSpace(displayName)
 	if displayName == "" {
@@ -323,7 +324,7 @@ func CreateAdtyTeamEmployee(leaderId int, teamId int64, username, password, disp
 		if team.LeaderUserId != leaderId {
 			return ErrAdtyTeamForbidden
 		}
-		user, member, err := createIndependentTeamEmployeeTx(tx, team, username, password, displayName)
+		user, member, err := createIndependentTeamEmployeeTx(tx, team, username, password, displayName, clientMeta)
 		if err != nil {
 			return err
 		}
@@ -347,7 +348,8 @@ func CreateAdtyTeamEmployee(leaderId int, teamId int64, username, password, disp
 
 // RegisterAdtyTeamEmployee consumes a one-time team invite code to register a
 // new independent team employee sub-account bound to that team and its site.
-func RegisterAdtyTeamEmployee(code, username, password, displayName string, requestedSiteID int) (*AdtyTeamMemberView, error) {
+func RegisterAdtyTeamEmployee(code, username, password, displayName string, requestedSiteID int, meta ...AdtyTeamClientMeta) (*AdtyTeamMemberView, error) {
+	clientMeta := firstAdtyTeamClientMeta(meta...)
 	code = strings.TrimSpace(code)
 	username = strings.TrimSpace(username)
 	displayName = strings.TrimSpace(displayName)
@@ -378,7 +380,7 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 		if requestedSiteID < 0 || requestedSiteID != team.SiteId {
 			return ErrAdtyTeamForbidden
 		}
-		user, member, err := createIndependentTeamEmployeeTx(tx, team, username, password, displayName)
+		user, member, err := createIndependentTeamEmployeeTx(tx, team, username, password, displayName, clientMeta)
 		if err != nil {
 			return err
 		}
@@ -404,7 +406,7 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 	return view, nil
 }
 
-func createIndependentTeamEmployeeTx(tx *gorm.DB, team *model.AdtyTeam, username, password, displayName string) (*model.User, *model.AdtyTeamMember, error) {
+func createIndependentTeamEmployeeTx(tx *gorm.DB, team *model.AdtyTeam, username, password, displayName string, clientMeta AdtyTeamClientMeta) (*model.User, *model.AdtyTeamMember, error) {
 	hash, err := common.HashAccountPassword(password)
 	if err != nil {
 		return nil, nil, err
@@ -442,6 +444,20 @@ func createIndependentTeamEmployeeTx(tx *gorm.DB, team *model.AdtyTeam, username
 	}
 	if err := tx.Create(&member).Error; err != nil {
 		return nil, nil, mapAdtyTeamMemberWriteError(err)
+	}
+	ipHash := HashReferralRiskValue(clientMeta.IP)
+	deviceHash := HashReferralRiskValue(clientMeta.DeviceHash)
+	if team.SiteId > 0 {
+		if hasCust, cErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{}); cErr != nil {
+			return nil, nil, cErr
+		} else if hasCust {
+			if err := adtyRecordSiteCustomerWithRiskLookupTx(tx, user.Id, team.SiteId, ipHash, deviceHash, ""); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if err := recordAdtyTeamUserFingerprintTx(tx, user.Id, ipHash, deviceHash); err != nil {
+		return nil, nil, err
 	}
 	return user, &member, nil
 }

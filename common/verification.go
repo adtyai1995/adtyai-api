@@ -28,6 +28,7 @@ const (
 	PasswordResetPurpose     = "r"
 	AccountDeletionPurpose   = "adty_account_delete"
 	SecurityStepUpPurpose    = "adty_security_stepup"
+	PartnerApplyEmailPurpose = "adty_partner_apply"
 )
 
 // VerificationStatus is the outcome of checking a stored email verification code.

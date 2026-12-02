@@ -75,7 +75,7 @@ func migrateAdtyTablesOn(db *gorm.DB, coreTablesMigrated bool) error {
 	if err := migrateAdtySiteTablesOnWithPreMigrated(db, true); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
-	return errors.Join(voucherIndexErr, teamMemberIndexErr, EnsureAdtyHotPathIndexes(db))
+	return errors.Join(voucherIndexErr, teamMemberIndexErr, EnsureAdtyHotPathIndexes(db), EnsureAdtyPartnerAndWithdrawalExprIndexes(db))
 }
 
 const (

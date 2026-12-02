@@ -22,6 +22,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import type {
   OwnerPage,
   OwnerSite,
+  OwnerSiteTierProgress,
   PricingResult,
   SiteAuthConfig,
   SiteAuthConfigView,
@@ -77,6 +78,13 @@ export async function requestSiteClose(
 
 export async function getOwnerSite(): Promise<OwnerSite> {
   const res = await api.get<ApiResponse<OwnerSite>>(`${BASE}/self`)
+  return requireServerSuccess(res.data).data
+}
+
+export async function getOwnerSiteTierProgress(): Promise<OwnerSiteTierProgress> {
+  const res = await api.get<ApiResponse<OwnerSiteTierProgress>>(
+    `${BASE}/tier-progress`
+  )
   return requireServerSuccess(res.data).data
 }
 

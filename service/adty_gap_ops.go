@@ -91,7 +91,13 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 	}); err != nil {
 		return err
 	}
-	return adtyMoveOperatingPrincipalTx(tx, row.SiteId, row.DeltaQuota, "principal_credit", "financial_adjustment", ref, key+":operating", false)
+	if err := adtyMoveOperatingPrincipalTx(tx, row.SiteId, row.DeltaQuota, "principal_credit", "financial_adjustment", ref, key+":operating", false); err != nil {
+		return err
+	}
+	if kind == model.AdtySiteWalletMargin && row.SiteId > 0 {
+		scheduleAdtySiteAutoTierRefreshAfterTx(tx, row.SiteId)
+	}
+	return nil
 }
 
 // RecordAdtyStaffReadAudit persists both the site audit row and durable official

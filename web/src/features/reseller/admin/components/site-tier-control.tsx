@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -40,6 +41,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
+import { parseUsdUnits } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -166,7 +168,12 @@ export function SiteTierControl(props: { site: AdminSite }) {
       toast.success(t('Tier cumulative recharge updated'))
       void client.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) {
+        adjustIntentRef.current = null
+      }
+      handleServerError(error)
+    },
   })
   if (!isRoot) return null
   const enabled = (Array.isArray(tiers.data) ? tiers.data : []).filter(
@@ -178,11 +185,15 @@ export function SiteTierControl(props: { site: AdminSite }) {
     )?.name ?? props.site.tier_code
   const siteStatus = String(props.site.status)
   const isSiteLocked = siteStatus === 'closed' || siteStatus === 'deleting'
-  const parsedAmount = Number(adjustAmount.trim())
+  const adjustAmountUnits = parseUsdUnits(adjustAmount, {
+    allowNegative: adjustMode === 'delta',
+    overflow: 'reject',
+  })
   const validAdjustAmount =
-    adjustAmount.trim() !== '' &&
-    Number.isFinite(parsedAmount) &&
-    (adjustMode === 'delta' ? parsedAmount !== 0 : parsedAmount >= 0)
+    adjustAmountUnits !== null &&
+    (adjustMode === 'delta'
+      ? adjustAmountUnits !== 0n
+      : adjustAmountUnits >= 0n)
   const canAdjust =
     !isSiteLocked &&
     validAdjustAmount &&
@@ -242,7 +253,7 @@ export function SiteTierControl(props: { site: AdminSite }) {
             {isSiteLocked
               ? t('Site is closed')
               : t(
-                  'Switching to automatic immediately matches the site to its qualifying level based on cumulative net customer top-up principal.'
+                  'Switching to automatic immediately matches the site to its qualifying level based on both cumulative net customer top-up principal and margin wallet balance.'
                 )}
           </p>
         </div>

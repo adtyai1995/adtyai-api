@@ -76,6 +76,8 @@ export type AdminSite = {
   referrer_site_id?: number
   referrer_site_subdomain?: string
   referrer_rate?: string | null
+  effective_referrer_rate?: string
+  effective_referrer_rate_source?: 'site_override' | 'tier' | 'global_default'
   referrer_bound_at?: number
   referrer_late_bound?: boolean
   referrer_stopped_at?: number
@@ -185,7 +187,7 @@ export type SiteCustomer = {
   status: number
   group: string
   created_at: number
-  risk_flag: '' | 'self_use' | 'migration'
+  risk_flag: '' | 'self_use' | 'migration' | 'partner_overlap'
   risk_reason: string
   reviewed: boolean
   joined_at: number
@@ -254,6 +256,7 @@ export type ResellerSettings = {
   edge_main_site_origin_sni?: string
   partner_contact_telegram?: string
   partner_referral_default_rate?: number | null
+  partner_referral_freeze_days?: number
   turnstile_widgets: TurnstileWidget[] | null
   turnstile_widget_secret: Record<string, string> | null
   cloudflare_token_configured: boolean
@@ -424,6 +427,21 @@ export type AdminSiteTierPrincipalAdjustResult = {
   replayed?: boolean
 }
 
+/** One site level (model.AdtySiteTier). Decimals are strings; an empty cost factor uses the default. */
+export type SiteTier = {
+  id?: number
+  code: string
+  name: string
+  min_effective_users: number
+  min_principal_usd: string
+  min_consumption_usd: string
+  cost_factor: string | null
+  deposit_usd: string
+  partner_referral_rate?: string | null
+  enabled: boolean
+  sort_order: number
+}
+
 export type PartnerLeadItem = {
   id: number
   referrer_site_id: number
@@ -435,6 +453,14 @@ export type PartnerLeadItem = {
   contact_value: string
   estimated_volume: string
   note: string
+  owner_username?: string
+  owner_email?: string
+  owner_display_name?: string
+  desired_site_name?: string
+  desired_subdomain?: string
+  has_registration_info?: boolean
+  same_source_risk?: boolean
+  same_source_reasons?: string[]
   status: 'pending' | 'approved' | 'rejected'
   opened_site_id: number
   opened_site_subdomain?: string
@@ -442,6 +468,41 @@ export type PartnerLeadItem = {
   reviewed_by_username?: string
   reviewed_at: number
   review_note: string
+  created_at: number
+}
+
+export type ApprovePartnerLeadPayload = {
+  subdomain?: string
+  clear_subdomain?: boolean
+  root_domain?: string
+  tier_code?: string
+  tier_mode?: 'auto' | 'manual'
+  cost_factor?: string
+  referrer_rate?: string
+  skip_referrer?: boolean
+  initial_margin_usd?: string
+  margin_reason?: string
+  review_note?: string
+}
+
+export type AdminSitePartnerEarningRole = 'referrer' | 'referred' | 'all'
+
+export type AdminSitePartnerEarningItem = {
+  id: number
+  hour_slot: string
+  referrer_site_id: number
+  referred_site_id: number
+  referrer_site_subdomain?: string
+  referred_site_subdomain?: string
+  supply_net_usd: string
+  rate_percent: string
+  gross_commission_usd: string
+  offset_applied_usd: string
+  credited_usd: string
+  pending_net_usd: string
+  status: string
+  available_at: number
+  settled_at: number
   created_at: number
 }
 

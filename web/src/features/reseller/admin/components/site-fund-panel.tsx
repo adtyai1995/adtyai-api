@@ -47,13 +47,16 @@ import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   formatUsdUnits,
   isPositiveDecimalUsd,
+  maxBigInt,
   parseUsdUnits,
+  parseUsdUnitsOrZero,
 } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   creditAdminSiteMargin,
+  debitAdminSiteMargin,
   getAdminAnomalyDispositions,
   getAdminFundAnomalies,
   getAdminSiteWalletLedger,
@@ -94,6 +97,8 @@ function fundAnomalyKindLabel(
       return t('Team principal review required')
     case 'batch_register':
       return t('Batch registration anomaly')
+    case 'partner_payout_overlap':
+      return t('Partner payout account overlap')
     default:
       return mentionsRefund(kind) ? t('Financial adjustment') : kind
   }
@@ -132,6 +137,10 @@ export function SiteFundPanel(props: {
   const [directReason, setDirectReason] = useState('')
   const directIntentRef = useRef<{ payload: string; key: string } | null>(null)
   const directAmountValid = isPositiveDecimalUsd(directAmount, 8)
+  const [debitAmount, setDebitAmount] = useState('')
+  const [debitReason, setDebitReason] = useState('')
+  const debitIntentRef = useRef<{ payload: string; key: string } | null>(null)
+  const debitAmountValid = isPositiveDecimalUsd(debitAmount, 8)
   const directCredit = useMutation({
     mutationFn: async () => {
       const parsedUnits = parseUsdUnits(directAmount, {
@@ -198,6 +207,72 @@ export function SiteFundPanel(props: {
       handleServerError(error)
     },
   })
+  const directDebit = useMutation({
+    mutationFn: async () => {
+      const parsedUnits = parseUsdUnits(debitAmount, {
+        allowNegative: false,
+        maxDecimals: 8,
+        overflow: 'reject',
+      })
+      if (parsedUnits === null || parsedUnits <= 0n) {
+        throw new Error(t('Enter a positive USD amount'))
+      }
+      const payloadObj = {
+        amount_usd: formatUsdUnits(parsedUnits),
+        reason: debitReason.trim(),
+      }
+      const serialized = JSON.stringify({
+        site_id: props.siteId,
+        ...payloadObj,
+      })
+      if (debitIntentRef.current?.payload !== serialized) {
+        debitIntentRef.current = {
+          payload: serialized,
+          key: createIdempotencyKey('margin-debit'),
+        }
+      }
+      const idempotencyKey = debitIntentRef.current.key
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site_margin_debit',
+        context: {
+          site_id: props.siteId,
+          amount_usd: payloadObj.amount_usd,
+          reason: payloadObj.reason,
+          idempotency_key: idempotencyKey,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Debiting site margin directly requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return debitAdminSiteMargin(
+        props.siteId,
+        payloadObj,
+        idempotencyKey,
+        proof.proof_token
+      )
+    },
+    onSuccess: (res) => {
+      if (!res) return
+      debitIntentRef.current = null
+      setDebitAmount('')
+      setDebitReason('')
+      toast.success(
+        t('Margin debited. Remaining margin balance: {{balance}} USD', {
+          balance: res.balance,
+        })
+      )
+      void client.invalidateQueries({ queryKey: siteAdminKeys.all })
+      void invalidateSidebarBadges(client)
+    },
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) {
+        debitIntentRef.current = null
+      }
+      handleServerError(error)
+    },
+  })
   const wallets = useAuthQuery({
     queryKey: siteAdminKeys.list('wallets', { siteId: props.siteId }),
     queryFn: () => getAdminSiteWallets(props.siteId),
@@ -212,6 +287,24 @@ export function SiteFundPanel(props: {
   // 缓存里可能留着旧形状的响应；列表只认数组，其它一律当空，否则 `.map` 会让整页白屏。
   const walletRows = Array.isArray(wallets.data) ? wallets.data : []
   const anomalyKinds = Array.isArray(anomalies.data) ? anomalies.data : []
+  const marginWallet = walletRows.find((wallet) => wallet.kind === 'margin')
+  const marginAvailableUnits = marginWallet
+    ? maxBigInt(
+        0n,
+        parseUsdUnitsOrZero(marginWallet.balance) -
+          parseUsdUnitsOrZero(marginWallet.frozen_usd) -
+          parseUsdUnitsOrZero(marginWallet.excess_frozen_usd)
+      )
+    : null
+  const parsedDebitUnits = parseUsdUnits(debitAmount, {
+    allowNegative: false,
+    maxDecimals: 8,
+    overflow: 'reject',
+  })
+  const debitExceedsAvailable =
+    marginAvailableUnits !== null &&
+    parsedDebitUnits !== null &&
+    parsedDebitUnits > marginAvailableUnits
   return (
     <div className='flex flex-col gap-8'>
       <ContentSection title={t('Wallets')} actions={props.actions}>
@@ -317,6 +410,88 @@ export function SiteFundPanel(props: {
               }}
             >
               {t('Credit margin directly')}
+            </Button>
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        title={t('Root direct margin debit')}
+        description={t(
+          'Debits available (unfrozen) site margin directly with a recorded reason. The deduction reason is visible to the site owner in the wallet ledger.'
+        )}
+      >
+        <div className='flex max-w-2xl flex-col gap-4'>
+          <p className='text-muted-foreground text-xs tabular-nums'>
+            {t('Available deductible margin')}:{' '}
+            <span className='text-foreground font-medium'>
+              {marginAvailableUnits !== null
+                ? `${formatUsdUnits(marginAvailableUnits)} USD`
+                : '—'}
+            </span>
+          </p>
+          <div className='grid gap-4 sm:grid-cols-[11rem_minmax(0,1fr)]'>
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='direct-margin-debit-amount'>
+                {t('Debit amount (USD)')}
+              </Label>
+              <Input
+                id='direct-margin-debit-amount'
+                value={debitAmount}
+                inputMode='decimal'
+                autoComplete='off'
+                aria-invalid={debitExceedsAvailable}
+                disabled={directMarginLocked || directDebit.isPending}
+                onChange={(event) => setDebitAmount(event.target.value)}
+              />
+            </div>
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='direct-margin-debit-reason'>
+                {t('Debit reason')}
+              </Label>
+              <Input
+                id='direct-margin-debit-reason'
+                value={debitReason}
+                maxLength={200}
+                placeholder={t(
+                  'Required reason shown in the site wallet ledger'
+                )}
+                disabled={directMarginLocked || directDebit.isPending}
+                onChange={(event) => setDebitReason(event.target.value)}
+              />
+            </div>
+          </div>
+          {debitExceedsAvailable && (
+            <p className='text-destructive text-xs'>
+              {t('Amount exceeds available deductible margin')}
+            </p>
+          )}
+          {directMarginLocked && (
+            <p className='text-dim text-xs'>{t('Site is closed')}</p>
+          )}
+          <div>
+            <Button
+              type='button'
+              variant='destructive'
+              disabled={
+                directMarginLocked ||
+                directDebit.isPending ||
+                !debitAmountValid ||
+                debitReason.trim() === '' ||
+                debitExceedsAvailable
+              }
+              onClick={() => {
+                if (
+                  !directMarginLocked &&
+                  debitAmountValid &&
+                  debitReason.trim() !== '' &&
+                  !debitExceedsAvailable
+                ) {
+                  directDebit.mutate()
+                }
+              }}
+            >
+              {t('Debit margin directly')}
             </Button>
           </div>
         </div>

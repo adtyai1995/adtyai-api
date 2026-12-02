@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -43,11 +43,13 @@ export type CommissionRiskPendingState = {
   id: number
   amountUsd: number
   action: CommissionRiskActionKind
+  description?: string
 }
 
 type ReferralCommissionsShellProps<T extends { id: number }> = {
   className?: string
   tableClassName?: string
+  headerContent?: ReactNode
   searchPlaceholder: string
   allStatusesLabel: string
   statusSelectClassName?: string
@@ -82,6 +84,7 @@ type ReferralCommissionsShellProps<T extends { id: number }> = {
 export function ReferralCommissionsShell<T extends { id: number }>({
   className = 'flex flex-col gap-3',
   tableClassName = 'min-w-[1040px]',
+  headerContent,
   searchPlaceholder,
   allStatusesLabel,
   statusSelectClassName,
@@ -114,21 +117,26 @@ export function ReferralCommissionsShell<T extends { id: number }>({
 
   let pendingActionDesc = ''
   if (pendingRiskAction) {
-    const amount = formatUsd(pendingRiskAction.amountUsd, locale)
-    pendingActionDesc =
-      pendingRiskAction.action === 'release'
-        ? t(
-            'Release this risk-held commission ({{amount}}) into withdrawable balance?',
-            { amount }
-          )
-        : t(
-            'Permanently void this risk-held commission ({{amount}})? This cannot be undone.',
-            { amount }
-          )
+    if (pendingRiskAction.description) {
+      pendingActionDesc = pendingRiskAction.description
+    } else {
+      const amount = formatUsd(pendingRiskAction.amountUsd, locale)
+      pendingActionDesc =
+        pendingRiskAction.action === 'release'
+          ? t(
+              'Release this risk-held commission ({{amount}}) into withdrawable balance?',
+              { amount }
+            )
+          : t(
+              'Permanently void this risk-held commission ({{amount}})? This cannot be undone.',
+              { amount }
+            )
+    }
   }
 
   return (
     <div className={className}>
+      {headerContent}
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <form
           className='flex flex-wrap items-center gap-2'

@@ -2,6 +2,7 @@ package service
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -10,27 +11,30 @@ import (
 // Verification scopes for admin top-up fund writes. These always require
 // step-up; there is no amount threshold.
 const (
-	VerificationScopeAdtyTopUpManualComplete   = "adty.topup.manual_complete"
-	VerificationScopeAdtyPaymentOrphanCredit   = "adty.payment_orphan.credit"
-	VerificationScopeAdtyPaymentOrphanResolve  = "adty.payment_orphan.resolve"
-	VerificationScopeAdtyTopUpQuery            = "adty.topup.query"
-	VerificationScopeAdtySiteEarningReview     = "adty.site_earning.review"
-	VerificationScopeAdtyGiftFulfillmentReview = "adty.gift_fulfillment.review"
-	VerificationScopeAdtyAdminSiteMargin       = "adty.admin.site_margin"
-	VerificationScopeAdtySiteWithdrawalReview  = "adty.site_withdrawal.review"
-	VerificationScopeAdtySitePartnerReferral   = "adty.site_partner_referral.update"
-	VerificationScopeAdtyEpayChannelWrite      = "adty.epay.channel.write"
-	VerificationScopeAdtyEpayChannelStatus     = "adty.epay.channel.status"
-	VerificationScopeAdtyPaymentSceneUpdate    = "adty.payment_scene.update"
-	VerificationScopeAdtyReferralAdminWrite    = "adty.referral.admin.write"
-	VerificationScopeAdtyAdminDataRetention    = "adty.admin.data_retention"
-	VerificationScopeAdtyAdminPricingPolicy    = "adty.admin.pricing_policy"
-	VerificationScopeAdtyAdminVoucherIssue     = "adty.admin.voucher.issue"
-	VerificationScopeAdtyAdminSiteLifecycle    = "adty.admin.site.lifecycle"
-	VerificationScopeAdtyAdminSiteAdjust       = "adty.admin.site.adjust"
-	VerificationScopeAdtyAdminResellerSettings = "adty.admin.reseller.settings"
-	VerificationScopeAdtyAdminWithdrawSettings = "adty.admin.withdraw.settings"
-	VerificationScopeAdtyAdminBonusMethodWrite = "adty.admin.bonus_method.write"
+	VerificationScopeAdtyTopUpManualComplete     = "adty.topup.manual_complete"
+	VerificationScopeAdtyPaymentOrphanCredit     = "adty.payment_orphan.credit"
+	VerificationScopeAdtyPaymentOrphanResolve    = "adty.payment_orphan.resolve"
+	VerificationScopeAdtyTopUpQuery              = "adty.topup.query"
+	VerificationScopeAdtySiteEarningReview       = "adty.site_earning.review"
+	VerificationScopeAdtyGiftFulfillmentReview   = "adty.gift_fulfillment.review"
+	VerificationScopeAdtyAdminSiteMargin         = "adty.admin.site_margin"
+	VerificationScopeAdtyAdminSiteMarginDebit    = "adty.admin.site_margin_debit"
+	VerificationScopeAdtyAdminPartnerLeadApprove = "adty.admin.partner_lead_approve"
+	VerificationScopeAdtyAdminSiteCreate         = "adty.admin.site_create"
+	VerificationScopeAdtySiteWithdrawalReview    = "adty.site_withdrawal.review"
+	VerificationScopeAdtySitePartnerReferral     = "adty.site_partner_referral.update"
+	VerificationScopeAdtyEpayChannelWrite        = "adty.epay.channel.write"
+	VerificationScopeAdtyEpayChannelStatus       = "adty.epay.channel.status"
+	VerificationScopeAdtyPaymentSceneUpdate      = "adty.payment_scene.update"
+	VerificationScopeAdtyReferralAdminWrite      = "adty.referral.admin.write"
+	VerificationScopeAdtyAdminDataRetention      = "adty.admin.data_retention"
+	VerificationScopeAdtyAdminPricingPolicy      = "adty.admin.pricing_policy"
+	VerificationScopeAdtyAdminVoucherIssue       = "adty.admin.voucher.issue"
+	VerificationScopeAdtyAdminSiteLifecycle      = "adty.admin.site.lifecycle"
+	VerificationScopeAdtyAdminSiteAdjust         = "adty.admin.site.adjust"
+	VerificationScopeAdtyAdminResellerSettings   = "adty.admin.reseller.settings"
+	VerificationScopeAdtyAdminWithdrawSettings   = "adty.admin.withdraw.settings"
+	VerificationScopeAdtyAdminBonusMethodWrite   = "adty.admin.bonus_method.write"
 )
 
 const (
@@ -94,6 +98,43 @@ type AdtyAdminSiteMarginContext struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+// AdtyAdminPartnerLeadApproveContext binds a step-up proof for Root one-click
+// partner lead approval, locking all site-creation and initial-margin inputs.
+type AdtyAdminPartnerLeadApproveContext struct {
+	LeadID           int64  `json:"lead_id"`
+	Subdomain        string `json:"subdomain,omitempty"`
+	ClearSubdomain   bool   `json:"clear_subdomain,omitempty"`
+	RootDomain       string `json:"root_domain,omitempty"`
+	TierCode         string `json:"tier_code,omitempty"`
+	TierMode         string `json:"tier_mode,omitempty"`
+	CostFactor       string `json:"cost_factor,omitempty"`
+	ReferrerRate     string `json:"referrer_rate,omitempty"`
+	SkipReferrer     bool   `json:"skip_referrer,omitempty"`
+	InitialMarginUSD string `json:"initial_margin_usd,omitempty"`
+	MarginReason     string `json:"margin_reason,omitempty"`
+	ReviewNote       string `json:"review_note,omitempty"`
+	IdempotencyKey   string `json:"idempotency_key,omitempty"`
+}
+
+// AdtyAdminSiteCreateContext binds a step-up proof for Root manual site creation
+// (POST /api/adty/admin/sites), locking all business, pricing, tier, and partner fields.
+type AdtyAdminSiteCreateContext struct {
+	OwnerUsername    string `json:"owner_username"`
+	OwnerEmail       string `json:"owner_email,omitempty"`
+	OwnerDisplayName string `json:"owner_display_name,omitempty"`
+	Subdomain        string `json:"subdomain,omitempty"`
+	RootDomain       string `json:"root_domain,omitempty"`
+	CostFactor       string `json:"cost_factor,omitempty"`
+	TierCode         string `json:"tier_code,omitempty"`
+	TierMode         string `json:"tier_mode,omitempty"`
+	ContactInfo      string `json:"contact_info,omitempty"`
+	PartnerLeadID    int64  `json:"partner_lead_id,omitempty"`
+	ReferrerSiteID   int    `json:"referrer_site_id,omitempty"`
+	ReferrerCode     string `json:"referrer_code,omitempty"`
+	ReferrerRate     string `json:"referrer_rate,omitempty"`
+	IdempotencyKey   string `json:"idempotency_key,omitempty"`
+}
+
 type AdtySiteWithdrawalReviewContext struct {
 	ID      int64  `json:"id"`
 	Action  string `json:"action"`
@@ -110,6 +151,7 @@ type AdtySitePartnerReferralContext struct {
 	RatePercent        string `json:"rate_percent,omitempty"`
 	ClearRate          bool   `json:"clear_rate,omitempty"`
 	Stop               bool   `json:"stop,omitempty"`
+	VoidPending        bool   `json:"void_pending,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 }
 
@@ -189,6 +231,7 @@ type AdtyAdminBonusMethodWriteContext struct {
 var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyGiftFulfillmentReview: authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyAdminSiteMargin:       authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyAdminSiteMarginDebit:  authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySiteWithdrawalReview:  authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySitePartnerReferral:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentSceneUpdate:    authz.AdtyFinanceManualCredit,
@@ -206,6 +249,8 @@ func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 	case VerificationScopeAdtyEpayChannelWrite,
 		VerificationScopeAdtyAdminDataRetention,
 		VerificationScopeAdtyAdminPricingPolicy,
+		VerificationScopeAdtyAdminPartnerLeadApprove,
+		VerificationScopeAdtyAdminSiteCreate,
 		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
 		VerificationScopeAdtyAdminResellerSettings,
@@ -245,6 +290,7 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 	switch scope {
 	case VerificationScopeAdtyGiftFulfillmentReview,
 		VerificationScopeAdtyAdminSiteMargin,
+		VerificationScopeAdtyAdminSiteMarginDebit,
 		VerificationScopeAdtySiteWithdrawalReview,
 		VerificationScopeAdtySitePartnerReferral,
 		VerificationScopeAdtyPaymentSceneUpdate:
@@ -379,7 +425,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 			return nil, false
 		}
 		return context, true
-	case VerificationScopeAdtyAdminSiteMargin:
+	case VerificationScopeAdtyAdminSiteMargin, VerificationScopeAdtyAdminSiteMarginDebit:
 		var context AdtyAdminSiteMarginContext
 		if common.Unmarshal(raw, &context) != nil || fields["site_id"] == nil || fields["amount_usd"] == nil || fields["reason"] == nil || fields["idempotency_key"] == nil {
 			return nil, false
@@ -434,16 +480,23 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 		}
 		for key := range fields {
 			switch key {
-			case "site_id", "bind_referrer_site_id", "bind_referrer_code", "rate_percent", "clear_rate", "stop", "reason":
+			case "site_id", "bind_referrer_site_id", "bind_referrer_code", "rate_percent", "clear_rate", "stop", "void_pending", "reason":
 			default:
 				return nil, false
 			}
 		}
-		context.BindReferrerCode = strings.TrimSpace(context.BindReferrerCode)
+		context.BindReferrerCode = strings.ToUpper(strings.TrimSpace(context.BindReferrerCode))
 		context.RatePercent = strings.TrimSpace(context.RatePercent)
 		context.Reason = strings.TrimSpace(context.Reason)
-		if context.SiteID <= 0 || len(context.BindReferrerCode) > 64 || len(context.RatePercent) > 32 || len(context.Reason) > adtyTopUpTextMaxLen {
+		if context.SiteID <= 0 || len(context.BindReferrerCode) > 64 || len(context.RatePercent) > 32 || utf8.RuneCountInString(context.Reason) > adtyTopUpTextMaxLen {
 			return nil, false
+		}
+		if context.RatePercent != "" {
+			d, err := common.ParseBoundedDecimalString(context.RatePercent, 6, 6)
+			if err != nil || d.IsNegative() {
+				return nil, false
+			}
+			context.RatePercent = d.String()
 		}
 		return context, true
 	case VerificationScopeAdtyEpayChannelWrite:
@@ -562,12 +615,130 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 			if context.TargetID != 0 {
 				return nil, false
 			}
-		case "team_agreement_price", "team_registration_revoke", "anomaly_disposition_review", "partner_lead_reject":
+		case "team_agreement_price", "team_registration_revoke", "anomaly_disposition_review", "partner_lead_reject", "partner_commission_void":
 			if context.TargetID <= 0 {
 				return nil, false
 			}
 		default:
 			return nil, false
+		}
+		return context, true
+	case VerificationScopeAdtyAdminPartnerLeadApprove:
+		var context AdtyAdminPartnerLeadApproveContext
+		if fields["lead_id"] == nil || isJSONNullRaw(fields["lead_id"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "lead_id", "subdomain", "clear_subdomain", "root_domain", "tier_code", "tier_mode",
+				"cost_factor", "referrer_rate", "skip_referrer", "initial_margin_usd", "margin_reason", "review_note", "idempotency_key":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.Subdomain = strings.ToLower(strings.TrimSpace(context.Subdomain))
+		context.RootDomain = strings.ToLower(strings.TrimSpace(context.RootDomain))
+		context.TierCode = strings.TrimSpace(context.TierCode)
+		context.TierMode = strings.ToLower(strings.TrimSpace(context.TierMode))
+		context.CostFactor = strings.TrimSpace(context.CostFactor)
+		context.ReferrerRate = strings.TrimSpace(context.ReferrerRate)
+		context.InitialMarginUSD = strings.TrimSpace(context.InitialMarginUSD)
+		context.MarginReason = strings.TrimSpace(context.MarginReason)
+		context.ReviewNote = strings.TrimSpace(context.ReviewNote)
+		context.IdempotencyKey = strings.TrimSpace(context.IdempotencyKey)
+		if context.LeadID <= 0 || len(context.Subdomain) > 64 || len(context.RootDomain) > 128 ||
+			len(context.TierCode) > 32 || len(context.TierMode) > 16 ||
+			utf8.RuneCountInString(context.MarginReason) > 200 || utf8.RuneCountInString(context.ReviewNote) > 1000 ||
+			len(context.IdempotencyKey) > 64 {
+			return nil, false
+		}
+		if context.ClearSubdomain && context.Subdomain != "" {
+			return nil, false
+		}
+		if context.TierMode != "" && context.TierMode != "auto" && context.TierMode != "manual" {
+			return nil, false
+		}
+		if context.CostFactor != "" {
+			d, err := common.ParseBoundedDecimalString(context.CostFactor, 6, 6)
+			if err != nil || !d.IsPositive() {
+				return nil, false
+			}
+			context.CostFactor = d.String()
+		}
+		if context.ReferrerRate != "" {
+			d, err := common.ParseBoundedDecimalString(context.ReferrerRate, 6, 6)
+			if err != nil || d.IsNegative() {
+				return nil, false
+			}
+			context.ReferrerRate = d.String()
+		}
+		if context.InitialMarginUSD != "" {
+			d, err := common.ParseBoundedDecimalString(context.InitialMarginUSD, 12, 8)
+			if err != nil || d.IsNegative() {
+				return nil, false
+			}
+			if d.IsZero() {
+				context.InitialMarginUSD = ""
+			} else {
+				context.InitialMarginUSD = d.String()
+			}
+		}
+		return context, true
+	case VerificationScopeAdtyAdminSiteCreate:
+		var context AdtyAdminSiteCreateContext
+		if fields["owner_username"] == nil || isJSONNullRaw(fields["owner_username"]) || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for key, rawVal := range fields {
+			switch key {
+			case "owner_username", "owner_email", "owner_display_name", "subdomain", "root_domain",
+				"cost_factor", "tier_code", "tier_mode", "contact_info",
+				"partner_lead_id", "referrer_site_id", "referrer_code", "referrer_rate", "idempotency_key":
+				if isJSONNullRaw(rawVal) {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		context.OwnerUsername = strings.TrimSpace(context.OwnerUsername)
+		context.OwnerEmail = strings.ToLower(strings.TrimSpace(context.OwnerEmail))
+		context.OwnerDisplayName = strings.TrimSpace(context.OwnerDisplayName)
+		context.Subdomain = strings.ToLower(strings.TrimSpace(context.Subdomain))
+		context.RootDomain = strings.ToLower(strings.TrimSpace(context.RootDomain))
+		context.CostFactor = strings.TrimSpace(context.CostFactor)
+		context.TierCode = strings.TrimSpace(context.TierCode)
+		context.TierMode = strings.ToLower(strings.TrimSpace(context.TierMode))
+		context.ContactInfo = strings.TrimSpace(context.ContactInfo)
+		context.ReferrerCode = strings.ToUpper(strings.TrimSpace(context.ReferrerCode))
+		context.ReferrerRate = strings.TrimSpace(context.ReferrerRate)
+		context.IdempotencyKey = strings.TrimSpace(context.IdempotencyKey)
+		if context.OwnerUsername == "" || len(context.OwnerUsername) > 64 || len(context.OwnerEmail) > 128 ||
+			utf8.RuneCountInString(context.OwnerDisplayName) > 64 || len(context.Subdomain) > 64 ||
+			len(context.RootDomain) > 128 || len(context.TierCode) > 32 || len(context.TierMode) > 16 ||
+			utf8.RuneCountInString(context.ContactInfo) > 256 || context.PartnerLeadID < 0 ||
+			context.ReferrerSiteID < 0 || len(context.ReferrerCode) > 64 || len(context.IdempotencyKey) > 64 {
+			return nil, false
+		}
+		if context.TierMode != "" && context.TierMode != "auto" && context.TierMode != "manual" {
+			return nil, false
+		}
+		if context.CostFactor != "" {
+			d, err := common.ParseBoundedDecimalString(context.CostFactor, 6, 6)
+			if err != nil || !d.IsPositive() {
+				return nil, false
+			}
+			context.CostFactor = d.String()
+		}
+		if context.ReferrerRate != "" {
+			d, err := common.ParseBoundedDecimalString(context.ReferrerRate, 6, 6)
+			if err != nil || d.IsNegative() {
+				return nil, false
+			}
+			context.ReferrerRate = d.String()
 		}
 		return context, true
 	case VerificationScopeAdtyAdminVoucherIssue:
@@ -636,7 +807,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "create", "tiers_update", "hourly_settlement_run":
+		case "tiers_update", "hourly_settlement_run":
 			if context.SiteID != 0 {
 				return nil, false
 			}
@@ -788,6 +959,86 @@ func AdtyAdminSiteMarginOperation(siteID int, amountUSD, reason, idempotencyKey 
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteMargin, Context: payload}
 }
 
+func AdtyAdminSiteMarginDebitOperation(siteID int, amountUSD, reason, idempotencyKey string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteMarginContext{
+		SiteID:         siteID,
+		AmountUSD:      strings.TrimSpace(amountUSD),
+		Reason:         strings.TrimSpace(reason),
+		IdempotencyKey: strings.TrimSpace(idempotencyKey),
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteMarginDebit, Context: payload}
+}
+
+func AdtyAdminPartnerLeadApproveOperation(ctx AdtyAdminPartnerLeadApproveContext) VerificationOperation {
+	norm := AdtyAdminPartnerLeadApproveContext{
+		LeadID:           ctx.LeadID,
+		Subdomain:        strings.ToLower(strings.TrimSpace(ctx.Subdomain)),
+		ClearSubdomain:   ctx.ClearSubdomain,
+		RootDomain:       strings.ToLower(strings.TrimSpace(ctx.RootDomain)),
+		TierCode:         strings.TrimSpace(ctx.TierCode),
+		TierMode:         strings.ToLower(strings.TrimSpace(ctx.TierMode)),
+		CostFactor:       strings.TrimSpace(ctx.CostFactor),
+		ReferrerRate:     strings.TrimSpace(ctx.ReferrerRate),
+		SkipReferrer:     ctx.SkipReferrer,
+		InitialMarginUSD: strings.TrimSpace(ctx.InitialMarginUSD),
+		MarginReason:     strings.TrimSpace(ctx.MarginReason),
+		ReviewNote:       strings.TrimSpace(ctx.ReviewNote),
+		IdempotencyKey:   strings.TrimSpace(ctx.IdempotencyKey),
+	}
+	if norm.CostFactor != "" {
+		if d, err := common.ParseBoundedDecimalString(norm.CostFactor, 6, 6); err == nil {
+			norm.CostFactor = d.String()
+		}
+	}
+	if norm.ReferrerRate != "" {
+		if d, err := common.ParseBoundedDecimalString(norm.ReferrerRate, 6, 6); err == nil {
+			norm.ReferrerRate = d.String()
+		}
+	}
+	if norm.InitialMarginUSD != "" {
+		if d, err := common.ParseBoundedDecimalString(norm.InitialMarginUSD, 12, 8); err == nil {
+			if d.IsZero() {
+				norm.InitialMarginUSD = ""
+			} else {
+				norm.InitialMarginUSD = d.String()
+			}
+		}
+	}
+	payload, _ := common.Marshal(norm)
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminPartnerLeadApprove, Context: payload}
+}
+
+func AdtyAdminSiteCreateOperation(ctx AdtyAdminSiteCreateContext) VerificationOperation {
+	norm := AdtyAdminSiteCreateContext{
+		OwnerUsername:    strings.TrimSpace(ctx.OwnerUsername),
+		OwnerEmail:       strings.ToLower(strings.TrimSpace(ctx.OwnerEmail)),
+		OwnerDisplayName: strings.TrimSpace(ctx.OwnerDisplayName),
+		Subdomain:        strings.ToLower(strings.TrimSpace(ctx.Subdomain)),
+		RootDomain:       strings.ToLower(strings.TrimSpace(ctx.RootDomain)),
+		CostFactor:       strings.TrimSpace(ctx.CostFactor),
+		TierCode:         strings.TrimSpace(ctx.TierCode),
+		TierMode:         strings.ToLower(strings.TrimSpace(ctx.TierMode)),
+		ContactInfo:      strings.TrimSpace(ctx.ContactInfo),
+		PartnerLeadID:    ctx.PartnerLeadID,
+		ReferrerSiteID:   ctx.ReferrerSiteID,
+		ReferrerCode:     strings.ToUpper(strings.TrimSpace(ctx.ReferrerCode)),
+		ReferrerRate:     strings.TrimSpace(ctx.ReferrerRate),
+		IdempotencyKey:   strings.TrimSpace(ctx.IdempotencyKey),
+	}
+	if norm.CostFactor != "" {
+		if d, err := common.ParseBoundedDecimalString(norm.CostFactor, 6, 6); err == nil {
+			norm.CostFactor = d.String()
+		}
+	}
+	if norm.ReferrerRate != "" {
+		if d, err := common.ParseBoundedDecimalString(norm.ReferrerRate, 6, 6); err == nil {
+			norm.ReferrerRate = d.String()
+		}
+	}
+	payload, _ := common.Marshal(norm)
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteCreate, Context: payload}
+}
+
 func AdtySiteWithdrawalReviewOperation(id int64, action string, attempt int, reason, txID, proof string) VerificationOperation {
 	payload, _ := common.Marshal(AdtySiteWithdrawalReviewContext{
 		ID:      id,
@@ -800,14 +1051,21 @@ func AdtySiteWithdrawalReviewOperation(id int64, action string, attempt int, rea
 	return VerificationOperation{Scope: VerificationScopeAdtySiteWithdrawalReview, Context: payload}
 }
 
-func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferrerCode, ratePercent string, clearRate, stop bool, reason string) VerificationOperation {
+func AdtySitePartnerReferralOperation(siteID, bindReferrerSiteID int, bindReferrerCode, ratePercent string, clearRate, stop, voidPending bool, reason string) VerificationOperation {
+	normRate := strings.TrimSpace(ratePercent)
+	if normRate != "" {
+		if d, err := common.ParseBoundedDecimalString(normRate, 6, 6); err == nil {
+			normRate = d.String()
+		}
+	}
 	payload, _ := common.Marshal(AdtySitePartnerReferralContext{
 		SiteID:             siteID,
 		BindReferrerSiteId: bindReferrerSiteID,
-		BindReferrerCode:   strings.TrimSpace(bindReferrerCode),
-		RatePercent:        strings.TrimSpace(ratePercent),
+		BindReferrerCode:   strings.ToUpper(strings.TrimSpace(bindReferrerCode)),
+		RatePercent:        normRate,
 		ClearRate:          clearRate,
 		Stop:               stop,
+		VoidPending:        voidPending,
 		Reason:             strings.TrimSpace(reason),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtySitePartnerReferral, Context: payload}

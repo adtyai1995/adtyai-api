@@ -21,7 +21,7 @@ import { useQuery } from '@tanstack/react-query'
 import { publicReferralSettingsQueryOptions } from '@/features/referral/api'
 
 export type LandingData = {
-  affiliate: { open: boolean; rate: number | null }
+  affiliate: { open: boolean; rate: number | null; freezeDays?: number }
 }
 
 /** Only the referral banner needs server data in the default landing sections. */
@@ -32,6 +32,7 @@ export function useLandingData(): LandingData {
     affiliate: {
       open: settings?.enabled === true,
       rate: settings?.enabled ? settings.default_rate : null,
+      freezeDays: settings?.enabled ? settings.freeze_days : undefined,
     },
   }
 }

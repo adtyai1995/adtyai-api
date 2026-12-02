@@ -45,6 +45,7 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const settings = props.settings
   const rate = settings.default_rate
+  const freezeDays = Math.max(settings.freeze_days ?? 0, 0)
   const [people, setPeople] = useState('10')
   const [average, setAverage] = useState('50')
   const estimate = estimateCommission(Number(people), Number(average), rate)
@@ -65,10 +66,16 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
     },
     {
       title: t('You earn on their paid consumption'),
-      body: t(
-        'You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.',
-        { rate }
-      ),
+      body:
+        freezeDays > 0
+          ? t(
+              'You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour and frozen for {{days}} days before auto-releasing to withdrawable balance.',
+              { rate, days: freezeDays }
+            )
+          : t(
+              'You get {{rate}}% of their actual paid-principal consumption, settled hourly on the hour with no freeze.',
+              { rate }
+            ),
     },
   ]
 
@@ -79,9 +86,14 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
         rate,
       }
     ),
-    t(
-      'Commissions settle hourly on the hour and become withdrawable immediately with no freeze.'
-    ),
+    freezeDays > 0
+      ? t(
+          'Commissions settle hourly on the hour and are frozen for {{days}} days before automatically becoming withdrawable.',
+          { days: freezeDays }
+        )
+      : t(
+          'Commissions settle hourly on the hour and become withdrawable immediately with no freeze.'
+        ),
     t(
       'Withdraw to your account balance at any time with no minimum and no fee.'
     ),

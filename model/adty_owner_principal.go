@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -9,6 +11,82 @@ import (
 
 type ownerLotScopeKey struct{}
 type ownerWalletPreAdjustedKey struct{}
+type adtyPostCommitTierRefreshCollectorKey struct{}
+
+// AdtyPostCommitTierRefreshCollector collects subsite IDs whose margin wallet changed
+// inside a model-owned transaction so auto-tier evaluation runs strictly after commit.
+type AdtyPostCommitTierRefreshCollector struct {
+	mu      sync.Mutex
+	siteIDs []int
+}
+
+func (c *AdtyPostCommitTierRefreshCollector) Add(siteID int) {
+	if c == nil || siteID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if !slices.Contains(c.siteIDs, siteID) {
+		c.siteIDs = append(c.siteIDs, siteID)
+	}
+	c.mu.Unlock()
+}
+
+func (c *AdtyPostCommitTierRefreshCollector) SiteIDs() []int {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	ids := append([]int(nil), c.siteIDs...)
+	c.mu.Unlock()
+	return ids
+}
+
+// AdtyOnPostCommitTierRefresh is registered by service/adty_init.go at startup to run
+// RefreshAdtySiteAutoTier synchronously after model transactions commit.
+var AdtyOnPostCommitTierRefresh func(siteIDs []int)
+
+// WithAdtyPostCommitTierRefresh attaches a post-commit tier-refresh collector to tx.
+func WithAdtyPostCommitTierRefresh(tx *gorm.DB) (*gorm.DB, *AdtyPostCommitTierRefreshCollector) {
+	if tx == nil {
+		return nil, nil
+	}
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		if existing, ok := tx.Statement.Context.Value(adtyPostCommitTierRefreshCollectorKey{}).(*AdtyPostCommitTierRefreshCollector); ok && existing != nil {
+			return tx, existing
+		}
+	}
+	collector := &AdtyPostCommitTierRefreshCollector{}
+	ctx := context.Background()
+	if tx.Statement != nil && tx.Statement.Context != nil {
+		ctx = tx.Statement.Context
+	}
+	return tx.WithContext(context.WithValue(ctx, adtyPostCommitTierRefreshCollectorKey{}, collector)), collector
+}
+
+// RecordAdtyPostCommitTierRefreshTx records siteID into the transaction's collector if attached.
+func RecordAdtyPostCommitTierRefreshTx(tx *gorm.DB, siteID int) bool {
+	if siteID <= 0 || tx == nil || tx.Statement == nil || tx.Statement.Context == nil {
+		return false
+	}
+	collector, ok := tx.Statement.Context.Value(adtyPostCommitTierRefreshCollectorKey{}).(*AdtyPostCommitTierRefreshCollector)
+	if !ok || collector == nil {
+		return false
+	}
+	collector.Add(siteID)
+	return true
+}
+
+// FlushAdtyPostCommitTierRefresh executes the registered service hook for all collected sites.
+func FlushAdtyPostCommitTierRefresh(collector *AdtyPostCommitTierRefreshCollector) {
+	if collector == nil || AdtyOnPostCommitTierRefresh == nil {
+		return
+	}
+	ids := collector.SiteIDs()
+	if len(ids) == 0 {
+		return
+	}
+	AdtyOnPostCommitTierRefresh(ids)
+}
 
 // Attach the immutable payer scope to all batch queries in this transaction.
 func withOwnerFundScope(tx *gorm.DB, op *BillingOperation) (*gorm.DB, error) {

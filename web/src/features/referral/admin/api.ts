@@ -59,7 +59,7 @@ export type ReferralSettings = {
   enabled: boolean
   default_rate: number | null
   cookie_ttl_days: number
-  freeze_days?: number
+  freeze_days: number
   min_withdraw_usd: number | null
   usdt_withdraw_fee: number | null
   withdraw_methods: string[]
@@ -75,7 +75,7 @@ export type ReferralSettings = {
 export type ReferralSettingsUpdate = Partial<
   Omit<
     ReferralSettings,
-    'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee' | 'freeze_days'
+    'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
   >
 > & {
   default_rate?: number
@@ -149,7 +149,12 @@ export type AdminReferralWithdrawal = ReferralWithdrawal & {
   paid_by_username?: string
 }
 
+export type AdminReferralCommissionProgramKind =
+  | 'main_referral'
+  | 'site_invite_closed'
+
 export type AdminReferralCommission = ReferralCommission & {
+  site_id?: number
   affiliate_user_id: number
   affiliate_username?: string
   invitee_username?: string
@@ -170,6 +175,8 @@ export type AdminReferralCommission = ReferralCommission & {
 export type AdminReferralCommissionsParams = {
   p?: number
   page_size?: number
+  program_kind?: AdminReferralCommissionProgramKind
+  site_id?: number
   status?: string
   affiliate_id?: number
   affiliate_user_id?: number
@@ -188,6 +195,8 @@ export const fetchAdminReferralCommissions = (
   getPage<AdminReferralCommission>('/commissions', {
     p: params.p ?? 1,
     page_size: params.page_size ?? ADMIN_REFERRAL_PAGE_SIZE,
+    program_kind: params.program_kind || undefined,
+    site_id: params.site_id || undefined,
     status: params.status?.trim() || undefined,
     affiliate_id: params.affiliate_id || undefined,
     affiliate_user_id: params.affiliate_user_id || undefined,

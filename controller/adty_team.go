@@ -636,6 +636,27 @@ func PostAdtyTeamRevokeInvite(c *gin.Context) {
 	common.ApiSuccess(c, view)
 }
 
+func extractAdtyTeamClientMeta(c *gin.Context) service.AdtyTeamClientMeta {
+	if c == nil {
+		return service.AdtyTeamClientMeta{}
+	}
+	ua := ""
+	if c.Request != nil {
+		ua = c.Request.UserAgent()
+	}
+	deviceRaw := ""
+	if did, err := c.Cookie(service.AdtyDeviceCookie); err == nil && strings.TrimSpace(did) != "" {
+		deviceRaw = strings.TrimSpace(did)
+	} else if fp := strings.TrimSpace(c.GetHeader("X-Device-Fingerprint")); fp != "" {
+		deviceRaw = fp
+	}
+	return service.AdtyTeamClientMeta{
+		IP:         c.ClientIP(),
+		UserAgent:  ua,
+		DeviceHash: deviceRaw,
+	}
+}
+
 func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 	var body struct {
 		Code              string `json:"code"`
@@ -661,7 +682,7 @@ func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 		}
 		siteID = reqSite.Id
 	}
-	member, err := service.RegisterAdtyTeamEmployee(body.Code, body.Username, body.Password, body.DisplayName, siteID)
+	member, err := service.RegisterAdtyTeamEmployee(body.Code, body.Username, body.Password, body.DisplayName, siteID, extractAdtyTeamClientMeta(c))
 	if err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
@@ -691,7 +712,7 @@ func PostAdtyTeamEmployee(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	member, err := service.CreateAdtyTeamEmployee(c.GetInt("id"), id, body.Username, body.Password, body.DisplayName)
+	member, err := service.CreateAdtyTeamEmployee(c.GetInt("id"), id, body.Username, body.Password, body.DisplayName, extractAdtyTeamClientMeta(c))
 	if err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
@@ -893,7 +914,7 @@ func PostAdtyTeamRegistrationComplete(c *gin.Context) {
 		}
 		trustedSiteID = reqSite.Id
 	}
-	created, err := service.CompleteAdtyTeamRegistration(body.Code, body.Username, body.Password, body.Name, &trustedSiteID)
+	created, err := service.CompleteAdtyTeamRegistration(body.Code, body.Username, body.Password, body.Name, &trustedSiteID, extractAdtyTeamClientMeta(c))
 	if err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) || err.Error() == "Site is not open for registration" {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))

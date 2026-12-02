@@ -68,7 +68,6 @@ export function SiteCommissionsTab(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n?.resolvedLanguage || i18n?.language)
   const queryClient = useQueryClient()
-  const closing = Boolean(props.closing)
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
@@ -234,18 +233,30 @@ export function SiteCommissionsTab(props: {
     {
       id: 'time',
       header: t('Created / Settle time'),
-      cell: (row) => (
-        <div className='flex flex-col text-xs tabular-nums'>
-          <span>
-            {row.created_at > 0 ? formatTimestamp(row.created_at) : '-'}
-          </span>
-          {row.settle_at > 0 && (
-            <span className='text-muted-foreground'>
-              {t('Settles at')}: {formatTimestamp(row.settle_at)}
+      cell: (row) => {
+        const releaseAt =
+          row.available_at && row.available_at > 0
+            ? row.available_at
+            : row.settle_at
+        let releaseLabel = t('Settles at')
+        if (row.status === 'covered') {
+          releaseLabel = t('Expected release')
+        } else if (row.status === 'available') {
+          releaseLabel = t('Settled at')
+        }
+        return (
+          <div className='flex flex-col text-xs tabular-nums'>
+            <span>
+              {row.created_at > 0 ? formatTimestamp(row.created_at) : '-'}
             </span>
-          )}
-        </div>
-      ),
+            {releaseAt > 0 && (
+              <span className='text-muted-foreground'>
+                {releaseLabel}: {formatTimestamp(releaseAt)}
+              </span>
+            )}
+          </div>
+        )
+      },
     },
     {
       id: 'actions',
@@ -259,7 +270,7 @@ export function SiteCommissionsTab(props: {
               type='button'
               size='sm'
               variant='outline'
-              disabled={closing || riskActionMutation.isPending}
+              disabled={riskActionMutation.isPending}
               onClick={() =>
                 setPendingAction({
                   id: row.id,
@@ -274,7 +285,7 @@ export function SiteCommissionsTab(props: {
               type='button'
               size='sm'
               variant='destructive'
-              disabled={closing || riskActionMutation.isPending}
+              disabled={riskActionMutation.isPending}
               onClick={() =>
                 setPendingAction({
                   id: row.id,

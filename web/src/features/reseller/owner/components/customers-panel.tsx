@@ -41,22 +41,30 @@ import {
   OWNER_PAGE_SIZE,
   siteOwnerKeys,
 } from '../api'
-import type { OwnerCustomer } from '../types'
+import type { OwnerCustomer, OwnerCustomerRiskFlag } from '../types'
 import { CustomerSheet } from './customer-sheet'
 
 function RiskBadge(props: { customer: OwnerCustomer }) {
   const { t } = useTranslation()
-  if (!props.customer.risk_flag || props.customer.reviewed) return null
-  return (
-    <StatusBadge
-      variant='warning'
-      label={
-        props.customer.risk_flag === 'self_use'
-          ? t('Suspected self-use')
-          : t('Suspected move from the main site')
-      }
-    />
-  )
+  const flag: OwnerCustomerRiskFlag | string | undefined =
+    props.customer.risk_flag
+  if (!flag || props.customer.reviewed) return null
+  let label: string
+  switch (flag) {
+    case 'self_use':
+      label = t('Suspected self-use')
+      break
+    case 'migration':
+      label = t('Suspected move from the main site')
+      break
+    case 'partner_overlap':
+      label = t('Partner overlap')
+      break
+    default:
+      label = flag
+      break
+  }
+  return <StatusBadge variant='warning' label={label} />
 }
 
 /** Customer list by sign-up time, exact lookup and the detail drawer (tasks 11.6, 11.7). */

@@ -210,7 +210,9 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 		return nil, ErrUserQuotaPermission
 	}
 	var result AdtyQuotaAdjustResult
+	var tierCollector *AdtyPostCommitTierRefreshCollector
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
 		var user User
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
@@ -386,6 +388,7 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 		return nil, err
 	}
 	if !result.Replayed {
+		FlushAdtyPostCommitTierRefresh(tierCollector)
 		if err := invalidateUserCache(userID); err != nil {
 			common.SysError(common.LogText("failed to invalidate manual quota projection for user %d: %s", userID, err))
 		}

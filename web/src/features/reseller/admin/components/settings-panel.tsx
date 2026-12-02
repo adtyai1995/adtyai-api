@@ -255,6 +255,16 @@ export function SettingsPanel(props: {
       parsedPartnerRate > 50)
       ? t('Partner referral default rate must be between 0% and 50%')
       : ''
+  const rawPartnerFreezeDays = drafts.partner_referral_freeze_days.trim()
+  const parsedPartnerFreezeDays =
+    rawPartnerFreezeDays === '' ? Number.NaN : Number(rawPartnerFreezeDays)
+  const partnerFreezeDaysError =
+    rawPartnerFreezeDays === '' ||
+    !Number.isInteger(parsedPartnerFreezeDays) ||
+    parsedPartnerFreezeDays < 0 ||
+    parsedPartnerFreezeDays > 90
+      ? t('Partner referral freeze days must be between 0 and 90')
+      : ''
 
   let enableHint: string | undefined
   if (!tierReady) {
@@ -271,7 +281,14 @@ export function SettingsPanel(props: {
         className='flex flex-col gap-4'
         onSubmit={(event) => {
           event.preventDefault()
-          if (disabled || conflicts.length || partnerRateError) return
+          if (
+            disabled ||
+            conflicts.length ||
+            partnerRateError ||
+            partnerFreezeDaysError
+          ) {
+            return
+          }
           save.mutate(buildResellerUpdate(baseline, drafts))
         }}
       >
@@ -337,6 +354,7 @@ export function SettingsPanel(props: {
             rootsSet={rootsSet}
             enableHint={enableHint}
             partnerRateError={partnerRateError}
+            partnerFreezeDaysError={partnerFreezeDaysError}
             canWriteSecrets={canWriteSecrets}
             runningSettlement={runSettlement.isPending}
             onRunSettlement={() => runSettlement.mutate()}
@@ -385,6 +403,7 @@ export function SettingsPanel(props: {
                 save.isPending ||
                 conflicts.length > 0 ||
                 partnerRateError !== '' ||
+                partnerFreezeDaysError !== '' ||
                 Object.keys(buildResellerUpdate(baseline, drafts)).length === 0
               }
             >

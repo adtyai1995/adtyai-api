@@ -39,6 +39,12 @@ func ValidateAdtySiteTier(tier model.AdtySiteTier) error {
 		tier.CostFactor.GreaterThanOrEqual(decimal.New(1, 4)) || !tier.CostFactor.Equal(tier.CostFactor.Truncate(6)) {
 		return ErrAdtySiteTierInvalid
 	}
+	if tier.PartnerReferralRate != nil {
+		rate := *tier.PartnerReferralRate
+		if rate.IsNegative() || rate.GreaterThan(decimal.NewFromInt(50)) || !rate.Equal(rate.Truncate(6)) {
+			return ErrAdtySiteTierInvalid
+		}
+	}
 	return nil
 }
 
@@ -53,8 +59,8 @@ func downgradeMarginCycleTierTx(tx *gorm.DB, siteIDs []int, newDeposit decimal.D
 	}
 	var wallets []model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).
-		Where("kind = ? AND site_id IN ? AND cycle_tier_usd > ?", model.AdtySiteWalletMargin, siteIDs, newDeposit).
-		Order("id ASC").
+		Where("domain = ? AND kind = ? AND site_id IN ? AND cycle_tier_usd > ?", model.AdtyAccountDomainSiteOwner, model.AdtySiteWalletMargin, siteIDs, newDeposit).
+		Order("site_id ASC").
 		Find(&wallets).Error; err != nil {
 		return err
 	}
@@ -73,6 +79,58 @@ func downgradeMarginCycleTierTx(tx *gorm.DB, siteIDs []int, newDeposit decimal.D
 			}).Error; err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// upgradeMarginCycleTierTx synchronizes a margin wallet's cycle_tier_usd upward when
+// a site moves to a higher deposit tier (P1-15):
+//   - Case A: If no cycle has ever been opened (cycle_tier_usd <= 0 && cycle_number == 0)
+//     and current free net margin balance (balance - frozen_usd - excess_frozen_usd) >= newDeposit,
+//     atomically open cycle #1 at newDeposit.
+//   - Case B: If a cycle already exists (cycle_tier_usd > 0 or cycle_number > 0) and
+//     newDeposit > cycle_tier_usd, raise cycle_tier_usd to newDeposit while strictly
+//     preserving cycle_used_usd and cycle_carry_frozen_usd so tier changes can never
+//     bypass the 10% qualified top-up cycle reset guard.
+func upgradeMarginCycleTierTx(tx *gorm.DB, siteID int, newDeposit decimal.Decimal, now int64) error {
+	if tx == nil || siteID <= 0 || !newDeposit.IsPositive() {
+		return nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	var w model.AdtySiteWallet
+	res := model.AdtyLockForUpdate(tx).
+		Where("domain = ? AND kind = ? AND site_id = ?", model.AdtyAccountDomainSiteOwner, model.AdtySiteWalletMargin, siteID).
+		Limit(1).
+		Find(&w)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil
+	}
+	if !w.CycleTierUSD.IsPositive() && w.CycleNumber == 0 {
+		netFree := w.Balance.Sub(w.FrozenUSD).Sub(w.ExcessFrozenUSD)
+		if netFree.GreaterThanOrEqual(newDeposit) {
+			return tx.Model(&model.AdtySiteWallet{}).
+				Where("id = ?", w.Id).
+				Updates(map[string]any{
+					"cycle_tier_usd":                 newDeposit,
+					"cycle_number":                   int64(1),
+					"cycle_started_at":               now,
+					"cycle_initial_usd":              w.Balance,
+					"cycle_used_usd":                 decimal.Zero,
+					"cycle_carry_frozen_usd":         w.FrozenUSD,
+					"cycle_external_topup_accum_usd": decimal.Zero,
+				}).Error
+		}
+		return nil
+	}
+	if (w.CycleTierUSD.IsPositive() || w.CycleNumber > 0) && newDeposit.GreaterThan(w.CycleTierUSD) {
+		return tx.Model(&model.AdtySiteWallet{}).
+			Where("id = ?", w.Id).
+			Update("cycle_tier_usd", newDeposit).Error
 	}
 	return nil
 }
@@ -128,6 +186,60 @@ func UpdateAdtySiteTiers(tiers []model.AdtySiteTier) error {
 	return saveAdtySiteTiers(tiers, true)
 }
 
+var ErrAdtySiteTierNonMonotonic = common.NewMessage("Enabled site tiers must have non-decreasing thresholds and non-increasing supply cost factors")
+
+func validateEnabledAdtySiteTiersMonotonicTx(tx *gorm.DB) error {
+	var enabled []model.AdtySiteTier
+	if err := tx.Where("enabled = ?", true).Find(&enabled).Error; err != nil {
+		return err
+	}
+	if len(enabled) <= 1 {
+		return nil
+	}
+	slices.SortFunc(enabled, func(a, b model.AdtySiteTier) int {
+		if a.SortOrder != b.SortOrder {
+			if a.SortOrder < b.SortOrder {
+				return -1
+			}
+			return 1
+		}
+		if cmp := a.MinPrincipalUSD.Cmp(b.MinPrincipalUSD); cmp != 0 {
+			return cmp
+		}
+		if cmp := a.DepositUSD.Cmp(b.DepositUSD); cmp != 0 {
+			return cmp
+		}
+		if a.CostFactor != nil && b.CostFactor != nil {
+			// When thresholds and sort order tie, place higher (less favorable) cost factors first
+			// so monotonic non-increasing cost_factor verification is order-independent.
+			if cmp := b.CostFactor.Cmp(*a.CostFactor); cmp != 0 {
+				return cmp
+			}
+		}
+		if a.Id < b.Id {
+			return -1
+		}
+		if a.Id > b.Id {
+			return 1
+		}
+		return strings.Compare(a.Code, b.Code)
+	})
+	for i := 1; i < len(enabled); i++ {
+		prev := enabled[i-1]
+		cur := enabled[i]
+		if cur.MinPrincipalUSD.LessThan(prev.MinPrincipalUSD) || cur.DepositUSD.LessThan(prev.DepositUSD) {
+			return ErrAdtySiteTierNonMonotonic
+		}
+		if prev.CostFactor == nil || cur.CostFactor == nil || !prev.CostFactor.IsPositive() || !cur.CostFactor.IsPositive() {
+			return ErrAdtySiteTierInvalid
+		}
+		if cur.CostFactor.GreaterThan(*prev.CostFactor) {
+			return ErrAdtySiteTierNonMonotonic
+		}
+	}
+	return nil
+}
+
 func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 	changedSiteIDs := map[int]struct{}{}
 	normalized := make([]model.AdtySiteTier, 0, len(tiers))
@@ -151,15 +263,21 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 	})
 
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize concurrent tier mutations in canonical code ASC lock order so
+		// cross-tier monotonicity cannot be violated by concurrent partial updates.
+		var lockedAll []model.AdtySiteTier
+		if err := model.AdtyLockForUpdate(tx).Order("code ASC").Find(&lockedAll).Error; err != nil {
+			return err
+		}
+		existingByCode := make(map[string]model.AdtySiteTier, len(lockedAll))
+		for _, row := range lockedAll {
+			existingByCode[row.Code] = row
+		}
 		updatedByCode := make(map[string]model.AdtySiteTier, len(normalized))
 		updatedCodes := make([]string, 0, len(normalized))
 		for _, input := range normalized {
-			var current model.AdtySiteTier
-			find := model.AdtyLockForUpdate(tx).Where("code = ?", input.Code).Limit(1).Find(&current)
-			if find.Error != nil {
-				return find.Error
-			}
-			if find.RowsAffected == 0 {
+			current, found := existingByCode[input.Code]
+			if !found {
 				if existingOnly {
 					return ErrAdtySiteTierNotFound
 				}
@@ -172,13 +290,16 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 				"name": input.Name, "min_monthly_usd": input.MinMonthlyUSD,
 				"min_effective_users": 0, "min_principal_usd": input.MinPrincipalUSD,
 				"min_consumption_usd": decimal.Zero, "cost_factor": input.CostFactor,
-				"deposit_usd": input.DepositUSD, "enabled": input.Enabled,
-				"sort_order": input.SortOrder,
+				"deposit_usd": input.DepositUSD, "partner_referral_rate": input.PartnerReferralRate,
+				"enabled": input.Enabled, "sort_order": input.SortOrder,
 			}).Error; err != nil {
 				return err
 			}
 			updatedByCode[input.Code] = input
 			updatedCodes = append(updatedCodes, input.Code)
+		}
+		if err := validateEnabledAdtySiteTiersMonotonicTx(tx); err != nil {
+			return err
 		}
 
 		// Canonical lock order: lock all affected adty_sites in ascending id order,
@@ -278,8 +399,12 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 	})
 	if err == nil {
 		InvalidateAdtySiteCache()
+		notifiedByRefresh := refreshActiveAutoSitesAfterTierChange(time.Now().Unix())
 		if len(changedSiteIDs) > 0 {
 			for id := range changedSiteIDs {
+				if notifiedByRefresh[id] {
+					continue
+				}
 				if updated, getErr := GetAdtySite(id); getErr == nil && updated != nil {
 					adtyNotifySiteCostFactor(updated)
 				}
@@ -291,15 +416,31 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 
 // CreateAdtySiteTiers reserves each code atomically before it can be assigned.
 func CreateAdtySiteTiers(tiers []model.AdtySiteTier) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error {
-		for _, tier := range tiers {
-			tier.Id = 0
-			tier.Name, tier.Code = strings.TrimSpace(tier.Name), strings.TrimSpace(tier.Code)
-			tier.MinEffectiveUsers = 0
-			tier.MinConsumptionUSD = decimal.Zero
-			if err := ValidateAdtySiteTier(tier); err != nil {
-				return err
-			}
+	normalized := make([]model.AdtySiteTier, 0, len(tiers))
+	seen := make(map[string]struct{}, len(tiers))
+	for _, tier := range tiers {
+		tier.Id = 0
+		tier.Name, tier.Code = strings.TrimSpace(tier.Name), strings.TrimSpace(tier.Code)
+		tier.MinEffectiveUsers = 0
+		tier.MinConsumptionUSD = decimal.Zero
+		if _, dup := seen[tier.Code]; dup {
+			return ErrAdtySiteTierInvalid
+		}
+		seen[tier.Code] = struct{}{}
+		if err := ValidateAdtySiteTier(tier); err != nil {
+			return err
+		}
+		normalized = append(normalized, tier)
+	}
+	slices.SortFunc(normalized, func(a, b model.AdtySiteTier) int {
+		return strings.Compare(a.Code, b.Code)
+	})
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		var lockedAll []model.AdtySiteTier
+		if err := model.AdtyLockForUpdate(tx).Order("code ASC").Find(&lockedAll).Error; err != nil {
+			return err
+		}
+		for _, tier := range normalized {
 			result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "code"}}, DoNothing: true}).Create(&tier)
 			if result.Error != nil {
 				return result.Error
@@ -308,45 +449,62 @@ func CreateAdtySiteTiers(tiers []model.AdtySiteTier) error {
 				return ErrAdtySiteTierConflict
 			}
 		}
-		return nil
+		return validateEnabledAdtySiteTiersMonotonicTx(tx)
 	})
+	if err == nil {
+		InvalidateAdtySiteCache()
+		refreshActiveAutoSitesAfterTierChange(time.Now().Unix())
+	}
+	return err
 }
 
 var ErrAdtySiteTierConflict = common.NewMessage("This level code already exists")
 
 func ListAdtySiteTiers() ([]model.AdtySiteTier, error) {
 	var tiers []model.AdtySiteTier
-	err := model.DB.Order("min_principal_usd, sort_order, id").Find(&tiers).Error
+	err := model.DB.Order("min_principal_usd, deposit_usd, sort_order, cost_factor DESC, id").Find(&tiers).Error
 	return tiers, err
 }
 
 // AdtySiteTierStats is the lifetime snapshot used to choose a site grade.
-// Only cumulative effective customer top-up principal (PrincipalUSD = max(0,
-// OnlinePrincipalUSD + AdjustmentUSD)) gates upgrade/downgrade.
+// Both cumulative effective customer top-up principal (PrincipalUSD = max(0,
+// OnlinePrincipalUSD + AdjustmentUSD)) and current margin balance
+// (MarginBalanceUSD) gate upgrade/downgrade.
 type AdtySiteTierStats struct {
 	EffectiveUsers     int64           `json:"effective_users"`
 	OnlinePrincipalUSD decimal.Decimal `json:"online_principal_usd"`
 	AdjustmentUSD      decimal.Decimal `json:"adjustment_usd"`
 	PrincipalUSD       decimal.Decimal `json:"principal_usd"`
+	MarginBalanceUSD   decimal.Decimal `json:"margin_balance_usd"`
 	ConsumptionUSD     decimal.Decimal `json:"consumption_usd"`
 }
 
 func (stats AdtySiteTierStats) Meets(tier model.AdtySiteTier) bool {
-	return !stats.PrincipalUSD.LessThan(tier.MinPrincipalUSD)
+	return !stats.PrincipalUSD.LessThan(tier.MinPrincipalUSD) && !stats.MarginBalanceUSD.LessThan(tier.DepositUSD)
 }
 
 func adtySiteTierHigher(a, b model.AdtySiteTier) bool {
 	if !a.MinPrincipalUSD.Equal(b.MinPrincipalUSD) {
 		return a.MinPrincipalUSD.GreaterThan(b.MinPrincipalUSD)
 	}
+	if !a.DepositUSD.Equal(b.DepositUSD) {
+		return a.DepositUSD.GreaterThan(b.DepositUSD)
+	}
 	if a.SortOrder != b.SortOrder {
 		return a.SortOrder > b.SortOrder
+	}
+	if a.CostFactor != nil && b.CostFactor != nil && !a.CostFactor.Equal(*b.CostFactor) {
+		return a.CostFactor.LessThan(*b.CostFactor)
+	}
+	if (a.CostFactor != nil) != (b.CostFactor != nil) {
+		return a.CostFactor != nil
 	}
 	return a.Id > b.Id
 }
 
-// SelectAdtySiteTier returns the highest enabled grade whose three lifetime
-// thresholds are all met and whose supply discount is positive. Monthly spend is not a criterion.
+// SelectAdtySiteTier returns the best enabled grade whose dual lifetime thresholds
+// are met and whose supply discount is positive. A lower CostFactor (better supply
+// discount for the site owner) always takes top priority over raw threshold order.
 func SelectAdtySiteTier(tiers []model.AdtySiteTier, stats AdtySiteTierStats) *model.AdtySiteTier {
 	var selected *model.AdtySiteTier
 	for i := range tiers {
@@ -354,7 +512,17 @@ func SelectAdtySiteTier(tiers []model.AdtySiteTier, stats AdtySiteTierStats) *mo
 		if !tier.Enabled || tier.CostFactor == nil || !tier.CostFactor.IsPositive() || !stats.Meets(*tier) {
 			continue
 		}
-		if selected == nil || adtySiteTierHigher(*tier, *selected) {
+		if selected == nil {
+			selected = tier
+			continue
+		}
+		if !tier.CostFactor.Equal(*selected.CostFactor) {
+			if tier.CostFactor.LessThan(*selected.CostFactor) {
+				selected = tier
+			}
+			continue
+		}
+		if adtySiteTierHigher(*tier, *selected) {
 			selected = tier
 		}
 	}
@@ -367,62 +535,71 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 	if err := tx.Select("id", "owner_user_id", "tier_principal_adjustment_usd").Where("id = ?", siteID).Limit(1).Find(&site).Error; err != nil {
 		return stats, err
 	}
-	if err := tx.Model(&model.User{}).
-		Where("site_id = ? AND status = ? AND staff_site_id = 0", siteID, common.UserStatusEnabled).
-		Count(&stats.EffectiveUsers).Error; err != nil {
-		return stats, err
+	if hasUserTable, tblErr := model.AdtyTableExists(tx, &model.User{}); tblErr != nil {
+		return stats, tblErr
+	} else if hasUserTable {
+		if err := tx.Model(&model.User{}).
+			Where("site_id = ? AND status = ? AND staff_site_id = 0", siteID, common.UserStatusEnabled).
+			Count(&stats.EffectiveUsers).Error; err != nil {
+			return stats, err
+		}
 	}
 
 	// Aggregate unrefunded customer top-up principal directly in SQL, and cursor-scan
 	// only refunded orders (which require exact FaceQuota/RefundRatio rounding).
-	buildEligibleTopupQuery := func() *gorm.DB {
-		q := tx.Table("payment_orders AS o").
-			Where("o.site_id = ? AND o.status IN ?", siteID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).
-			Where("COALESCE(o.business, '') <> ?", model.AdtyBusinessOwnerMarginTopup).
-			Where("((o.provider = ? AND o.method = ?) OR o.provider IN ?)",
-				model.AdtyVoucherProvider, model.AdtyVoucherPurposeSiteCustomer,
-				[]string{model.PaymentProviderAdtyBEpusdt, model.PaymentProviderAdtyEpay}).
-			Where("o.face_usd > 0 AND o.credit_quota > 0")
-		if site.OwnerUserId > 0 {
-			q = q.Where("o.user_id <> ?", site.OwnerUserId)
+	principal := decimal.Zero
+	if hasOrderTable, tblErr := model.AdtyTableExists(tx, &model.PaymentOrder{}); tblErr != nil {
+		return stats, tblErr
+	} else if hasOrderTable {
+		buildEligibleTopupQuery := func() *gorm.DB {
+			q := tx.Table("payment_orders AS o").
+				Where("o.site_id = ? AND o.status IN ?", siteID, []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}).
+				Where("COALESCE(o.business, '') <> ?", model.AdtyBusinessOwnerMarginTopup).
+				Where("((o.provider = ? AND o.method = ?) OR o.provider IN ?)",
+					model.AdtyVoucherProvider, model.AdtyVoucherPurposeSiteCustomer,
+					[]string{model.PaymentProviderAdtyBEpusdt, model.PaymentProviderAdtyEpay}).
+				Where("o.face_usd > 0 AND o.credit_quota > 0")
+			if site.OwnerUserId > 0 {
+				q = q.Where("o.user_id <> ?", site.OwnerUserId)
+			}
+			return q
 		}
-		return q
-	}
-	var unrefundedSum struct {
-		Total decimal.Decimal `gorm:"column:total"`
-	}
-	if err := buildEligibleTopupQuery().
-		Where("o.refund_quota <= 0").
-		Select("COALESCE(SUM(o.face_usd), 0) AS total").
-		Scan(&unrefundedSum).Error; err != nil {
-		return stats, err
-	}
-	principal := unrefundedSum.Total.Round(8)
-
-	const refundedBatchSize = 1000
-	lastOrderID := int64(0)
-	for {
-		var refundedOrders []model.PaymentOrder
+		var unrefundedSum struct {
+			Total decimal.Decimal `gorm:"column:total"`
+		}
 		if err := buildEligibleTopupQuery().
-			Select("o.id, o.face_usd, o.credit_quota, o.refund_quota").
-			Where("o.refund_quota > 0 AND o.id > ?", lastOrderID).
-			Order("o.id ASC").
-			Limit(refundedBatchSize).
-			Scan(&refundedOrders).Error; err != nil {
+			Where("o.refund_quota <= 0").
+			Select("COALESCE(SUM(o.face_usd), 0) AS total").
+			Scan(&unrefundedSum).Error; err != nil {
 			return stats, err
 		}
-		if len(refundedOrders) == 0 {
-			break
+		principal = unrefundedSum.Total.Round(8)
+
+		const refundedBatchSize = 1000
+		lastOrderID := int64(0)
+		for {
+			var refundedOrders []model.PaymentOrder
+			if err := buildEligibleTopupQuery().
+				Select("o.id, o.face_usd, o.credit_quota, o.refund_quota").
+				Where("o.refund_quota > 0 AND o.id > ?", lastOrderID).
+				Order("o.id ASC").
+				Limit(refundedBatchSize).
+				Scan(&refundedOrders).Error; err != nil {
+				return stats, err
+			}
+			if len(refundedOrders) == 0 {
+				break
+			}
+			lastOrderID = refundedOrders[len(refundedOrders)-1].Id
+			for i := range refundedOrders {
+				principal = principal.Add(adtyRetainedTopUpUSD(&refundedOrders[i]))
+			}
+			if len(refundedOrders) < refundedBatchSize {
+				break
+			}
 		}
-		lastOrderID = refundedOrders[len(refundedOrders)-1].Id
-		for i := range refundedOrders {
-			principal = principal.Add(adtyRetainedTopUpUSD(&refundedOrders[i]))
-		}
-		if len(refundedOrders) < refundedBatchSize {
-			break
-		}
+		principal = principal.Round(8)
 	}
-	principal = principal.Round(8)
 	stats.OnlinePrincipalUSD = principal
 	stats.AdjustmentUSD = site.TierPrincipalAdjustmentUSD
 	effective := principal.Add(site.TierPrincipalAdjustmentUSD)
@@ -434,14 +611,17 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 	// R10-021: Sum incremental net billed quota across request/direct/task/mj
 	// so Realtime WSS (direct:* + request:*) and task:*:adjust are never double-counted
 	// and downward task/mj refunds properly reduce net site consumption.
-	var billed int64
-	if err := tx.Model(&model.BillingOperation{}).
-		Where("site_id = ? AND COALESCE(payer_kind,'') <> ?", siteID, model.BillingPayerOwner).
-		Where("(state = ? AND kind IN ?) OR (state = ? AND kind IN ?)",
-			model.BillingSettled, []string{"request", "direct", "task", "mj_charge"},
-			model.BillingRefunded, []string{"request", "task", "mj_refund"},
-		).
-		Select(`COALESCE(SUM(CASE
+	if hasBillingTable, tblErr := model.AdtyTableExists(tx, &model.BillingOperation{}); tblErr != nil {
+		return stats, tblErr
+	} else if hasBillingTable {
+		var billed int64
+		if err := tx.Model(&model.BillingOperation{}).
+			Where("site_id = ? AND COALESCE(payer_kind,'') <> ?", siteID, model.BillingPayerOwner).
+			Where("(state = ? AND kind IN ?) OR (state = ? AND kind IN ?)",
+				model.BillingSettled, []string{"request", "direct", "task", "mj_charge"},
+				model.BillingRefunded, []string{"request", "task", "mj_refund"},
+			).
+			Select(`COALESCE(SUM(CASE
 			WHEN state = 'settled' AND kind = 'request' THEN applied_quota - stream_wallet_quota
 			WHEN state = 'settled' AND kind = 'direct' THEN applied_quota - reserved_quota
 			WHEN state = 'settled' AND kind = 'task' THEN applied_quota - reserved_quota
@@ -450,13 +630,34 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 			WHEN state = 'refunded' AND kind = 'task' THEN applied_quota - reserved_quota
 			WHEN state = 'refunded' AND kind = 'mj_refund' THEN -reserved_quota
 			ELSE 0 END), 0)`).
-		Scan(&billed).Error; err != nil {
-		return stats, err
+			Scan(&billed).Error; err != nil {
+			return stats, err
+		}
+		if billed < 0 {
+			billed = 0
+		}
+		stats.ConsumptionUSD = QuotaToUSD(billed)
 	}
-	if billed < 0 {
-		billed = 0
+	if hasAccountTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteWallet{}); tblErr != nil {
+		return stats, tblErr
+	} else if hasAccountTable {
+		var marginWallet model.AdtySiteWallet
+		marginRes := tx.Select("balance", "excess_frozen_usd").
+			Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin).
+			Limit(1).Find(&marginWallet)
+		if marginRes.Error != nil {
+			return stats, marginRes.Error
+		}
+		if marginRes.RowsAffected > 0 {
+			// P1-16: Deduct excess-margin voucher holds (ExcessFrozenUSD) from qualifying
+			// margin balance while keeping regular 90% cycle business holds (FrozenUSD) intact.
+			effectiveMargin := marginWallet.Balance.Sub(marginWallet.ExcessFrozenUSD)
+			if effectiveMargin.IsNegative() {
+				effectiveMargin = decimal.Zero
+			}
+			stats.MarginBalanceUSD = effectiveMargin
+		}
 	}
-	stats.ConsumptionUSD = QuotaToUSD(billed)
 	return stats, nil
 }
 
@@ -498,6 +699,11 @@ func applyAdtySiteTierAssignmentTx(tx *gorm.DB, siteID int, selected *model.Adty
 	}
 	if err := downgradeMarginCycleTierTx(tx, []int{siteID}, required); err != nil {
 		return err
+	}
+	if required.IsPositive() {
+		if err := upgradeMarginCycleTierTx(tx, siteID, required, now); err != nil {
+			return err
+		}
 	}
 	return tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error
 }
@@ -593,6 +799,9 @@ func EvaluateAdtySiteTierAt(siteID int, now int64, periodID string) (*model.Adty
 		if len(tiers) == 0 {
 			return nil
 		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
 		// R3-P2-06: Compute tier stats inside the transaction AFTER locking AdtySite so
 		// concurrent top-ups or Root tier-principal adjustments are never overwritten by stale snapshots.
 		stats, statErr := loadAdtySiteTierStatsTx(tx, siteID)
@@ -655,19 +864,56 @@ func notifyAdtySiteTierBelowMinimum(siteID int, periodID string) {
 }
 
 // EvaluateDueAdtySiteTiers runs one auto-evaluation period for sites that are
-// not manually pinned. Re-runs of the same period are idempotent.
+// not manually pinned. Normal unchanged sites are idempotently skipped within
+// the same period, while auto sites whose current dual-condition match has
+// drifted from site.TierCode are reconciled immediately without waiting for
+// the next business day.
 func EvaluateDueAdtySiteTiers(now int64) error {
 	periodID := AdtySiteTierPeriodID(now)
-	var ids []int
-	if err := model.DB.Model(&model.AdtySite{}).
+	var sites []model.AdtySite
+	if err := model.DB.Select("id", "tier_code", "tier_eval_periods").
 		Where("status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
 		Where("tier_mode IS NULL OR tier_mode = ? OR tier_mode = ?", "", AdtySiteTierModeAuto).
-		Pluck("id", &ids).Error; err != nil {
+		Order("id ASC").
+		Find(&sites).Error; err != nil {
 		return err
 	}
+	var enabledTiers []model.AdtySiteTier
+	if hasTierTable, tErr := model.AdtyTableExists(model.DB, &model.AdtySiteTier{}); tErr != nil {
+		return tErr
+	} else if hasTierTable {
+		if err := model.DB.Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).
+			Order("code ASC").
+			Find(&enabledTiers).Error; err != nil {
+			return err
+		}
+	}
 	var first error
-	for _, id := range ids {
-		if _, err := EvaluateAdtySiteTierAt(id, now, periodID); err != nil && first == nil {
+	for _, s := range sites {
+		if !siteHasTierEvalPeriod(s, periodID) {
+			if _, err := EvaluateAdtySiteTierAt(s.Id, now, periodID); err != nil && first == nil {
+				first = err
+			}
+			continue
+		}
+		if len(enabledTiers) == 0 {
+			continue
+		}
+		stats, statErr := loadAdtySiteTierStatsTx(model.DB, s.Id)
+		if statErr != nil {
+			if first == nil {
+				first = statErr
+			}
+			continue
+		}
+		expected := SelectAdtySiteTier(enabledTiers, stats)
+		if expected == nil {
+			expected = lowestEnabledAdtySiteTier(enabledTiers)
+		}
+		if expected == nil || expected.Code == s.TierCode {
+			continue
+		}
+		if _, err := RefreshAdtySiteAutoTier(s.Id, now); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -709,17 +955,22 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 	if mode == AdtySiteTierModeManual && code == "" {
 		return nil, ErrAdtySiteTierNotFound
 	}
+	if mode == AdtySiteTierModeAuto {
+		// Always ignore any caller-provided tier code in auto mode and recalculate
+		// from the site's live principal + margin dual conditions.
+		code = ""
+	}
 	var site model.AdtySite
 	costChanged := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// P1-06: Match saveAdtySiteTiers canonical lock order:
-		// AdtySiteTier (code ASC) -> AdtySite -> AdtySiteWallet(margin),
+		// AdtySiteTier (FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin),
 		// preventing lost updates and AB-BA deadlocks with concurrent Root tier edits.
 		var selected *model.AdtySiteTier
 		var lockedTiers []model.AdtySiteTier
-		if code != "" {
+		if mode == AdtySiteTierModeManual {
 			selected = &model.AdtySiteTier{}
-			if err := model.AdtyLockForUpdate(tx).Where("code = ? AND enabled = ?", code, true).First(selected).Error; err != nil {
+			if err := model.AdtyLockForShare(tx).Where("code = ? AND enabled = ?", code, true).First(selected).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrAdtySiteTierNotFound
 				}
@@ -728,9 +979,11 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 			if selected.CostFactor == nil || !selected.CostFactor.IsPositive() {
 				return ErrAdtySiteTierInvalid
 			}
-		} else if mode == AdtySiteTierModeAuto {
-			if err := model.AdtyLockForUpdate(tx).Where("enabled = ?", true).Order("code ASC").Find(&lockedTiers).Error; err != nil {
-				return err
+		} else {
+			var lockErr error
+			lockedTiers, lockErr = lockReadyAdtySiteTiersForShareTx(tx)
+			if lockErr != nil {
+				return lockErr
 			}
 		}
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
@@ -744,6 +997,9 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		}
 		oldFactor, oldHasFactor := AdtySiteCostFactor(&site)
 		if selected == nil && mode == AdtySiteTierModeAuto {
+			if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
 			// R3-P2-06: Always read cumulative tier stats inside the AdtySite row lock.
 			stats, statErr := loadAdtySiteTierStatsTx(tx, siteID)
 			if statErr != nil {
@@ -778,6 +1034,11 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		if err := downgradeMarginCycleTierTx(tx, []int{siteID}, selected.DepositUSD); err != nil {
 			return err
 		}
+		if selected.DepositUSD.IsPositive() {
+			if err := upgradeMarginCycleTierTx(tx, siteID, selected.DepositUSD, now); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -797,4 +1058,382 @@ func SetAdtySiteTier(siteID int, code, mode string, now int64) (*model.AdtySite,
 		adtyNotifySiteCostFactor(&site)
 	}
 	return &site, nil
+}
+
+func lockReadyAdtySiteTiersForShareTx(tx *gorm.DB) ([]model.AdtySiteTier, error) {
+	hasTierTable, err := model.AdtyTableExists(tx, &model.AdtySiteTier{})
+	if err != nil || !hasTierTable {
+		return nil, err
+	}
+	var tiers []model.AdtySiteTier
+	if err := model.AdtyLockForShare(tx).
+		Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).
+		Order("code ASC").
+		Find(&tiers).Error; err != nil {
+		return nil, err
+	}
+	return tiers, nil
+}
+
+// refreshAdtySiteAutoTierTx re-evaluates an already-locked auto-mode site in-place
+// inside the caller's transaction. Callers MUST already hold locks in canonical order:
+// AdtySiteTier (FOR SHARE, code ASC) -> AdtySite (FOR UPDATE) -> AdtySiteWallet (margin).
+func refreshAdtySiteAutoTierTx(tx *gorm.DB, site *model.AdtySite, tiers []model.AdtySiteTier, now int64) (bool, bool, error) {
+	if tx == nil || site == nil || site.Id <= 0 {
+		return false, false, nil
+	}
+	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing {
+		return false, false, nil
+	}
+	tierMode := strings.TrimSpace(site.TierMode)
+	if tierMode != "" && tierMode != AdtySiteTierModeAuto {
+		return false, false, nil
+	}
+	if len(tiers) == 0 {
+		return false, false, nil
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	beforeEff, beforeOK := AdtySiteCostFactor(site)
+	stats, err := loadAdtySiteTierStatsTx(tx, site.Id)
+	if err != nil {
+		return false, false, err
+	}
+	selected := SelectAdtySiteTier(tiers, stats)
+	if selected == nil {
+		selected = lowestEnabledAdtySiteTier(tiers)
+	}
+	if selected == nil || site.TierCode == selected.Code {
+		return false, false, nil
+	}
+	if err := applyAdtySiteTierAssignmentTx(tx, site.Id, selected, now); err != nil {
+		return false, false, err
+	}
+	var reloaded model.AdtySite
+	if err := tx.Where("id = ?", site.Id).First(&reloaded).Error; err != nil {
+		return false, false, err
+	}
+	*site = reloaded
+	afterEff, afterOK := AdtySiteCostFactor(site)
+	costFactorChanged := beforeOK != afterOK || !beforeEff.Equal(afterEff)
+	return true, costFactorChanged, nil
+}
+
+func refreshAdtySiteAutoTierWithResult(siteID int, now int64) (*model.AdtySite, bool, bool, error) {
+	if siteID <= 0 {
+		return nil, false, false, ErrAdtySiteTierInvalid
+	}
+	if now <= 0 {
+		now = time.Now().Unix()
+	}
+	var site model.AdtySite
+	var changed bool
+	var costFactorChanged bool
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		changed = false
+		costFactorChanged = false
+		// Canonical lock order: AdtySiteTier(FOR SHARE, code ASC) -> AdtySite -> AdtySiteWallet(margin).
+		tiers, err := lockReadyAdtySiteTiersForShareTx(tx)
+		if err != nil {
+			return err
+		}
+		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtySiteNotFound
+			}
+			return err
+		}
+		if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing {
+			return nil
+		}
+		tierMode := strings.TrimSpace(site.TierMode)
+		if tierMode != "" && tierMode != AdtySiteTierModeAuto {
+			return nil
+		}
+		if len(tiers) == 0 {
+			return nil
+		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
+		changed, costFactorChanged, err = refreshAdtySiteAutoTierTx(tx, &site, tiers, now)
+		return err
+	})
+	if err != nil {
+		return nil, false, false, err
+	}
+	if changed {
+		InvalidateAdtySiteCache()
+		if costFactorChanged {
+			adtyNotifySiteCostFactor(&site)
+		}
+	}
+	return &site, changed, costFactorChanged, nil
+}
+
+// RefreshAdtySiteAutoTier immediately re-evaluates an active/closing site in auto mode
+// against the latest principal + margin dual conditions without daily period skipping.
+func RefreshAdtySiteAutoTier(siteID int, now int64) (*model.AdtySite, error) {
+	site, _, _, err := refreshAdtySiteAutoTierWithResult(siteID, now)
+	return site, err
+}
+
+func refreshActiveAutoSitesAfterTierChange(now int64) map[int]bool {
+	notified := make(map[int]bool)
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil || !hasSiteTable {
+		return notified
+	}
+	var siteIDs []int
+	if err := model.DB.Model(&model.AdtySite{}).
+		Where("status IN ?", []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
+		Where("tier_mode IS NULL OR tier_mode = ? OR tier_mode = ?", "", AdtySiteTierModeAuto).
+		Order("id ASC").
+		Pluck("id", &siteIDs).Error; err != nil {
+		common.SysLog(common.LogText("site tier: list active auto sites after tier change failed: %s", err.Error()))
+		return notified
+	}
+	for _, id := range siteIDs {
+		_, _, costFactorChanged, err := refreshAdtySiteAutoTierWithResult(id, now)
+		if err != nil {
+			common.SysLog(common.LogText("site tier: refresh site %d after tier change failed: %s", id, err.Error()))
+			continue
+		}
+		if costFactorChanged {
+			notified[id] = true
+		}
+	}
+	return notified
+}
+
+// scheduleAdtySiteAutoTierRefreshAfterTx records siteID into the enclosing
+// transaction's post-commit collector (model.WithAdtyPostCommitTierRefresh) so
+// auto-tier evaluation runs synchronously and deduplicated after commit, and never
+// on rollback. Outside a transaction it refreshes synchronously; inside an unmanaged
+// transaction without a collector it logs without mutating GORM ConnPool or spawning
+// timed goroutines (P1-14).
+func scheduleAdtySiteAutoTierRefreshAfterTx(tx *gorm.DB, siteID int) {
+	if siteID <= 0 {
+		return
+	}
+	if model.RecordAdtyPostCommitTierRefreshTx(tx, siteID) {
+		return
+	}
+	if tx != nil && tx.Statement != nil && tx.Statement.ConnPool != nil {
+		if _, isPreparedTx := tx.Statement.ConnPool.(*gorm.PreparedStmtTX); isPreparedTx {
+			common.SysLog(common.LogText("site tier: skipped post-commit auto tier refresh inside unmanaged prepared tx for site %d", siteID))
+			return
+		}
+		if _, inTx := tx.Statement.ConnPool.(gorm.Tx); inTx {
+			common.SysLog(common.LogText("site tier: skipped post-commit auto tier refresh inside unmanaged tx for site %d", siteID))
+			return
+		}
+		if _, isCommitter := tx.Statement.ConnPool.(gorm.TxCommitter); isCommitter {
+			common.SysLog(common.LogText("site tier: skipped post-commit auto tier refresh inside unmanaged tx for site %d", siteID))
+			return
+		}
+	}
+	if _, err := RefreshAdtySiteAutoTier(siteID, time.Now().Unix()); err != nil {
+		common.SysLog(common.LogText("site tier: auto tier refresh failed for site %d: %s", siteID, err.Error()))
+	}
+}
+
+type AdtyOwnerSiteTierItem struct {
+	Code                string          `json:"code"`
+	Name                string          `json:"name"`
+	MinPrincipalUSD     decimal.Decimal `json:"min_principal_usd"`
+	DepositUSD          decimal.Decimal `json:"deposit_usd"`
+	CostFactor          decimal.Decimal `json:"cost_factor"`
+	PartnerReferralRate decimal.Decimal `json:"partner_referral_rate"`
+	IsDefault           bool            `json:"is_default"`
+	IsCurrent           bool            `json:"is_current"`
+	PrincipalMet        bool            `json:"principal_met"`
+	DepositMet          bool            `json:"deposit_met"`
+	Qualified           bool            `json:"qualified"`
+}
+
+type AdtyOwnerSiteNextTier struct {
+	Code                  string          `json:"code"`
+	Name                  string          `json:"name"`
+	CostFactor            decimal.Decimal `json:"cost_factor"`
+	MinPrincipalUSD       decimal.Decimal `json:"min_principal_usd"`
+	DepositUSD            decimal.Decimal `json:"deposit_usd"`
+	PrincipalRemainingUSD decimal.Decimal `json:"principal_remaining_usd"`
+	DepositRemainingUSD   decimal.Decimal `json:"deposit_remaining_usd"`
+}
+
+type AdtyOwnerSiteTierProgress struct {
+	TierCode              string                  `json:"tier_code"`
+	TierName              string                  `json:"tier_name"`
+	TierMode              string                  `json:"tier_mode"`
+	CostFactor            decimal.Decimal         `json:"cost_factor"`
+	DepositRequiredUSD    decimal.Decimal         `json:"deposit_required_usd"`
+	PartnerReferralRate   decimal.Decimal         `json:"partner_referral_rate"`
+	EffectivePrincipalUSD decimal.Decimal         `json:"effective_principal_usd"`
+	MarginBalanceUSD      decimal.Decimal         `json:"margin_balance_usd"`
+	Tiers                 []AdtyOwnerSiteTierItem `json:"tiers"`
+	NextTier              *AdtyOwnerSiteNextTier  `json:"next_tier"`
+}
+
+func GetAdtyOwnerSiteTierProgress(siteID int) (*AdtyOwnerSiteTierProgress, error) {
+	if siteID <= 0 {
+		return nil, ErrAdtySiteTierInvalid
+	}
+	var site model.AdtySite
+	if err := model.DB.Where("id = ?", siteID).First(&site).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAdtySiteNotFound
+		}
+		return nil, err
+	}
+	stats, err := loadAdtySiteTierStatsTx(model.DB, siteID)
+	if err != nil {
+		return nil, err
+	}
+	var enabledTiers []model.AdtySiteTier
+	if err := model.DB.Where("enabled = ? AND cost_factor IS NOT NULL AND cost_factor > 0", true).Find(&enabledTiers).Error; err != nil {
+		return nil, err
+	}
+	slices.SortFunc(enabledTiers, func(a, b model.AdtySiteTier) int {
+		if adtySiteTierHigher(a, b) {
+			return 1
+		}
+		if adtySiteTierHigher(b, a) {
+			return -1
+		}
+		return 0
+	})
+
+	defaultPartnerRate := adtyPartnerDefaultRatePercent()
+	var currentTier *model.AdtySiteTier
+	for i := range enabledTiers {
+		if site.TierCode != "" && enabledTiers[i].Code == site.TierCode {
+			currentTier = &enabledTiers[i]
+			break
+		}
+	}
+	if currentTier == nil && strings.TrimSpace(site.TierCode) != "" {
+		var assigned model.AdtySiteTier
+		res := model.DB.Where("code = ?", site.TierCode).Limit(1).Find(&assigned)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected > 0 {
+			currentTier = &assigned
+		}
+	}
+
+	depositRequired := decimal.Zero
+	if hasAccountTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySiteWallet{}); tblErr != nil {
+		return nil, tblErr
+	} else if hasAccountTable {
+		var marginWallet model.AdtySiteWallet
+		res := model.DB.Select("required_balance").
+			Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin).
+			Limit(1).Find(&marginWallet)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected > 0 && marginWallet.RequiredBalance.IsPositive() {
+			depositRequired = marginWallet.RequiredBalance
+		}
+	}
+	if !depositRequired.IsPositive() && currentTier != nil && currentTier.DepositUSD.IsPositive() {
+		depositRequired = currentTier.DepositUSD
+	}
+
+	tierName := site.TierCode
+	partnerRate := defaultPartnerRate
+	if currentTier != nil {
+		tierName = currentTier.Name
+		if currentTier.Enabled && currentTier.PartnerReferralRate != nil {
+			partnerRate = *currentTier.PartnerReferralRate
+		}
+	}
+	tierMode := strings.TrimSpace(site.TierMode)
+	if tierMode == "" {
+		tierMode = AdtySiteTierModeAuto
+	}
+	costFactor, _ := AdtySiteCostFactor(&site)
+
+	defaultTier := lowestEnabledAdtySiteTier(enabledTiers)
+	items := make([]AdtyOwnerSiteTierItem, 0, len(enabledTiers))
+	for i := range enabledTiers {
+		tier := enabledTiers[i]
+		tierPartnerRate := defaultPartnerRate
+		if tier.PartnerReferralRate != nil {
+			tierPartnerRate = *tier.PartnerReferralRate
+		}
+		tierCostFactor := decimal.Zero
+		if tier.CostFactor != nil {
+			tierCostFactor = *tier.CostFactor
+		}
+		principalMet := !stats.PrincipalUSD.LessThan(tier.MinPrincipalUSD)
+		depositMet := !stats.MarginBalanceUSD.LessThan(tier.DepositUSD)
+		items = append(items, AdtyOwnerSiteTierItem{
+			Code:                tier.Code,
+			Name:                tier.Name,
+			MinPrincipalUSD:     tier.MinPrincipalUSD,
+			DepositUSD:          tier.DepositUSD,
+			CostFactor:          tierCostFactor,
+			PartnerReferralRate: tierPartnerRate,
+			IsDefault:           defaultTier != nil && tier.Code == defaultTier.Code,
+			IsCurrent:           site.TierCode != "" && tier.Code == site.TierCode,
+			PrincipalMet:        principalMet,
+			DepositMet:          depositMet,
+			Qualified:           principalMet && depositMet,
+		})
+	}
+
+	var nextTier *AdtyOwnerSiteNextTier
+	if tierMode != AdtySiteTierModeManual && (site.Status == model.AdtySiteStatusActive || site.Status == model.AdtySiteStatusClosing) {
+		for i := range enabledTiers {
+			candidate := enabledTiers[i]
+			isHigher := false
+			if currentTier != nil {
+				isHigher = adtySiteTierHigher(candidate, *currentTier)
+			} else {
+				isHigher = !stats.Meets(candidate)
+			}
+			if !isHigher {
+				continue
+			}
+			principalRemaining := candidate.MinPrincipalUSD.Sub(stats.PrincipalUSD)
+			if principalRemaining.IsNegative() {
+				principalRemaining = decimal.Zero
+			}
+			depositRemaining := candidate.DepositUSD.Sub(stats.MarginBalanceUSD)
+			if depositRemaining.IsNegative() {
+				depositRemaining = decimal.Zero
+			}
+			candidateCostFactor := decimal.Zero
+			if candidate.CostFactor != nil {
+				candidateCostFactor = *candidate.CostFactor
+			}
+			nextTier = &AdtyOwnerSiteNextTier{
+				Code:                  candidate.Code,
+				Name:                  candidate.Name,
+				CostFactor:            candidateCostFactor,
+				MinPrincipalUSD:       candidate.MinPrincipalUSD,
+				DepositUSD:            candidate.DepositUSD,
+				PrincipalRemainingUSD: principalRemaining,
+				DepositRemainingUSD:   depositRemaining,
+			}
+			break
+		}
+	}
+
+	return &AdtyOwnerSiteTierProgress{
+		TierCode:              site.TierCode,
+		TierName:              tierName,
+		TierMode:              tierMode,
+		CostFactor:            costFactor,
+		DepositRequiredUSD:    depositRequired,
+		PartnerReferralRate:   partnerRate,
+		EffectivePrincipalUSD: stats.PrincipalUSD,
+		MarginBalanceUSD:      stats.MarginBalanceUSD,
+		Tiers:                 items,
+		NextTier:              nextTier,
+	}, nil
 }

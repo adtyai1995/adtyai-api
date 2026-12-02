@@ -63,6 +63,9 @@ import {
 } from './api'
 import {
   decimalRateToPercentString,
+  DEFAULT_SITE_OBSERVATION_DAYS,
+  isValidSiteObservationDays,
+  MAX_SITE_OBSERVATION_DAYS,
   MAX_SITE_REFERRAL_RATE_PERCENT,
   percentStringToDecimalRate,
   validSiteReferralRatePercent,
@@ -70,6 +73,7 @@ import {
 
 type SiteRuleKey =
   | 'cookie_ttl_days'
+  | 'observation_days'
   | 'cancel_window_minutes'
   | 'self_invite_window_days'
   | 'batch_register_threshold'
@@ -77,6 +81,7 @@ type SiteRuleKey =
 
 const SITE_RULE_KEYS: SiteRuleKey[] = [
   'cookie_ttl_days',
+  'observation_days',
   'cancel_window_minutes',
   'self_invite_window_days',
   'batch_register_threshold',
@@ -90,6 +95,7 @@ type SiteSettingsDraft = {
   fee_usd: string
   cny_rate: string
   cookie_ttl_days: string
+  observation_days: string
   cancel_window_minutes: string
   self_invite_window_days: string
   batch_register_threshold: string
@@ -109,6 +115,10 @@ function toDraft(policy: SiteReferralView): SiteSettingsDraft {
       policy.cookie_ttl_days === null || policy.cookie_ttl_days === undefined
         ? ''
         : String(policy.cookie_ttl_days),
+    observation_days:
+      policy.observation_days === null || policy.observation_days === undefined
+        ? String(DEFAULT_SITE_OBSERVATION_DAYS)
+        : String(Math.max(policy.observation_days, 0)),
     cancel_window_minutes:
       policy.cancel_window_minutes === null ||
       policy.cancel_window_minutes === undefined
@@ -372,6 +382,7 @@ export function SiteReferralPanel(props: {
 
   const ruleMin: Record<SiteRuleKey, number> = {
     cookie_ttl_days: 1,
+    observation_days: 0,
     cancel_window_minutes: 0,
     self_invite_window_days: 1,
     batch_register_threshold: 1,
@@ -380,6 +391,12 @@ export function SiteReferralPanel(props: {
 
   const ruleErrors: Partial<Record<SiteRuleKey, string>> = {}
   for (const key of SITE_RULE_KEYS) {
+    if (key === 'observation_days') {
+      if (!isValidSiteObservationDays(draft.observation_days)) {
+        ruleErrors.observation_days = t('Freeze days must be between 0 and 90')
+      }
+      continue
+    }
     const raw = draft[key].trim()
     if (raw === '') continue
     const n = Number(raw)
@@ -391,6 +408,25 @@ export function SiteReferralPanel(props: {
     }
   }
   const hasRuleError = Object.values(ruleErrors).some(Boolean)
+
+  const observationDaysNum = isValidSiteObservationDays(draft.observation_days)
+    ? Number(draft.observation_days.trim())
+    : Math.max(saved.observation_days ?? DEFAULT_SITE_OBSERVATION_DAYS, 0)
+  let enableDescription = ''
+  if (missingEnablePrerequisites) {
+    enableDescription = t(
+      'Set the default commission rate and pending coverage cap before enabling.'
+    )
+  } else if (observationDaysNum > 0) {
+    enableDescription = t(
+      'Settled hourly on the hour, frozen for {{days}} days before auto-releasing to withdrawable balance.',
+      { days: observationDaysNum }
+    )
+  } else {
+    enableDescription = t(
+      'Settled hourly on the hour and credited to withdrawable balance immediately.'
+    )
+  }
 
   const hasValidationError = Boolean(
     rateCleared ||
@@ -422,6 +458,7 @@ export function SiteReferralPanel(props: {
 
   const ruleLabels: Record<SiteRuleKey, string> = {
     cookie_ttl_days: t('Referral cookie (days)'),
+    observation_days: t('Freeze period (days)'),
     cancel_window_minutes: t('Cancel window (minutes)'),
     self_invite_window_days: t('Self-invite check window (days)'),
     batch_register_threshold: t(
@@ -429,6 +466,26 @@ export function SiteReferralPanel(props: {
     ),
     batch_register_window_hours: t('Batch sign-up window (hours)'),
   }
+
+  const ruleItems = SITE_RULE_KEYS.map((key) => {
+    const isFreezeDays = key === 'observation_days'
+    return {
+      key,
+      label: ruleLabels[key],
+      value: draft[key],
+      min: ruleMin[key],
+      max: isFreezeDays ? MAX_SITE_OBSERVATION_DAYS : undefined,
+      error: ruleErrors[key],
+      placeholder: isFreezeDays
+        ? String(DEFAULT_SITE_OBSERVATION_DAYS)
+        : t('Not set'),
+      hint: isFreezeDays
+        ? t(
+            '0–90 days (default 7). 0 credits withdrawable balance right after hourly settlement; >0 freezes for that many days before auto-releasing.'
+          )
+        : undefined,
+    }
+  })
 
   return (
     <SettingsSection title={t('Settings')}>
@@ -455,13 +512,7 @@ export function SiteReferralPanel(props: {
                 {t('Referral program')}
               </Label>
               <span className='text-muted-foreground text-xs'>
-                {missingEnablePrerequisites
-                  ? t(
-                      'Set the default commission rate and pending coverage cap before enabling.'
-                    )
-                  : t(
-                      'Settled hourly on actual paid consumption with no observation freeze.'
-                    )}
+                {enableDescription}
               </span>
             </div>
             <Switch
@@ -610,20 +661,13 @@ export function SiteReferralPanel(props: {
             </legend>
             <p className='text-muted-foreground col-span-full text-xs'>
               {t(
-                'Settled hourly on actual paid consumption with no observation freeze.'
+                'Commissions settle hourly on the hour. Set freeze period to 0 for immediate availability, or 1–90 days to freeze before auto-releasing.'
               )}
             </p>
             <ReferralRuleFieldsGrid
               idPrefix='site-policy'
               disabled={disabled}
-              items={SITE_RULE_KEYS.map((key) => ({
-                key,
-                label: ruleLabels[key],
-                value: draft[key],
-                min: ruleMin[key],
-                error: ruleErrors[key],
-                placeholder: t('Not set'),
-              }))}
+              items={ruleItems}
               onChange={(key, value) => set(key as SiteRuleKey, value)}
             />
           </fieldset>

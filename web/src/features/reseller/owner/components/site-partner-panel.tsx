@@ -85,6 +85,28 @@ function PartnerSiteStatusBadge(props: { status: string }) {
   }
 }
 
+function PartnerEarningStatusBadge(props: { status: string }) {
+  const { t } = useTranslation()
+  switch (props.status) {
+    case 'pending':
+      return <Badge variant='warning'>{t('Frozen')}</Badge>
+    case 'settled':
+    case 'available':
+      return (
+        <Badge
+          variant='outline'
+          className='border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+        >
+          {t('Credited')}
+        </Badge>
+      )
+    case 'void':
+      return <Badge variant='secondary'>{t('Voided')}</Badge>
+    default:
+      return <Badge variant='secondary'>{props.status || '—'}</Badge>
+  }
+}
+
 /** Site owner partner referral dashboard: share link, KPI summary, anonymized referred subsites and hourly earnings. */
 export function SitePartnerPanel(props: { closing: boolean }) {
   const { t, i18n } = useTranslation()
@@ -128,15 +150,37 @@ export function SitePartnerPanel(props: { closing: boolean }) {
 
   const overview = overviewQuery.data
   const linkPaused = props.closing || !overview.link_active
-  let shareUrl = ''
-  if (overview.share_url) {
-    shareUrl =
-      overview.share_url.startsWith('/') && typeof window !== 'undefined'
-        ? `${window.location.origin}${overview.share_url}`
-        : overview.share_url
-  }
+  const hasConfiguredShareUrl = Boolean(
+    overview.share_url_configured && overview.share_url
+  )
+  const shareUrl = hasConfiguredShareUrl ? overview.share_url : ''
+  const freezeDays = overview.freeze_days ?? 0
   const referredSites = sitesQuery.data?.items ?? []
   const earningRows = earningsQuery.data?.items ?? []
+
+  const overviewDescription =
+    freezeDays > 0
+      ? t(
+          "Commission rate is determined by each referred subsite's level (default {{rate}}%), calculated on their net platform supply cost (personal + team consumption), settled hourly and released to your Earnings Wallet after a {{days}}-day freeze period.",
+          {
+            rate: overview.default_rate_percent,
+            days: freezeDays,
+          }
+        )
+      : t(
+          "Commission rate is determined by each referred subsite's level (default {{rate}}%), calculated on their net platform supply cost (personal + team consumption) and credited hourly on the hour to your Earnings Wallet.",
+          {
+            rate: overview.default_rate_percent,
+          }
+        )
+
+  const recordsDescription =
+    freezeDays > 0
+      ? t(
+          'Calculated hourly on the hour and released to your Earnings Wallet after a {{days}}-day freeze period.',
+          { days: freezeDays }
+        )
+      : t('Credited hourly on the hour directly into your Earnings Wallet.')
 
   return (
     <div className='flex flex-col gap-6'>
@@ -155,12 +199,7 @@ export function SitePartnerPanel(props: { closing: boolean }) {
           <CardTitle className='text-base font-semibold'>
             {t('Partner referral link')}
           </CardTitle>
-          <CardDescription>
-            {t(
-              "Earn {{rate}}% of referred subsites' net platform supply cost (personal + team consumption), settled hourly on the hour directly into your Earnings Wallet with no freeze, permanent while both sites remain open.",
-              { rate: overview.default_rate_percent }
-            )}
-          </CardDescription>
+          <CardDescription>{overviewDescription}</CardDescription>
         </CardHeader>
         <CardContent className='grid gap-4 sm:grid-cols-2'>
           <div className='flex flex-col gap-1.5'>
@@ -186,19 +225,23 @@ export function SitePartnerPanel(props: { closing: boolean }) {
             <span className='text-muted-foreground text-xs'>
               {t('Share link')}
             </span>
-            <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md border px-3 py-2'>
-              <span className='truncate font-mono text-xs'>
-                {shareUrl || '—'}
-              </span>
-              {shareUrl && (
+            {hasConfiguredShareUrl ? (
+              <div className='bg-muted/40 flex items-center justify-between gap-2 rounded-md border px-3 py-2'>
+                <span className='truncate font-mono text-xs'>{shareUrl}</span>
                 <CopyButton
                   value={shareUrl}
                   size='sm'
                   variant='outline'
                   aria-label={t('Copy link')}
                 />
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className='bg-muted/40 text-muted-foreground rounded-md border px-3 py-2 text-xs leading-relaxed'>
+                {t(
+                  'Main site address is not configured yet. Please contact the administrator to obtain the full invitation link.'
+                )}
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -211,9 +254,18 @@ export function SitePartnerPanel(props: { closing: boolean }) {
             value: formatNumber(overview.referred_count, locale),
           },
           {
+            label: t('Pending applications'),
+            value: formatNumber(overview.pending_lead_count ?? 0, locale),
+          },
+          {
             label: t('Current hour estimate'),
             value: money(overview.pending_hour_usd),
             negative: isNegativeAmount(overview.pending_hour_usd),
+          },
+          {
+            label: t('Frozen commission'),
+            value: money(overview.frozen_usd),
+            negative: isNegativeAmount(overview.frozen_usd),
           },
           {
             label: t('Total partner earnings'),
@@ -241,7 +293,7 @@ export function SitePartnerPanel(props: { closing: boolean }) {
         {!sitesQuery.isError && !sitesQuery.isPending && (
           <>
             <StaticDataTable
-              tableClassName='min-w-[720px]'
+              tableClassName='min-w-[820px]'
               tableProps={{ 'aria-label': t('Referred subsites') }}
               data={referredSites}
               getRowKey={(row) => row.id}
@@ -305,6 +357,11 @@ export function SitePartnerPanel(props: { closing: boolean }) {
                   cell: (row) => amountCell(row.pending_hour_usd),
                 },
                 {
+                  id: 'frozen',
+                  header: t('Frozen commission'),
+                  cell: (row) => amountCell(row.frozen_usd),
+                },
+                {
                   id: 'total-earned',
                   header: t('Total earned'),
                   cell: (row) => amountCell(row.total_earned_usd),
@@ -326,11 +383,7 @@ export function SitePartnerPanel(props: { closing: boolean }) {
           <h3 className='text-[15px] leading-snug font-semibold tracking-tight'>
             {t('Hourly partner commission records')}
           </h3>
-          <p className='text-dim text-[12.5px]'>
-            {t(
-              'Settled hourly on the hour directly into your Earnings Wallet with no freeze.'
-            )}
-          </p>
+          <p className='text-dim text-[12.5px]'>{recordsDescription}</p>
         </div>
         {earningsQuery.isError && (
           <ErrorState onRetry={() => void earningsQuery.refetch()} />
@@ -339,7 +392,7 @@ export function SitePartnerPanel(props: { closing: boolean }) {
         {!earningsQuery.isError && !earningsQuery.isPending && (
           <>
             <StaticDataTable
-              tableClassName='min-w-[840px]'
+              tableClassName='min-w-[980px]'
               tableProps={{
                 'aria-label': t('Hourly partner commission records'),
               }}
@@ -392,6 +445,24 @@ export function SitePartnerPanel(props: { closing: boolean }) {
                   id: 'credited',
                   header: t('Credited'),
                   cell: (row) => amountCell(row.credited_usd),
+                },
+                {
+                  id: 'status',
+                  header: t('Status'),
+                  cell: (row) => (
+                    <PartnerEarningStatusBadge status={row.status} />
+                  ),
+                },
+                {
+                  id: 'available-at',
+                  header: t('Release time'),
+                  cell: (row) => (
+                    <span className='text-xs tabular-nums'>
+                      {row.available_at > 0
+                        ? formatTimestamp(row.available_at)
+                        : '—'}
+                    </span>
+                  ),
                 },
                 {
                   id: 'settled-at',

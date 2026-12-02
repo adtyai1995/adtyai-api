@@ -157,7 +157,9 @@ export function SiteOwnerCenter(props: {
                     </AlertDescription>
                   </Alert>
                 )}
-                {props.section === 'overview' && <OverviewPanel />}
+                {props.section === 'overview' && (
+                  <OverviewPanel closing={closing} />
+                )}
                 {props.section === 'customers' && (
                   <div className='flex flex-col gap-5'>
                     <CustomersPanel closing={closing} />

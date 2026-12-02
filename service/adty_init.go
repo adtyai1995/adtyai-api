@@ -67,9 +67,16 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	// (notifyPendingGiftFulfillmentAfterCredit); only invite coverage is triggered here.
 	model.AdtyAfterTopUpCompleted = func(ext *model.PaymentOrder) {
 		resetAdtyEpayUnpaid(ext)
-		if ext != nil && ext.IsOwnerMargin() && ext.SiteId > 0 {
-			if err := ResumeAdtySiteInviteCoverage(ext.SiteId, time.Now()); err != nil {
-				common.SysLog(common.LogText("site invite coverage: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
+		if ext != nil && ext.SiteId > 0 {
+			// P1-15: Refresh auto-tier BEFORE resuming invite coverage so upgraded
+			// margin cycle & tier terms take effect before pending coverage runs.
+			if _, err := RefreshAdtySiteAutoTier(ext.SiteId, time.Now().Unix()); err != nil {
+				common.SysLog(common.LogText("site auto tier refresh after top-up site %d: %s", ext.SiteId, err.Error()))
+			}
+			if ext.IsOwnerMargin() {
+				if err := ResumeAdtySiteInviteCoverage(ext.SiteId, time.Now()); err != nil {
+					common.SysLog(common.LogText("site invite coverage: resume after online margin top-up site %d: %s", ext.SiteId, err.Error()))
+				}
 			}
 		}
 	}
@@ -86,6 +93,17 @@ func initAdtyDomainHooks() {
 
 	// Financial adjustment, groups, gifts, operating principal, owner margin
 	model.AdtyFundFinancialAdjustmentTx = fundAdtyFinancialAdjustmentTx
+	model.AdtyOnPostCommitTierRefresh = func(siteIDs []int) {
+		now := time.Now().Unix()
+		for _, siteID := range siteIDs {
+			if siteID <= 0 {
+				continue
+			}
+			if _, err := RefreshAdtySiteAutoTier(siteID, now); err != nil {
+				common.SysLog(common.LogText("site tier: post-commit auto tier refresh failed for site %d: %s", siteID, err.Error()))
+			}
+		}
+	}
 	model.AdtyOnSiteGroupConfigChanged = InvalidateAdtySiteCache
 	model.ValidateAdtyGroupOptionTx = ValidateAdtyGroupOptionTx
 	model.AdtyReleaseTopUpReserveTx = ReleaseAdtySiteGiftTx
@@ -154,6 +172,11 @@ func initAdtyDomainHooks() {
 				}
 			}
 		}
+		if ext.SiteId > 0 {
+			if _, err := RefreshAdtySiteAutoTier(ext.SiteId, time.Now().Unix()); err != nil {
+				common.SysLog(common.LogText("refresh auto tier after top-up refund for site %d: %s", ext.SiteId, err.Error()))
+			}
+		}
 	}
 }
 
@@ -174,6 +197,9 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = ""
 	// High-risk financial approvals, referral admin payouts, and payment routing/channel writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMarginDebit] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminPartnerLeadApprove] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteCreate] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySiteWithdrawalReview] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySitePartnerReferral] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyEpayChannelWrite] = ""

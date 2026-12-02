@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -44,30 +46,38 @@ var (
 // AdtyNewOwnerInput creates a dedicated standalone pure-admin owner account
 // atomically when opening a new reseller site (R-32 #25).
 type AdtyNewOwnerInput struct {
-	Username    string
-	Password    string
-	Email       string
-	DisplayName string
+	Username     string
+	Password     string
+	PasswordHash string `json:"-"`
+	Email        string
+	DisplayName  string
 }
 
 // AdtySitePreset 是开站时预设的单站 d、等级和元数据（管理员直接开），空就用全局。
 type AdtySitePreset struct {
-	MaxMarkup      *decimal.Decimal // Deprecated: owners control retail pricing.
-	CostFactor     *decimal.Decimal
-	TierCode       string
-	TierMode       string
-	ContactInfo    string
-	AgreementVer   string
-	InviteCodeId   int
-	OperatorId     int
-	ExplicitRoot   string // 管理员开站可以指定根域名，空就用 root_domains 的第一个
-	InitialStatus  string // 空则按开站方式决定
-	IdempotencyKey string
-	NewOwner       *AdtyNewOwnerInput
-	PartnerLeadID  int64
-	ReferrerSiteId int
-	ReferrerCode   string
-	ReferrerRate   *decimal.Decimal
+	MaxMarkup              *decimal.Decimal // Deprecated: owners control retail pricing.
+	CostFactor             *decimal.Decimal
+	TierCode               string
+	TierMode               string
+	ContactInfo            string
+	AgreementVer           string
+	InviteCodeId           int
+	OperatorId             int
+	ExplicitRoot           string // 管理员开站可以指定根域名，空就用 root_domains 的第一个
+	InitialStatus          string // 空则按开站方式决定
+	IdempotencyKey         string
+	NewOwner               *AdtyNewOwnerInput
+	PartnerLeadID          int64
+	PartnerLeadReviewNote  string
+	ClearSubdomain         bool
+	SkipReferrer           bool
+	InitialMarginUSD       *decimal.Decimal
+	MarginReason           string
+	ReferrerSiteId         int
+	ReferrerCode           string
+	ReferrerRate           *decimal.Decimal
+	DesiredSiteName        string
+	ApproveLeadCredentials bool
 }
 
 func resellerSetting() *adty_setting.ResellerSetting { return adty_setting.GetResellerSetting() }
@@ -156,7 +166,7 @@ func recordSiteCompatibilityAuditTx(tx *gorm.DB, siteId int, action string, oper
 	return err
 }
 
-func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operatorId int, oldValue, newValue any, reason string) (*model.AuditLog, error) {
+func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operatorId int, oldValue, newValue any, reason string, clientIP ...string) (*model.AuditLog, error) {
 	reason = truncateText(reason, 1000)
 	officialAction := action
 	if !strings.Contains(action, ".") {
@@ -164,11 +174,11 @@ func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operato
 	}
 	// Persist ONE unified official AuditIntent carrying site_audit_action so both
 	// global official audit logs and site-admin/staff audit views read from audit_logs.
-	return appendAdtyOfficialAuditWithOpParamsTx(tx, operatorId, siteId, "site", strconv.Itoa(siteId), officialAction, reason, "",
+	return appendAdtyOfficialAuditWithOpParamsAndIPTx(tx, operatorId, siteId, "site", strconv.Itoa(siteId), officialAction, reason, "", firstAdtyAuditIP(clientIP...),
 		map[string]any{"site_audit_action": action}, oldValue, newValue, model.AuditResultSuccess)
 }
 
-func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySitePreset) (*model.AdtySite, string, bool, error) {
+func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySitePreset, clientIP ...string) (*model.AdtySite, string, bool, error) {
 	if openedBy != model.AdtySiteOpenedByAdmin || preset.InviteCodeId > 0 {
 		return nil, "", false, ErrAdtySiteSelfServeRetired
 	}
@@ -184,7 +194,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		return nil, "", false, common.NewMessage("Idempotency-Key is too long (maximum 64 characters)")
 	}
 	tierCode := strings.TrimSpace(preset.TierCode)
-	tierMode := strings.TrimSpace(preset.TierMode)
+	tierMode := strings.ToLower(strings.TrimSpace(preset.TierMode))
 	if tierCode != "" {
 		if tierMode == "" {
 			tierMode = AdtySiteTierModeAuto
@@ -204,6 +214,26 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			return nil, "", false, err
 		}
 	}
+	if preset.ClearSubdomain && rawSubdomain != "" {
+		return nil, "", false, common.NewMessage("Invalid parameters")
+	}
+	initialMarginStr := ""
+	if preset.InitialMarginUSD != nil {
+		if preset.InitialMarginUSD.IsNegative() {
+			return nil, "", false, common.NewMessage("Initial margin cannot be negative")
+		}
+		if preset.InitialMarginUSD.IsPositive() {
+			if !validAdtySiteWalletAmount(*preset.InitialMarginUSD) {
+				return nil, "", false, common.NewMessage("Invalid parameters")
+			}
+			initialMarginStr = preset.InitialMarginUSD.String()
+		}
+	}
+	marginReasonNorm := strings.TrimSpace(preset.MarginReason)
+	if utf8.RuneCountInString(marginReasonNorm) > 200 {
+		marginReasonNorm = string([]rune(marginReasonNorm)[:200])
+	}
+	reviewNoteNorm := truncateText(strings.TrimSpace(preset.PartnerLeadReviewNote), 1000)
 	root := strings.ToLower(strings.TrimSpace(preset.ExplicitRoot))
 	if root == "" {
 		root = cfg.RootDomains[0]
@@ -226,6 +256,10 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	}
 	refCodeNorm := strings.ToUpper(strings.TrimSpace(preset.ReferrerCode))
 	contact := truncateText(strings.TrimSpace(preset.ContactInfo), 500)
+	desiredSiteName := adtyPlainText(preset.DesiredSiteName, false)
+	if utf8.RuneCountInString(desiredSiteName) > adtyBrandNameMax {
+		desiredSiteName = string([]rune(desiredSiteName)[:adtyBrandNameMax])
+	}
 	var newOwnerUsername, newOwnerPassHash, newOwnerEmail, newOwnerDisplayName string
 	if preset.NewOwner != nil {
 		newOwnerUsername = strings.TrimSpace(preset.NewOwner.Username)
@@ -235,21 +269,25 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		if err := common.Validate.StructPartial(&model.User{Username: newOwnerUsername}, "Username"); err != nil {
 			return nil, "", false, common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
 		}
-		if err := common.ValidateNewAccountPassword(preset.NewOwner.Password); err != nil {
-			return nil, "", false, err
+		if preHashed := strings.TrimSpace(preset.NewOwner.PasswordHash); preHashed != "" {
+			newOwnerPassHash = preHashed
+		} else if preset.NewOwner.Password != "" || preset.PartnerLeadID == 0 || idemKey == "" {
+			if err := common.ValidateNewAccountPassword(preset.NewOwner.Password); err != nil {
+				return nil, "", false, err
+			}
+			hashed, hashErr := common.HashAccountPassword(preset.NewOwner.Password)
+			if hashErr != nil {
+				return nil, "", false, hashErr
+			}
+			newOwnerPassHash = hashed
 		}
-		hashed, hashErr := common.HashAccountPassword(preset.NewOwner.Password)
-		if hashErr != nil {
-			return nil, "", false, hashErr
-		}
-		newOwnerPassHash = hashed
 		newOwnerEmail = model.NormalizeEmail(preset.NewOwner.Email)
 		if newOwnerEmail != "" {
-			if err := common.Validate.Var(newOwnerEmail, "email"); err != nil {
+			if len(newOwnerEmail) > 50 || common.Validate.Var(newOwnerEmail, "email,max=50") != nil {
 				return nil, "", false, common.NewMessage("Invalid email address")
 			}
 		}
-		newOwnerDisplayName = truncateText(strings.TrimSpace(preset.NewOwner.DisplayName), 40)
+		newOwnerDisplayName = truncateText(strings.TrimSpace(preset.NewOwner.DisplayName), 20)
 		if newOwnerDisplayName == "" {
 			newOwnerDisplayName = newOwnerUsername
 		}
@@ -259,9 +297,10 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	if idemKey != "" {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d/%s", preset.OperatorId, idemKey))))
 		openKeyDigest = &digest
-		openFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%s|%s",
+		openFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%t|%t",
 			userId, newOwnerUsername, newOwnerEmail, newOwnerDisplayName, rawSubdomain, root, costStr, tierCode, tierMode, contact,
-			preset.PartnerLeadID, preset.ReferrerSiteId, refCodeNorm, refRateStr))))
+			preset.PartnerLeadID, preset.ReferrerSiteId, refCodeNorm, refRateStr, desiredSiteName,
+			initialMarginStr, marginReasonNorm, reviewNoteNorm, preset.ClearSubdomain, preset.SkipReferrer))))
 	}
 	label := rawSubdomain
 	if label == "" {
@@ -303,246 +342,448 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		OpenedBy: openedBy, OpenKey: openKeyDigest, OpenFingerprint: openFingerprint,
 		AgreementVer: strings.TrimSpace(preset.AgreementVer),
 	}
+	if desiredSiteName != "" {
+		brandJSON, brandErr := common.Marshal(map[string]string{"name": desiredSiteName})
+		if brandErr != nil {
+			return nil, "", false, brandErr
+		}
+		site.Brand = string(brandJSON)
+	}
 	if site.AgreementVer != "" {
 		site.AgreementAt = now
 	}
 	replayed := false
 	var auditEvent *model.AuditLog
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		// P1-06: Lock OperatorId before checking open_key and BEFORE creating ownerUser
-		// so concurrent idempotent replays serialize without ever committing an orphan user.
-		var lockedUsers []model.User
-		if openKeyDigest != nil && preset.OperatorId > 0 {
-			var op model.User
-			if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", preset.OperatorId).Limit(1).Find(&op).Error; err != nil {
-				return err
-			}
-		}
-		if openKeyDigest != nil {
-			var existing model.AdtySite
-			lookup := tx.Where("open_key = ?", *openKeyDigest).Limit(1).Find(&existing)
-			if lookup.Error != nil {
-				return lookup.Error
-			}
-			if lookup.RowsAffected > 0 {
-				if existing.OpenFingerprint != openFingerprint {
-					return model.ErrAdtyIdempotencyConflict
+	var marginAudits []model.AuditLog
+	errRetryRefLock := errors.New("retry referrer site lock")
+	hintedRefID := 0
+	hasRefHint := false
+	for attempt := range 2 {
+		replayed = false
+		auditEvent = nil
+		marginAudits = nil
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			marginAudits = nil
+			// P1-02: Resolve and FOR UPDATE lock the target referrer site BEFORE locking
+			// any User rows so canonical lock order (AdtySite -> User) is strictly preserved
+			// and concurrent referrer close/hard-delete cannot race into a ghost referral link.
+			candidateRefID := 0
+			if hasRefHint {
+				candidateRefID = hintedRefID
+			} else if refCodeNorm != "" {
+				var peekRef model.AdtySite
+				peekRes := tx.Select("id").Where("partner_code = ?", refCodeNorm).Limit(1).Find(&peekRef)
+				if peekRes.Error != nil {
+					return peekRes.Error
 				}
-				site = &existing
-				replayed = true
-				return nil
-			}
-		}
-		if err := model.EnsureUsernameAvailableWithTx(tx, newOwnerUsername, 0); err != nil {
-			if errors.Is(err, model.ErrUsernameAlreadyTaken) {
-				return common.NewMessage("Username is already taken")
-			}
-			return err
-		}
-		if newOwnerEmail != "" {
-			var existingEmail int64
-			if err := tx.Unscoped().Model(&model.User{}).Where("LOWER(email) = ? AND site_id = 0", newOwnerEmail).Count(&existingEmail).Error; err != nil {
-				return err
-			}
-			if existingEmail > 0 {
-				return common.NewMessage("Email is already registered")
-			}
-		}
-		ownerUser := model.User{
-			Username:    newOwnerUsername,
-			Password:    newOwnerPassHash,
-			DisplayName: newOwnerDisplayName,
-			Email:       newOwnerEmail,
-			Role:        common.RoleCommonUser,
-			Status:      common.UserStatusEnabled,
-			Group:       "",
-			SiteId:      0,
-			Quota:       0,
-			AuthVersion: 1,
-		}
-		if err := tx.Create(&ownerUser).Error; err != nil {
-			return err
-		}
-		userId = ownerUser.Id
-		site.OwnerUserId = userId
-		// New user id > OperatorId, so locking the new user preserves id ASC order.
-		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "status").Where("id = ?", userId).Order("id ASC").Find(&lockedUsers).Error; err != nil {
-			return err
-		}
-		var targetUser *model.User
-		for i := range lockedUsers {
-			if lockedUsers[i].Id == userId {
-				targetUser = &lockedUsers[i]
-				break
-			}
-		}
-		if targetUser == nil || targetUser.Status != common.UserStatusEnabled {
-			return common.NewMessage("User not found")
-		}
-		if targetUser.StaffSiteId != 0 {
-			return common.NewMessage("Site staff accounts cannot own a site")
-		}
-		if targetUser.SiteId > 0 {
-			return ErrAdtySiteCustomer
-		}
-		hasTeamMemberTable, err := model.AdtyTableExists(tx, &model.AdtyTeamMember{})
-		if err != nil {
-			return err
-		}
-		if hasTeamMemberTable {
-			var empCount int64
-			if err := tx.Model(&model.AdtyTeamMember{}).Where("user_id = ? AND independent_employee = ?", userId, true).Count(&empCount).Error; err != nil {
-				return err
-			}
-			if empCount > 0 {
-				return common.NewMessage("Independent team employee accounts cannot own a site")
-			}
-		}
-		var owned int64
-		if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status <> ?", userId, model.AdtySiteStatusClosed).Count(&owned).Error; err != nil {
-			return err
-		}
-		if owned > 0 {
-			return ErrAdtySiteAlreadyOwner
-		}
-		// R5-27: Mark affiliate as site owner only after idempotency replay and
-		// owner eligibility checks pass, while still holding the lockedUsers lock
-		// to preserve canonical User -> ReferralAffiliate lock order (R4-09).
-		if status == model.AdtySiteStatusActive {
-			if err := markAffiliateSiteOwnerTx(tx, userId, now); err != nil {
-				return err
-			}
-		}
-		var selectedTier *model.AdtySiteTier
-		if tierCode != "" {
-			selectedTier = &model.AdtySiteTier{}
-			if err := tx.Where("code = ? AND enabled = ?", tierCode, true).First(selectedTier).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAdtySiteTierNotFound
+				if peekRes.RowsAffected == 0 {
+					peekRes = tx.Select("id").Where("UPPER(partner_code) = ?", refCodeNorm).Limit(1).Find(&peekRef)
+					if peekRes.Error != nil {
+						return peekRes.Error
+					}
 				}
-				return err
+				if peekRes.RowsAffected > 0 {
+					candidateRefID = peekRef.Id
+				} else if preset.ReferrerSiteId > 0 {
+					candidateRefID = preset.ReferrerSiteId
+				}
+			} else if preset.ReferrerSiteId > 0 {
+				candidateRefID = preset.ReferrerSiteId
+			} else if !preset.SkipReferrer && preset.PartnerLeadID > 0 {
+				var leadPeek struct {
+					ReferrerSiteId int
+					ReferralCode   string
+				}
+				peekRes := tx.Model(&model.AdtyPartnerLead{}).
+					Select("referrer_site_id, referral_code").
+					Where("id = ?", preset.PartnerLeadID).
+					Limit(1).Find(&leadPeek)
+				if peekRes.Error != nil {
+					return peekRes.Error
+				}
+				if peekRes.RowsAffected > 0 {
+					if leadPeek.ReferrerSiteId > 0 {
+						candidateRefID = leadPeek.ReferrerSiteId
+					} else if leadCode := strings.ToUpper(strings.TrimSpace(leadPeek.ReferralCode)); leadCode != "" {
+						var peekRef model.AdtySite
+						refRes := tx.Select("id").Where("partner_code = ?", leadCode).Limit(1).Find(&peekRef)
+						if refRes.Error != nil {
+							return refRes.Error
+						}
+						if refRes.RowsAffected == 0 {
+							refRes = tx.Select("id").Where("UPPER(partner_code) = ?", leadCode).Limit(1).Find(&peekRef)
+							if refRes.Error != nil {
+								return refRes.Error
+							}
+						}
+						if refRes.RowsAffected > 0 {
+							candidateRefID = peekRef.Id
+						}
+					}
+				}
 			}
-			if selectedTier.CostFactor == nil || !selectedTier.CostFactor.IsPositive() {
-				return ErrAdtySiteTierInvalid
+			var lockedRefSite *model.AdtySite
+			if candidateRefID > 0 {
+				var refRow model.AdtySite
+				refRes := model.AdtyLockForUpdate(tx).Where("id = ?", candidateRefID).Limit(1).Find(&refRow)
+				if refRes.Error != nil {
+					return refRes.Error
+				}
+				if refRes.RowsAffected > 0 {
+					cp := refRow
+					lockedRefSite = &cp
+				}
 			}
-		} else {
-			var tierErr error
-			selectedTier, tierErr = defaultAdtySiteTierTx(tx)
-			if tierErr != nil {
-				return tierErr
-			}
-			if selectedTier == nil {
-				return common.NewMessage("Configure at least one enabled site level with a supply discount before opening a site")
-			}
-		}
-		effectiveTierMode := tierMode
-		if effectiveTierMode == "" {
-			effectiveTierMode = AdtySiteTierModeAuto
-		}
-		site.TierCode = selectedTier.Code
-		site.TierMode = effectiveTierMode
-		site.TierCostFactor = selectedTier.CostFactor
-		site.TierUpdatedAt = now
-		var taken int64
-		if err := tx.Model(&model.AdtySite{}).Where("subdomain = ?", label).Count(&taken).Error; err != nil {
-			return err
-		}
-		if taken > 0 {
-			return ErrAdtySiteSubdomainUsed
-		}
-		partnerCode, err := model.AllocateAdtySitePartnerCodeTx(tx)
-		if err != nil {
-			return err
-		}
-		site.PartnerCode = &partnerCode
 
-		var partnerLead *model.AdtyPartnerLead
-		if preset.PartnerLeadID > 0 {
-			var lead model.AdtyPartnerLead
-			if err := model.AdtyLockForUpdate(tx).Where("id = ?", preset.PartnerLeadID).First(&lead).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAdtyPartnerLeadNotFound
+			// P1-06: Lock OperatorId before checking open_key and BEFORE creating ownerUser
+			// so concurrent idempotent replays serialize without ever committing an orphan user.
+			var lockedUsers []model.User
+			if openKeyDigest != nil && preset.OperatorId > 0 {
+				var op model.User
+				if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", preset.OperatorId).Limit(1).Find(&op).Error; err != nil {
+					return err
 				}
-				return err
 			}
-			if lead.Status != model.AdtyPartnerLeadStatusPending {
-				return common.NewMessage("Partner lead has already been processed")
-			}
-			partnerLead = &lead
-		}
-		resolvedReferrerID := preset.ReferrerSiteId
-		if refCodeNorm != "" {
-			refSite, refErr := validateActivePartnerCodeTx(tx, refCodeNorm)
-			if refErr != nil {
-				return refErr
-			}
-			if resolvedReferrerID > 0 && resolvedReferrerID != refSite.Id {
-				return common.NewMessage("Referrer site ID and partner code do not match")
-			}
-			resolvedReferrerID = refSite.Id
-		} else if resolvedReferrerID == 0 && partnerLead != nil && partnerLead.ReferrerSiteId > 0 {
-			resolvedReferrerID = partnerLead.ReferrerSiteId
-		}
-		if resolvedReferrerID > 0 && refCodeNorm == "" {
-			var refSite model.AdtySite
-			if err := tx.Select("id", "status").Where("id = ?", resolvedReferrerID).First(&refSite).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return common.NewMessage("Referrer site not found")
+			if openKeyDigest != nil {
+				var existing model.AdtySite
+				lookup := tx.Where("open_key = ?", *openKeyDigest).Limit(1).Find(&existing)
+				if lookup.Error != nil {
+					return lookup.Error
 				}
-				return err
+				if lookup.RowsAffected > 0 {
+					if existing.OpenFingerprint != openFingerprint {
+						return model.ErrAdtyIdempotencyConflict
+					}
+					site = &existing
+					replayed = true
+					return nil
+				}
 			}
-			if refSite.Status != model.AdtySiteStatusActive {
-				return common.NewMessage("Referrer site must be active")
+			var partnerLead *model.AdtyPartnerLead
+			if preset.PartnerLeadID > 0 {
+				var lead model.AdtyPartnerLead
+				if err := model.AdtyLockForUpdate(tx).Where("id = ?", preset.PartnerLeadID).First(&lead).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return ErrAdtyPartnerLeadNotFound
+					}
+					return err
+				}
+				if lead.Status != model.AdtyPartnerLeadStatusPending {
+					return common.NewMessage("Partner lead has already been processed")
+				}
+				// P1-01: Prevent manual site creation from bypassing one-click approval for leads
+				// that carry self-serve applicant credentials.
+				if strings.TrimSpace(lead.OwnerUsername) != "" && !preset.ApproveLeadCredentials {
+					return common.NewMessage("This partner lead has self-serve owner credentials; approve it via the one-click partner lead approval endpoint instead")
+				}
+				if newOwnerPassHash == "" {
+					if storedHash := strings.TrimSpace(lead.OwnerPasswordHash); storedHash != "" {
+						newOwnerPassHash = storedHash
+					} else {
+						return common.NewMessage("This lead has no owner account credentials; open the site manually instead")
+					}
+				}
+				partnerLead = &lead
 			}
-		}
-		if resolvedReferrerID > 0 {
-			site.ReferrerSiteId = resolvedReferrerID
-			if preset.ReferrerRate != nil {
-				rate := *preset.ReferrerRate
-				site.ReferrerRate = &rate
+			if newOwnerPassHash == "" {
+				return common.NewMessage("Invalid parameters")
+			}
+
+			// Verify locked referrer site (retrying once if target changed between peek and lock).
+			resolvedReferrerID := 0
+			if refCodeNorm != "" {
+				matchedLocked := lockedRefSite != nil && lockedRefSite.PartnerCode != nil &&
+					strings.EqualFold(strings.TrimSpace(*lockedRefSite.PartnerCode), refCodeNorm)
+				if !matchedLocked {
+					foundRef, refErr := validateActivePartnerCodeTx(tx, refCodeNorm)
+					if refErr != nil {
+						return refErr
+					}
+					if preset.ReferrerSiteId > 0 && preset.ReferrerSiteId != foundRef.Id {
+						return common.NewMessage("Referrer site ID and partner code do not match")
+					}
+					if attempt == 0 {
+						hintedRefID = foundRef.Id
+						hasRefHint = true
+						return errRetryRefLock
+					}
+					return ErrAdtyPartnerCodeInvalid
+				}
+				if preset.ReferrerSiteId > 0 && preset.ReferrerSiteId != lockedRefSite.Id {
+					return common.NewMessage("Referrer site ID and partner code do not match")
+				}
+				if lockedRefSite.Status != model.AdtySiteStatusActive {
+					return ErrAdtyPartnerCodeInvalid
+				}
+				resolvedReferrerID = lockedRefSite.Id
 			} else {
-				// GAP-P1-07: Keep referrer_rate NULL unless explicitly overridden so the
-				// site dynamically inherits the live global default partner rate.
-				site.ReferrerRate = nil
+				resolvedReferrerID = preset.ReferrerSiteId
+				leadRefCode := ""
+				if !preset.SkipReferrer && resolvedReferrerID == 0 && partnerLead != nil {
+					if partnerLead.ReferrerSiteId > 0 {
+						resolvedReferrerID = partnerLead.ReferrerSiteId
+					} else if lc := strings.ToUpper(strings.TrimSpace(partnerLead.ReferralCode)); lc != "" {
+						leadRefCode = lc
+					}
+				}
+				if leadRefCode != "" {
+					matchedLocked := lockedRefSite != nil && lockedRefSite.PartnerCode != nil &&
+						strings.EqualFold(strings.TrimSpace(*lockedRefSite.PartnerCode), leadRefCode)
+					if !matchedLocked {
+						foundRef, refErr := validateActivePartnerCodeTx(tx, leadRefCode)
+						if refErr != nil {
+							return refErr
+						}
+						if attempt == 0 {
+							hintedRefID = foundRef.Id
+							hasRefHint = true
+							return errRetryRefLock
+						}
+						return ErrAdtyPartnerCodeInvalid
+					}
+					if lockedRefSite.Status != model.AdtySiteStatusActive {
+						return common.NewMessage("Referrer site must be active")
+					}
+					resolvedReferrerID = lockedRefSite.Id
+				} else if resolvedReferrerID > 0 {
+					if lockedRefSite == nil || lockedRefSite.Id != resolvedReferrerID {
+						if candidateRefID != resolvedReferrerID && attempt == 0 {
+							hintedRefID = resolvedReferrerID
+							hasRefHint = true
+							return errRetryRefLock
+						}
+						return common.NewMessage("Referrer site not found")
+					}
+					if lockedRefSite.Status != model.AdtySiteStatusActive {
+						return common.NewMessage("Referrer site must be active")
+					}
+				}
 			}
-			site.ReferrerBoundAt = now
-		}
-		if err := tx.Create(site).Error; err != nil {
-			return err
-		}
-		if partnerLead != nil {
-			if err := tx.Model(&model.AdtyPartnerLead{}).
-				Where("id = ? AND status = ?", partnerLead.Id, model.AdtyPartnerLeadStatusPending).
-				Updates(map[string]any{
-					"status":         model.AdtyPartnerLeadStatusApproved,
-					"opened_site_id": site.Id,
-					"reviewed_by":    preset.OperatorId,
-					"reviewed_at":    now,
-				}).Error; err != nil {
+			// Match model.User.Insert advisory lock order: normalized email lock before username lock.
+			if newOwnerEmail != "" {
+				if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+					if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", model.SiteEmailCodeKey(newOwnerEmail, 0)).Error; err != nil {
+						return err
+					}
+				}
+				var existingEmail int64
+				if err := tx.Unscoped().Model(&model.User{}).Where("LOWER(email) = ? AND site_id = 0", newOwnerEmail).Count(&existingEmail).Error; err != nil {
+					return err
+				}
+				if existingEmail > 0 {
+					return common.NewMessage("Email is already registered")
+				}
+			}
+			if err := model.EnsureUsernameAvailableWithTx(tx, newOwnerUsername, 0); err != nil {
+				if errors.Is(err, model.ErrUsernameAlreadyTaken) {
+					return common.NewMessage("Username is already taken")
+				}
 				return err
 			}
-		}
-		if err := adtyAllocatePlatformDomainsTx(tx, site); err != nil {
-			return err
-		}
-		if err := ensureAdtySiteWalletsTx(tx, site.Id); err != nil {
-			return err
-		}
-		if selectedTier != nil {
-			if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).
-				Update("required_balance", selectedTier.DepositUSD).Error; err != nil {
+			ownerUser := model.User{
+				Username:    newOwnerUsername,
+				Password:    newOwnerPassHash,
+				DisplayName: newOwnerDisplayName,
+				Email:       newOwnerEmail,
+				Role:        common.RoleCommonUser,
+				Status:      common.UserStatusEnabled,
+				Group:       "",
+				SiteId:      0,
+				Quota:       0,
+				AuthVersion: 1,
+			}
+			if err := tx.Create(&ownerUser).Error; err != nil {
+				return translateSiteOwnerUniqueViolation(err)
+			}
+			userId = ownerUser.Id
+			site.OwnerUserId = userId
+			// New user id > OperatorId, so locking the new user preserves id ASC order.
+			if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "status").Where("id = ?", userId).Order("id ASC").Find(&lockedUsers).Error; err != nil {
 				return err
 			}
+			var targetUser *model.User
+			for i := range lockedUsers {
+				if lockedUsers[i].Id == userId {
+					targetUser = &lockedUsers[i]
+					break
+				}
+			}
+			if targetUser == nil || targetUser.Status != common.UserStatusEnabled {
+				return common.NewMessage("User not found")
+			}
+			if targetUser.StaffSiteId != 0 {
+				return common.NewMessage("Site staff accounts cannot own a site")
+			}
+			if targetUser.SiteId > 0 {
+				return ErrAdtySiteCustomer
+			}
+			hasTeamMemberTable, err := model.AdtyTableExists(tx, &model.AdtyTeamMember{})
+			if err != nil {
+				return err
+			}
+			if hasTeamMemberTable {
+				var empCount int64
+				if err := tx.Model(&model.AdtyTeamMember{}).Where("user_id = ? AND independent_employee = ?", userId, true).Count(&empCount).Error; err != nil {
+					return err
+				}
+				if empCount > 0 {
+					return common.NewMessage("Independent team employee accounts cannot own a site")
+				}
+			}
+			var owned int64
+			if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status <> ?", userId, model.AdtySiteStatusClosed).Count(&owned).Error; err != nil {
+				return err
+			}
+			if owned > 0 {
+				return ErrAdtySiteAlreadyOwner
+			}
+			// R5-27: Mark affiliate as site owner only after idempotency replay and
+			// owner eligibility checks pass, while still holding the lockedUsers lock
+			// to preserve canonical User -> ReferralAffiliate lock order (R4-09).
+			if status == model.AdtySiteStatusActive {
+				if err := markAffiliateSiteOwnerTx(tx, userId, now); err != nil {
+					return err
+				}
+			}
+			var selectedTier *model.AdtySiteTier
+			if tierCode != "" {
+				selectedTier = &model.AdtySiteTier{}
+				if err := tx.Where("code = ? AND enabled = ?", tierCode, true).First(selectedTier).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return ErrAdtySiteTierNotFound
+					}
+					return err
+				}
+				if selectedTier.CostFactor == nil || !selectedTier.CostFactor.IsPositive() {
+					return ErrAdtySiteTierInvalid
+				}
+			} else {
+				var tierErr error
+				selectedTier, tierErr = defaultAdtySiteTierTx(tx)
+				if tierErr != nil {
+					return tierErr
+				}
+				if selectedTier == nil {
+					return common.NewMessage("Configure at least one enabled site level with a supply discount before opening a site")
+				}
+			}
+			effectiveTierMode := tierMode
+			if effectiveTierMode == "" {
+				effectiveTierMode = AdtySiteTierModeAuto
+			}
+			site.TierCode = selectedTier.Code
+			site.TierMode = effectiveTierMode
+			site.TierCostFactor = selectedTier.CostFactor
+			site.TierUpdatedAt = now
+			var taken int64
+			if err := tx.Model(&model.AdtySite{}).Where("subdomain = ?", label).Count(&taken).Error; err != nil {
+				return err
+			}
+			if taken > 0 {
+				return ErrAdtySiteSubdomainUsed
+			}
+			partnerCode, err := model.AllocateAdtySitePartnerCodeTx(tx)
+			if err != nil {
+				return err
+			}
+			site.PartnerCode = &partnerCode
+
+			if resolvedReferrerID > 0 {
+				site.ReferrerSiteId = resolvedReferrerID
+				if preset.ReferrerRate != nil {
+					rate := *preset.ReferrerRate
+					site.ReferrerRate = &rate
+				} else {
+					// GAP-P1-07: Keep referrer_rate NULL unless explicitly overridden so the
+					// site dynamically inherits the live global default partner rate.
+					site.ReferrerRate = nil
+				}
+				site.ReferrerBoundAt = now
+			}
+			if err := tx.Create(site).Error; err != nil {
+				return translateSiteCreateUniqueViolation(err)
+			}
+			if partnerLead != nil {
+				leadUpdates := map[string]any{
+					"status":              model.AdtyPartnerLeadStatusApproved,
+					"opened_site_id":      site.Id,
+					"reviewed_by":         preset.OperatorId,
+					"reviewed_at":         now,
+					"review_note":         reviewNoteNorm,
+					"owner_password_hash": "",
+				}
+				if err := tx.Model(&model.AdtyPartnerLead{}).
+					Where("id = ? AND status = ?", partnerLead.Id, model.AdtyPartnerLeadStatusPending).
+					Updates(leadUpdates).Error; err != nil {
+					return err
+				}
+			}
+			if err := adtyAllocatePlatformDomainsTx(tx, site); err != nil {
+				return err
+			}
+			if err := ensureAdtySiteWalletsTx(tx, site.Id); err != nil {
+				return err
+			}
+			if selectedTier != nil {
+				if err := tx.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).
+					Update("required_balance", selectedTier.DepositUSD).Error; err != nil {
+					return err
+				}
+			}
+			if preset.InitialMarginUSD != nil && preset.InitialMarginUSD.IsPositive() {
+				effectiveMarginReason := marginReasonNorm
+				if effectiveMarginReason == "" {
+					if preset.PartnerLeadID > 0 {
+						effectiveMarginReason = fmt.Sprintf("Initial margin on partner lead #%d approval", preset.PartnerLeadID)
+					} else {
+						effectiveMarginReason = "Initial margin on site creation"
+					}
+				}
+				marginKey := fmt.Sprintf("site-open-%d", site.Id)
+				if preset.PartnerLeadID > 0 {
+					marginKey = fmt.Sprintf("lead-approve-%d", preset.PartnerLeadID)
+				}
+				_, marginAudit, _, marginErr := creditAdtySiteMarginByRootTx(
+					tx,
+					site,
+					preset.OperatorId,
+					*preset.InitialMarginUSD,
+					effectiveMarginReason,
+					marginKey,
+					func(ev model.AuditLog) {
+						marginAudits = append(marginAudits, ev)
+					},
+				)
+				if marginErr != nil {
+					return marginErr
+				}
+				if marginAudit != nil {
+					marginAudits = append(marginAudits, *marginAudit)
+				}
+			}
+			var auditErr error
+			auditNew := map[string]any{
+				"opened_by": openedBy, "status": status, "subdomain": label, "root_domain": root,
+				"cost_factor": site.CostFactor, "tier_code": site.TierCode, "tier_mode": site.TierMode,
+				"invite_code_id": preset.InviteCodeId, "partner_lead_id": preset.PartnerLeadID,
+				"referrer_site_id": site.ReferrerSiteId, "referrer_rate": site.ReferrerRate,
+			}
+			if preset.ClearSubdomain {
+				auditNew["clear_subdomain"] = true
+			}
+			if preset.SkipReferrer {
+				auditNew["skip_referrer"] = true
+			}
+			if initialMarginStr != "" {
+				auditNew["initial_margin_usd"] = initialMarginStr
+			}
+			auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "open", preset.OperatorId, nil, auditNew, reviewNoteNorm, clientIP...)
+			return auditErr
+		})
+		if !errors.Is(err, errRetryRefLock) {
+			break
 		}
-		var auditErr error
-		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "open", preset.OperatorId, nil, map[string]any{
-			"opened_by": openedBy, "status": status, "subdomain": label, "root_domain": root,
-			"cost_factor": site.CostFactor, "tier_code": site.TierCode, "tier_mode": site.TierMode,
-			"invite_code_id": preset.InviteCodeId, "partner_lead_id": preset.PartnerLeadID,
-			"referrer_site_id": site.ReferrerSiteId, "referrer_rate": site.ReferrerRate,
-		}, "")
-		return auditErr
-	})
+	}
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -551,13 +792,59 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
+	if len(marginAudits) > 0 {
+		DeliverAdtyCommittedAudits(marginAudits)
+	}
 	if !replayed {
 		InvalidateAdtySiteCache()
 		if site.OwnerUserId > 0 {
 			InvalidateAdtySiteOwnerCache(site.OwnerUserId)
 		}
+		if preset.InitialMarginUSD != nil && preset.InitialMarginUSD.IsPositive() {
+			if refreshed, refreshErr := RefreshAdtySiteAutoTier(site.Id, time.Now().Unix()); refreshErr != nil {
+				common.SysLog(common.LogText("site tier: refresh after initial margin on site open %d: %s", site.Id, refreshErr.Error()))
+			} else if refreshed != nil {
+				site = refreshed
+			}
+		}
 	}
 	return site, eventID, replayed, nil
+}
+
+func translateSiteOwnerUniqueViolation(err error) error {
+	if !model.IsAdtyUniqueViolation(err) {
+		return err
+	}
+	constraint := ""
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		constraint = strings.ToLower(pgErr.ConstraintName)
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(constraint, "email") || strings.Contains(lower, "ux_users_site_normalized_email") ||
+		(strings.Contains(lower, "users.site_id") && strings.Contains(lower, "email")) {
+		return common.NewMessage("Email is already registered")
+	}
+	return common.NewMessage("Username is already taken")
+}
+
+func translateSiteCreateUniqueViolation(err error) error {
+	if !model.IsAdtyUniqueViolation(err) {
+		return err
+	}
+	constraint := ""
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		constraint = strings.ToLower(pgErr.ConstraintName)
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(constraint, "open_key") || strings.Contains(lower, "open_key") {
+		return model.ErrAdtyIdempotencyConflict
+	}
+	if strings.Contains(constraint, "partner_code") || strings.Contains(lower, "partner_code") {
+		return common.NewMessage("Please try again later")
+	}
+	return ErrAdtySiteSubdomainUsed
 }
 
 // markAffiliateSiteOwnerTx 写 SiteOwnerSince（只在还是 0 时写，关站后重开不覆盖第一次的时间）。

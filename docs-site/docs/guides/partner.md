@@ -28,41 +28,66 @@ ADTY AI Subsite Partnership gives resellers, studios, developer communities, and
 
 - **Retail pricing multiplier**: Set your own retail pricing multiplier and commercial margin independently of upstream supply settlement.
 - **Recharge Bonus campaigns**: Configure USDT Recharge Bonus rates directly from your site admin panel.
-- **Built-in Referral Program**: Toggle referrals on or off for your subsite and configure your commission rate (up to 30%) and supported withdrawal methods—settled in hourly batches on finalized paid-principal consumption with instant unlock upon settlement; offline affiliate cash payouts release the payout freeze once proof is recorded, with non-receipt disputes handled through Support Center tickets.
+- **Built-in Referral Program**: Toggle referrals on or off for your subsite and configure your commission rate (up to 30%), settlement freeze period (default **7 days**, configurable from **0–90 days**; instant unlock when set to `0`), and supported withdrawal methods—settled in hourly batches on finalized paid-principal consumption and auto-released upon freeze expiry (net of pending negative offsets) for balance transfer or withdrawal; offline affiliate cash payouts release the payout freeze once proof is recorded, with non-receipt disputes handled through Support Center tickets.
 
 ### Complete Operational Suite
 
 - **Team & staff sub-account management**: Assign dedicated staff operators with scoped admin permissions to handle daily operations safely.
 - **Integrated support ticket center**: Manage customer tickets, screenshots, and replies directly inside your branded console.
 - **Custom email delivery**: Connect your own branded email/SMTP settings for verification codes and transactional notifications.
-- **Hourly batch settlement & daily settlement sheets**: Spread earnings and partner referral rewards settle automatically in hourly batches once consumption reaches a finalized state (with live current-hour estimates) and unlock immediately upon settlement for owner USDT withdrawals, customer voucher issuance, or earnings-to-margin transfers. Daily reconciliation sheets track gross revenue, supply cost, bonuses, referral payouts, and net settlement.
+- **Hourly batch settlement & daily settlement sheets**: Subsite retail spread earnings settle automatically in hourly batches once consumption reaches a finalized state (with live current-hour estimates) into your earnings wallet, while partner referral rewards settle hourly under the platform's configurable freeze period (default **7 days**, configurable **0–90 days**; instant unlock when set to `0`) before auto-releasing to your earnings wallet. Released earnings (net of pending negative offsets and subject to active-site margin requirements) can be used for owner USDT withdrawals, customer voucher issuance, or earnings-to-margin transfers. Daily reconciliation sheets track gross revenue, supply cost, bonuses, referral payouts, and net settlement.
 
-## Subsite Referral Program (5% Supply Cost Commission)
+## Subsite Referral Program (Tiered Permanent Commission)
 
 Active subsite owners can refer new partners to open their own subsites using an opaque referral link (`/partner?ref=<code>`) from **Site Owner Center → Partner Referral**:
 
-- **Default 5% permanent supply-cost reward**: Earn a default **5%** of each referred subsite's finalized hourly net platform supply cost (covering personal and team consumption, excluding free platform compensation credits, subject to per-site policy), funded directly by the main site without reducing the referred subsite's earnings.
-- **Hourly batch settlement with instant unlock**: Rewards settle automatically at the top of each hour into your site's earnings wallet, become immediately available upon settlement (net of any pending negative offsets) for withdrawals, voucher issuance, or margin transfers, and continue for as long as both sites remain active.
-- **Single-tier & privacy-preserving**: One-level attribution only (no multi-level chaining), independent level evaluation for each site, and anonymized reporting (`Site #ID` and earnings only—never exposing the referred site's domain, customers, orders, or retail pricing).
+- **Tiered permanent supply-cost commission**: Earn ongoing commission on each referred subsite's finalized hourly **net platform supply cost** (covering personal and team consumption, excluding free platform compensation credits), funded directly by the main site without reducing the referred subsite's earnings. Commission rates follow a tiered structure based on the referred subsite's current tier, with priority order **per-site override > referred site's current tier rate > global default rate**, and remain **permanently active with no expiration** for as long as both sites remain active.
+- **Hourly settlement & configurable freeze period**: Rewards settle automatically at the top of each hour and enter the platform's configurable freeze period (default **7 days**, configurable from **0–90 days**; when set to `0`, rewards unlock immediately upon hourly settlement). **Refunds or reversals during the freeze period offset unreleased frozen rewards first** (with any remaining deficit deducted from available earnings or carried as a pending negative offset); once the freeze expires without reversal, rewards automatically release into the referrer's **Earnings Wallet**.
+- **Single-tier & privacy-preserving**: One-level attribution only (no multi-level chaining), independent tier evaluation for each site, and anonymized reporting (`Site #ID` and earnings only—never exposing the referred site's domain, customers, orders, or retail pricing).
 
-## Reseller Tiers & Supply Discounts
+## Reseller Tiers & Dual-Condition Auto-Evaluation
 
-Specific reseller tiers and supply discounts are currently customized—please contact customer support for details.
+Subsite tiers determine your supply discount and the corresponding partner referral rate applied when your site is referred. Automatic tier upgrades and downgrades evaluate **both** of the following criteria simultaneously:
 
-We evaluate each partner's target region, traffic profile, and operational model individually rather than publishing a single fixed discount table.
+1. **Cumulative valid customer net top-up principal** reaching the tier threshold; and
+2. **Margin Wallet balance** meeting the tier's margin deposit requirement.
 
-## Margin Deposit
+- **Real-time re-evaluation on fund changes**: Whenever valid customer principal top-ups/refunds or your Margin Wallet balance change (including margin top-ups, earnings-to-margin transfers, platform margin deductions, or margin refunds), auto-tier sites are re-evaluated in real time and immediately transition to the highest tier for which both conditions are satisfied.
+- **Zero-threshold entry tier on day one**: Any starting tier whose principal and margin thresholds are both `0` (such as the **Diamond** starter tier) takes effect automatically as soon as your subsite is approved and launched—no upfront deposit threshold is required to start operating.
+- **Live dual-condition progress & quick margin top-up**: The **Site Owner Center → Overview** dashboard displays your current tier, live **dual-condition upgrade progress** toward the next tier (both customer net top-up principal and margin balance), and a direct **Top Up Margin** entry.
 
-Depending on your site tier and applicable platform operating rules, launching or upgrading a subsite may involve a **margin deposit**. In general terms, a margin deposit serves as an operational compliance deposit and, where applicable, an optional marketing coverage buffer supporting uninterrupted settlement and user protection.
+Current public tier parameters are shown on the [Subsite Partnership page](https://www.adtyai.com/partner). For bespoke volume arrangements or regional policies, contact our partnership team via customer support.
 
-Exact margin deposit requirements vary by partnership tier and current platform policy—please contact customer support for exact details before onboarding.
+## Margin Deposit & Withdrawal Rules
 
-## How to Apply
+A subsite's **Margin Wallet** holds your operational compliance deposit and serves as one of the two criteria for higher reseller tiers, while supporting continuous settlement and end-user protection.
 
-Ready to explore launching a branded subsite?
+- **Active-site withdrawal margin requirement**: Before an **active** subsite owner submits an Earnings Wallet USDT withdrawal, the system verifies that the subsite's **Margin Wallet balance meets the current tier's margin requirement** (if below the requirement, top up margin first before withdrawing).
+  - **Zero-margin tiers exempt**: Tiers with a `0` margin requirement are not blocked by this withdrawal pre-check.
+  - **Site closure exempt**: Subsites undergoing site closure settlement or already closed are not subject to this active-site margin floor during final earnings withdrawal and margin refund.
+- **Platform deductions with transparent ledger records**: In the event of policy violations, abusive arbitrage, or required user/platform compensation, the platform reserves the right to **directly deduct from the subsite's unfrozen available margin balance with a stated reason**. Every deduction is **publicly recorded in the site owner's wallet ledger** (showing the exact amount, before/after balances, and deduction reason), triggers a system notification, and immediately re-evaluates automatic tier eligibility.
 
-1. Visit the public [Subsite Partnership page](https://www.adtyai.com/partner) on the main site to submit your partnership inquiry—after submission, the official onboarding Telegram contact is shown directly for fast follow-up. *(You can also sign in at [https://www.adtyai.com](https://www.adtyai.com) and open a ticket in the [Support Center](/guides/support).)*
-2. Share your planned brand name, target user base or region, domain readiness, and estimated monthly volume.
-3. Our partnership team will walk you through current tier terms, supply pricing, margin deposit policy, and domain onboarding.
+## Cross-Site Anti-Arbitrage & Risk Controls
+
+To protect genuine resellers and keep partner incentives fair, automated cross-site anti-arbitrage controls operate continuously:
+
+- **Same-origin application checks**: Partner applications submitted via referral links are checked against IP, device fingerprint, and related signals to prevent self-referred subsite creation aimed at harvesting partner commissions.
+- **Cross-site customer overlap detection (`partner_overlap`)**: The platform monitors customer, payment, device, and network overlap between referring and referred subsites. Detected cross-site customer overlap (`partner_overlap`) triggers automated risk blocks or alerts and may result in holding or voiding affected commissions.
+- **Shared payout account detection**: If a referring subsite and its referred subsite submit earnings withdrawals or margin refunds using the same payout address or withdrawal account, the system raises a shared-payout risk alert for manual review.
+
+::: danger Compliance Enforcement
+Where investigation confirms self-referred subsite onboarding, cross-site wash consumption, or coordinated arbitrage, the platform may void unreleased partner commissions, sever referral bindings, deduct applicable margin, and restrict or close involved subsites.
+:::
+
+## Self-Serve Application & Onboarding Flow
+
+1. **Apply via the Partnership Page or a Partner Invite Link**: Open the public [Subsite Partnership page](https://www.adtyai.com/partner) on the main site, or visit an existing site owner's invite link (`/partner?ref=<code>`) so partner referral attribution is recorded automatically.
+2. **Create Dedicated Site Owner Credentials & Submit Inquiry**: Fill out your **standalone site-owner-only account credentials** (username, strong password, email address, and optional display name), planned subsite name/subdomain, contact channel (such as Telegram/WeChat/Email), and estimated volume.
+   - *Email verification*: When email verification is enabled on the main site, you must request and enter the 6-digit **email verification code** sent to your owner email before submitting.
+3. **Pending Review & One-Click Root Provisioning**: Submitted applications enter **pending review** (official onboarding contact details are also displayed for follow-up). Once a Root administrator approves the application in one click, the platform automatically:
+   - Creates your dedicated standalone site-owner-only account;
+   - Provisions your subsite with its starting tier (zero-threshold starter tier active immediately) and wallets; and
+   - Binds the partner referral relationship automatically if you applied via a partner invite link.
+4. **Receive Bilingual Result Email & Sign In**: Upon approval (or rejection), the system sends a **bilingual (Chinese/English) review result email** to your owner email address—including your site domain, API domain guidance, and owner username, **never containing your plaintext password**. Sign in to your subsite console with the password you set during application, enable two-factor authentication (2FA) immediately, and configure your branding and dual domains.
 
 </MainSiteOnly>

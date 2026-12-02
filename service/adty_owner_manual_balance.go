@@ -262,6 +262,9 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 			}
 			return nil
 		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
 		statsBefore, err := loadAdtySiteTierStatsTx(tx, siteID)
 		if err != nil {
 			return err
@@ -293,9 +296,6 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 		tierBefore := site.TierCode
 		tierAfter := site.TierCode
 		if site.TierMode != AdtySiteTierModeManual {
-			if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
-				return err
-			}
 			nextStats := statsBefore
 			nextStats.AdjustmentUSD = adjustAfter
 			nextStats.PrincipalUSD = effectiveAfter

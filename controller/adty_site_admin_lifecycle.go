@@ -71,7 +71,30 @@ func CreateAdtyAdminSite(c *gin.Context) {
 	if key == "" {
 		key = strings.TrimSpace(body.IdempotencyKey)
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "create")) == nil {
+	costFactorStr := ""
+	if costFactor != nil {
+		costFactorStr = costFactor.String()
+	}
+	referrerRateStr := ""
+	if referrerRate != nil {
+		referrerRateStr = referrerRate.String()
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteCreateOperation(service.AdtyAdminSiteCreateContext{
+		OwnerUsername:    body.OwnerUsername,
+		OwnerEmail:       body.OwnerEmail,
+		OwnerDisplayName: body.OwnerDisplayName,
+		Subdomain:        body.Subdomain,
+		RootDomain:       body.RootDomain,
+		CostFactor:       costFactorStr,
+		TierCode:         body.TierCode,
+		TierMode:         body.TierMode,
+		ContactInfo:      body.ContactInfo,
+		PartnerLeadID:    body.PartnerLeadId,
+		ReferrerSiteID:   body.ReferrerSiteId,
+		ReferrerCode:     body.ReferrerCode,
+		ReferrerRate:     referrerRateStr,
+		IdempotencyKey:   key,
+	})) == nil {
 		return
 	}
 	site, eventID, replayed, err := service.OpenAdtySiteWithAudit(body.UserId, body.Subdomain, model.AdtySiteOpenedByAdmin, service.AdtySitePreset{
@@ -80,7 +103,7 @@ func CreateAdtyAdminSite(c *gin.Context) {
 		ExplicitRoot: strings.ToLower(strings.TrimSpace(body.RootDomain)), IdempotencyKey: key,
 		NewOwner: newOwner, PartnerLeadID: body.PartnerLeadId,
 		ReferrerSiteId: body.ReferrerSiteId, ReferrerCode: body.ReferrerCode, ReferrerRate: referrerRate,
-	})
+	}, c.ClientIP())
 	if err != nil {
 		if errors.Is(err, service.ErrAdtySiteTierNotFound) {
 			common.ApiErrorT(c, "This level does not exist or is disabled")

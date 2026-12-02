@@ -59,9 +59,11 @@ import {
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
+  DEFAULT_FREEZE_DAYS,
   isValidRuleDraft,
   MONEY_KEYS,
   RULE_KEYS,
+  RULE_MAX,
   RULE_MIN,
   toDrafts,
   type CashWithdrawMethod,
@@ -93,7 +95,12 @@ function buildReferralSettingsUpdate(
     }
   }
   for (const key of RULE_KEYS) {
-    if (Number(drafts[key]) !== saved[key]) body[key] = Number(drafts[key])
+    const draftValue = Number(drafts[key].trim())
+    const savedValue =
+      key === 'freeze_days'
+        ? Math.max(saved.freeze_days ?? DEFAULT_FREEZE_DAYS, 0)
+        : saved[key]
+    if (draftValue !== savedValue) body[key] = draftValue
   }
   const cnyDraft = drafts.cny_rate.trim()
   if (cnyDraft !== saved.withdraw_cny_rate) {
@@ -256,6 +263,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     min_withdraw_usd: t('Minimum withdrawal (USD)'),
     usdt_withdraw_fee: t('USDT withdrawal fee (USDT)'),
     cookie_ttl_days: t('Referral cookie (days)'),
+    freeze_days: t('Freeze period (days)'),
     cancel_window_minutes: t('Cancel window (minutes)'),
     self_invite_window_days: t('Self-invite check window (days)'),
     batch_register_threshold: t(
@@ -317,7 +325,10 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   const ruleErrors: Partial<Record<RuleKey, string>> = {}
   for (const key of RULE_KEYS) {
     if (!isValidRuleDraft(key, drafts[key])) {
-      ruleErrors[key] = t('Invalid parameters')
+      ruleErrors[key] =
+        key === 'freeze_days'
+          ? t('Freeze days must be between 0 and 90')
+          : t('Invalid parameters')
     }
   }
   const hasRuleValidationError = Object.keys(ruleErrors).length > 0
@@ -491,7 +502,14 @@ export function SettingsPanel(props: { canWrite: boolean }) {
                 label: labels[key],
                 value: drafts[key],
                 min: RULE_MIN[key],
+                max: RULE_MAX[key],
                 error: ruleErrors[key],
+                hint:
+                  key === 'freeze_days'
+                    ? t(
+                        '0–90 days (default 7). 0 credits withdrawable balance right after hourly settlement; >0 freezes for that many days before auto-releasing.'
+                      )
+                    : undefined,
               }))}
               onChange={(key, value) => set(key as RuleKey, value)}
             />

@@ -36,6 +36,18 @@ export {
   validSiteReferralRatePercent,
 }
 
+export const DEFAULT_SITE_OBSERVATION_DAYS = 7
+export const MAX_SITE_OBSERVATION_DAYS = 90
+
+export function isValidSiteObservationDays(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed === '') return false
+  const value = Number(trimmed)
+  return (
+    Number.isInteger(value) && value >= 0 && value <= MAX_SITE_OBSERVATION_DAYS
+  )
+}
+
 export type SubsiteAffiliateFilter = {
   userId: number
   username?: string
@@ -85,6 +97,7 @@ export function siteCommissionStatusLabel(
     case 'risk_held':
       return t('Risk held')
     case 'covered':
+      return t('In freeze period')
     case 'pending':
       return t('Settling')
     case 'available':

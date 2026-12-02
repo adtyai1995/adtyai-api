@@ -62,7 +62,7 @@ func GetAdtyReferralPublicSettings(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"enabled":                cfg.Enabled,
 		"default_rate":           cfg.DefaultRate,
-		"freeze_days":            0,
+		"freeze_days":            adty_setting.EffectiveReferralFreezeDays(),
 		"min_withdraw_usd":       cfg.MinWithdrawUSD,
 		"usdt_withdraw_fee":      cfg.USDTWithdrawFee,
 		"cookie_ttl_days":        cfg.CookieTTLDays,
@@ -130,7 +130,7 @@ func GetReferralProfile(c *gin.Context) {
 	redactedAffiliate := redactReferralAffiliateForUser(affiliate)
 	profile := referralProfile{
 		Affiliate: redactedAffiliate, Account: account,
-		FreezeDays: 0, MinWithdrawUSD: cfg.MinWithdrawUSD, USDTWithdrawFee: cfg.USDTWithdrawFee,
+		FreezeDays: adty_setting.EffectiveReferralFreezeDays(), MinWithdrawUSD: cfg.MinWithdrawUSD, USDTWithdrawFee: cfg.USDTWithdrawFee,
 		CancelWindowMins: cfg.CancelWindowMinutes, Enabled: cfg.Enabled, SiteOwner: affiliate.SiteOwnerSince > 0,
 	}
 	if rate, ok := service.AffiliateRate(affiliate); ok {

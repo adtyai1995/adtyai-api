@@ -349,8 +349,9 @@ const (
 	AdtySiteEarningAvailable = "available"
 	AdtySiteEarningVoid      = "void"
 
-	AdtySiteRiskSelfUse   = "self_use"
-	AdtySiteRiskMigration = "migration"
+	AdtySiteRiskSelfUse        = "self_use"
+	AdtySiteRiskMigration      = "migration"
+	AdtySiteRiskPartnerOverlap = "partner_overlap"
 )
 
 // AdtySiteEarningDaily 按「站、客户、日期、类型」汇总站长收益，一天一行（11.5）。

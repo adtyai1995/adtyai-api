@@ -122,6 +122,36 @@ export async function creditAdminSiteMargin(
   return requireServerSuccess(res.data).data
 }
 
+export async function debitAdminSiteMargin(
+  siteId: number,
+  body: { amount_usd: string; reason: string },
+  idempotencyKey: string,
+  proofToken: string
+): Promise<{
+  debited: boolean
+  ledger_id: number
+  balance: string
+  balance_before: string
+  balance_after: string
+}> {
+  const res = await api.post<
+    ApiResponse<{
+      debited: boolean
+      ledger_id: number
+      balance: string
+      balance_before: string
+      balance_after: string
+    }>
+  >(
+    `${BASE}/sites/${siteId}/margin/debit`,
+    body,
+    securityProofConfig(proofToken, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  )
+  return requireServerSuccess(res.data).data
+}
+
 /** Root only: every wallet kind of one site, newest first. */
 export async function getAdminSiteWalletLedger(
   siteId: number,

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -40,6 +41,7 @@ type AdtySiteWalletChange struct {
 	ReleaseCycleUsed     decimal.Decimal
 	HoldDelta            decimal.Decimal
 	OnAudit              func(model.AuditLog)
+	AfterWalletUpdateTx  func(*gorm.DB) error
 }
 
 // AdtyOwnerFundingSplit records the earnings-first + excess-margin breakdown
@@ -441,8 +443,10 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		}
 	}
+	cycleAccumBefore := wallet.CycleExternalTopupAccumUSD
 	cycleAccum := wallet.CycleExternalTopupAccumUSD
 	openedNewCycle := false
+	targetTierBeforeAfterUpdate := decimal.Zero
 	var backfillRequired *decimal.Decimal
 	if kind == model.AdtySiteWalletMargin && delta.IsPositive() && change.OpenMarginCycle {
 		// RequiredBalance is updated by tier assignment/configuration under
@@ -464,6 +468,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				backfillRequired = &floor
 			}
 		}
+		targetTierBeforeAfterUpdate = targetTier
 		if wallet.CycleTierUSD.IsPositive() {
 			// GAP-P1-08: Accumulate qualified margin top-ups within the cycle and only
 			// reset CycleUsedUSD / open a new cycle once cumulative top-ups reach >= 0.1*T.
@@ -477,12 +482,12 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		} else if targetTier.IsPositive() {
 			// GAP-P1-08: Zero-tier (or initial) upgrade into a positive tier opens a cycle
-			// once cumulative qualified top-ups reach >= 0.1*T_current OR post-topup free
-			// net balance reaches >= T_current.
+			// once cumulative qualified top-ups reach >= 0.1*T_current OR (for an initial
+			// never-opened cycle) post-topup free net balance reaches >= T_current.
 			cycleAccum = cycleAccum.Add(delta)
 			threshold := targetTier.Mul(decimal.RequireFromString("0.1"))
 			netFreeAfter := after.Sub(frozenAfter).Sub(excessFrozenAfter)
-			if cycleAccum.GreaterThanOrEqual(threshold) || netFreeAfter.GreaterThanOrEqual(targetTier) {
+			if cycleAccum.GreaterThanOrEqual(threshold) || (wallet.CycleNumber == 0 && netFreeAfter.GreaterThanOrEqual(targetTier)) {
 				openedNewCycle = true
 				cycleTier = targetTier
 				cycleUsed = decimal.Zero
@@ -567,6 +572,88 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", wallet.Id).Updates(updates).Error; err != nil {
 		return nil, err
 	}
+	if change.AfterWalletUpdateTx != nil {
+		if err := change.AfterWalletUpdateTx(tx); err != nil {
+			return nil, err
+		}
+		if kind == model.AdtySiteWalletMargin {
+			var latest model.AdtySiteWallet
+			if err := tx.Where("id = ?", wallet.Id).First(&latest).Error; err != nil {
+				return nil, err
+			}
+			// P1-15: If AfterWalletUpdateTx (e.g. refreshAdtySiteAutoTierTx) upgraded the site
+			// to a higher required_balance after this OpenMarginCycle credit, reconcile the
+			// margin cycle against the new deposit tier before snapshotting MarginCycleAfter.
+			if delta.IsPositive() && change.OpenMarginCycle && latest.RequiredBalance.GreaterThan(targetTierBeforeAfterUpdate) {
+				newDeposit := latest.RequiredBalance
+				if openedNewCycle {
+					if newDeposit.GreaterThan(latest.CycleTierUSD) {
+						if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).
+							Update("cycle_tier_usd", newDeposit).Error; err != nil {
+							return nil, err
+						}
+						latest.CycleTierUSD = newDeposit
+					}
+				} else {
+					alreadyOpenedInAfterUpdate := wallet.CycleNumber == 0 && !wallet.CycleTierUSD.IsPositive() &&
+						latest.CycleNumber > 0 && latest.CycleTierUSD.GreaterThanOrEqual(newDeposit)
+					if !alreadyOpenedInAfterUpdate {
+						candidateAccum := cycleAccumBefore.Add(delta)
+						threshold := newDeposit.Mul(decimal.RequireFromString("0.1"))
+						netFreeLatest := latest.Balance.Sub(latest.FrozenUSD).Sub(latest.ExcessFrozenUSD)
+						qualifiesOpen := candidateAccum.GreaterThanOrEqual(threshold) ||
+							(!wallet.CycleTierUSD.IsPositive() && wallet.CycleNumber == 0 && netFreeLatest.GreaterThanOrEqual(newDeposit))
+						if qualifiesOpen {
+							nextCycleNum := latest.CycleNumber + 1
+							cycleStartedAt := time.Now().Unix()
+							initBal := latest.Balance
+							if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).Updates(map[string]any{
+								"cycle_tier_usd":                 newDeposit,
+								"cycle_number":                   nextCycleNum,
+								"cycle_started_at":               cycleStartedAt,
+								"cycle_initial_usd":              initBal,
+								"cycle_used_usd":                 decimal.Zero,
+								"cycle_carry_frozen_usd":         latest.FrozenUSD,
+								"cycle_external_topup_accum_usd": decimal.Zero,
+							}).Error; err != nil {
+								return nil, err
+							}
+							latest.CycleTierUSD = newDeposit
+							latest.CycleNumber = nextCycleNum
+							latest.CycleStartedAt = cycleStartedAt
+							latest.CycleInitialUSD = &initBal
+							latest.CycleUsedUSD = decimal.Zero
+							latest.CycleCarryFrozenUSD = latest.FrozenUSD
+							latest.CycleExternalTopupAccumUSD = decimal.Zero
+						} else {
+							patch := map[string]any{}
+							if !latest.CycleExternalTopupAccumUSD.Equal(candidateAccum) {
+								patch["cycle_external_topup_accum_usd"] = candidateAccum
+								latest.CycleExternalTopupAccumUSD = candidateAccum
+							}
+							if (latest.CycleTierUSD.IsPositive() || latest.CycleNumber > 0) && newDeposit.GreaterThan(latest.CycleTierUSD) {
+								patch["cycle_tier_usd"] = newDeposit
+								latest.CycleTierUSD = newDeposit
+							}
+							if len(patch) > 0 {
+								if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).Updates(patch).Error; err != nil {
+									return nil, err
+								}
+							}
+						}
+					}
+				}
+			}
+			var snapErr error
+			cycleAfter, snapErr = snapshotAdtyMarginCycle(latest)
+			if snapErr != nil {
+				return nil, snapErr
+			}
+			frozenAfter = latest.FrozenUSD
+			cycleUsed = latest.CycleUsedUSD
+			cycleTier = latest.CycleTierUSD
+		}
+	}
 	result := &model.AdtySiteWalletLedger{
 		SiteId: siteID, WalletId: wallet.Id, WalletKind: kind, Delta: delta, HoldDelta: change.HoldDelta,
 		BalanceBefore: before, BalanceAfter: after, Type: change.Type,
@@ -597,16 +684,25 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 	if err != nil {
 		return err
 	}
-	if err := EnsureAdtySiteWallets(siteID); err != nil {
-		return err
-	}
 	var committedAudits []model.AuditLog
+	var site model.AdtySite
+	var tierChanged bool
+	var costFactorChanged bool
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		committedAudits = nil
-		// R5-050: Lock AdtySite BEFORE earnings -> margin wallets to obey canonical lock order
-		// and reject non-replay transfers from closing/paused/closed sites or non-owners.
-		var site model.AdtySite
+		site = model.AdtySite{}
+		tierChanged = false
+		costFactorChanged = false
+		// Canonical chain-2 lock order:
+		// AdtySiteTier (FOR SHARE, code ASC) -> AdtySite (FOR UPDATE) -> earnings -> margin.
+		tiers, tierErr := lockReadyAdtySiteTiersForShareTx(tx)
+		if tierErr != nil {
+			return tierErr
+		}
 		if err := model.AdtyLockForUpdate(tx).First(&site, siteID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtySiteNotFound
+			}
 			return err
 		}
 		var existingEarn model.AdtySiteWalletLedger
@@ -633,10 +729,6 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		}); err != nil {
 			return err
 		}
-		var margin model.AdtySiteWallet
-		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
-			return err
-		}
 		// A replay returns the existing pair even if Root has since removed
 		// the tier; it never opens another cycle or depends on current funds.
 		var existing model.AdtySiteWalletLedger
@@ -644,6 +736,7 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		if lookup.Error != nil {
 			return lookup.Error
 		}
+		var afterUpdate func(*gorm.DB) error
 		if lookup.RowsAffected == 0 {
 			var configured int64
 			if err := tx.Model(&model.AdtySiteTier{}).Where("code = ? AND enabled = ?", site.TierCode, true).Count(&configured).Error; err != nil {
@@ -655,6 +748,12 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 			if configured == 0 {
 				return common.NewMessage("Margin tier is not configured")
 			}
+			now := time.Now().Unix()
+			afterUpdate = func(innerTx *gorm.DB) error {
+				var refreshErr error
+				tierChanged, costFactorChanged, refreshErr = refreshAdtySiteAutoTierTx(innerTx, &site, tiers, now)
+				return refreshErr
+			}
 		}
 		_, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
 			Type: "earning_to_margin", IdempotencyKey: marginKey, OperatorID: operator,
@@ -662,6 +761,7 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 			OnAudit: func(ev model.AuditLog) {
 				committedAudits = append(committedAudits, ev)
 			},
+			AfterWalletUpdateTx: afterUpdate,
 		})
 		return err
 	}); err != nil {
@@ -669,6 +769,12 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 	}
 	if len(committedAudits) > 0 {
 		DeliverAdtyCommittedAudits(committedAudits)
+	}
+	if tierChanged {
+		InvalidateAdtySiteCache()
+		if costFactorChanged {
+			adtyNotifySiteCostFactor(&site)
+		}
 	}
 	// 转账已经提交，兑现失败不回滚它；未兑现的仍是 pending。
 	if _, err := ResumePendingAdtyGiftFulfillments(siteID); err != nil {
@@ -680,11 +786,117 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 	return nil
 }
 
-func CreditAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.Decimal, reason, key string) (*model.AdtySiteWalletLedger, string, bool, error) {
+// creditAdtySiteMarginByRootTx credits a site's margin wallet inside a caller-managed
+// transaction where site is already locked or newly created with wallets initialized.
+// It locks wallets in canonical earnings -> margin order, enforces idempotency, applies
+// the margin credit, and records the margin.root_credit audit intent without opening an
+// outer transaction or acquiring out-of-order tier locks.
+func creditAdtySiteMarginByRootTx(
+	tx *gorm.DB,
+	site *model.AdtySite,
+	rootUserID int,
+	amount decimal.Decimal,
+	reason string,
+	idempotencyKey string,
+	onAudit func(model.AuditLog),
+	clientIP ...string,
+) (*model.AdtySiteWalletLedger, *model.AuditLog, bool, error) {
+	return creditAdtySiteMarginByRootInternalTx(tx, site, rootUserID, amount, reason, idempotencyKey, onAudit, nil, clientIP...)
+}
+
+func creditAdtySiteMarginByRootInternalTx(
+	tx *gorm.DB,
+	site *model.AdtySite,
+	rootUserID int,
+	amount decimal.Decimal,
+	reason string,
+	idempotencyKey string,
+	onAudit func(model.AuditLog),
+	afterWalletUpdateTx func(*gorm.DB) error,
+	clientIP ...string,
+) (*model.AdtySiteWalletLedger, *model.AuditLog, bool, error) {
+	reason = strings.TrimSpace(reason)
+	key := strings.TrimSpace(idempotencyKey)
+	if tx == nil || site == nil || site.Id <= 0 || rootUserID <= 0 || !amount.IsPositive() || !validAdtySiteWalletAmount(amount) ||
+		reason == "" || utf8.RuneCountInString(reason) > 200 || key == "" || len(key) > 64 {
+		return nil, nil, false, ErrAdtySiteWalletInvalidOperation
+	}
+	siteID := site.Id
+	scopedKey := "site:" + strconv.Itoa(siteID) + ":margin-root:" + key
+	if len(scopedKey) > 128 {
+		return nil, nil, false, ErrAdtySiteWalletIdempotencyKey
+	}
+	var existing model.AdtySiteWalletLedger
+	lookup := tx.Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
+	if lookup.Error != nil {
+		return nil, nil, false, lookup.Error
+	}
+	if lookup.RowsAffected > 0 {
+		if existing.SiteId != siteID || existing.WalletKind != model.AdtySiteWalletMargin ||
+			existing.Type != "margin_root_credit" || !existing.Delta.Equal(amount) || existing.Reason != reason {
+			return nil, nil, false, model.ErrAdtyIdempotencyConflict
+		}
+		return &existing, nil, true, nil
+	}
+	if site.Status != model.AdtySiteStatusActive {
+		return nil, nil, false, common.NewMessage("Site is not active")
+	}
+	if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return nil, nil, false, err
+	}
+	lookup = model.AdtyLockForUpdate(tx).Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
+	if lookup.Error != nil {
+		return nil, nil, false, lookup.Error
+	}
+	if lookup.RowsAffected > 0 {
+		if existing.SiteId != siteID || existing.WalletKind != model.AdtySiteWalletMargin ||
+			existing.Type != "margin_root_credit" || !existing.Delta.Equal(amount) || existing.Reason != reason {
+			return nil, nil, false, model.ErrAdtyIdempotencyConflict
+		}
+		return &existing, nil, true, nil
+	}
+	var margin model.AdtySiteWallet
+	if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
+		return nil, nil, false, err
+	}
+	if !margin.RequiredBalance.IsPositive() && strings.TrimSpace(site.TierCode) != "" {
+		var tier model.AdtySiteTier
+		if err := tx.Where("code = ? AND enabled = ?", site.TierCode, true).First(&tier).Error; err == nil && tier.DepositUSD.IsPositive() {
+			if err := tx.Model(&margin).Update("required_balance", tier.DepositUSD).Error; err != nil {
+				return nil, nil, false, err
+			}
+			margin.RequiredBalance = tier.DepositUSD
+		}
+	}
+	ledger, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
+		Type:                "margin_root_credit",
+		RefType:             "root_margin",
+		RefID:               key,
+		Reason:              reason,
+		OperatorID:          rootUserID,
+		IdempotencyKey:      scopedKey,
+		OpenMarginCycle:     true,
+		OnAudit:             onAudit,
+		AfterWalletUpdateTx: afterWalletUpdateTx,
+	})
+	if err != nil {
+		return nil, nil, false, err
+	}
+	auditEvent, err := recordSiteAuditWithIntentTx(tx, siteID, "margin.root_credit", rootUserID,
+		map[string]any{"margin_balance": ledger.BalanceBefore.String()},
+		map[string]any{"margin_balance": ledger.BalanceAfter.String(), "amount_usd": amount.String(), "owner_user_id": site.OwnerUserId, "reason": reason, "ledger_id": ledger.Id},
+		reason, clientIP...)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return ledger, auditEvent, false, nil
+}
+
+func CreditAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.Decimal, reason, key string, clientIP ...string) (*model.AdtySiteWalletLedger, string, bool, error) {
 	reason = strings.TrimSpace(reason)
 	key = strings.TrimSpace(key)
 	if siteID <= 0 || rootUserID <= 0 || !amount.IsPositive() || !validAdtySiteWalletAmount(amount) ||
-		reason == "" || len([]rune(reason)) > 200 || key == "" || len(key) > 64 {
+		reason == "" || utf8.RuneCountInString(reason) > 200 || key == "" || len(key) > 64 {
 		return nil, "", false, ErrAdtySiteWalletInvalidOperation
 	}
 	scopedKey := "site:" + strconv.Itoa(siteID) + ":margin-root:" + key
@@ -693,61 +905,40 @@ func CreditAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.
 	}
 	var ledger *model.AdtySiteWalletLedger
 	var auditEvent *model.AuditLog
+	var site model.AdtySite
 	var replayed bool
+	var tierChanged bool
+	var costFactorChanged bool
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var site model.AdtySite
+		ledger = nil
+		auditEvent = nil
+		site = model.AdtySite{}
+		replayed = false
+		tierChanged = false
+		costFactorChanged = false
+		// Canonical chain-2 lock order:
+		// AdtySiteTier (FOR SHARE, code ASC) -> AdtySite (FOR UPDATE) -> earnings -> margin.
+		tiers, tierErr := lockReadyAdtySiteTiersForShareTx(tx)
+		if tierErr != nil {
+			return tierErr
+		}
 		if err := model.AdtyLockForUpdate(tx).First(&site, siteID).Error; err != nil {
-			return err
-		}
-		if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusDeleting {
-			return common.NewMessage("Site is closed")
-		}
-		if err := ensureAdtySiteWalletsTx(tx, siteID); err != nil {
-			return err
-		}
-		var margin model.AdtySiteWallet
-		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
-			return err
-		}
-		var existing model.AdtySiteWalletLedger
-		lookup := tx.Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
-		if lookup.Error != nil {
-			return lookup.Error
-		}
-		if lookup.RowsAffected > 0 {
-			if existing.SiteId != siteID || existing.WalletKind != model.AdtySiteWalletMargin || !existing.Delta.Equal(amount) || existing.Reason != reason {
-				return model.ErrAdtyIdempotencyConflict
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtySiteNotFound
 			}
-			ledger = &existing
-			replayed = true
-			return nil
+			return err
 		}
-		if !margin.RequiredBalance.IsPositive() && strings.TrimSpace(site.TierCode) != "" {
-			var tier model.AdtySiteTier
-			if err := tx.Where("code = ? AND enabled = ?", site.TierCode, true).First(&tier).Error; err == nil && tier.DepositUSD.IsPositive() {
-				if err := tx.Model(&margin).Update("required_balance", tier.DepositUSD).Error; err != nil {
-					return err
-				}
-				margin.RequiredBalance = tier.DepositUSD
-			}
-		}
+		now := time.Now().Unix()
 		var err error
-		ledger, err = applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
-			Type:            "margin_root_credit",
-			RefType:         "root_margin",
-			RefID:           key,
-			Reason:          reason,
-			OperatorID:      rootUserID,
-			IdempotencyKey:  scopedKey,
-			OpenMarginCycle: true,
-		})
-		if err != nil {
-			return err
-		}
-		auditEvent, err = recordSiteAuditWithIntentTx(tx, siteID, "margin.root_credit", rootUserID,
-			map[string]any{"margin_balance": ledger.BalanceBefore.String()},
-			map[string]any{"margin_balance": ledger.BalanceAfter.String(), "amount_usd": amount.String(), "owner_user_id": site.OwnerUserId, "reason": reason, "ledger_id": ledger.Id},
-			reason)
+		ledger, auditEvent, replayed, err = creditAdtySiteMarginByRootInternalTx(
+			tx, &site, rootUserID, amount, reason, key, nil,
+			func(innerTx *gorm.DB) error {
+				var refreshErr error
+				tierChanged, costFactorChanged, refreshErr = refreshAdtySiteAutoTierTx(innerTx, &site, tiers, now)
+				return refreshErr
+			},
+			clientIP...,
+		)
 		return err
 	}); err != nil {
 		return nil, "", false, err
@@ -757,12 +948,218 @@ func CreditAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
+	if tierChanged {
+		InvalidateAdtySiteCache()
+		if costFactorChanged {
+			adtyNotifySiteCostFactor(&site)
+		}
+	}
 	if !replayed {
 		if _, err := ResumePendingAdtyGiftFulfillments(siteID); err != nil {
 			common.SysLog(common.LogText("gift fulfillment: resume after root margin credit site %d: %s", siteID, err.Error()))
 		}
 		if err := ResumeAdtySiteInviteCoverage(siteID, time.Now()); err != nil {
 			common.SysLog(common.LogText("site invite coverage: resume after root margin credit site %d: %s", siteID, err.Error()))
+		}
+	}
+	return ledger, eventID, replayed, nil
+}
+
+func DebitAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.Decimal, reason, key string, clientIP ...string) (*model.AdtySiteWalletLedger, string, bool, error) {
+	reason = strings.TrimSpace(reason)
+	key = strings.TrimSpace(key)
+	if siteID <= 0 || rootUserID <= 0 || !amount.IsPositive() || !validAdtySiteWalletAmount(amount) ||
+		reason == "" || utf8.RuneCountInString(reason) > 200 || key == "" || len(key) > 64 {
+		return nil, "", false, ErrAdtySiteWalletInvalidOperation
+	}
+	scopedKey := "site:" + strconv.Itoa(siteID) + ":margin-root-debit:" + key
+	if len(scopedKey) > 128 {
+		return nil, "", false, ErrAdtySiteWalletIdempotencyKey
+	}
+	var ledger *model.AdtySiteWalletLedger
+	var auditEvent *model.AuditLog
+	var committedAudits []model.AuditLog
+	var site model.AdtySite
+	var replayed bool
+	var tierChanged bool
+	var costFactorChanged bool
+	if err := model.DB.Transaction(func(tx *gorm.DB) error {
+		ledger = nil
+		auditEvent = nil
+		committedAudits = nil
+		site = model.AdtySite{}
+		replayed = false
+		tierChanged = false
+		costFactorChanged = false
+
+		// Canonical chain-2 lock order:
+		// AdtySiteTier (FOR SHARE, code ASC) -> AdtySite (FOR UPDATE) -> earnings -> margin.
+		tiers, tierErr := lockReadyAdtySiteTiersForShareTx(tx)
+		if tierErr != nil {
+			return tierErr
+		}
+		if err := model.AdtyLockForUpdate(tx).First(&site, siteID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtySiteNotFound
+			}
+			return err
+		}
+		var existing model.AdtySiteWalletLedger
+		lookup := tx.Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
+		if lookup.Error != nil {
+			return lookup.Error
+		}
+		if lookup.RowsAffected > 0 {
+			if existing.SiteId != siteID || existing.WalletKind != model.AdtySiteWalletMargin ||
+				existing.Type != "margin_root_debit" || !existing.Delta.Equal(amount.Neg()) || existing.Reason != reason {
+				return model.ErrAdtyIdempotencyConflict
+			}
+			ledger = &existing
+			replayed = true
+			return nil
+		}
+		if site.Status != model.AdtySiteStatusActive &&
+			site.Status != "paused" &&
+			site.Status != model.AdtySiteStatusClosing {
+			return common.NewMessage("Site is not active")
+		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+			return err
+		}
+		lookup = model.AdtyLockForUpdate(tx).Where("idempotency_key = ?", scopedKey).Limit(1).Find(&existing)
+		if lookup.Error != nil {
+			return lookup.Error
+		}
+		if lookup.RowsAffected > 0 {
+			if existing.SiteId != siteID || existing.WalletKind != model.AdtySiteWalletMargin ||
+				existing.Type != "margin_root_debit" || !existing.Delta.Equal(amount.Neg()) || existing.Reason != reason {
+				return model.ErrAdtyIdempotencyConflict
+			}
+			ledger = &existing
+			replayed = true
+			return nil
+		}
+		var margin model.AdtySiteWallet
+		if err := tx.
+			Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin).
+			First(&margin).Error; err != nil {
+			return err
+		}
+		avail := margin.Balance.Sub(margin.FrozenUSD).Sub(margin.ExcessFrozenUSD).Round(8)
+		if amount.GreaterThan(avail) {
+			return ErrAdtySiteWalletInsufficient
+		}
+		now := time.Now().Unix()
+		var err error
+		ledger, err = applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount.Neg(), AdtySiteWalletChange{
+			Type:                 "margin_root_debit",
+			RefType:              "root_margin_debit",
+			RefID:                key,
+			Reason:               reason,
+			OperatorID:           rootUserID,
+			IdempotencyKey:       scopedKey,
+			SkipMarginCycleCheck: true,
+			OnAudit: func(ev model.AuditLog) {
+				committedAudits = append(committedAudits, ev)
+			},
+			// P0-5: Never lower cycle_tier_usd to an arbitrary BalanceAfter. Instead,
+			// re-evaluate auto-mode tier atomically inside this same transaction so
+			// cycle_tier_usd only tracks actual tier downgrades (manual mode keeps
+			// cycle_tier_usd anchored to required_balance) and ledger.MarginCycleAfter
+			// captures the true post-downgrade wallet snapshot.
+			AfterWalletUpdateTx: func(innerTx *gorm.DB) error {
+				var refreshErr error
+				tierChanged, costFactorChanged, refreshErr = refreshAdtySiteAutoTierTx(innerTx, &site, tiers, now)
+				return refreshErr
+			},
+		})
+		if err != nil {
+			return err
+		}
+		auditEvent, err = recordSiteAuditWithIntentTx(tx, siteID, "margin.root_debit", rootUserID,
+			map[string]any{"margin_balance": ledger.BalanceBefore.String()},
+			map[string]any{"margin_balance": ledger.BalanceAfter.String(), "amount_usd": amount.String(), "owner_user_id": site.OwnerUserId, "reason": reason, "ledger_id": ledger.Id},
+			reason, clientIP...)
+		if err != nil {
+			return err
+		}
+		if site.OwnerUserId > 0 {
+			hasNoticeTable, tblErr := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
+			if tblErr != nil {
+				return tblErr
+			}
+			if hasNoticeTable {
+				amountText := amount.StringFixed(2)
+				if !amount.Equal(amount.Round(2)) {
+					amountText = amount.String()
+				}
+				balanceText := ledger.BalanceAfter.StringFixed(2)
+				if !ledger.BalanceAfter.Equal(ledger.BalanceAfter.Round(2)) {
+					balanceText = ledger.BalanceAfter.String()
+				}
+				zhLine := "平台已从您的分站保证金中扣减 $" + amountText + "。理由：" + reason + "。当前保证金余额：$" + balanceText + "。"
+				enLine := "The platform deducted $" + amountText + " from your site margin wallet. Reason: " + reason + ". Current margin balance: $" + balanceText + "."
+				content := zhLine + "\n\n" + enLine
+				telegramEnabled := adtyTelegramNetworkEnabled()
+				telegramChannel := ""
+				if telegramEnabled {
+					telegramChannel = adtyPrivateTelegramMarker
+				}
+				notice := model.AdtyNotificationPublication{
+					IssuerSiteId:    0,
+					PublisherId:     rootUserID,
+					PublisherName:   "system",
+					Title:           "保证金扣减通知 / Margin deduction notice",
+					Content:         content,
+					Kind:            "system",
+					Audience:        "user",
+					TargetSiteId:    siteID,
+					TargetSiteName:  "user:" + strconv.Itoa(site.OwnerUserId),
+					Business:        "margin_root_debit",
+					TelegramChannel: telegramChannel,
+					Status:          "published",
+					Revision:        1,
+					PublishedAt:     now,
+					UpdatedAt:       now,
+					UpdatedBy:       rootUserID,
+					ReadKey:         adtyNotificationVersion("margin-root-debit:" + strconv.Itoa(siteID) + ":" + strconv.FormatInt(ledger.Id, 10) + ":user:" + strconv.Itoa(site.OwnerUserId)),
+				}
+				if err := tx.Create(&notice).Error; err != nil {
+					return err
+				}
+				if telegramEnabled {
+					hasTgDelivery, tgErr := model.AdtyTableExists(tx, &model.AdtyOutboxDelivery{})
+					if tgErr != nil {
+						return tgErr
+					}
+					hasTgBinding, tgErr := model.AdtyTableExists(tx, &model.AdtyTelegramBinding{})
+					if tgErr != nil {
+						return tgErr
+					}
+					if hasTgDelivery && hasTgBinding {
+						if err := queueAdtyPrivatePublicationTelegramTx(tx, &notice); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, "", false, err
+	}
+	eventID := ""
+	if auditEvent != nil {
+		eventID = auditEvent.EventId
+		deliverAdtyCommittedAudit(*auditEvent)
+	}
+	if len(committedAudits) > 0 {
+		DeliverAdtyCommittedAudits(committedAudits)
+	}
+	if tierChanged {
+		InvalidateAdtySiteCache()
+		if costFactorChanged {
+			adtyNotifySiteCostFactor(&site)
 		}
 	}
 	return ledger, eventID, replayed, nil

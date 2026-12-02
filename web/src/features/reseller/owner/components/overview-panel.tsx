@@ -44,9 +44,10 @@ import {
   siteOwnerKeys,
 } from '../api'
 import { isNegativeAmount } from '../lib/site-owner'
+import { SiteTierProgressCard } from './site-tier-progress-card'
 import { OwnerStatGrid } from './stat-grid'
 
-export function OverviewPanel() {
+export function OverviewPanel(props: { closing?: boolean }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { resolvedTheme, themeReady } = useChartTheme()
@@ -257,6 +258,7 @@ export function OverviewPanel() {
           ))}
         </nav>
       </div>
+      <SiteTierProgressCard closing={props.closing} />
       {(earnings.isError || stats.isError || wallets.isError) && (
         <ErrorState
           onRetry={() => {

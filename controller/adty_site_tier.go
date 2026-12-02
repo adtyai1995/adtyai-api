@@ -14,17 +14,18 @@ import (
 )
 
 type adtySiteTierInput struct {
-	Id                int64                  `json:"id"`
-	Code              string                 `json:"code"`
-	Name              string                 `json:"name"`
-	MinMonthlyUSD     common.BoundedDecimal  `json:"min_monthly_usd"`
-	MinEffectiveUsers int64                  `json:"min_effective_users"`
-	MinPrincipalUSD   common.BoundedDecimal  `json:"min_principal_usd"`
-	MinConsumptionUSD common.BoundedDecimal  `json:"min_consumption_usd"`
-	CostFactor        *common.BoundedDecimal `json:"cost_factor"`
-	DepositUSD        common.BoundedDecimal  `json:"deposit_usd"`
-	Enabled           bool                   `json:"enabled"`
-	SortOrder         int                    `json:"sort_order"`
+	Id                  int64                  `json:"id"`
+	Code                string                 `json:"code"`
+	Name                string                 `json:"name"`
+	MinMonthlyUSD       common.BoundedDecimal  `json:"min_monthly_usd"`
+	MinEffectiveUsers   int64                  `json:"min_effective_users"`
+	MinPrincipalUSD     common.BoundedDecimal  `json:"min_principal_usd"`
+	MinConsumptionUSD   common.BoundedDecimal  `json:"min_consumption_usd"`
+	CostFactor          *common.BoundedDecimal `json:"cost_factor"`
+	DepositUSD          common.BoundedDecimal  `json:"deposit_usd"`
+	PartnerReferralRate *common.BoundedDecimal `json:"partner_referral_rate"`
+	Enabled             bool                   `json:"enabled"`
+	SortOrder           int                    `json:"sort_order"`
 }
 
 func (in adtySiteTierInput) toModel() model.AdtySiteTier {
@@ -43,6 +44,10 @@ func (in adtySiteTierInput) toModel() model.AdtySiteTier {
 	if in.CostFactor != nil {
 		val := in.CostFactor.Decimal
 		out.CostFactor = &val
+	}
+	if in.PartnerReferralRate != nil {
+		val := in.PartnerReferralRate.Decimal
+		out.PartnerReferralRate = &val
 	}
 	return out
 }

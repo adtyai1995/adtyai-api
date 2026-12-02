@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -394,6 +395,10 @@ func (c ReferralCommission) ToAdtyCommissionRecovery() AdtyCommissionRecovery {
 }
 
 func FromAdtySitePartnerEarning(e AdtySitePartnerEarning) ReferralCommission {
+	status := strings.TrimSpace(e.Status)
+	if status == "" {
+		status = "settled"
+	}
 	return ReferralCommission{
 		Id:               int(e.Id),
 		ProgramKind:      ReferralProgramSitePartner,
@@ -405,15 +410,21 @@ func FromAdtySitePartnerEarning(e AdtySitePartnerEarning) ReferralCommission {
 		BaseAmount:       e.SupplyNetUSD,
 		Rate:             e.RatePercent,
 		CommissionAmount: e.GrossCommissionUSD,
+		ClawedUSD:        e.ClawedUSD,
 		OffsetAppliedUSD: e.OffsetAppliedUSD,
 		CreditedUSD:      e.CreditedUSD,
-		Status:           "settled",
+		Status:           status,
+		AvailableAt:      e.AvailableAt,
 		SettleAt:         e.SettledAt,
 		CreatedAt:        e.CreatedAt,
 	}
 }
 
 func (c ReferralCommission) ToAdtySitePartnerEarning() AdtySitePartnerEarning {
+	status := strings.TrimSpace(c.Status)
+	if status == "" || status == ReferralCommissionStatusAvailable {
+		status = "settled"
+	}
 	return AdtySitePartnerEarning{
 		Id:                 int64(c.Id),
 		HourSlot:           c.HourSlot,
@@ -422,8 +433,11 @@ func (c ReferralCommission) ToAdtySitePartnerEarning() AdtySitePartnerEarning {
 		SupplyNetUSD:       c.BaseAmount,
 		RatePercent:        c.Rate,
 		GrossCommissionUSD: c.CommissionAmount,
+		ClawedUSD:          c.ClawedUSD,
 		OffsetAppliedUSD:   c.OffsetAppliedUSD,
 		CreditedUSD:        c.CreditedUSD,
+		Status:             status,
+		AvailableAt:        c.AvailableAt,
 		SettledAt:          c.SettleAt,
 		CreatedAt:          c.CreatedAt,
 	}

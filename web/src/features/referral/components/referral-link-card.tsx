@@ -32,6 +32,10 @@ export function ReferralLinkCard(props: { profile: ReferralProfile }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const profile = props.profile
   const link = `${window.location.origin}/r/${profile.affiliate.invite_code}`
+  const freezeDays = Math.max(profile.freeze_days ?? 0, 0)
+  const pendingAmount = Number.isFinite(profile.account.pending_amount)
+    ? Math.max(profile.account.pending_amount, 0)
+    : 0
 
   let notice = ''
   if (profile.site_owner) {
@@ -80,10 +84,25 @@ export function ReferralLinkCard(props: { profile: ReferralProfile }) {
             <div>
               <dt className='text-background/70 text-xs'>{t('Settlement')}</dt>
               <dd className='text-xl font-semibold'>
-                {profile.freeze_days > 0
-                  ? t('{{days}} days', { days: profile.freeze_days })
+                {freezeDays > 0
+                  ? t('{{days}} days', { days: freezeDays })
                   : t('Hourly (no freeze)')}
               </dd>
+              <p className='text-background/70 mt-1 text-xs leading-snug'>
+                {freezeDays > 0
+                  ? t(
+                      'Settled hourly on the hour, frozen for {{days}} days before auto-releasing to withdrawable balance.',
+                      { days: freezeDays }
+                    )
+                  : t(
+                      'Settled hourly on the hour and credited to withdrawable balance immediately.'
+                    )}
+              </p>
+              {freezeDays > 0 && pendingAmount > 0 && (
+                <p className='text-background/80 mt-0.5 text-xs tabular-nums'>
+                  {t('Pending / Held')}: {formatUsd(pendingAmount, locale)}
+                </p>
+              )}
             </div>
             <div>
               <dt className='text-background/70 text-xs'>

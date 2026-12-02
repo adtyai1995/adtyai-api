@@ -15,7 +15,9 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 	var row BillingOperation
 	applied := false
 	var reviewHoldSiteID int
+	var tierCollector *AdtyPostCommitTierRefreshCollector
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
 		// R9-P1-01: Pre-lock the entire request billing family (request:*, direct:*,
 		// violation:*, hold:*) in strict ascending operation_key order BEFORE acquiring
 		// any single row lock, matching syncAdtyBillingHoldForOperationTx to prevent
@@ -646,6 +648,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 	if reviewHoldSiteID > 0 {
 		markAdtyEarningReviewHold(reviewHoldSiteID)
 	}
+	FlushAdtyPostCommitTierRefresh(tierCollector)
 	refreshBillingProjections(&row)
 	return &row, applied, nil
 }

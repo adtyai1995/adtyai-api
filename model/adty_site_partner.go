@@ -25,22 +25,29 @@ const (
 
 // AdtyPartnerLead stores a prospective subsite partner inquiry submitted on the main site (/partner).
 type AdtyPartnerLead struct {
-	Id              int64  `json:"id" gorm:"primaryKey"`
-	ReferrerSiteId  int    `json:"referrer_site_id" gorm:"index;not null;default:0"`
-	ReferralCode    string `json:"referral_code" gorm:"type:varchar(32)"`
-	ContactName     string `json:"contact_name" gorm:"type:varchar(100);not null"`
-	ContactChannel  string `json:"contact_channel" gorm:"type:varchar(32);not null"`
-	ContactValue    string `json:"contact_value" gorm:"type:varchar(200);not null"`
-	EstimatedVolume string `json:"estimated_volume" gorm:"type:varchar(128)"`
-	Note            string `json:"note" gorm:"type:text"`
-	Status          string `json:"status" gorm:"type:varchar(24);index;not null;default:'pending'"`
-	OpenedSiteId    int    `json:"opened_site_id" gorm:"index;not null;default:0"`
-	ReviewedBy      int    `json:"reviewed_by" gorm:"index;not null;default:0"`
-	ReviewedAt      int64  `json:"reviewed_at" gorm:"not null;default:0"`
-	ReviewNote      string `json:"review_note" gorm:"type:text"`
-	IpHash          string `json:"-" gorm:"type:varchar(64);index"`
-	CreatedAt       int64  `json:"created_at" gorm:"autoCreateTime;index"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	Id                int64  `json:"id" gorm:"primaryKey"`
+	ReferrerSiteId    int    `json:"referrer_site_id" gorm:"index;not null;default:0"`
+	ReferralCode      string `json:"referral_code" gorm:"type:varchar(32)"`
+	ContactName       string `json:"contact_name" gorm:"type:varchar(100);not null"`
+	ContactChannel    string `json:"contact_channel" gorm:"type:varchar(32);not null"`
+	ContactValue      string `json:"contact_value" gorm:"type:varchar(200);not null"`
+	EstimatedVolume   string `json:"estimated_volume" gorm:"type:varchar(128)"`
+	Note              string `json:"note" gorm:"type:text"`
+	OwnerUsername     string `json:"owner_username" gorm:"type:varchar(20);index"`
+	OwnerPasswordHash string `json:"-" gorm:"type:varchar(255)"`
+	OwnerEmail        string `json:"owner_email" gorm:"type:varchar(128);index"`
+	OwnerDisplayName  string `json:"owner_display_name" gorm:"type:varchar(64)"`
+	DesiredSiteName   string `json:"desired_site_name" gorm:"type:varchar(100)"`
+	DesiredSubdomain  string `json:"desired_subdomain" gorm:"type:varchar(63);index"`
+	Status            string `json:"status" gorm:"type:varchar(24);index;not null;default:'pending'"`
+	OpenedSiteId      int    `json:"opened_site_id" gorm:"index;not null;default:0"`
+	ReviewedBy        int    `json:"reviewed_by" gorm:"index;not null;default:0"`
+	ReviewedAt        int64  `json:"reviewed_at" gorm:"not null;default:0"`
+	ReviewNote        string `json:"review_note" gorm:"type:text"`
+	IpHash            string `json:"-" gorm:"type:varchar(64);index"`
+	DeviceHash        string `json:"-" gorm:"type:varchar(64);index"`
+	CreatedAt         int64  `json:"created_at" gorm:"autoCreateTime;index"`
+	UpdatedAt         int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (AdtyPartnerLead) TableName() string { return "adty_partner_leads" }
@@ -55,8 +62,11 @@ type AdtySitePartnerEarning struct {
 	SupplyNetUSD       decimal.Decimal `json:"supply_net_usd"`
 	RatePercent        decimal.Decimal `json:"rate_percent"`
 	GrossCommissionUSD decimal.Decimal `json:"gross_commission_usd"`
+	ClawedUSD          decimal.Decimal `json:"clawed_usd"`
 	OffsetAppliedUSD   decimal.Decimal `json:"offset_applied_usd"`
 	CreditedUSD        decimal.Decimal `json:"credited_usd"`
+	Status             string          `json:"status"`
+	AvailableAt        int64           `json:"available_at"`
 	SettledAt          int64           `json:"settled_at"`
 	CreatedAt          int64           `json:"created_at"`
 }

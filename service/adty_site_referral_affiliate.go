@@ -252,6 +252,7 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 	}
 	enabled := rateConfigured && rateRow.Enabled && effectiveRate.IsPositive() && !affiliateDisabled
 	siteOpen := site.Status != model.AdtySiteStatusClosed && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusDeleting
+	obsDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
 	profile := &AdtySiteCustomerReferralProfile{
 		SiteId:             site.Id,
 		SiteName:           siteName,
@@ -259,7 +260,7 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 		Enabled:            enabled,
 		AffiliateDisabled:  affiliateDisabled,
 		RateConfigured:     rateConfigured,
-		ObservationDays:    site.MarketingPolicy.ObservationDays,
+		ObservationDays:    &obsDays,
 		PendingHourUSD:     pendingHourUSD.Round(8).String(),
 		PendingNegativeUSD: pendingNegUSD.Round(8).String(),
 		InviteCode:         code,
@@ -624,7 +625,9 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 	var targetUser model.User
 	var notifyTitleZh, notifyTitleEn, notifyBodyZh, notifyBodyEn string
 	var shouldNotify bool
+	var marginChanged bool
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		marginChanged = false
 		sitePtr, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
 		if err != nil {
 			return err
@@ -726,8 +729,10 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ?", aff.Id).Updates(updates).Error; err != nil {
 			return err
 		}
-		// R10-P1-03: Immediately release any covered commissions held while this affiliate's
-		// settlement was frozen (canonical lock order: AdtySite -> ReferralAffiliate -> ReferralCommission(id ASC)).
+		// R10-P1-03: Release only already-matured covered commissions held while this
+		// affiliate's settlement was frozen; unexpired freeze-period rows remain covered
+		// with their original observation_days and available_at until hourly release.
+		// (Canonical lock order: AdtySite -> ReferralAffiliate -> ReferralCommission(id ASC) -> AdtySiteWallet -> AdtyCommissionOffset).
 		if input.Action == "restore_settlement" {
 			var coveredRows []model.ReferralCommission
 			if err := model.AdtyLockForUpdate(tx).
@@ -738,16 +743,39 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 				return err
 			}
 			nowUnix := time.Now().Unix()
-			for _, cr := range coveredRows {
-				cUpdates := map[string]any{
-					"status":           model.AdtySiteCommissionAvailable,
-					"observation_days": int64(0),
+			hasDue := false
+			for i := range coveredRows {
+				if coveredRows[i].AvailableAt <= nowUnix {
+					hasDue = true
+					break
 				}
-				if cr.AvailableAt <= 0 {
-					cUpdates["available_at"] = nowUnix
+			}
+			if hasDue {
+				hasOffsetTable, tblErr := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
+				if tblErr != nil {
+					return tblErr
 				}
-				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", cr.Id).Updates(cUpdates).Error; err != nil {
-					return err
+				hasWalletTable, wErr := model.AdtyTableExists(tx, &model.AdtySiteWallet{})
+				if wErr != nil {
+					return wErr
+				}
+				if hasOffsetTable && hasWalletTable {
+					if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+						return err
+					}
+				}
+				idemTag := fmt.Sprintf("restore-%d", nowUnix)
+				for i := range coveredRows {
+					if coveredRows[i].AvailableAt > nowUnix {
+						continue
+					}
+					_, _, mc, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, siteID, &coveredRows[i], nowUnix, idemTag)
+					if relErr != nil {
+						return relErr
+					}
+					if mc {
+						marginChanged = true
+					}
 				}
 			}
 		}
@@ -817,6 +845,9 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 	})
 	if err != nil {
 		return err
+	}
+	if marginChanged {
+		refreshAdtySiteAutoTierAfterMarginChange(siteID, "site invite restore settlement offset")
 	}
 	if shouldNotify && strings.TrimSpace(targetUser.Email) != "" && AdtySendSiteEmailAsync != nil && EnsureAdtySiteMailConfigured(&lockedSite) == nil {
 		brandName := AdtyBrandFor(&lockedSite).Name

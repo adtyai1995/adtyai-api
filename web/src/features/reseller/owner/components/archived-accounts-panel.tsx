@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -38,6 +38,10 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
+import {
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
@@ -208,6 +212,9 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const [network, setNetwork] = useState<UsdtNetwork>('TRC20')
   const [accountNo, setAccountNo] = useState('')
   const [page, setPage] = useState(1)
+  const refundIntentRef = useRef<{ signature: string; key: string } | null>(
+    null
+  )
 
   const wallets = useAuthQuery({
     queryKey: siteOwnerKeys.list('archived-wallets', { siteId }),
@@ -239,7 +246,21 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
     mutationFn: async () => {
       if (!rate) throw new Error(t('Withdrawal rules are not set'))
       const amountUsd = marginWallet?.balance ?? '0'
-      const idempotencyKey = createIdempotencyKey('margin-refund')
+      const signature = JSON.stringify({
+        site_id: siteId,
+        amount_usd: amountUsd,
+        method: 'usdt',
+        network,
+        account_no: trimmedAddress,
+        expected_rate: rate,
+      })
+      if (refundIntentRef.current?.signature !== signature) {
+        refundIntentRef.current = {
+          signature,
+          key: createIdempotencyKey('margin-refund'),
+        }
+      }
+      const idempotencyKey = refundIntentRef.current.key
       const proof = await owner.verify('margin_refund.create', siteId, {
         amount_usd: amountUsd,
         method: 'usdt',
@@ -268,11 +289,23 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
     },
     onSuccess: (submitted) => {
       if (!submitted) return
+      refundIntentRef.current = null
       setAccountNo('')
       toast.success(t('Margin refund request submitted'))
       void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
     },
-    onError: (err) => handleServerError(err),
+    onError: (err) => {
+      const isRateChanged = getServerErrorSources(err).some(
+        (source) => source.code === 'rate_changed'
+      )
+      if (isRateChanged || getServerErrorStatus(err) === 409) {
+        refundIntentRef.current = null
+      }
+      if (isRateChanged) {
+        void rules.refetch()
+      }
+      handleServerError(err)
+    },
   })
 
   const cancelRefund = useMutation({

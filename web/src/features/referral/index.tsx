@@ -59,9 +59,14 @@ function ReferralRules(props: { profile: ReferralProfile }) {
       'You earn {{rate}}% of the actual paid-principal consumption of every user who signs up through your link (excludes bonuses, redemption codes, and manual adjustments).',
       { rate: profile.rate || '-' }
     ),
-    t(
-      'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
-    ),
+    profile.freeze_days > 0
+      ? t(
+          'Commissions settle hourly on the hour, frozen for {{days}} days before auto-releasing. Risk-flagged settlements are held for review.',
+          { days: profile.freeze_days }
+        )
+      : t(
+          'Commissions settle hourly on the hour with no freeze. Risk-flagged settlements are held for review.'
+        ),
     t('The last referral link a visitor opens before signing up counts.'),
     t('Inviting yourself, or many sign-ups from one network, earns nothing.'),
   ]

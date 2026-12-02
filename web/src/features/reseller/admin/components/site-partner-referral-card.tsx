@@ -22,10 +22,16 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
+import { PageSwitcher } from '@/components/data-table'
+import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -33,26 +39,58 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
+import {
+  formatUsd,
+  formatUsdUnits,
+  isNegativeAmount,
+  parseUsdUnits,
+} from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { parsePositiveIntId } from '@/lib/url-validation'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { siteAdminKeys, updateSitePartnerReferral } from '../api'
-import type { AdminSite } from '../types'
+import {
+  getAdminSitePartnerEarnings,
+  siteAdminKeys,
+  updateSitePartnerReferral,
+  voidAdminPartnerCommission,
+} from '../api'
+import type { AdminSite, AdminSitePartnerEarningItem } from '../types'
 
 const LATE_BIND_WINDOW_SECONDS = 7 * 24 * 3600
+const PARTNER_EARNINGS_PAGE_SIZE = 10
+const RATE_DECIMAL_PATTERN = /^\d+(\.\d{1,6})?$/
 
 function canonicalDecimalPercent(raw: string): string {
   const trimmed = raw.trim()
   if (trimmed === '') return ''
   const units = parseUsdUnits(trimmed, {
     allowNegative: false,
+    maxDecimals: 6,
     overflow: 'reject',
   })
   return units !== null ? formatUsdUnits(units) : trimmed
+}
+
+function validatePartnerRateInput(
+  raw: string,
+  t: (key: string) => string
+): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50) {
+    return t('Partner referral rate must be between 0% and 50%')
+  }
+  if (!RATE_DECIMAL_PATTERN.test(trimmed)) {
+    return t('Partner referral rate can have at most 6 decimal places')
+  }
+  return ''
 }
 
 function partnerStopReasonLabel(
@@ -69,12 +107,56 @@ function partnerStopReasonLabel(
   }
 }
 
+function effectiveRateSourceLabel(
+  source: AdminSite['effective_referrer_rate_source'],
+  t: (key: string) => string
+): string {
+  switch (source) {
+    case 'site_override':
+      return t('Site override')
+    case 'tier':
+      return t('Site level')
+    case 'global_default':
+      return t('Global default')
+    default:
+      return ''
+  }
+}
+
+function PartnerCommissionStatusBadge(props: { status: string }) {
+  const { t } = useTranslation()
+  switch (props.status) {
+    case 'pending':
+      return (
+        <Badge
+          variant='outline'
+          className='border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+        >
+          {t('Frozen')}
+        </Badge>
+      )
+    case 'settled':
+      return (
+        <Badge
+          variant='outline'
+          className='border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+        >
+          {t('Credited')}
+        </Badge>
+      )
+    case 'void':
+      return <Badge variant='destructive'>{t('Voided')}</Badge>
+    default:
+      return <Badge variant='secondary'>{props.status}</Badge>
+  }
+}
+
 export function SitePartnerReferralCard(props: {
   site: AdminSite
   isRoot: boolean
 }) {
-  const { site, isRoot } = props
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const fieldId = useId()
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
@@ -84,38 +166,68 @@ export function SitePartnerReferralCard(props: {
   const [bindRate, setBindRate] = useState('')
   const [bindReason, setBindReason] = useState('')
 
-  const [rateValue, setRateValue] = useState(site.referrer_rate ?? '')
+  const [rateValue, setRateValue] = useState(props.site.referrer_rate ?? '')
   const [rateReason, setRateReason] = useState('')
 
   const [stopDialogOpen, setStopDialogOpen] = useState(false)
   const [stopReason, setStopReason] = useState('')
+  const [stopVoidPending, setStopVoidPending] = useState(false)
+
+  const [earningsRole, setEarningsRole] = useState<'referrer' | 'referred'>(
+    'referrer'
+  )
+  const [earningsPage, setEarningsPage] = useState(1)
+  const [voidingRow, setVoidingRow] =
+    useState<AdminSitePartnerEarningItem | null>(null)
+  const [voidReason, setVoidReason] = useState('')
 
   useEffect(() => {
-    setRateValue(site.referrer_rate ?? '')
-  }, [site.id, site.referrer_rate])
+    setRateValue(props.site.referrer_rate ?? '')
+  }, [props.site.id, props.site.referrer_rate])
+
+  useEffect(() => {
+    setEarningsPage(1)
+  }, [props.site.id])
 
   const hasReferrer = Boolean(
-    site.referrer_site_id && site.referrer_site_id > 0
+    props.site.referrer_site_id && props.site.referrer_site_id > 0
   )
   const isStopped = Boolean(
-    site.referrer_stopped_at && site.referrer_stopped_at > 0
+    props.site.referrer_stopped_at && props.site.referrer_stopped_at > 0
   )
   const withinLateBindWindow =
-    site.created_at > 0 &&
-    Math.floor(Date.now() / 1000) - site.created_at <= LATE_BIND_WINDOW_SECONDS
+    props.site.created_at > 0 &&
+    Math.floor(Date.now() / 1000) - props.site.created_at <=
+      LATE_BIND_WINDOW_SECONDS
   const canLateBind =
-    isRoot &&
+    props.isRoot &&
     !hasReferrer &&
-    !site.referrer_late_bound &&
-    site.status === 'active' &&
+    !props.site.referrer_late_bound &&
+    props.site.status === 'active' &&
     withinLateBindWindow
   const canUpdateRate =
-    isRoot &&
+    props.isRoot &&
     hasReferrer &&
     !isStopped &&
-    site.status !== 'closed' &&
-    site.status !== 'deleting'
-  const canStopReferral = isRoot && hasReferrer && !isStopped
+    props.site.status !== 'closed' &&
+    props.site.status !== 'deleting'
+  const canStopReferral = props.isRoot && hasReferrer && !isStopped
+
+  const earningsQuery = useAuthQuery({
+    queryKey: siteAdminKeys.list('partner-earnings', {
+      siteId: props.site.id,
+      role: earningsRole,
+      page: earningsPage,
+    }),
+    queryFn: () =>
+      getAdminSitePartnerEarnings(
+        props.site.id,
+        earningsRole,
+        earningsPage,
+        PARTNER_EARNINGS_PAGE_SIZE
+      ),
+    enabled: props.isRoot,
+  })
 
   const parsedBindSiteId = parsePositiveIntId(bindSiteId)
   const bindSiteIdError =
@@ -123,23 +235,8 @@ export function SitePartnerReferralCard(props: {
       ? t('Enter a valid referrer site ID')
       : ''
 
-  const parsedBindRate = bindRate.trim() === '' ? null : Number(bindRate)
-  const bindRateError =
-    parsedBindRate !== null &&
-    (!Number.isFinite(parsedBindRate) ||
-      parsedBindRate < 0 ||
-      parsedBindRate > 50)
-      ? t('Partner referral rate must be between 0% and 50%')
-      : ''
-
-  const parsedUpdateRate = rateValue.trim() === '' ? null : Number(rateValue)
-  const updateRateError =
-    parsedUpdateRate !== null &&
-    (!Number.isFinite(parsedUpdateRate) ||
-      parsedUpdateRate < 0 ||
-      parsedUpdateRate > 50)
-      ? t('Partner referral rate must be between 0% and 50%')
-      : ''
+  const bindRateError = validatePartnerRateInput(bindRate, t)
+  const updateRateError = validatePartnerRateInput(rateValue, t)
 
   const runVerifiedPartnerReferralUpdate = async (
     payload: Parameters<typeof updateSitePartnerReferral>[1]
@@ -150,7 +247,7 @@ export function SitePartnerReferralCard(props: {
     const proof = await verification.requestVerification({
       scope: 'adty.site_partner_referral.update',
       context: {
-        site_id: site.id,
+        site_id: props.site.id,
         ...payload,
       },
       title: t('Confirm it is you'),
@@ -159,7 +256,7 @@ export function SitePartnerReferralCard(props: {
       ),
     })
     if (!proof?.proof_token) return null
-    return updateSitePartnerReferral(site.id, payload, proof.proof_token)
+    return updateSitePartnerReferral(props.site.id, payload, proof.proof_token)
   }
 
   const bindMutation = useMutation({
@@ -187,7 +284,7 @@ export function SitePartnerReferralCard(props: {
       setBindReason('')
       toast.success(t('Partner referrer bound'))
       void queryClient.invalidateQueries({
-        queryKey: siteAdminKeys.site(site.id),
+        queryKey: siteAdminKeys.site(props.site.id),
       })
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
@@ -209,7 +306,7 @@ export function SitePartnerReferralCard(props: {
       setRateReason('')
       toast.success(t('Partner referral rate updated'))
       void queryClient.invalidateQueries({
-        queryKey: siteAdminKeys.site(site.id),
+        queryKey: siteAdminKeys.site(props.site.id),
       })
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
@@ -232,7 +329,7 @@ export function SitePartnerReferralCard(props: {
       setRateReason('')
       toast.success(t('Partner referral rate reset to platform default'))
       void queryClient.invalidateQueries({
-        queryKey: siteAdminKeys.site(site.id),
+        queryKey: siteAdminKeys.site(props.site.id),
       })
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
@@ -241,19 +338,64 @@ export function SitePartnerReferralCard(props: {
 
   const stopMutation = useMutation({
     mutationFn: () => {
-      return runVerifiedPartnerReferralUpdate({
+      const payload: Parameters<typeof updateSitePartnerReferral>[1] = {
         stop: true,
         reason: stopReason.trim(),
-      })
+      }
+      if (stopVoidPending) {
+        payload.void_pending = true
+      }
+      return runVerifiedPartnerReferralUpdate(payload)
     },
     onSuccess: (updated) => {
       if (!updated) return
       setStopDialogOpen(false)
       setStopReason('')
+      setStopVoidPending(false)
       toast.success(t('Partner referral payout stopped'))
       void queryClient.invalidateQueries({
-        queryKey: siteAdminKeys.site(site.id),
+        queryKey: siteAdminKeys.site(props.site.id),
       })
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+    },
+    onError: (err) => handleServerError(err),
+  })
+
+  const voidMutation = useMutation({
+    mutationFn: async () => {
+      if (!voidingRow) {
+        throw new Error(t('Invalid parameters'))
+      }
+      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
+        throw new Error(t('No permission to perform this action'))
+      }
+      const trimmedReason = voidReason.trim()
+      if (trimmedReason === '') {
+        throw new Error(t('A reason is required to void partner commission'))
+      }
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.pricing_policy',
+        context: {
+          action: 'partner_commission_void',
+          target_id: voidingRow.id,
+        },
+        title: t('Confirm it is you'),
+        description: t(
+          'Voiding a frozen partner commission requires a fresh verification.'
+        ),
+      })
+      if (!proof?.proof_token) return null
+      return voidAdminPartnerCommission(
+        voidingRow.id,
+        trimmedReason,
+        proof.proof_token
+      )
+    },
+    onSuccess: (res) => {
+      if (!res) return
+      setVoidingRow(null)
+      setVoidReason('')
+      toast.success(t('Partner commission voided'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (err) => handleServerError(err),
@@ -261,18 +403,47 @@ export function SitePartnerReferralCard(props: {
 
   let referrerLabel = t('None')
   if (hasReferrer) {
-    referrerLabel = site.referrer_site_subdomain
-      ? `${site.referrer_site_subdomain} (#${site.referrer_site_id})`
-      : `#${site.referrer_site_id}`
+    referrerLabel = props.site.referrer_site_subdomain
+      ? `${props.site.referrer_site_subdomain} (#${props.site.referrer_site_id})`
+      : `#${props.site.referrer_site_id}`
   }
 
   let commissionRateLabel = '—'
+  let commissionRateSourceLabel = ''
   if (hasReferrer) {
+    const effectiveRate =
+      props.site.effective_referrer_rate != null &&
+      props.site.effective_referrer_rate !== ''
+        ? props.site.effective_referrer_rate
+        : props.site.referrer_rate
     commissionRateLabel =
-      site.referrer_rate != null && site.referrer_rate !== ''
-        ? `${site.referrer_rate}%`
+      effectiveRate != null && effectiveRate !== ''
+        ? `${effectiveRate}%`
         : t('Default')
+    commissionRateSourceLabel = effectiveRateSourceLabel(
+      props.site.effective_referrer_rate_source,
+      t
+    )
   }
+
+  const earningRows = Array.isArray(earningsQuery.data?.items)
+    ? earningsQuery.data.items
+    : []
+  const formatMoney = (value: string | undefined) => {
+    if (value == null || value === '') return '—'
+    const num = Number(value)
+    return Number.isFinite(num) ? formatUsd(num, locale) : value
+  }
+  const amountCell = (value: string | undefined) => (
+    <span
+      className={cn(
+        'tabular-nums',
+        isNegativeAmount(value) && 'text-destructive'
+      )}
+    >
+      {formatMoney(value)}
+    </span>
+  )
 
   return (
     <SettingsSection
@@ -288,10 +459,10 @@ export function SitePartnerReferralCard(props: {
             {t('Site partner code')}
           </dt>
           <dd className='flex items-center gap-1.5 font-mono text-sm'>
-            <span>{site.partner_code || '—'}</span>
-            {site.partner_code && (
+            <span>{props.site.partner_code || '—'}</span>
+            {props.site.partner_code && (
               <CopyButton
-                value={site.partner_code}
+                value={props.site.partner_code}
                 size='icon'
                 variant='outline'
                 className='size-6'
@@ -307,7 +478,7 @@ export function SitePartnerReferralCard(props: {
           </dt>
           <dd className='flex flex-wrap items-center gap-1.5 font-medium'>
             <span>{referrerLabel}</span>
-            {site.referrer_late_bound && (
+            {props.site.referrer_late_bound && (
               <Badge variant='secondary' className='text-[11px]'>
                 {t('Late-bound')}
               </Badge>
@@ -319,14 +490,21 @@ export function SitePartnerReferralCard(props: {
           <dt className='text-muted-foreground text-xs'>
             {t('Commission rate')}
           </dt>
-          <dd className='font-medium tabular-nums'>{commissionRateLabel}</dd>
+          <dd className='flex flex-wrap items-center gap-1.5 font-medium tabular-nums'>
+            <span>{commissionRateLabel}</span>
+            {commissionRateSourceLabel && (
+              <Badge variant='secondary' className='text-[11px]'>
+                {commissionRateSourceLabel}
+              </Badge>
+            )}
+          </dd>
         </div>
 
         <div className='flex flex-col gap-1'>
           <dt className='text-muted-foreground text-xs'>{t('Bound at')}</dt>
           <dd className='tabular-nums'>
-            {site.referrer_bound_at && site.referrer_bound_at > 0
-              ? formatTimestamp(site.referrer_bound_at)
+            {props.site.referrer_bound_at && props.site.referrer_bound_at > 0
+              ? formatTimestamp(props.site.referrer_bound_at)
               : '—'}
           </dd>
         </div>
@@ -337,12 +515,12 @@ export function SitePartnerReferralCard(props: {
           <div className='flex flex-wrap items-center gap-2'>
             <Badge variant='destructive'>{t('Referral payout stopped')}</Badge>
             <span className='text-muted-foreground tabular-nums'>
-              {formatTimestamp(site.referrer_stopped_at ?? 0)}
+              {formatTimestamp(props.site.referrer_stopped_at ?? 0)}
             </span>
           </div>
           <p className='text-muted-foreground break-words'>
             {t('Reason')}:{' '}
-            {partnerStopReasonLabel(site.referrer_stop_reason, t)}
+            {partnerStopReasonLabel(props.site.referrer_stop_reason, t)}
           </p>
         </div>
       )}
@@ -507,19 +685,20 @@ export function SitePartnerReferralCard(props: {
               >
                 {t('Update Rate')}
               </Button>
-              {site.referrer_rate != null && site.referrer_rate !== '' && (
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={
-                    rateMutation.isPending || clearRateMutation.isPending
-                  }
-                  onClick={() => clearRateMutation.mutate()}
-                >
-                  {t('Reset to default')}
-                </Button>
-              )}
+              {props.site.referrer_rate != null &&
+                props.site.referrer_rate !== '' && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      rateMutation.isPending || clearRateMutation.isPending
+                    }
+                    onClick={() => clearRateMutation.mutate()}
+                  >
+                    {t('Reset to default')}
+                  </Button>
+                )}
             </form>
           )}
 
@@ -537,6 +716,7 @@ export function SitePartnerReferralCard(props: {
                 disabled={stopMutation.isPending}
                 onClick={() => {
                   setStopReason('')
+                  setStopVoidPending(false)
                   setStopDialogOpen(true)
                 }}
               >
@@ -547,7 +727,171 @@ export function SitePartnerReferralCard(props: {
         </div>
       )}
 
-      {isRoot && (
+      {props.isRoot && (
+        <div className='border-border flex flex-col gap-3 border-t pt-4'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <h4 className='text-sm font-medium'>
+              {t('Partner referral commission records')}
+            </h4>
+            <div className='flex flex-wrap items-center gap-1.5'>
+              <Button
+                type='button'
+                size='sm'
+                variant={earningsRole === 'referrer' ? 'secondary' : 'outline'}
+                onClick={() => {
+                  setEarningsRole('referrer')
+                  setEarningsPage(1)
+                }}
+              >
+                {t('As referrer site')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant={earningsRole === 'referred' ? 'secondary' : 'outline'}
+                onClick={() => {
+                  setEarningsRole('referred')
+                  setEarningsPage(1)
+                }}
+              >
+                {t('As referred site')}
+              </Button>
+            </div>
+          </div>
+
+          {earningsQuery.isError && (
+            <ErrorState onRetry={() => void earningsQuery.refetch()} />
+          )}
+          {!earningsQuery.isError && earningsQuery.isPending && (
+            <LoadingState />
+          )}
+          {!earningsQuery.isError && !earningsQuery.isPending && (
+            <>
+              <StaticDataTable
+                tableClassName='min-w-[820px]'
+                tableProps={{
+                  'aria-label': t('Partner referral commission records'),
+                }}
+                data={earningRows}
+                getRowKey={(row) => String(row.id)}
+                emptyContent={
+                  <EmptyState
+                    className='min-h-24'
+                    title={t('No partner commission records yet')}
+                  />
+                }
+                columns={[
+                  {
+                    id: 'hour-slot',
+                    header: t('Hour slot'),
+                    cell: (row) => (
+                      <span className='font-mono text-xs'>{row.hour_slot}</span>
+                    ),
+                  },
+                  {
+                    id: 'counterparty',
+                    header:
+                      earningsRole === 'referrer'
+                        ? t('Referred site')
+                        : t('Referrer site'),
+                    cell: (row) => {
+                      const targetId =
+                        earningsRole === 'referrer'
+                          ? row.referred_site_id
+                          : row.referrer_site_id
+                      const targetSub =
+                        earningsRole === 'referrer'
+                          ? row.referred_site_subdomain
+                          : row.referrer_site_subdomain
+                      return (
+                        <span className='font-mono text-xs'>
+                          {targetSub
+                            ? `${targetSub} (#${targetId})`
+                            : `#${targetId}`}
+                        </span>
+                      )
+                    },
+                  },
+                  {
+                    id: 'supply-net',
+                    header: t('Net supply cost'),
+                    cell: (row) => amountCell(row.supply_net_usd),
+                  },
+                  {
+                    id: 'rate',
+                    header: t('Rate'),
+                    cellClassName: 'tabular-nums',
+                    cell: (row) => `${row.rate_percent}%`,
+                  },
+                  {
+                    id: 'gross',
+                    header: t('Gross commission'),
+                    cell: (row) => amountCell(row.gross_commission_usd),
+                  },
+                  {
+                    id: 'status',
+                    header: t('Status'),
+                    cell: (row) => (
+                      <PartnerCommissionStatusBadge status={row.status} />
+                    ),
+                  },
+                  {
+                    id: 'release-at',
+                    header: t('Release time'),
+                    cell: (row) => {
+                      let ts = 0
+                      if (row.status === 'pending' && row.available_at > 0) {
+                        ts = row.available_at
+                      } else if (
+                        row.status === 'settled' &&
+                        row.settled_at > 0
+                      ) {
+                        ts = row.settled_at
+                      }
+                      return (
+                        <span className='text-xs tabular-nums'>
+                          {ts > 0 ? formatTimestamp(ts) : '—'}
+                        </span>
+                      )
+                    },
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-right',
+                    cellClassName: 'text-right',
+                    cell: (row) =>
+                      row.status === 'pending' ? (
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          className='text-destructive hover:text-destructive h-7 px-2.5 text-xs'
+                          onClick={() => {
+                            setVoidReason('')
+                            setVoidingRow(row)
+                          }}
+                        >
+                          {t('Void')}
+                        </Button>
+                      ) : (
+                        <span className='text-muted-foreground text-xs'>—</span>
+                      ),
+                  },
+                ]}
+              />
+              <PageSwitcher
+                page={earningsPage}
+                total={earningsQuery.data?.total ?? 0}
+                pageSize={PARTNER_EARNINGS_PAGE_SIZE}
+                onPageChange={setEarningsPage}
+              />
+            </>
+          )}
+        </div>
+      )}
+
+      {props.isRoot && (
         <Dialog
           open={stopDialogOpen && !verification.isActive}
           onOpenChange={(open) => {
@@ -555,6 +899,7 @@ export function SitePartnerReferralCard(props: {
             if (!open) {
               setStopDialogOpen(false)
               setStopReason('')
+              setStopVoidPending(false)
             }
           }}
           title={t('Stop Referral Payout')}
@@ -572,6 +917,7 @@ export function SitePartnerReferralCard(props: {
                   if (stopMutation.isPending || verification.isActive) return
                   setStopDialogOpen(false)
                   setStopReason('')
+                  setStopVoidPending(false)
                 }}
               >
                 {t('Cancel')}
@@ -591,14 +937,101 @@ export function SitePartnerReferralCard(props: {
             </div>
           }
         >
+          <div className='flex flex-col gap-3'>
+            <div className='flex flex-col gap-2'>
+              <Label htmlFor={`${fieldId}-stop-reason`}>{t('Reason')} *</Label>
+              <Textarea
+                id={`${fieldId}-stop-reason`}
+                rows={3}
+                value={stopReason}
+                placeholder={t('Enter the reason for stopping referral payout')}
+                onChange={(event) => setStopReason(event.target.value)}
+              />
+            </div>
+            <div className='flex items-start gap-2.5'>
+              <Checkbox
+                id={`${fieldId}-stop-void-pending`}
+                checked={stopVoidPending}
+                onCheckedChange={(checked) =>
+                  setStopVoidPending(checked === true)
+                }
+              />
+              <Label
+                htmlFor={`${fieldId}-stop-void-pending`}
+                className='text-sm leading-snug font-normal'
+              >
+                {t(
+                  'Also void all frozen (unreleased) partner commissions for this site'
+                )}
+              </Label>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {props.isRoot && (
+        <Dialog
+          open={voidingRow !== null && !verification.isActive}
+          onOpenChange={(open) => {
+            if (voidMutation.isPending || verification.isActive) return
+            if (!open) {
+              setVoidingRow(null)
+              setVoidReason('')
+            }
+          }}
+          title={t('Void frozen partner commission #{{id}}', {
+            id: voidingRow?.id ?? 0,
+          })}
+          description={
+            voidingRow
+              ? t('Hour slot {{slot}} · Gross commission {{amount}}', {
+                  slot: voidingRow.hour_slot,
+                  amount: formatMoney(voidingRow.gross_commission_usd),
+                })
+              : undefined
+          }
+          contentClassName='sm:max-w-lg'
+          footer={
+            <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={voidMutation.isPending || verification.isActive}
+                onClick={() => {
+                  if (voidMutation.isPending || verification.isActive) return
+                  setVoidingRow(null)
+                  setVoidReason('')
+                }}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='button'
+                variant='destructive'
+                disabled={
+                  voidMutation.isPending ||
+                  verification.isActive ||
+                  voidReason.trim() === ''
+                }
+                onClick={() => voidMutation.mutate()}
+              >
+                {t('Confirm void')}
+              </Button>
+            </div>
+          }
+        >
           <div className='flex flex-col gap-2'>
-            <Label htmlFor={`${fieldId}-stop-reason`}>{t('Reason')} *</Label>
+            <Label htmlFor={`${fieldId}-void-reason`}>
+              {t('Void reason')} *
+            </Label>
             <Textarea
-              id={`${fieldId}-stop-reason`}
+              id={`${fieldId}-void-reason`}
               rows={3}
-              value={stopReason}
-              placeholder={t('Enter the reason for stopping referral payout')}
-              onChange={(event) => setStopReason(event.target.value)}
+              value={voidReason}
+              placeholder={t(
+                'Enter the reason for voiding this frozen partner commission'
+              )}
+              onChange={(event) => setVoidReason(event.target.value)}
             />
           </div>
         </Dialog>

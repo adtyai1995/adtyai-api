@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,6 +71,7 @@ func setupR49TestDB(t *testing.T) *gorm.DB {
 	common.CryptoSecret = "r49-test-secret-key"
 	model.DB = db
 	model.LOG_DB = db
+	oldRefFreezeDays := adty_setting.GetReferralSetting().FreezeDays
 	require.NoError(t, model.UpdateOption("adty_referral_setting.default_rate", "10"))
 	require.NoError(t, model.UpdateOption("adty_referral_setting.freeze_days", "0"))
 	require.NoError(t, model.UpdateOption("adty_referral_setting.enabled", "true"))
@@ -78,6 +80,7 @@ func setupR49TestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() {
 		_ = model.UpdateOption("adty_referral_setting.enabled", "false")
 		_ = model.UpdateOption("adty_referral_setting.default_rate", "null")
+		_ = model.UpdateOption("adty_referral_setting.freeze_days", strconv.Itoa(oldRefFreezeDays))
 		model.DB = oldDB
 		model.LOG_DB = oldLogDB
 		common.CryptoSecret = oldCrypto
@@ -164,6 +167,9 @@ func TestR49PartnerLeadLateBindRateAndStopLifecycle(t *testing.T) {
 		ContactValue:    "@bob_api",
 		EstimatedVolume: "$10k/mo",
 		Note:            "Ready to launch",
+		OwnerUsername:   "bob_reseller",
+		OwnerPassword:   "BobReseller123!@#",
+		OwnerEmail:      "bob@example.com",
 	}, "198.51.100.7", codeA)
 	require.NoError(t, err)
 	assert.Equal(t, siteA.Id, lead.ReferrerSiteId)
@@ -177,8 +183,11 @@ func TestR49PartnerLeadLateBindRateAndStopLifecycle(t *testing.T) {
 		ContactChannel: "email",
 		ContactValue:   "bad@example.com",
 		ReferralCode:   "NOPE9999",
+		OwnerUsername:  "invalid_owner",
+		OwnerPassword:  "InvalidPass123!@#",
+		OwnerEmail:     "invalid_owner@example.com",
 	}, "198.51.100.8", "")
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, ErrAdtyPartnerCodeInvalid)
 
 	// Reject lead works once and blocks re-processing.
 	rejected, err := RejectAdtyPartnerLead(lead.Id, root.Id, "duplicate inquiry")
@@ -272,6 +281,7 @@ func TestR49PrincipalConsumeFilterOnlyRealPaidPersonalTopups(t *testing.T) {
 
 func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T) {
 	db := setupR49TestDB(t)
+	setTestPartnerFreezeDays(t, 0)
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	// Use a deterministic hour boundary: 2026-11-28 10:05 Asia/Shanghai settles 09:00..10:00.
 	h1Start := time.Date(2026, 11, 28, 9, 0, 0, 0, loc)
@@ -331,6 +341,7 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(siteB.Id, 11, AdtySiteMarketingUpdate{
 		Rate:               strPtr("0.10"),
 		PendingCoverageCap: strPtr("500"),
+		ObservationDays:    strPtr("0"),
 		Enabled:            boolPtr(true),
 	}, "127.0.0.1", "test"))
 
@@ -547,6 +558,7 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 
 func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testing.T) {
 	db := setupR49TestDB(t)
+	setTestPartnerFreezeDays(t, 0)
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	oneUSD := common.QuotaPerUnitDecimal().IntPart()
 

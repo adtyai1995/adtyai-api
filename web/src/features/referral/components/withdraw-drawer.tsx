@@ -48,15 +48,14 @@ import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   formatUsd,
   formatUsdUnits,
+  maxBigInt,
   parseUsdUnits,
   USD_SCALE_FACTOR,
 } from '@/lib/money-bigint'
 import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
 import {
   ADDRESS_HINTS,
-  formatUsdtAmount,
   isValidUsdtAddress,
-  usdtNetAmount,
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
@@ -173,31 +172,56 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     }
   }, [enabledNetworks, network])
 
-  const parsedWithdrawable =
+  const parsedWithdrawableUnits =
     profile.withdrawable_amount !== undefined
-      ? Number(profile.withdrawable_amount)
-      : Number.NaN
-  const available = Number.isFinite(parsedWithdrawable)
-    ? Math.max(0, parsedWithdrawable)
-    : profile.account.available_amount
-  const parsedPendingNegative = Number(profile.pending_negative_usd ?? 0)
-  const pendingNegativeUsd =
-    Number.isFinite(parsedPendingNegative) && parsedPendingNegative > 0
-      ? parsedPendingNegative
-      : 0
+      ? parseUsdUnits(profile.withdrawable_amount, { overflow: 'truncate' })
+      : null
+  const fallbackAvailableUnits =
+    parseUsdUnits(String(profile.account.available_amount ?? 0), {
+      overflow: 'truncate',
+    }) ?? 0n
+  const availableUnits = maxBigInt(
+    0n,
+    parsedWithdrawableUnits ?? fallbackAvailableUnits
+  )
+  const parsedPendingNegativeUnits = parseUsdUnits(
+    profile.pending_negative_usd ?? '0',
+    { overflow: 'truncate' }
+  )
+  const pendingNegativeUnits =
+    parsedPendingNegativeUnits !== null && parsedPendingNegativeUnits > 0n
+      ? parsedPendingNegativeUnits
+      : 0n
   const trimmedAmount = amount.trim()
-  const value = Number(trimmedAmount)
-  const fee = profile.usdt_withdraw_fee ?? 0
-  const minimum = profile.min_withdraw_usd ?? 0
+  const amountUnits = parseUsdUnits(trimmedAmount, {
+    allowNegative: false,
+    overflow: 'truncate',
+  })
+  const feeUnits =
+    parseUsdUnits(String(profile.usdt_withdraw_fee ?? 0), {
+      allowNegative: false,
+      overflow: 'truncate',
+    }) ?? 0n
+  const minimumUnits =
+    parseUsdUnits(String(profile.min_withdraw_usd ?? 0), {
+      allowNegative: false,
+      overflow: 'truncate',
+    }) ?? 0n
   const isAlipay = target === 'alipay'
   const cnyAmount =
-    isAlipay && hasAtMostDecimalPlaces(trimmedAmount, 2) && value > 0
+    isAlipay &&
+    amountUnits !== null &&
+    amountUnits > 0n &&
+    hasAtMostDecimalPlaces(trimmedAmount, 2)
       ? computeCnyPreview(trimmedAmount, cnyRate)
       : ''
-  const net = usdtNetAmount(value, fee)
+  const netUnits =
+    amountUnits !== null ? maxBigInt(0n, amountUnits - feeUnits) : 0n
+  const feeDisplay = formatUsdUnits(feeUnits, { minFractionDigits: 2 })
+  const netDisplay = formatUsdUnits(netUnits, { minFractionDigits: 2 })
 
   const validate = (): string => {
-    if (!(value > 0) || !Number.isFinite(value)) {
+    if (amountUnits === null || amountUnits <= 0n) {
       return t('Enter a withdrawal amount')
     }
     if (target === 'usdt') {
@@ -207,9 +231,13 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     } else if (!hasAtMostDecimalPlaces(trimmedAmount, 2)) {
       return t('Amount can have at most 2 decimal places')
     }
-    if (value > available) return t('Not enough withdrawable commission')
-    if (target !== 'balance' && value < minimum) {
-      return t('The minimum withdrawal is ${{amount}}', { amount: minimum })
+    if (amountUnits > availableUnits) {
+      return t('Not enough withdrawable commission')
+    }
+    if (target !== 'balance' && amountUnits < minimumUnits) {
+      return t('The minimum withdrawal is ${{amount}}', {
+        amount: formatUsdUnits(minimumUnits),
+      })
     }
     if (target === 'usdt') {
       if (network === '' || !enabledNetworks.includes(network)) {
@@ -220,7 +248,9 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
           network: usdtNetworkLabel(network),
         })
       }
-      if (net <= 0) return t('The amount must be larger than the network fee')
+      if (netUnits <= 0n) {
+        return t('The amount must be larger than the network fee')
+      }
     }
     if (isAlipay && (payee.trim() === '' || alipayAccount.trim() === '')) {
       return t('Enter the payee real name and Alipay account')
@@ -250,7 +280,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       }
       const normalizedAmount =
         target === 'usdt'
-          ? formatUsdtAmount(trimmedAmount)
+          ? formatUsdUnits(amountUnits ?? 0n, { minFractionDigits: 2 })
           : formatFixedTwoDecimals(trimmedAmount)
       const normalizedQr = isAlipay && safeQrUrl ? safeQrUrl : undefined
       const normalizedAccountName = isAlipay ? payee.trim() : undefined
@@ -338,12 +368,16 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
           <SheetTitle>{t('Withdraw commission')}</SheetTitle>
           <SheetDescription>
             {t('Withdrawable: {{amount}}', {
-              amount: formatUsd(available, locale),
+              amount: formatUsd(
+                Number(formatUsdUnits(availableUnits)),
+                locale
+              ),
             })}
-            {pendingNegativeUsd > 0
+            {pendingNegativeUnits > 0n
               ? ` · ${t('Pending negative offset: {{amount}} USD', {
                   amount:
-                    profile.pending_negative_usd ?? String(pendingNegativeUsd),
+                    profile.pending_negative_usd ??
+                    formatUsdUnits(pendingNegativeUnits),
                 })}`
               : ''}
           </SheetDescription>
@@ -434,8 +468,8 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
               </div>
               <p className='text-muted-foreground text-sm'>
                 {t('Network fee {{fee}} USDT, you receive {{net}} USDT', {
-                  fee: formatUsdtAmount(fee),
-                  net: formatUsdtAmount(net),
+                  fee: feeDisplay,
+                  net: netDisplay,
                 })}
               </p>
             </>
@@ -550,7 +584,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
               <span className='font-mono break-all'>{address}</span>
             </p>
             <p data-testid='usdt-net'>
-              {t('You receive {{net}} USDT', { net: formatUsdtAmount(net) })}
+              {t('You receive {{net}} USDT', { net: netDisplay })}
             </p>
             <p className='text-destructive'>
               {t('A wrong network or address cannot be recovered.')}
@@ -571,7 +605,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         desc={
           <div className='space-y-2 text-sm'>
             <p className='tabular-nums'>
-              {formatUsd(value, locale)} ·{' '}
+              {formatUsd(Number(formatUsdUnits(amountUnits ?? 0n)), locale)} ·{' '}
               {t('1 USD = {{rate}} CNY', { rate: cnyRate })}
             </p>
             <p data-testid='alipay-cny' className='font-medium tabular-nums'>

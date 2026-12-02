@@ -398,14 +398,26 @@ func TestWave2ControlPlaneStepUp_SiteLifecycle(t *testing.T) {
 		recWrong := httptest.NewRecorder()
 		cWrong, _ := gin.CreateTestContext(recWrong)
 		cWrong.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/sites", strings.NewReader(createBody))
-		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.AdtyAdminSiteLifecycleOperation(1, "close")))
+		rootAuth.apply(cWrong, rootAuth.issueProof(t, service.AdtyAdminSiteCreateOperation(service.AdtyAdminSiteCreateContext{
+			OwnerUsername: "w2owner1",
+			Subdomain:     "tampered-sub",
+			RootDomain:    "sites.wave2.example.com",
+			TierCode:      "std",
+			TierMode:      "auto",
+		})))
 		CreateAdtyAdminSite(cWrong)
 		assertSecurityCode(t, recWrong, "SECURITY_PROOF_CONTEXT_MISMATCH")
 
 		recOK := httptest.NewRecorder()
 		cOK, _ := gin.CreateTestContext(recOK)
 		cOK.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/sites", strings.NewReader(createBody))
-		rootAuth.apply(cOK, rootAuth.issueProof(t, service.AdtyAdminSiteLifecycleOperation(0, "create")))
+		rootAuth.apply(cOK, rootAuth.issueProof(t, service.AdtyAdminSiteCreateOperation(service.AdtyAdminSiteCreateContext{
+			OwnerUsername: "w2owner1",
+			Subdomain:     "w2shop",
+			RootDomain:    "sites.wave2.example.com",
+			TierCode:      "std",
+			TierMode:      "auto",
+		})))
 		CreateAdtyAdminSite(cOK)
 		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 		assert.Contains(t, recOK.Body.String(), `"success":true`)

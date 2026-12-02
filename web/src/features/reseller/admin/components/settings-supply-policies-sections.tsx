@@ -43,6 +43,7 @@ export function SettingsSupplySection(props: {
   rootsSet: boolean
   enableHint?: string
   partnerRateError: string
+  partnerFreezeDaysError: string
   canWriteSecrets: boolean
   runningSettlement: boolean
   onRunSettlement: () => void
@@ -119,6 +120,27 @@ export function SettingsSupplySection(props: {
               <p className='text-muted-foreground text-xs'>
                 {t(
                   '0–50%. Default is 5% permanent supply commission on referred subsites.'
+                )}
+              </p>
+            )}
+          </TextField>
+          <TextField
+            label={t('Partner referral freeze period (days)')}
+            type='number'
+            placeholder='7'
+            inputClassName='sm:max-w-44'
+            value={drafts.partner_referral_freeze_days}
+            disabled={secretsDisabled}
+            onChange={(value) => onSet('partner_referral_freeze_days', value)}
+          >
+            {props.partnerFreezeDaysError ? (
+              <p className='text-destructive text-xs'>
+                {props.partnerFreezeDaysError}
+              </p>
+            ) : (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  '0–90 days (default 7). Settled partner commissions remain frozen during this window before crediting; enter 0 for immediate credit.'
                 )}
               </p>
             )}

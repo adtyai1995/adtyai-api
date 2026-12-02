@@ -163,9 +163,10 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var marginResumedSiteID int
+	var tierRefreshSiteID int
 	var err error
-	for attempt := 0; attempt < adtyVoucherTradeNoAttempts; attempt++ {
-		result, credit, marginResumedSiteID, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes, auditIP)
+	for attempt := range adtyVoucherTradeNoAttempts {
+		result, credit, marginResumedSiteID, tierRefreshSiteID, err = redeemAdtyVoucherOnce(userId, requestSiteID, hash, attempt, allowedPurposes, auditIP)
 		if err == nil {
 			break
 		}
@@ -192,23 +193,32 @@ func RedeemAdtyVoucherWithScope(userId, requestSiteID int, code string, allowedP
 	if credit > 0 {
 		model.AdtySyncCreditUserQuotaCache(userId, credit, "voucher redemption")
 	}
-	if marginResumedSiteID > 0 && result != nil && !result.Replayed {
-		if _, resumeErr := ResumePendingAdtyGiftFulfillments(marginResumedSiteID); resumeErr != nil {
-			common.SysError(common.LogText("resume pending gifts after margin voucher redeem failed for site %d: %s", marginResumedSiteID, resumeErr.Error()))
+	if result != nil && !result.Replayed {
+		// P1-15: Refresh auto-tier BEFORE resuming pending gift fulfillments and invite
+		// coverage so an upgraded margin cycle tier takes effect before coverage runs.
+		if tierRefreshSiteID > 0 {
+			if _, tierErr := RefreshAdtySiteAutoTier(tierRefreshSiteID, time.Now().Unix()); tierErr != nil {
+				common.SysLog(common.LogText("site auto tier refresh after voucher redeem failed for site %d: %s", tierRefreshSiteID, tierErr.Error()))
+			}
 		}
-		if covErr := ResumeAdtySiteInviteCoverage(marginResumedSiteID, time.Now()); covErr != nil {
-			common.SysError(common.LogText("resume site invite coverage after margin voucher redeem failed for site %d: %s", marginResumedSiteID, covErr.Error()))
+		if marginResumedSiteID > 0 {
+			if _, resumeErr := ResumePendingAdtyGiftFulfillments(marginResumedSiteID); resumeErr != nil {
+				common.SysError(common.LogText("resume pending gifts after margin voucher redeem failed for site %d: %s", marginResumedSiteID, resumeErr.Error()))
+			}
+			if covErr := ResumeAdtySiteInviteCoverage(marginResumedSiteID, time.Now()); covErr != nil {
+				common.SysError(common.LogText("resume site invite coverage after margin voucher redeem failed for site %d: %s", marginResumedSiteID, covErr.Error()))
+			}
 		}
 	}
 	return result, nil
 }
 
-func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string, clientIP string) (*AdtyVoucherRedeemed, int64, int, error) {
+func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, allowedPurposes []string, clientIP string) (*AdtyVoucherRedeemed, int64, int, int, error) {
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var voucherHint model.AdtyVoucher
 	if err := model.DB.Select("target_site_id", "source_site_id", "source_kind").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error; err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, 0, err
 	}
 	preLockSiteID := voucherHint.TargetSiteId
 	if preLockSiteID == 0 {
@@ -216,6 +226,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 	}
 	preLockPlatformLiability := voucherHint.SourceKind == model.AdtyVoucherSourcePlatform
 	var marginResumedSiteID int
+	var tierRefreshSiteID int
 	var redeemAudit map[string]any
 	var redeemAuditEntry *model.AuditLog
 	var redeemVoucherID int64
@@ -313,6 +324,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 				return err
 			}
 			marginResumedSiteID = voucher.TargetSiteId
+			tierRefreshSiteID = voucher.TargetSiteId
 		} else {
 			before, err := model.AdtyCreditUserQuotaTx(tx, user.Id, voucher.Quota)
 			if err != nil {
@@ -341,6 +353,9 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 				if err := adtyMoveOperatingPrincipalTx(tx, batchSite, voucher.Quota, "principal_credit", "voucher", trade, "operating:voucher:"+trade, false); err != nil {
 					return err
 				}
+			}
+			if !voucher.InheritedByMain && voucher.Purpose == model.AdtyVoucherPurposeSiteCustomer && batchSite > 0 {
+				tierRefreshSiteID = batchSite
 			}
 			credit = voucher.Quota
 		}
@@ -372,7 +387,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 	if err == nil && result != nil && !result.Replayed && redeemAuditEntry != nil {
 		deliverAdtyCommittedAudit(*redeemAuditEntry)
 	}
-	return result, credit, marginResumedSiteID, err
+	return result, credit, marginResumedSiteID, tierRefreshSiteID, err
 }
 
 func loadAdtyVoucherRedeemReplay(userId, requestSiteID int, hash string, allowedPurposes []string) (*AdtyVoucherRedeemed, error) {

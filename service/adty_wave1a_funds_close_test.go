@@ -196,6 +196,7 @@ func TestWave1APendingNegativeBlocksReferralAndSiteInviteConvert(t *testing.T) {
 
 func TestWave1AOperatingShortfallCircuitBreakerAndPartnerHold(t *testing.T) {
 	initWave1ATestOptionMap(t)
+	setTestPartnerFreezeDays(t, 0)
 	db := setupB2ServiceTestDB(t,
 		&model.Option{},
 		&model.User{},

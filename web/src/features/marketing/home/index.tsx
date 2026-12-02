@@ -193,6 +193,7 @@ export function LandingSections(props: {
       <AffiliateBanner
         open={props.data.affiliate.open}
         rate={props.data.affiliate.rate}
+        freezeDays={props.data.affiliate.freezeDays}
       />
       <QuickStart
         signedIn={props.signedIn}

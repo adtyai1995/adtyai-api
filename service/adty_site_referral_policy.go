@@ -17,11 +17,29 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	DefaultAdtySiteInviteObservationDays int64 = 7
+	MaxAdtySiteInviteObservationDays     int64 = 90
+)
+
 var (
 	ErrAdtySiteReferralUnset     = errors.New("site commission policy is not configured")
 	ErrAdtySiteReferralRateLimit = common.NewMessage("Subsite referral commission rate cannot exceed 30%")
 	adtySiteMaxReferralRate      = decimal.RequireFromString("0.30")
 )
+
+func effectiveSiteInviteObservationDays(policy model.AdtySiteMarketingPolicy) int64 {
+	if policy.ObservationDays == nil {
+		return DefaultAdtySiteInviteObservationDays
+	}
+	if *policy.ObservationDays < 0 {
+		return 0
+	}
+	if *policy.ObservationDays > MaxAdtySiteInviteObservationDays {
+		return MaxAdtySiteInviteObservationDays
+	}
+	return *policy.ObservationDays
+}
 
 type AdtySiteReferralView struct {
 	model.AdtySiteMarketingPolicy
@@ -314,12 +332,13 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			dest   **int64
 			column string
 			minVal int64
+			maxVal int64
 		}{
-			{input.ObservationDays, &policy.ObservationDays, "observation_days", 0},
-			{input.CookieTTLDays, &policy.CookieTTLDays, "invite_cookie_ttl_days", 1},
-			{input.SelfInviteWindowDays, &policy.SelfInviteWindowDays, "invite_self_invite_window_days", 1},
-			{input.BatchRegisterThreshold, &policy.BatchRegisterThreshold, "invite_batch_register_threshold", 1},
-			{input.BatchRegisterWindowHours, &policy.BatchRegisterWindowHours, "invite_batch_register_window_hours", 1},
+			{input.ObservationDays, &policy.ObservationDays, "observation_days", 0, MaxAdtySiteInviteObservationDays},
+			{input.CookieTTLDays, &policy.CookieTTLDays, "invite_cookie_ttl_days", 1, 0},
+			{input.SelfInviteWindowDays, &policy.SelfInviteWindowDays, "invite_self_invite_window_days", 1, 0},
+			{input.BatchRegisterThreshold, &policy.BatchRegisterThreshold, "invite_batch_register_threshold", 1, 0},
+			{input.BatchRegisterWindowHours, &policy.BatchRegisterWindowHours, "invite_batch_register_window_hours", 1, 0},
 		} {
 			if intField.input == nil {
 				continue
@@ -328,7 +347,10 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			*intField.dest = nil
 			if raw != "" {
 				val, err := strconv.ParseInt(raw, 10, 32)
-				if err != nil || val < intField.minVal {
+				if err != nil || val < intField.minVal || (intField.maxVal > 0 && val > intField.maxVal) {
+					if intField.column == "observation_days" && err == nil {
+						return common.NewMessage("Freeze days must be between 0 and 90")
+					}
 					return common.NewMessage("Invalid parameters")
 				}
 				*intField.dest = &val
@@ -417,13 +439,6 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		}
 		if input.Enabled != nil {
 			rate.Enabled = *input.Enabled
-		}
-		// RET-07 / R5-P2-06: Observation period is retired (0-freeze hourly settlement);
-		// always clamp stored observation_days to 0 regardless of enabled state.
-		if policy.ObservationDays == nil || *policy.ObservationDays != 0 {
-			zero := int64(0)
-			policy.ObservationDays = &zero
-			updates["observation_days"] = zero
 		}
 		if (input.Enabled != nil || input.Rate != nil || input.PendingCoverageCap != nil || input.ObservationDays != nil) && rate.Enabled &&
 			((!rateFound && input.Rate == nil) || policy.PendingCoverageCap == nil || !policy.PendingCoverageCap.IsPositive()) {
@@ -545,8 +560,11 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 		return AdtySiteReferralView{}, err
 	}
 	methods, networks := effectiveSiteInviteWithdrawConfig(site.MarketingPolicy)
+	policy := site.MarketingPolicy
+	effectiveDays := effectiveSiteInviteObservationDays(policy)
+	policy.ObservationDays = &effectiveDays
 	view := AdtySiteReferralView{
-		AdtySiteMarketingPolicy: site.MarketingPolicy,
+		AdtySiteMarketingPolicy: policy,
 		WithdrawMethods:         methods,
 		WithdrawUSDTNetworks:    networks,
 	}

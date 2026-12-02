@@ -101,6 +101,8 @@ export function resellerFieldLabel(
       return t('Official partner Telegram')
     case 'partner_referral_default_rate':
       return t('Default partner referral rate (%)')
+    case 'partner_referral_freeze_days':
+      return t('Partner referral freeze period (days)')
     case 'turnstile_widgets':
       return t('Turnstile widgets')
     case 'turnstile_widget_secret':
@@ -176,6 +178,7 @@ export function stripSecretSettingsFields(
   delete permitted.edge_main_site_origin_sni
   delete permitted.partner_contact_telegram
   delete permitted.partner_referral_default_rate
+  delete permitted.partner_referral_freeze_days
   delete permitted.turnstile_widgets
   delete permitted.turnstile_widget_secret
   delete permitted.clear_secrets

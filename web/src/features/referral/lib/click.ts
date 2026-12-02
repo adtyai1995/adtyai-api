@@ -152,7 +152,14 @@ export function useReferralCapture(): void {
   }, [])
 
   useEffect(() => {
-    if (!ref || subsiteDocument()) return
+    if (
+      !ref ||
+      subsiteDocument() ||
+      location.pathname === '/partner' ||
+      location.pathname.startsWith('/partner/')
+    ) {
+      return
+    }
     void trackReferral(ref, location.pathname)
     void navigate({
       to: '.',

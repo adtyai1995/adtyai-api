@@ -32,6 +32,7 @@ import { ref, type Ref } from 'vue'
 export interface PublicReferralInfo {
   enabled: boolean
   defaultRatePercent: string
+  freezeDays: number
   minWithdrawUSD: string
   usdtWithdrawFeeUSD: string
   withdrawMethods: string[]
@@ -71,6 +72,7 @@ declare global {
 export const DEFAULT_REFERRAL: PublicReferralInfo = {
   enabled: true,
   defaultRatePercent: '',
+  freezeDays: 7,
   minWithdrawUSD: '',
   usdtWithdrawFeeUSD: '',
   withdrawMethods: [],
@@ -147,6 +149,22 @@ function toStringArray(raw: unknown): string[] {
     .filter((item) => item.length > 0)
 }
 
+function parseFreezeDays(raw: unknown, fallback = DEFAULT_REFERRAL.freezeDays): number {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 ? raw : fallback
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isSafeInteger(parsed) && parsed >= 0) {
+        return parsed
+      }
+    }
+  }
+  return fallback
+}
+
 function parseReferralInfo(data: Record<string, unknown>): PublicReferralInfo {
   const raw = data.adty_referral_public
   if (raw && typeof raw === 'object') {
@@ -154,6 +172,7 @@ function parseReferralInfo(data: Record<string, unknown>): PublicReferralInfo {
     return {
       enabled: Boolean(obj.enabled),
       defaultRatePercent: String(obj.default_rate_percent ?? '').trim(),
+      freezeDays: parseFreezeDays(obj.freeze_days, DEFAULT_REFERRAL.freezeDays),
       minWithdrawUSD: String(obj.min_withdraw_usd ?? '').trim(),
       usdtWithdrawFeeUSD: String(obj.usdt_withdraw_fee_usd ?? '').trim(),
       withdrawMethods: toStringArray(obj.withdraw_methods),

@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -33,6 +34,7 @@ import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
+import type { VerificationOperation } from '@/lib/secure-verification-types'
 import { parsePositiveIntId } from '@/lib/url-validation'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -266,16 +268,60 @@ export function OpenSiteDialog(props: {
           key: createIdempotencyKey('open'),
         }
       }
+      const idempotencyKey = intentRef.current.key
+      const verificationContext: Extract<
+        VerificationOperation,
+        { scope: 'adty.admin.site_create' }
+      >['context'] = {
+        owner_username: body.owner_username,
+        idempotency_key: idempotencyKey,
+      }
+      if (body.owner_email) {
+        verificationContext.owner_email = body.owner_email
+      }
+      if (body.owner_display_name) {
+        verificationContext.owner_display_name = body.owner_display_name
+      }
+      if (body.subdomain) {
+        verificationContext.subdomain = body.subdomain
+      }
+      if (body.root_domain) {
+        verificationContext.root_domain = body.root_domain
+      }
+      if (body.cost_factor) {
+        verificationContext.cost_factor = body.cost_factor
+      }
+      if (body.tier_code) {
+        verificationContext.tier_code = body.tier_code
+      }
+      if (body.tier_mode) {
+        verificationContext.tier_mode = body.tier_mode
+      }
+      if (body.contact_info) {
+        verificationContext.contact_info = body.contact_info
+      }
+      if (body.partner_lead_id) {
+        verificationContext.partner_lead_id = body.partner_lead_id
+      }
+      if (body.referrer_site_id) {
+        verificationContext.referrer_site_id = body.referrer_site_id
+      }
+      if (body.referrer_code) {
+        verificationContext.referrer_code = body.referrer_code
+      }
+      if (body.referrer_rate) {
+        verificationContext.referrer_rate = body.referrer_rate
+      }
       const proof = await verification.requestVerification({
-        scope: 'adty.admin.site.lifecycle',
-        context: { site_id: 0, action: 'create' },
+        scope: 'adty.admin.site_create',
+        context: verificationContext,
         title: t('Confirm it is you'),
         description: t(
           'Opening a reseller site requires a fresh verification.'
         ),
       })
       if (!proof?.proof_token) return null
-      return createSite(body, intentRef.current.key, proof.proof_token)
+      return createSite(body, idempotencyKey, proof.proof_token)
     },
     onSuccess: (site) => {
       if (!site) return
@@ -289,7 +335,12 @@ export function OpenSiteDialog(props: {
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       void invalidateSidebarBadges(queryClient)
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) {
+        intentRef.current = null
+      }
+      handleServerError(error)
+    },
   })
 
   const canSubmit =

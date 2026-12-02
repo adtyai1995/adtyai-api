@@ -178,6 +178,24 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	common.ApiSuccess(c, resp)
 }
 
+// GetAdtyOwnerSiteTierProgress 返回站长当前等级、双条件达标进度、全部已启用等级及下一档目标。
+func GetAdtyOwnerSiteTierProgress(c *gin.Context) {
+	site, ok := adtyOwnerAccountingSite(c)
+	if !ok {
+		return
+	}
+	progress, err := service.GetAdtyOwnerSiteTierProgress(site.Id)
+	if err != nil {
+		if errors.Is(err, service.ErrAdtySiteNotFound) {
+			common.ApiErrorStatus(c, http.StatusNotFound, err)
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, progress)
+}
+
 // PutAdtyOwnerSite 改站点资料：PUT /api/adty/site/self {brand?, seo_index?, home_page_content?, legal_docs?}。
 func PutAdtyOwnerSite(c *gin.Context) {
 	site, ok := adtyOwnerSiteOr403(c)

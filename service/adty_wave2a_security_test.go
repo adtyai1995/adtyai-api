@@ -371,16 +371,16 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 	})
 
 	t.Run("adty.admin.site.lifecycle", func(t *testing.T) {
-		createOp := AdtyAdminSiteLifecycleOperation(0, "create")
-		assert.JSONEq(t, `{"site_id":0,"action":"create"}`, string(createOp.Context))
-		createBind, err := BindVerificationOperation(createOp)
+		tiersOp := AdtyAdminSiteLifecycleOperation(0, "tiers_update")
+		assert.JSONEq(t, `{"site_id":0,"action":"tiers_update"}`, string(tiersOp.Context))
+		tiersBind, err := BindVerificationOperation(tiersOp)
 		require.NoError(t, err)
-		createOmitted, err := BindVerificationOperation(VerificationOperation{
+		tiersOmitted, err := BindVerificationOperation(VerificationOperation{
 			Scope:   VerificationScopeAdtyAdminSiteLifecycle,
-			Context: json.RawMessage(`{"action":"create"}`),
+			Context: json.RawMessage(`{"action":"tiers_update"}`),
 		})
 		require.NoError(t, err)
-		assert.Equal(t, createBind.ContextHash, createOmitted.ContextHash)
+		assert.Equal(t, tiersBind.ContextHash, tiersOmitted.ContextHash)
 
 		closeBind, err := BindVerificationOperation(AdtyAdminSiteLifecycleOperation(9, "close"))
 		require.NoError(t, err)
@@ -390,13 +390,14 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 
 		for _, bad := range []string{
 			`{}`,
-			`{"site_id":1,"action":"create"}`,
-			`{"site_id":-1,"action":"create"}`,
+			`{"site_id":0,"action":"create"}`,
+			`{"site_id":1,"action":"tiers_update"}`,
+			`{"site_id":-1,"action":"tiers_update"}`,
 			`{"site_id":0,"action":"close"}`,
 			`{"site_id":0,"action":"delete"}`,
 			`{"site_id":-2,"action":"delete"}`,
 			`{"action":"close"}`,
-			`{"site_id":null,"action":"create"}`,
+			`{"site_id":null,"action":"tiers_update"}`,
 			`{"site_id":9,"action":"pause"}`,
 			`{"site_id":9,"action":"close","extra":true}`,
 		} {
@@ -406,6 +407,40 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 			})
 			assert.ErrorIs(t, bindErr, ErrVerificationContextInvalid, "context=%s", bad)
 		}
+	})
+
+	t.Run("adty.admin.site_create", func(t *testing.T) {
+		createOp := AdtyAdminSiteCreateOperation(AdtyAdminSiteCreateContext{
+			OwnerUsername: "newowner1",
+			Subdomain:     "ShopOne",
+			RootDomain:    "SITES.EXAMPLE.COM",
+			CostFactor:    "0.850000",
+			TierCode:      "std",
+			TierMode:      "AUTO",
+			ReferrerCode:  "ref88",
+			ReferrerRate:  "5.50",
+		})
+		b1, err := BindVerificationOperation(createOp)
+		require.NoError(t, err)
+		b2, err := BindVerificationOperation(VerificationOperation{
+			Scope:   VerificationScopeAdtyAdminSiteCreate,
+			Context: json.RawMessage(`{"owner_username":" newowner1 ","subdomain":"shopone","root_domain":"sites.example.com","cost_factor":"0.85","tier_code":"std","tier_mode":"auto","referrer_code":"REF88","referrer_rate":"5.5"}`),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, b1.ContextHash, b2.ContextHash)
+
+		tampered, err := BindVerificationOperation(AdtyAdminSiteCreateOperation(AdtyAdminSiteCreateContext{
+			OwnerUsername: "newowner1",
+			Subdomain:     "shopone",
+			RootDomain:    "sites.example.com",
+			CostFactor:    "0.5",
+			TierCode:      "std",
+			TierMode:      "auto",
+			ReferrerCode:  "REF88",
+			ReferrerRate:  "5.5",
+		}))
+		require.NoError(t, err)
+		assert.NotEqual(t, b1.ContextHash, tampered.ContextHash)
 	})
 
 	t.Run("adty.admin.reseller.settings_and_withdraw.settings", func(t *testing.T) {
@@ -505,7 +540,9 @@ func TestWave2AControlPlaneStepUpScopesBindingAndAuthz(t *testing.T) {
 	ops := []VerificationOperation{
 		TaskPluginUploadOperation("create", fmt.Sprintf("%x", sha256.Sum256([]byte("plugin-root")))),
 		AdtyAdminVoucherIssueOperation("main_user", "10", 1, 0, 0),
-		AdtyAdminSiteLifecycleOperation(0, "create"),
+		AdtyAdminSiteLifecycleOperation(0, "tiers_update"),
+		AdtyAdminSiteCreateOperation(AdtyAdminSiteCreateContext{OwnerUsername: "w2create"}),
+		AdtyAdminPartnerLeadApproveOperation(AdtyAdminPartnerLeadApproveContext{LeadID: 1}),
 		AdtyAdminResellerSettingsOperation(),
 		AdtyAdminWithdrawSettingsOperation(),
 		AdtyAdminBonusMethodWriteOperation(0, "main_rates"),

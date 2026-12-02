@@ -27,9 +27,42 @@ import { HOME_CONTAINER, HOME_PRIMARY_BUTTON } from './home-styles'
  * Referral card before the quick start. Hidden while the program is off or
  * its settings are unknown; without a default rate it promises no number.
  */
-export function AffiliateBanner(props: { open: boolean; rate: number | null }) {
+export function AffiliateBanner(props: {
+  open: boolean
+  rate: number | null
+  freezeDays?: number
+}) {
   const { t } = useTranslation()
   if (!props.open) return null
+  const freezeDays =
+    typeof props.freezeDays === 'number' &&
+    Number.isFinite(props.freezeDays) &&
+    props.freezeDays > 0
+      ? Math.floor(props.freezeDays)
+      : 0
+  let summaryText = ''
+  if (props.rate !== null) {
+    summaryText =
+      freezeDays > 0
+        ? t(
+            'Earn {{rate}}% of the paid consumption from people you invite, settled hourly and frozen for {{days}} days before auto-releasing.',
+            { rate: props.rate, days: freezeDays }
+          )
+        : t(
+            'Earn {{rate}}% of the paid consumption from people you invite, settled hourly with no freeze.',
+            { rate: props.rate }
+          )
+  } else {
+    summaryText =
+      freezeDays > 0
+        ? t(
+            'Earn a commission on the paid consumption from people you invite, settled hourly and frozen for {{days}} days before auto-releasing.',
+            { days: freezeDays }
+          )
+        : t(
+            'Earn a commission on the paid consumption from people you invite, settled hourly with no freeze.'
+          )
+  }
   return (
     <section aria-labelledby='affiliate-title' className='pb-24 md:pb-28'>
       <div className={HOME_CONTAINER}>
@@ -42,14 +75,7 @@ export function AffiliateBanner(props: { open: boolean; rate: number | null }) {
               {t('Invite friends, earn on their consumption')}
             </h2>
             <p className='text-muted-foreground mt-4 max-w-2xl text-[16px] leading-[1.8]'>
-              {props.rate !== null
-                ? t(
-                    'Earn {{rate}}% of the paid consumption from people you invite, settled hourly with no freeze.',
-                    { rate: props.rate }
-                  )
-                : t(
-                    'Earn a commission on the paid consumption from people you invite, settled hourly with no freeze.'
-                  )}
+              {summaryText}
             </p>
           </div>
           {props.rate !== null && (

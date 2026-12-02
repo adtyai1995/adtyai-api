@@ -506,6 +506,7 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		// 站长中心（任务 11.6、11.7）。接受协议不走站长中心的协议门。
 		{http.MethodPost, "/terms/accept", "profile:write", []gin.HandlerFunc{controller.AcceptAdtySiteTerms}},
 		{http.MethodGet, "/self", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSite}},
+		{http.MethodGet, "/tier-progress", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTierProgress}},
 		{http.MethodGet, "/archived-sites/:site_id/domains", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyArchivedWebsiteDomains}},
 		{http.MethodDelete, "/archived-sites/:site_id/domains/:id", "session", []gin.HandlerFunc{controller.DeleteAdtyArchivedWebsiteDomain}},
 		{http.MethodGet, "/archived-sites", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyArchivedOwnerSites}},
@@ -655,6 +656,8 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.GET("/:id/wallet-ledgers", controller.GetAdtyAdminSiteWalletLedger)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin", "session", "")
 	rootWallets.POST("/:id/margin", controller.PostAdtyAdminSiteMargin)
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin/debit", "session", "")
+	rootWallets.POST("/:id/margin/debit", controller.PostAdtyAdminSiteMarginDebit)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/status", "session", "")
 	rootWallets.PUT("/:id/status", controller.SetAdtyAdminSiteStatus)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/tier", "session", "")
@@ -674,18 +677,26 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	// R-49: 主站公开分站合作入口 + Root 招商意向/推荐关系/每小时结算运维路由
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/partner/public", "any", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/click", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/send-email-code", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/apply", "session", "")
 	apiRouter.GET("/adty/partner/public", controller.GetAdtyPartnerPublic)
 	apiRouter.POST("/adty/partner/click", middleware.AnonymousRequestBodyLimit(), middleware.ReferralClickCSRFGuard(), controller.PostAdtyPartnerClick)
+	apiRouter.POST("/adty/partner/send-email-code", middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerSendEmailVerification)
 	apiRouter.POST("/adty/partner/apply", middleware.AnonymousRequestBodyLimit(), middleware.TurnstileCheck(), controller.PostAdtyPartnerApply)
 
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/partner-leads", "scope", "option:read")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-leads/:id/approve", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-leads/:id/reject", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/sites/:id/partner-referral", "session", "")
+	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/partner-earnings", "scope", "option:read")
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/partner-commissions/:id/void", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/hourly-settlement/run", "session", "")
 	apiRouter.GET("/adty/admin/partner-leads", middleware.RootAuth(), controller.GetAdtyAdminPartnerLeads)
+	apiRouter.POST("/adty/admin/partner-leads/:id/approve", middleware.RootAuth(), controller.PostAdtyAdminPartnerLeadApprove)
 	apiRouter.POST("/adty/admin/partner-leads/:id/reject", middleware.RootAuth(), controller.PostAdtyAdminPartnerLeadReject)
 	rootWallets.PUT("/:id/partner-referral", controller.PutAdtyAdminSitePartnerReferral)
+	rootWallets.GET("/:id/partner-earnings", controller.GetAdtyAdminSitePartnerEarnings)
+	apiRouter.POST("/adty/admin/partner-commissions/:id/void", middleware.RootAuth(), controller.PostAdtyAdminPartnerCommissionVoid)
 	apiRouter.POST("/adty/admin/hourly-settlement/run", middleware.RootAuth(), controller.PostAdtyAdminHourlySettlementRun)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/vouchers", "session", "")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/vouchers/limit", "session", "")

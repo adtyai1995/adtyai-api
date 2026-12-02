@@ -23,8 +23,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   AdminSite,
+  AdminSitePartnerEarningItem,
+  AdminSitePartnerEarningRole,
   AdminSiteTierPrincipalAdjustResult,
   AdminSiteTierPrincipalView,
+  ApprovePartnerLeadPayload,
   FlaggedCustomer,
   PartnerLeadItem,
   ResellerSettings,
@@ -32,6 +35,7 @@ import type {
   ResellerUsage,
   SitePage,
   SiteReport,
+  SiteTier,
   TierPrincipalAdjustMode,
 } from '../types'
 import {
@@ -154,19 +158,7 @@ export async function saveResellerSettings(
   return readResellerSettings(res.data, res.status)
 }
 
-/** One site level (model.AdtySiteTier). Decimals are strings; an empty cost factor uses the default. */
-export type SiteTier = {
-  id?: number
-  code: string
-  name: string
-  min_effective_users: number
-  min_principal_usd: string
-  min_consumption_usd: string
-  cost_factor: string | null
-  deposit_usd: string
-  enabled: boolean
-  sort_order: number
-}
+export type { SiteTier } from '../types'
 
 export async function getSiteTiers(): Promise<SiteTier[]> {
   const res = await api.get<ApiResponse<SiteTier[]>>(`${BASE}/reseller/tiers`)
@@ -255,6 +247,22 @@ export async function getPartnerLeads(params: {
   return requireServerSuccess(res.data).data
 }
 
+export async function approvePartnerLead(
+  leadId: number,
+  payload: ApprovePartnerLeadPayload,
+  idempotencyKey: string,
+  proofToken: string
+): Promise<AdminSite> {
+  const res = await api.post<ApiResponse<AdminSite>>(
+    `${BASE}/partner-leads/${leadId}/approve`,
+    payload,
+    securityProofConfig(proofToken, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
+  )
+  return requireServerSuccess(res.data).data
+}
+
 export async function rejectPartnerLead(
   id: number,
   review_note: string,
@@ -268,6 +276,35 @@ export async function rejectPartnerLead(
   return requireServerSuccess(res.data).data
 }
 
+export async function getAdminSitePartnerEarnings(
+  siteId: number,
+  role: AdminSitePartnerEarningRole,
+  page: number,
+  pageSize: number
+): Promise<SitePage<AdminSitePartnerEarningItem>> {
+  const res = await api.get<ApiResponse<SitePage<AdminSitePartnerEarningItem>>>(
+    `${BASE}/sites/${siteId}/partner-earnings`,
+    {
+      params: { role, p: page, page_size: pageSize },
+    }
+  )
+  const data = requireServerSuccess(res.data).data
+  return { ...data, items: listOrEmpty(data.items) }
+}
+
+export async function voidAdminPartnerCommission(
+  commissionId: number,
+  reason: string,
+  proofToken: string
+): Promise<{ id: number; status: string }> {
+  const res = await api.post<ApiResponse<{ id: number; status: string }>>(
+    `${BASE}/partner-commissions/${commissionId}/void`,
+    { reason },
+    securityProofConfig(proofToken)
+  )
+  return requireServerSuccess(res.data).data
+}
+
 export async function updateSitePartnerReferral(
   siteId: number,
   payload: {
@@ -276,6 +313,7 @@ export async function updateSitePartnerReferral(
     rate_percent?: string
     clear_rate?: boolean
     stop?: boolean
+    void_pending?: boolean
     reason?: string
   },
   proofToken: string

@@ -52,6 +52,9 @@ export type SecurityProofScope =
   | 'adty.site_earning.review'
   | 'adty.gift_fulfillment.review'
   | 'adty.admin.site_margin'
+  | 'adty.admin.site_margin_debit'
+  | 'adty.admin.partner_lead_approve'
+  | 'adty.admin.site_create'
   | 'adty.site_withdrawal.review'
   | 'adty.site_partner_referral.update'
   | 'adty.epay.channel.write'
@@ -179,12 +182,49 @@ export type VerificationOperation =
       context?: Record<string, unknown>
     }
   | {
-      scope: 'adty.admin.site_margin'
+      scope: 'adty.admin.site_margin' | 'adty.admin.site_margin_debit'
       context: {
         site_id: number
         amount_usd: string
         reason: string
         idempotency_key: string
+      }
+    }
+  | {
+      scope: 'adty.admin.partner_lead_approve'
+      context: {
+        lead_id: number
+        subdomain?: string
+        clear_subdomain?: boolean
+        root_domain?: string
+        tier_code?: string
+        tier_mode?: string
+        cost_factor?: string
+        referrer_rate?: string
+        skip_referrer?: boolean
+        initial_margin_usd?: string
+        margin_reason?: string
+        review_note?: string
+        idempotency_key?: string
+      }
+    }
+  | {
+      scope: 'adty.admin.site_create'
+      context: {
+        owner_username: string
+        owner_email?: string
+        owner_display_name?: string
+        subdomain?: string
+        root_domain?: string
+        cost_factor?: string
+        tier_code?: string
+        tier_mode?: string
+        contact_info?: string
+        partner_lead_id?: number
+        referrer_site_id?: number
+        referrer_code?: string
+        referrer_rate?: string
+        idempotency_key?: string
       }
     }
   | {
@@ -207,6 +247,7 @@ export type VerificationOperation =
         rate_percent?: string
         clear_rate?: boolean
         stop?: boolean
+        void_pending?: boolean
         reason?: string
       }
     }
@@ -299,6 +340,7 @@ export type VerificationOperation =
               | 'anomaly_disposition_review'
               | 'team_registration_revoke'
               | 'partner_lead_reject'
+              | 'partner_commission_void'
             target_id: number
           }
     }
@@ -334,7 +376,6 @@ export type VerificationOperation =
       context: {
         site_id: number
         action:
-          | 'create'
           | 'close'
           | 'delete'
           | 'review'
@@ -391,6 +432,9 @@ export type VerificationOperation =
         | 'adty.site_earning.review'
         | 'adty.gift_fulfillment.review'
         | 'adty.admin.site_margin'
+        | 'adty.admin.site_margin_debit'
+        | 'adty.admin.partner_lead_approve'
+        | 'adty.admin.site_create'
         | 'adty.site_withdrawal.review'
         | 'adty.site_partner_referral.update'
         | 'adty.epay.channel.write'

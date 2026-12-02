@@ -208,9 +208,12 @@ func TestRound7P1_01_SitePartnerLockedRateAndZeroRateRefundClawback(t *testing.T
 		&model.AuditLog{},
 		&model.AuditIntent{},
 	)
+	setTestPartnerFreezeDays(t, 0)
 	r5 := decimal.NewFromInt(5)
 	r10 := decimal.NewFromInt(10)
 	r0 := decimal.Zero
+	require.NoError(t, db.Create(&model.User{Id: 9821, Username: "r7_ref_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 9822, Username: "r7_child_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
 	refSite := &model.AdtySite{Id: 983, Subdomain: "r7ref", OwnerUserId: 9821, Status: model.AdtySiteStatusActive}
 	childSite := &model.AdtySite{Id: 984, Subdomain: "r7child", OwnerUserId: 9822, Status: model.AdtySiteStatusActive, ReferrerSiteId: 983, ReferrerRate: &r5}
 	require.NoError(t, db.Create(refSite).Error)
@@ -265,10 +268,23 @@ func TestRound7P1_01_SitePartnerLockedRateAndZeroRateRefundClawback(t *testing.T
 	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSitePartner, "partner:983:984").First(&off).Error)
 	assert.True(t, off.PendingNegativeUSD.Equal(decimal.NewFromInt(60)), "expected $60 uncovered offset after $40 earnings debit under 0%% rate cap ($100 total), got %s", off.PendingNegativeUSD)
 
-	// Second refund in H4 under 0% rate must see netPriorCap = 0 and create no fabricated debt.
+	// Second refund in H4 under 0% rate must see netPriorCap = 0, persist a rate=0 lock row
+	// (preventing retroactive clawback on future rate raises), and incur zero debit/debt.
 	ok, err = settleSitePartnerHourTxWithCutoff(db, refSite, childSite, "2026-07-01T13", decimal.NewFromInt(-1000), "b5", 1040, true)
 	require.NoError(t, err)
-	assert.False(t, ok)
+	assert.True(t, ok)
+
+	var h4 model.ReferralCommission
+	require.NoError(t, db.Where("program_kind = ? AND hour_slot = ?", model.ReferralProgramSitePartner, "2026-07-01T13").First(&h4).Error)
+	assert.True(t, h4.Rate.IsZero(), "H4 lock row rate must be 0, got %s", h4.Rate)
+	assert.True(t, h4.CommissionAmount.IsZero(), "H4 lock row commission must be 0, got %s", h4.CommissionAmount)
+	assert.True(t, h4.BaseAmount.Equal(decimal.NewFromInt(-1000)), "H4 lock row base_amount must be -1000, got %s", h4.BaseAmount)
+	assert.Equal(t, "settled", h4.Status)
+
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", 983, model.AdtySiteWalletEarnings).First(&earn).Error)
+	assert.True(t, earn.Balance.Equal(decimal.NewFromInt(60)), "H4 zero-cap refund must not debit earnings, got %s", earn.Balance)
+	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSitePartner, "partner:983:984").First(&off).Error)
+	assert.True(t, off.PendingNegativeUSD.Equal(decimal.NewFromInt(60)), "H4 zero-cap refund must not add offset debt, got %s", off.PendingNegativeUSD)
 }
 
 func TestRound7P1_02_ClosedSiteInviteRiskHeldAndPendingCoverageClosure(t *testing.T) {

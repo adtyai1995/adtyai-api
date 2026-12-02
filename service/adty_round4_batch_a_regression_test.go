@@ -190,6 +190,20 @@ func TestRound4P1_06_PartnerRefundUsesRootCreatedAtAndClosedReferrerSettlesMargi
 		Day: "2026-06-01", Quota: quota120, Markup: 1.2, CostFactor: 1.0,
 		CreatedAt: slotStart + 60, Projected: true, HourSlot: slot, SettledAt: slotStart + 3600,
 	}).Error)
+	// Historical settled partner commission for the eligible root slot ($100 supply * 5% = $5).
+	priorComm := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
+		HourSlot:           slot,
+		ReferrerSiteId:     943,
+		ReferredSiteId:     944,
+		SupplyNetUSD:       decimal.NewFromInt(100),
+		RatePercent:        rate5,
+		GrossCommissionUSD: decimal.NewFromInt(5),
+		CreditedUSD:        decimal.NewFromInt(5),
+		Status:             "settled",
+		AvailableAt:        slotStart + 3600,
+		SettledAt:          slotStart + 3600,
+	})
+	require.NoError(t, db.Create(&priorComm).Error)
 	// Pre-bind root consumption happened BEFORE ReferrerBoundAt (NOT eligible).
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey: "r4p6_root_prebind", RootOperationKey: "r4p6_root_prebind", SiteId: 944, SiteOwnerUserId: 9422, UserId: 9429,
@@ -235,6 +249,7 @@ func TestRound4P1_07_DeferredPartnerCatchUpUsesSettledAtAndDualHoldClears(t *tes
 		&model.BillingOperation{},
 		&model.ReferralCommission{},
 	)
+	setTestPartnerFreezeDays(t, 0)
 	require.NoError(t, db.Create(&model.User{Id: 9431, Username: "r4_p7_ref", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.User{Id: 9432, Username: "r4_p7_child", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
 	loc := model.AdtyBusinessLocation(nil)
@@ -345,7 +360,7 @@ func TestRound4P1_09_10_ReferralAndSiteInviteNegativeClawbackAndCrossBucketOffse
 	now := time.Now().Unix()
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		OperationKey: "r4_ref_neg_A",
-		SiteId: 0, UserId: 9442, EventType: model.AdtyPrincipalEventTypeConsume, Direction: "refund",
+		SiteId:       0, UserId: 9442, EventType: model.AdtyPrincipalEventTypeConsume, Direction: "refund",
 		AmountUSD: decimal.NewFromInt(-500), CreatedAt: now - 10, Settled: false,
 	}).Error)
 
@@ -364,7 +379,7 @@ func TestRound4P1_09_10_ReferralAndSiteInviteNegativeClawbackAndCrossBucketOffse
 
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		OperationKey: "r4_ref_pos_B",
-		SiteId: 0, UserId: 9443, EventType: model.AdtyPrincipalEventTypeConsume, Direction: "consume",
+		SiteId:       0, UserId: 9443, EventType: model.AdtyPrincipalEventTypeConsume, Direction: "consume",
 		AmountUSD: decimal.NewFromInt(800), CreatedAt: now - 5, Settled: false,
 	}).Error)
 

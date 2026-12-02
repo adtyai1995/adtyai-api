@@ -180,6 +180,7 @@ export type ReferralRuleFieldItem = {
   label: string
   value: string
   min: number
+  max?: number
   error?: string
   hint?: string
   placeholder?: string
@@ -203,6 +204,7 @@ export function ReferralRuleFieldsGrid(props: {
             disabled={props.disabled}
             type='number'
             min={item.min}
+            max={item.max}
             step={1}
             placeholder={item.placeholder}
             aria-invalid={Boolean(item.error)}

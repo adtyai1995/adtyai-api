@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,52 @@ func setupB2ServiceTestDB(t *testing.T, tables ...any) *gorm.DB {
 		_ = sqlDB.Close()
 	})
 	return db
+}
+
+func setTestPartnerFreezeDays(t *testing.T, days int) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	prev := adty_setting.GetResellerSetting().PartnerReferralFreezeDays
+	require.NoError(t, model.ApplyOptionValues(map[string]string{
+		"adty_reseller_setting.partner_referral_freeze_days": strconv.Itoa(days),
+	}))
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if common.OptionMap == nil {
+			common.OptionMap = map[string]string{}
+		}
+		common.OptionMapRWMutex.Unlock()
+		_ = model.ApplyOptionValues(map[string]string{
+			"adty_reseller_setting.partner_referral_freeze_days": strconv.Itoa(prev),
+		})
+	})
+}
+
+func setTestReferralFreezeDays(t *testing.T, days int) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	prev := adty_setting.GetReferralSetting().FreezeDays
+	require.NoError(t, model.ApplyOptionValues(map[string]string{
+		"adty_referral_setting.freeze_days": strconv.Itoa(days),
+	}))
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if common.OptionMap == nil {
+			common.OptionMap = map[string]string{}
+		}
+		common.OptionMapRWMutex.Unlock()
+		_ = model.ApplyOptionValues(map[string]string{
+			"adty_referral_setting.freeze_days": strconv.Itoa(prev),
+		})
+	})
 }
 
 // B2-P0-02：GetAdtySitesOverview 仅查询 payment_orders 真实列并精确计算正常/部分退款/全额退款留存充值额。
@@ -185,6 +232,7 @@ func TestB2P005AndP102HourlySettlementHoldGuardAndReviewReleasePartner(t *testin
 		&model.BillingOperation{},
 		&model.AdtyAnomalyDisposition{},
 	)
+	setTestPartnerFreezeDays(t, 0)
 	now := time.Now().UTC().Unix()
 	day := time.Unix(now, 0).UTC().Format("2006-01-02")
 	slot := "2026-11-28T11"

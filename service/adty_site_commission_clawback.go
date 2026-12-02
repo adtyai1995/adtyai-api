@@ -13,6 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// adtySiteInviteCommissionAfterRefundTx runs inside the top-up refund transaction.
+// When converted commission funds are reclaimed back into the site margin wallet
+// (refundClawedSiteCommissionToFundingWalletsTx), the caller commits first and
+// triggers RefreshAdtySiteAutoTier outside the transaction via
+// model.AdtyAfterTopUpRefundCommitted (see service/adty_init.go).
 func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 || strings.TrimSpace(ext.TradeNo) == "" {
 		return nil
@@ -607,4 +612,16 @@ func consumeSiteCommissionHoldWithTypeTx(tx *gorm.DB, row *model.AdtySiteInviteC
 	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 	}).Error
+}
+
+// refreshAdtySiteAutoTierAfterMarginChange re-evaluates automatic site tier
+// outside a committed margin-wallet debit or refund transaction, logging errors
+// without rolling back the already-committed business operation.
+func refreshAdtySiteAutoTierAfterMarginChange(siteID int, reason string) {
+	if siteID <= 0 || model.DB == nil {
+		return
+	}
+	if _, err := RefreshAdtySiteAutoTier(siteID, time.Now().Unix()); err != nil {
+		common.SysLog(common.LogText("site tier: refresh after %s site %d: %s", reason, siteID, err.Error()))
+	}
 }

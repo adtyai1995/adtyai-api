@@ -49,6 +49,7 @@ import {
   createSiteInviteWithdrawal,
   fetchSiteInviteWithdrawQuote,
   freeCommissionAmountUnits,
+  frozenPendingCommissionAmountUnits,
   loadSiteInviteWithdrawals,
   loadSiteInviteWithdrawRules,
   SITE_INVITE_METHODS,
@@ -182,6 +183,11 @@ function SiteWithdrawForm(props: {
     (sum, row) => sum + freeCommissionAmountUnits(row, nowSeconds),
     0n
   )
+  const frozenPendingMicros = props.rows.reduce(
+    (sum, row) => sum + frozenPendingCommissionAmountUnits(row, nowSeconds),
+    0n
+  )
+  const frozenPending = Number(formatUsdUnits(frozenPendingMicros))
   let availableMicros = rowSumMicros
   if (serverNetMicros !== null) {
     availableMicros = serverNetMicros > 0n ? serverNetMicros : 0n
@@ -401,6 +407,13 @@ function SiteWithdrawForm(props: {
             amount: formatUsd(available, locale),
           })}
         </p>
+        {frozenPendingMicros > 0n && (
+          <p className='text-muted-foreground text-xs tabular-nums'>
+            {t('Pending release: {{amount}}', {
+              amount: formatUsd(frozenPending, locale),
+            })}
+          </p>
+        )}
         {pendingNegativeMicros > 0n && (
           <p className='text-muted-foreground text-xs tabular-nums'>
             {t('Pending negative offset: {{amount}} USD', {

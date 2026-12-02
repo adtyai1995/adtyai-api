@@ -20,15 +20,43 @@ const rateDisplay = computed(() => {
   return isZh.value ? '按推广员配置' : 'Per-affiliate rate'
 })
 
-const settlementDisplay = computed(() =>
-  isZh.value ? '每小时整点 · 0 冻结直结' : 'Hourly · Instant unlock'
-)
+const freezeDays = computed(() => {
+  const days = refInfo.value.freezeDays
+  return Number.isInteger(days) && days >= 0 ? days : 7
+})
 
-const settlementSub = computed(() =>
-  isZh.value
-    ? '每小时整点批量结算入账（实时展示当小时预估），扣除待抵扣负额后即可转余额或提现'
-    : 'Settled in hourly batches (with live current-hour estimates); immediately available for balance transfer or withdrawal after deducting any pending negative offsets'
-)
+const settlementDisplay = computed(() => {
+  const days = freezeDays.value
+  if (days > 0) {
+    return isZh.value
+      ? `每小时整点 · 冻结 ${days} 天`
+      : `Hourly · ${days}-day freeze`
+  }
+  return isZh.value ? '每小时整点 · 0 冻结直结' : 'Hourly · Instant unlock'
+})
+
+const settlementSub = computed(() => {
+  const days = freezeDays.value
+  if (days > 0) {
+    return isZh.value
+      ? `每小时整点批量结算（实时展示当小时预估），冻结 ${days} 天后自动释放入账（冻结期内退款优先冲减），扣除待抵扣负额后可转余额或提现`
+      : `Settled in hourly batches (with live current-hour estimates) and frozen for ${days} ${days === 1 ? 'day' : 'days'} before auto-releasing (refunds during the freeze offset pending commissions first); available for balance transfer or withdrawal after deducting any pending negative offsets`
+  }
+  return isZh.value
+    ? '每小时整点批量结算入账（实时展示当小时预估），无冻结期，扣除待抵扣负额后即可转余额或提现'
+    : 'Settled in hourly batches (with live current-hour estimates) with no freeze period; immediately available for balance transfer or withdrawal after deducting any pending negative offsets'
+})
+
+const transferSub = computed(() => {
+  if (freezeDays.value > 0) {
+    return isZh.value
+      ? '冻结期满释放入账、扣除待抵扣负额后免手续费即时转入（无最低门槛、免人工审核）'
+      : 'Fee-free instant transfer once released after the freeze period and net of any pending negative offsets (no minimum amount or manual approval)'
+  }
+  return isZh.value
+    ? '整点结算入账、扣除待抵扣负额后免手续费即时转入（无最低门槛、免人工审核）'
+    : 'Fee-free instant transfer after hourly settlement and net of any pending negative offsets (no minimum amount or manual approval)'
+})
 
 const cashMethodsDisplay = computed(() => {
   const methods = refInfo.value.withdrawMethods
@@ -132,13 +160,7 @@ const cashThresholdSub = computed(() => {
           <div class="adty-stat-value">
             {{ isZh ? '0 手续费 · 即时到账' : '0% Fee · Instant' }}
           </div>
-          <div class="adty-stat-sub">
-            {{
-              isZh
-                ? '入账后扣除待抵扣负额即无最低门槛、免人工审核转入'
-                : 'No minimum amount or manual approval after hourly settlement'
-            }}
-          </div>
+          <div class="adty-stat-sub">{{ transferSub }}</div>
         </div>
 
         <div class="adty-stat-box">

@@ -174,6 +174,7 @@ func TestRound2P1_03_PartnerReconcileOnReviewHoldClearMultiBatchAndOneXRefund(t 
 		&model.BillingOperation{},
 		&model.AdtyAnomalyDisposition{},
 	)
+	setTestPartnerFreezeDays(t, 0)
 	loc := model.AdtyBusinessLocation(nil)
 	slotTime := time.Date(2026, 11, 20, 10, 15, 0, 0, loc)
 	slot1 := slotTime.Format("2006-01-02T15")
