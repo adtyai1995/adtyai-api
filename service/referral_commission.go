@@ -1413,8 +1413,12 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		if commission.AffiliateId != affiliate.Id {
 			return common.NewMessage("Commission state changed concurrently, please retry")
 		}
-		if commission.Status != model.ReferralCommissionStatusRiskHeld {
-			return common.NewMessage("Only risk-held commissions can be released")
+		beforeStatus := commission.Status
+		if beforeStatus != model.ReferralCommissionStatusRiskHeld && beforeStatus != model.ReferralCommissionStatusPending {
+			return common.NewMessage("Only risk-held or matured pending commissions can be released")
+		}
+		if beforeStatus == model.ReferralCommissionStatusPending && commission.SettleAt > now {
+			return common.NewMessage("Commissions in freeze period cannot be released early")
 		}
 		account, err := lockReferralAccountTx(tx, commission.AffiliateId)
 		if err != nil {
@@ -1520,7 +1524,7 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		}
 		return recordReferralAuditTx(
 			tx, "commission_risk_release", affiliate.UserId, affiliate.Id, adminID, reason, ip, ua,
-			map[string]any{"commission_id": commission.Id, "status": model.ReferralCommissionStatusRiskHeld, "amount": amount.String()},
+			map[string]any{"commission_id": commission.Id, "status": beforeStatus, "amount": amount.String()},
 			map[string]any{"commission_id": commission.Id, "status": finalStatus, "amount": effective.String(), "offset_applied": offsetApplied.String()},
 		)
 	})

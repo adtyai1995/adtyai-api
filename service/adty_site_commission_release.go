@@ -1203,12 +1203,18 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 					marginChanged = true
 				}
 			}
+			if rawRow.OffsetAppliedUSD.IsPositive() {
+				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
+					return err
+				}
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-				"status":            model.AdtySiteCommissionClawedBack,
-				"clawed_usd":        row.AmountUSD,
-				"covered_usd":       decimal.Zero,
-				"earnings_hold_usd": decimal.Zero,
-				"margin_hold_usd":   decimal.Zero,
+				"status":             model.AdtySiteCommissionClawedBack,
+				"clawed_usd":         row.AmountUSD,
+				"offset_applied_usd": decimal.Zero,
+				"covered_usd":        decimal.Zero,
+				"earnings_hold_usd":  decimal.Zero,
+				"margin_hold_usd":    decimal.Zero,
 			}).Error; err != nil {
 				return err
 			}
@@ -1459,12 +1465,18 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 					return err
 				}
 			}
+			if rawRow.OffsetAppliedUSD.IsPositive() {
+				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
+					return err
+				}
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-				"status":            finalStatus,
-				"clawed_usd":        newClawed,
-				"covered_usd":       decimal.Zero,
-				"earnings_hold_usd": decimal.Zero,
-				"margin_hold_usd":   decimal.Zero,
+				"status":             finalStatus,
+				"clawed_usd":         newClawed,
+				"offset_applied_usd": decimal.Zero,
+				"covered_usd":        decimal.Zero,
+				"earnings_hold_usd":  decimal.Zero,
+				"margin_hold_usd":    decimal.Zero,
 			}).Error; err != nil {
 				return err
 			}
@@ -1488,9 +1500,15 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 					return err
 				}
 			} else {
+				if rawRow.OffsetAppliedUSD.IsPositive() {
+					if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
+						return err
+					}
+				}
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-					"status":     finalStatus,
-					"clawed_usd": newClawed,
+					"status":             finalStatus,
+					"clawed_usd":         newClawed,
+					"offset_applied_usd": decimal.Zero,
 				}).Error; err != nil {
 					return err
 				}

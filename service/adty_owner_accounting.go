@@ -419,6 +419,48 @@ func getAdtyCommissionOffsetTotalNegativeTx(tx *gorm.DB, scope, ownerKey string)
 	return total, nil
 }
 
+// restoreSiteInvitePendingNegativeTx restores previously offset cross-bucket debt
+// back into pending_negative_usd on the site-invite promoter bucket when an unreleased
+// commission that absorbed offset_applied_usd is voided. It intentionally does NOT
+// increment total_negative_usd so per-invitee refund clawback caps are never inflated.
+func restoreSiteInvitePendingNegativeTx(tx *gorm.DB, siteID, inviterID int, restoreUSD decimal.Decimal) error {
+	restoreUSD = restoreUSD.Round(8)
+	if tx == nil || siteID <= 0 || inviterID <= 0 || !restoreUSD.IsPositive() {
+		return nil
+	}
+	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
+	if err != nil || !hasTable {
+		return err
+	}
+	ownerKey := fmt.Sprintf("sinv:%d:%d:0", siteID, inviterID)
+	seed := model.AdtyCommissionOffset{
+		Scope:              model.AdtyCommissionOffsetScopeSiteInvite,
+		OwnerKey:           ownerKey,
+		PendingNegativeUSD: decimal.Zero,
+		TotalNegativeUSD:   decimal.Zero,
+	}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "scope"}, {Name: "owner_key"}},
+		DoNothing: true,
+	}).Create(&seed).Error; err != nil {
+		return err
+	}
+	var row model.AdtyCommissionOffset
+	if err := model.AdtyLockForUpdate(tx).
+		Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSiteInvite, ownerKey).
+		First(&row).Error; err != nil {
+		return err
+	}
+	base := row.PendingNegativeUSD.Round(8)
+	if base.IsNegative() {
+		base = decimal.Zero
+	}
+	next := base.Add(restoreUSD).Round(8)
+	return tx.Model(&model.AdtyCommissionOffset{}).
+		Where("id = ?", row.Id).
+		Update("pending_negative_usd", next).Error
+}
+
 // addSiteOwnerNegativeCarryTx adds deficitUSD (> 0) to (scope, ownerKey) in adty_commission_offsets.
 func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD decimal.Decimal) error {
 	deficitUSD = deficitUSD.Round(8)
@@ -769,7 +811,13 @@ func settleClosedSiteInviteOffsetsTx(tx *gorm.DB, site *model.AdtySite, refSuffi
 	commsByInviter := make(map[int][]*model.ReferralCommission)
 	for i := range commRows {
 		uid := commRows[i].AffiliateUserId
-		if uid > 0 {
+		if uid > 0 && commRows[i].Status == model.AdtySiteCommissionAvailable {
+			commsByInviter[uid] = append(commsByInviter[uid], &commRows[i])
+		}
+	}
+	for i := range commRows {
+		uid := commRows[i].AffiliateUserId
+		if uid > 0 && commRows[i].Status != model.AdtySiteCommissionAvailable {
 			commsByInviter[uid] = append(commsByInviter[uid], &commRows[i])
 		}
 	}

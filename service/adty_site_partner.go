@@ -1914,16 +1914,12 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		cumGross := cumSupply.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 		if rawDeltaSupply.IsPositive() && existing.SupplyNetUSD.IsNegative() && existing.GrossCommissionUSD.GreaterThan(priorGross) {
 			// Prior negative batch(es) in this slot were capped by netCap (leaving
-			// existing.GrossCommissionUSD above SupplyNetUSD*rate); only credit positive
-			// net cumulative commission above what was already settled so neither
-			// over-crediting nor swallowing valid same-hour spend can occur.
-			if !cumGross.IsPositive() {
+			// existing.GrossCommissionUSD above SupplyNetUSD*rate); always settle the
+			// positive delta above existing.GrossCommissionUSD so multi-batch same-hour
+			// recovery matches single-batch settlement even while cumGross <= 0.
+			grossUSD = cumGross.Sub(existing.GrossCommissionUSD).Round(8)
+			if grossUSD.IsNegative() {
 				grossUSD = decimal.Zero
-			} else {
-				grossUSD = cumGross.Sub(existing.GrossCommissionUSD).Round(8)
-				if grossUSD.IsNegative() {
-					grossUSD = decimal.Zero
-				}
 			}
 		} else {
 			grossUSD = cumGross.Sub(priorGross)

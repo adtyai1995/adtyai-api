@@ -4029,6 +4029,7 @@
     "Only risk-held or covered commissions can be released": "仅风控暂扣或已覆盖状态的佣金可以放行",
     "Only risk-held or covered commissions can be voided": "仅风控暂扣或已覆盖状态的佣金可以作废",
     "Only risk-held or matured covered commissions can be released": "仅风控暂扣或已到期且已覆盖的佣金可以放行",
+    "Only risk-held or matured pending commissions can be released": "仅支持放行风控待审或冻结期已满的待结算佣金",
     "Only risk-held or pending-coverage commissions can be released": "仅风控暂扣或待覆盖状态的佣金支持放行覆盖",
     "Only risk-held or pending-coverage commissions can be voided": "仅风控暂扣或待覆盖状态的佣金支持作废核销",
     "Only risk-held, pending-coverage, or covered commissions can be released": "仅风控暂扣、待覆盖或已覆盖状态的佣金支持放行",

@@ -85,7 +85,28 @@ const CLOSED_SITE_COMMISSION_STATUSES: ReferralCommissionStatus[] = [
   'clawed_back',
 ]
 
-function isActionableCommissionStatus(
+function canReleaseCommission(
+  programKind: AdminReferralCommissionProgramKind,
+  row: AdminReferralCommission
+): boolean {
+  if (programKind === 'site_invite_closed') {
+    return (
+      row.status === 'risk_held' ||
+      row.status === 'pending_coverage' ||
+      row.status === 'covered'
+    )
+  }
+  if (row.status === 'risk_held') {
+    return true
+  }
+  if (row.status === 'pending') {
+    const nowSec = Math.floor(Date.now() / 1000)
+    return (row.settle_at ?? 0) <= nowSec
+  }
+  return false
+}
+
+function canVoidCommission(
   programKind: AdminReferralCommissionProgramKind,
   status: string
 ): boolean {
@@ -338,63 +359,73 @@ export function CommissionsPanel(props: {
             header: t('Actions'),
             className: 'text-right',
             cellClassName: 'text-right whitespace-nowrap',
-            cell: (row: AdminReferralCommission) =>
-              isActionableCommissionStatus(programKind, row.status) ? (
+            cell: (row: AdminReferralCommission) => {
+              const showRelease = canReleaseCommission(programKind, row)
+              const showVoid = canVoidCommission(programKind, row.status)
+              if (!showRelease && !showVoid) {
+                return null
+              }
+              return (
                 <div className='flex justify-end gap-1'>
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    disabled={
-                      riskActionMutation.isPending || verification.isActive
-                    }
-                    onClick={() => {
-                      const amount = formatUsd(
-                        Number(row.commission_amount ?? 0),
-                        locale
-                      )
-                      setPendingAction({
-                        id: row.id,
-                        amountUsd: Number(row.commission_amount ?? 0),
-                        action: 'release',
-                        description: isClosedSiteMode
-                          ? t(
-                              'Release this closed-site invite commission ({{amount}}) into withdrawable balance?',
-                              { amount }
-                            )
-                          : undefined,
-                      })
-                    }}
-                  >
-                    {t('Release')}
-                  </Button>
-                  <Button
-                    size='sm'
-                    variant='destructive'
-                    disabled={
-                      riskActionMutation.isPending || verification.isActive
-                    }
-                    onClick={() => {
-                      const amount = formatUsd(
-                        Number(row.commission_amount ?? 0),
-                        locale
-                      )
-                      setPendingAction({
-                        id: row.id,
-                        amountUsd: Number(row.commission_amount ?? 0),
-                        action: 'void',
-                        description: isClosedSiteMode
-                          ? t(
-                              'Permanently void or write off this closed-site invite commission ({{amount}})? This cannot be undone.',
-                              { amount }
-                            )
-                          : undefined,
-                      })
-                    }}
-                  >
-                    {t('Void')}
-                  </Button>
+                  {showRelease && (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={
+                        riskActionMutation.isPending || verification.isActive
+                      }
+                      onClick={() => {
+                        const amount = formatUsd(
+                          Number(row.commission_amount ?? 0),
+                          locale
+                        )
+                        setPendingAction({
+                          id: row.id,
+                          amountUsd: Number(row.commission_amount ?? 0),
+                          action: 'release',
+                          description: isClosedSiteMode
+                            ? t(
+                                'Release this closed-site invite commission ({{amount}}) into withdrawable balance?',
+                                { amount }
+                              )
+                            : undefined,
+                        })
+                      }}
+                    >
+                      {t('Release')}
+                    </Button>
+                  )}
+                  {showVoid && (
+                    <Button
+                      size='sm'
+                      variant='destructive'
+                      disabled={
+                        riskActionMutation.isPending || verification.isActive
+                      }
+                      onClick={() => {
+                        const amount = formatUsd(
+                          Number(row.commission_amount ?? 0),
+                          locale
+                        )
+                        setPendingAction({
+                          id: row.id,
+                          amountUsd: Number(row.commission_amount ?? 0),
+                          action: 'void',
+                          description: isClosedSiteMode
+                            ? t(
+                                'Permanently void or write off this closed-site invite commission ({{amount}})? This cannot be undone.',
+                                { amount }
+                              )
+                            : undefined,
+                        })
+                      }}
+                    >
+                      {t('Void')}
+                    </Button>
+                  )}
                 </div>
-              ) : null,
+              )
+            },
           },
         ]
       : []),
