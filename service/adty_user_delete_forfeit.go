@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -433,13 +434,21 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			}
 			settledAmt := inv.WithdrawnUSD.Add(inv.ConvertedUSD).Round(8)
 			if settledAmt.IsPositive() {
+				// R10-P1-02: Preserve partially-settled site_invite commissions in terminal
+				// zero-hold available state with covered_usd aligned to settledAmt (never
+				// regress back to covered, which would deadlock archived-owner refunds/deletion).
+				updates := map[string]any{
+					"status":            model.AdtySiteCommissionAvailable,
+					"commission_amount": settledAmt,
+					"covered_usd":       settledAmt,
+					"earnings_hold_usd": decimal.Zero,
+					"margin_hold_usd":   decimal.Zero,
+				}
+				if c.AvailableAt <= 0 {
+					updates["available_at"] = time.Now().Unix()
+				}
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
-					Updates(map[string]any{
-						"status":            model.AdtySiteCommissionCovered,
-						"commission_amount": settledAmt,
-						"earnings_hold_usd": decimal.Zero,
-						"margin_hold_usd":   decimal.Zero,
-					}).Error; err != nil {
+					Updates(updates).Error; err != nil {
 					return err
 				}
 				continue
@@ -447,6 +456,7 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
 				Updates(map[string]any{
 					"status":            model.ReferralCommissionStatusVoid,
+					"covered_usd":       decimal.Zero,
 					"earnings_hold_usd": decimal.Zero,
 					"margin_hold_usd":   decimal.Zero,
 				}).Error; err != nil {

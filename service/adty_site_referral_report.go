@@ -82,7 +82,7 @@ type adtySiteReferralUserSummary struct {
 }
 
 func classifySiteInviteCommissionRow(row *model.AdtySiteInviteCommission, now time.Time) (pending, available, netEarned decimal.Decimal) {
-	if row == nil {
+	if row == nil || row.Status == model.ReferralCommissionStatusVoid {
 		return decimal.Zero, decimal.Zero, decimal.Zero
 	}
 	netEarned = row.AmountUSD.Sub(row.ClawedUSD)
@@ -121,6 +121,8 @@ func siteInviteCommissionCoverageStatus(row *model.AdtySiteInviteCommission) str
 		return model.AdtySiteCommissionRiskHeld
 	case model.AdtySiteCommissionClawedBack:
 		return model.AdtySiteCommissionClawedBack
+	case model.ReferralCommissionStatusVoid:
+		return model.ReferralCommissionStatusVoid
 	default:
 		return model.AdtySiteCommissionCovered
 	}
@@ -582,7 +584,7 @@ func ListAdtyOwnerSiteReferralCommissions(siteID int, status, q string, offset, 
 	case "", "all":
 	case "pending":
 		query = query.Where("status IN ?", []string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld, model.AdtySiteCommissionCovered})
-	case model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld, model.AdtySiteCommissionCovered, model.AdtySiteCommissionAvailable, model.AdtySiteCommissionClawedBack:
+	case model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld, model.AdtySiteCommissionCovered, model.AdtySiteCommissionAvailable, model.AdtySiteCommissionClawedBack, model.ReferralCommissionStatusVoid:
 		query = query.Where("status = ?", trimmedStatus)
 	default:
 		return nil, 0, common.NewMessage("Invalid parameters")

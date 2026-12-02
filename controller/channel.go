@@ -1085,6 +1085,15 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return common.NewMessage("Channel cannot be empty")
 	}
+	// R10-P2-06: Enforce the 23-type active catalog on creation and 27 retained
+	// backend constants on update so retired/unknown integer channel types cannot be persisted.
+	if isAdd {
+		if !constant.IsActiveChannelType(channel.Type) {
+			return common.NewMessage("Invalid parameters")
+		}
+	} else if channel.Type != 0 && !constant.IsSupportedChannelType(channel.Type) {
+		return common.NewMessage("Invalid parameters")
+	}
 
 	if cost := channel.SupplyCostMultiplier; cost != nil && (math.IsNaN(*cost) || math.IsInf(*cost, 0) || *cost < 0 || decimal.NewFromFloat(*cost).Exponent() < -3) {
 		return common.NewMessage("Enter a non-negative multiplier with up to three decimal places.")

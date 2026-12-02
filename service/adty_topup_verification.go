@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -260,7 +259,7 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 
 // adtyBindTopUpOperation validates and normalizes a finance write context
 // for BindVerificationOperation.
-func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw json.RawMessage) (any, bool) {
+func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, raw common.RawMessage) (any, bool) {
 	switch scope {
 	case VerificationScopeAdtyTopUpManualComplete:
 		var context AdtyTopUpManualCompleteContext

@@ -726,6 +726,31 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 		if err := tx.Model(&model.ReferralAffiliate{}).Where("id = ?", aff.Id).Updates(updates).Error; err != nil {
 			return err
 		}
+		// R10-P1-03: Immediately release any covered commissions held while this affiliate's
+		// settlement was frozen (canonical lock order: AdtySite -> ReferralAffiliate -> ReferralCommission(id ASC)).
+		if input.Action == "restore_settlement" {
+			var coveredRows []model.ReferralCommission
+			if err := model.AdtyLockForUpdate(tx).
+				Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND status = ?",
+					model.ReferralProgramSiteInvite, siteID, targetUserID, model.AdtySiteCommissionCovered).
+				Order("id ASC").
+				Find(&coveredRows).Error; err != nil {
+				return err
+			}
+			nowUnix := time.Now().Unix()
+			for _, cr := range coveredRows {
+				cUpdates := map[string]any{
+					"status":           model.AdtySiteCommissionAvailable,
+					"observation_days": int64(0),
+				}
+				if cr.AvailableAt <= 0 {
+					cUpdates["available_at"] = nowUnix
+				}
+				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", cr.Id).Updates(cUpdates).Error; err != nil {
+					return err
+				}
+			}
+		}
 		// R2-P2-15: Notify the affected promoter via in-app notice (and site email after commit)
 		// when their affiliate status is disabled or their effective commission rate is lowered.
 		var siteRateRow model.AdtySiteReferralRate

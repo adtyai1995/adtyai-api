@@ -158,7 +158,7 @@ func calculateAudioQuotaDecimal(info QuotaInfo, toolSurcharge decimal.Decimal) d
 }
 
 func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
-	return common.QuotaFromDecimalChecked(calculateAudioQuotaDecimal(info, decimal.Zero))
+	return common.QuotaFromPositiveDecimalChecked(calculateAudioQuotaDecimal(info, decimal.Zero))
 }
 
 func normalizeAudioUsageDetails(promptTokens, completionTokens, rawTotal, rawTextIn, rawAudioIn, rawTextOut, rawAudioOut int) (textIn, audioIn, textOut, audioOut, total int) {
@@ -895,7 +895,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	} else {
 		quotaDecimal := calculateAudioQuotaDecimal(quotaInfo, toolSummary.ToolCallSurchargeQuota)
 		var clamp *common.QuotaClamp
-		quota, clamp = common.QuotaFromDecimalChecked(quotaDecimal)
+		quota, clamp = common.QuotaFromPositiveDecimalChecked(quotaDecimal)
 		noteQuotaClamp(relayInfo, clamp)
 	}
 

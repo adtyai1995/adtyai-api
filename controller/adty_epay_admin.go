@@ -387,6 +387,25 @@ func ReplaceAdtyEpayChannel(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "replace")) == nil {
 		return
 	}
+	// R10-P2-01: When enabling an existing replacement target channel, run the same
+	// credential-decrypt and gateway URL/HTTPS/SSRF validation as SetAdtyEpayChannelStatus
+	// BEFORE entering the DB transaction, and pin ConfigVersion to eliminate TOCTOU.
+	if req.NewChannel == nil && req.TargetChannelID > 0 && req.EnableTarget {
+		target, getErr := model.GetAdtyEpayChannel(req.TargetChannelID)
+		if getErr != nil {
+			writeAdtyEpayAdminError(c, getErr)
+			return
+		}
+		if target.CredentialDecryptErr {
+			common.ApiErrorT(c, "Cannot enable this payment channel because its stored credentials cannot be decrypted. Re-enter the credentials first")
+			return
+		}
+		if _, urlErr := service.ValidateEpayGatewayURLForSignType(target.GatewayURL, target.EffectiveSignType()); urlErr != nil {
+			common.ApiError(c, urlErr)
+			return
+		}
+		opts.ExpectedTargetConfigVersion = target.ConfigVersion
+	}
 	res, err := model.ReplaceAdtyEpayChannel(id, opts)
 	if err != nil {
 		writeAdtyEpayAdminError(c, err)

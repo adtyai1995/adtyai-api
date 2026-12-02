@@ -658,11 +658,6 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 			key := ticketTranslationKey(m.Id)
 			keys[key] = i
 			translationKeys = append(translationKeys, key)
-			// GAP-P2-11: Only show implicit pending status when auto_translate_tickets is enabled;
-			// when disabled, avoid leaving replies permanently stuck in pending.
-			if autoTranslateTickets {
-				messages[i].TranslationStatus = model.AdtyTranslationPending
-			}
 		}
 	}
 	if len(translationKeys) > 0 {
@@ -671,8 +666,13 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 			return nil, err
 		}
 		for _, head := range heads {
+			// R10-P2-03: Never expose stuck pending status when auto_translate_tickets
+			// is disabled; historical replies without a head row never get synthesized pending.
+			if !autoTranslateTickets && head.Status == model.AdtyTranslationPending {
+				continue
+			}
 			m := &messages[keys[head.ObjectKey]]
-			m.TranslationStatus, m.English = head.Status, head.English
+			m.TranslationStatus, m.English, m.HumanEdited = head.Status, head.English, head.HumanEdited
 		}
 	}
 	images := []model.AdtyTicketImage{}

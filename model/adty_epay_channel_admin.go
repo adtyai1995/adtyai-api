@@ -352,11 +352,12 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 
 // AdtyEpayChannelReplaceOptions describes how to replace an existing payment channel.
 type AdtyEpayChannelReplaceOptions struct {
-	TargetChannelID int
-	NewChannel      *AdtyEpayChannel
-	DeleteOld       bool
-	EnableTarget    bool
-	ActorID         int
+	TargetChannelID             int
+	NewChannel                  *AdtyEpayChannel
+	DeleteOld                   bool
+	EnableTarget                bool
+	ActorID                     int
+	ExpectedTargetConfigVersion int64
 }
 
 // AdtyEpayChannelReplaceResult summarizes a payment channel replacement.
@@ -415,6 +416,9 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 				return common.NewMessage("The replacement payment channel is revoked or missing credentials")
 			}
 			if opts.EnableTarget {
+				if opts.ExpectedTargetConfigVersion > 0 && targetChannel.ConfigVersion != opts.ExpectedTargetConfigVersion {
+					return common.NewMessage("Channel configuration changed, please retry")
+				}
 				if targetChannel.CredentialDecryptErr {
 					return common.NewMessage("Cannot enable this payment channel because its stored credentials cannot be decrypted. Re-enter the credentials first")
 				}

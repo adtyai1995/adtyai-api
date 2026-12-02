@@ -295,6 +295,23 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 	if strings.HasPrefix(compact, "//") {
 		return common.NewMessage("Home page URL must start with https://")
 	}
+	if !strings.HasPrefix(lower, "<") {
+		if strings.HasPrefix(lower, "http:") {
+			return common.NewMessage("Home page URL must start with https://")
+		}
+		if strings.HasPrefix(lower, "https:") {
+			if !strings.HasPrefix(lower, "https://") {
+				return common.NewMessage("Home page URL must start with https://")
+			}
+			parsed, err := url.Parse(compact)
+			if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
+				return common.NewMessage("Home page URL must start with https://")
+			}
+			if adtyIsPlatformDomainHost(parsed.Hostname()) {
+				return common.NewMessage("Home page URL cannot point to a platform domain")
+			}
+		}
+	}
 	if !strings.HasPrefix(rawHome, "<") && !strings.ContainsAny(rawHome, " \t\r\n") {
 		cleanHome := strings.TrimSpace(adtyStripBrandControlChars(rawHome))
 		if colon := strings.IndexByte(cleanHome, ':'); colon > 0 {

@@ -537,6 +537,17 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	if defErr != nil && firstErr == nil {
 		firstErr = defErr
 	}
+	// R10-P1-03 / R10-P1-04: Release covered site_invite commissions for active affiliates
+	// and net any pending sinv: negative offsets on closed sites against unreserved holds.
+	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(nowUnix, 0)); relErr != nil {
+		common.SysError(common.LogText("hourly settlement release site invite commissions failed: %s", relErr.Error()))
+		if firstErr == nil {
+			firstErr = relErr
+		}
+	}
+	if netErr := settleClosedSitesPendingInviteOffsets(0, fmt.Sprintf("hourly-%d", nowUnix)); netErr != nil && firstErr == nil {
+		firstErr = netErr
+	}
 
 	return summary, firstErr
 }
@@ -612,6 +623,9 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
 		common.SysError(common.LogText("close flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
 	}
+	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
+		common.SysError(common.LogText("close flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
+	}
 
 	return firstErr
 }
@@ -670,14 +684,23 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
 		common.SysError(common.LogText("post-close tail flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
 	}
+	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
+		common.SysError(common.LogText("post-close tail flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
+	}
 	// Settle any final in-flight negative offsets left after post-close tail flush.
+	// Run closed-site sinv: netting FIRST (canonical order: AdtySite -> ReferralCommission -> AdtySiteWallet -> AdtyCommissionOffset)
+	// so released frozen holds can also help settle any owner residual negative debt.
 	if negErr := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		res := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).Limit(1).Find(&site)
 		if res.Error != nil || res.RowsAffected == 0 {
 			return res.Error
 		}
-		return settleAdtySiteCloseResidualNegativeTx(tx, &site, fmt.Sprintf("tail-%d", now))
+		tailRef := fmt.Sprintf("tail-%d", now)
+		if err := settleClosedSiteInviteOffsetsTx(tx, &site, tailRef); err != nil {
+			return err
+		}
+		return settleAdtySiteCloseResidualNegativeTx(tx, &site, tailRef)
 	}); negErr != nil {
 		common.SysError(common.LogText("post-close tail residual negative settlement failed site=%d: %s", siteID, negErr.Error()))
 		if firstErr == nil {

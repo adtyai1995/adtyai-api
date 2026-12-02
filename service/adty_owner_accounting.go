@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -649,4 +651,245 @@ func ownerEarningsWalletTx(tx *gorm.DB, siteID, ownerID int, wallet *model.AdtyS
 // wallet deducting cross-bucket PendingNegativeUSD without acquiring FOR UPDATE locks.
 func ownerEarningsWalletReadOnlyTx(tx *gorm.DB, siteID, ownerID int, wallet *model.AdtySiteWallet) (decimal.Decimal, decimal.Decimal, error) {
 	return ownerEarningsWalletWithLockTx(tx, siteID, ownerID, wallet, false)
+}
+
+// settleClosedSiteInviteOffsetsTx nets any pending negative site_invite offsets
+// (sinv:<siteID>:<inviterID>:*) on an already-closed site against unreserved
+// (free) holds on that inviter's available/covered invite commissions, returning
+// the netted frozen holds to the archived owner's earnings/margin wallets so
+// neither frozen funds nor margin refunds/deletion remain permanently deadlocked
+// (R10-P1-04). Caller MUST already hold the AdtySite lock; acquires locks in
+// canonical order: AdtySite -> ReferralCommission(id ASC) -> AdtySiteWallet(earnings -> margin) -> AdtyCommissionOffset(owner_key ASC).
+func settleClosedSiteInviteOffsetsTx(tx *gorm.DB, site *model.AdtySite, refSuffix string) error {
+	if tx == nil || site == nil || site.Id <= 0 || site.Status != model.AdtySiteStatusClosed {
+		return nil
+	}
+	hasOffsetTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
+	if err != nil || !hasOffsetTable {
+		return err
+	}
+	hasCommTable, err := model.AdtyTableExists(tx, &model.ReferralCommission{})
+	if err != nil || !hasCommTable {
+		return err
+	}
+	hasWalletTable, err := model.AdtyTableExists(tx, &model.AdtySiteWallet{})
+	if err != nil || !hasWalletTable {
+		return err
+	}
+	sinvPrefix := fmt.Sprintf("sinv:%d:%%", site.Id)
+	var offsetCount int64
+	if err := tx.Model(&model.AdtyCommissionOffset{}).
+		Where("scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
+			model.AdtyCommissionOffsetScopeSiteInvite, sinvPrefix).
+		Count(&offsetCount).Error; err != nil {
+		return err
+	}
+	if offsetCount == 0 {
+		return nil
+	}
+	// Canonical lock order: ReferralCommission(id ASC) -> AdtySiteWallet(earnings -> margin) -> AdtyCommissionOffset(owner_key ASC).
+	var commRows []model.ReferralCommission
+	if err := model.AdtyLockForUpdate(tx).
+		Where("program_kind = ? AND site_id = ? AND status IN ?",
+			model.ReferralProgramSiteInvite, site.Id,
+			[]string{model.AdtySiteCommissionAvailable, model.AdtySiteCommissionCovered}).
+		Order("id ASC").
+		Find(&commRows).Error; err != nil {
+		return err
+	}
+	if len(commRows) == 0 {
+		return nil
+	}
+	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
+	var offsetRows []model.AdtyCommissionOffset
+	if err := model.AdtyLockForUpdate(tx).
+		Where("scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
+			model.AdtyCommissionOffsetScopeSiteInvite, sinvPrefix).
+		Order("owner_key ASC").
+		Find(&offsetRows).Error; err != nil {
+		return err
+	}
+	if len(offsetRows) == 0 {
+		return nil
+	}
+
+	offsetsByInviter := make(map[int][]*model.AdtyCommissionOffset)
+	inviterIDs := make([]int, 0)
+	for i := range offsetRows {
+		parts := strings.Split(offsetRows[i].OwnerKey, ":")
+		if len(parts) != 4 || parts[0] != "sinv" {
+			continue
+		}
+		parsedSiteID, sErr := strconv.Atoi(parts[1])
+		inviterID, uErr := strconv.Atoi(parts[2])
+		if sErr != nil || uErr != nil || parsedSiteID != site.Id || inviterID <= 0 {
+			continue
+		}
+		if _, exists := offsetsByInviter[inviterID]; !exists {
+			inviterIDs = append(inviterIDs, inviterID)
+		}
+		offsetsByInviter[inviterID] = append(offsetsByInviter[inviterID], &offsetRows[i])
+	}
+	sort.Ints(inviterIDs)
+
+	commsByInviter := make(map[int][]*model.ReferralCommission)
+	for i := range commRows {
+		uid := commRows[i].AffiliateUserId
+		if uid > 0 {
+			commsByInviter[uid] = append(commsByInviter[uid], &commRows[i])
+		}
+	}
+
+	refSuffix = strings.TrimSpace(refSuffix)
+	if refSuffix == "" {
+		refSuffix = "close"
+	}
+
+	for _, inviterID := range inviterIDs {
+		invOffsets := offsetsByInviter[inviterID]
+		invComms := commsByInviter[inviterID]
+		if len(invOffsets) == 0 || len(invComms) == 0 {
+			continue
+		}
+		pendingNeg := decimal.Zero
+		for _, off := range invOffsets {
+			if off.PendingNegativeUSD.IsPositive() {
+				pendingNeg = pendingNeg.Add(off.PendingNegativeUSD.Round(8))
+			}
+		}
+		pendingNeg = pendingNeg.Round(8)
+		if !pendingNeg.IsPositive() {
+			continue
+		}
+		totalNetted := decimal.Zero
+		for _, raw := range invComms {
+			if !pendingNeg.IsPositive() {
+				break
+			}
+			inv := raw.ToAdtySiteInviteCommission()
+			free := siteInviteCommissionFree(&inv).Round(8)
+			if !free.IsPositive() {
+				continue
+			}
+			take := decimal.Min(pendingNeg, free).Round(8)
+			if !take.IsPositive() {
+				continue
+			}
+			idemBase := fmt.Sprintf("csn:%s:%s", refSuffix, inv.ClawedUSD.StringFixed(4))
+			if err := consumeSiteCommissionHoldTx(tx, &inv, take, true, idemBase); err != nil {
+				return err
+			}
+			newClawed := inv.ClawedUSD.Add(take).Round(8)
+			newCovered := inv.CoveredUSD.Sub(take).Round(8)
+			if newCovered.IsNegative() {
+				newCovered = decimal.Zero
+			}
+			remHold := inv.EarningsHoldUSD.Add(inv.MarginHoldUSD).Round(8)
+			settled := inv.WithdrawnUSD.Add(inv.ConvertedUSD).Round(8)
+			updates := map[string]any{
+				"clawed_usd":        newClawed,
+				"covered_usd":       newCovered,
+				"earnings_hold_usd": inv.EarningsHoldUSD,
+				"margin_hold_usd":   inv.MarginHoldUSD,
+			}
+			if !remHold.IsPositive() && !settled.IsPositive() && !inv.FrozenUSD.IsPositive() {
+				updates["status"] = model.AdtySiteCommissionClawedBack
+			} else if inv.Status == model.AdtySiteCommissionCovered && !remHold.IsPositive() && !inv.FrozenUSD.IsPositive() {
+				updates["status"] = model.AdtySiteCommissionAvailable
+			}
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", inv.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+			pendingNeg = pendingNeg.Sub(take).Round(8)
+			totalNetted = totalNetted.Add(take).Round(8)
+		}
+		if !totalNetted.IsPositive() {
+			continue
+		}
+		toApply := totalNetted
+		for _, off := range invOffsets {
+			if !toApply.IsPositive() {
+				break
+			}
+			pending := off.PendingNegativeUSD.Round(8)
+			if !pending.IsPositive() {
+				continue
+			}
+			take := decimal.Min(toApply, pending).Round(8)
+			nextPending := pending.Sub(take).Round(8)
+			if nextPending.IsNegative() {
+				nextPending = decimal.Zero
+			}
+			if err := tx.Model(&model.AdtyCommissionOffset{}).
+				Where("id = ?", off.Id).
+				Update("pending_negative_usd", nextPending).Error; err != nil {
+				return err
+			}
+			toApply = toApply.Sub(take).Round(8)
+		}
+	}
+	return nil
+}
+
+// settleClosedSitesPendingInviteOffsets scans closed sites with positive
+// site_invite pending_negative_usd offsets (or onlySiteID when > 0) and runs
+// settleClosedSiteInviteOffsetsTx in clean per-site transactions.
+func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) error {
+	if model.DB == nil {
+		return nil
+	}
+	hasOffsetTable, err := model.AdtyTableExists(model.DB, &model.AdtyCommissionOffset{})
+	if err != nil || !hasOffsetTable {
+		return err
+	}
+	hasSiteTable, err := model.AdtyTableExists(model.DB, &model.AdtySite{})
+	if err != nil || !hasSiteTable {
+		return err
+	}
+	var siteIDs []int
+	if onlySiteID > 0 {
+		siteIDs = []int{onlySiteID}
+	} else {
+		var keys []string
+		if err := model.DB.Model(&model.AdtyCommissionOffset{}).
+			Where("scope = ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeSiteInvite).
+			Pluck("owner_key", &keys).Error; err != nil {
+			return err
+		}
+		seen := make(map[int]struct{})
+		for _, key := range keys {
+			parts := strings.Split(key, ":")
+			if len(parts) != 4 || parts[0] != "sinv" {
+				continue
+			}
+			sid, convErr := strconv.Atoi(parts[1])
+			if convErr != nil || sid <= 0 {
+				continue
+			}
+			if _, ok := seen[sid]; !ok {
+				seen[sid] = struct{}{}
+				siteIDs = append(siteIDs, sid)
+			}
+		}
+		sort.Ints(siteIDs)
+	}
+	var firstErr error
+	for _, sid := range siteIDs {
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			var site model.AdtySite
+			res := model.AdtyLockForUpdate(tx).Where("id = ?", sid).Limit(1).Find(&site)
+			if res.Error != nil || res.RowsAffected == 0 || site.Status != model.AdtySiteStatusClosed {
+				return res.Error
+			}
+			return settleClosedSiteInviteOffsetsTx(tx, &site, refSuffix)
+		}); err != nil {
+			common.SysError(common.LogText("settle closed site invite offsets failed site=%d: %s", sid, err.Error()))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }

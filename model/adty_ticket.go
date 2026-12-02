@@ -127,6 +127,7 @@ type AdtyTicketMessage struct {
 	AuthorRole        string  `json:"author_role" gorm:"type:varchar(24)"`
 	English           string  `json:"english,omitempty" gorm:"-"`
 	TranslationStatus string  `json:"translation_status,omitempty" gorm:"-"`
+	HumanEdited       bool    `json:"human_edited,omitempty" gorm:"-"`
 	Visibility        string  `json:"visibility" gorm:"type:varchar(16);index"`
 	Body              string  `json:"body" gorm:"type:text"`
 	Dedupe            *string `json:"-" gorm:"uniqueIndex;type:varchar(160)"`

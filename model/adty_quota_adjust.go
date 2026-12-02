@@ -334,7 +334,7 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 			if AdtyAfterPrincipalReducedTx == nil {
 				return common.NewMessage("Site operating wallet principal reduction hook is unavailable")
 			}
-			if err := AdtyAfterPrincipalReducedTx(tx, batchSiteID, -delta, "financial_adjustment", fmt.Sprintf("%d", row.Id), fmt.Sprintf("financial-adjustment:%d:operating_debit", row.Id)); err != nil {
+			if err := AdtyAfterPrincipalReducedTx(tx, batchSiteID, row.UserId, -delta, "financial_adjustment", fmt.Sprintf("%d", row.Id), fmt.Sprintf("financial-adjustment:%d:operating_debit", row.Id)); err != nil {
 				return err
 			}
 		}

@@ -12,11 +12,53 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func adtyReduceOperatingPrincipalTx(tx *gorm.DB, siteID int, quota int64, refType, refID, idemKey string) error {
+func adtyReduceOperatingPrincipalTx(tx *gorm.DB, siteID, userID int, quota int64, refType, refID, idemKey string) error {
 	if tx == nil || siteID <= 0 || quota <= 0 {
 		return nil
 	}
-	return adtyMoveOperatingPrincipalTx(tx, siteID, -quota, "principal_adjust_debit", refType, refID, idemKey, false)
+	hasEventTable, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
+	if err != nil {
+		return err
+	}
+	if !hasEventTable {
+		return adtyMoveOperatingPrincipalTx(tx, siteID, -quota, "principal_adjust_debit", refType, refID, idemKey, false)
+	}
+	debitUSD := decimal.NewFromInt(quota).Div(common.QuotaPerUnitDecimal()).Round(8)
+	if !debitUSD.IsPositive() {
+		return nil
+	}
+	// R10-P2-04: Validate operating.available + unsettled operating events under the
+	// operating wallet lock (canonical order: User -> AdtySiteWallet(operating) -> AdtyOperatingPrincipalEvent)
+	// and enqueue a negative operating event so same-hour async refunds reconcile cleanly.
+	hasWalletTable, err := model.AdtyTableExists(tx, &model.AdtySiteWallet{})
+	if err != nil {
+		return err
+	}
+	if hasWalletTable {
+		var opWallet model.AdtySiteWallet
+		res := model.AdtyLockForUpdate(tx).
+			Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletOperating).
+			Limit(1).Find(&opWallet)
+		if res.Error != nil {
+			return res.Error
+		}
+		avail := decimal.Zero
+		if res.RowsAffected > 0 {
+			avail = opWallet.Balance.Sub(opWallet.FrozenUSD).Sub(opWallet.ExcessFrozenUSD).Round(8)
+		}
+		var unsettledQuota int64
+		if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+			Where("event_type = ? AND site_id = ? AND settled = ?", model.AdtyPrincipalEventTypeOperating, siteID, false).
+			Select("COALESCE(SUM(quota), 0)").
+			Scan(&unsettledQuota).Error; err != nil {
+			return err
+		}
+		effectiveAvail := avail.Add(decimal.NewFromInt(unsettledQuota).Div(common.QuotaPerUnitDecimal())).Round(8)
+		if effectiveAvail.LessThan(debitUSD) {
+			return ErrAdtySiteWalletInsufficient
+		}
+	}
+	return adtyRecordOperatingPrincipalEventTx(tx, idemKey, "adjust", siteID, userID, -quota)
 }
 
 func adtyCreditOperatingPrincipalTx(tx *gorm.DB, ext *model.PaymentOrder) error {

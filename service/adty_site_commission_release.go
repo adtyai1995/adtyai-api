@@ -817,6 +817,11 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 	}
 	if auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
+		if auditEvent.SiteId != nil && *auditEvent.SiteId > 0 {
+			if netErr := settleClosedSitesPendingInviteOffsets(*auditEvent.SiteId, fmt.Sprintf("rel-%d-%d", commissionID, time.Now().UnixNano())); netErr != nil {
+				common.SysError(common.LogText("closed site release invite offset net failed site=%d comm=%d: %s", *auditEvent.SiteId, commissionID, netErr.Error()))
+			}
+		}
 	}
 	return nil
 }
@@ -949,6 +954,11 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 	}
 	if auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
+		if auditEvent.SiteId != nil && *auditEvent.SiteId > 0 {
+			if netErr := settleClosedSitesPendingInviteOffsets(*auditEvent.SiteId, fmt.Sprintf("rel-%d-%d", commissionID, time.Now().UnixNano())); netErr != nil {
+				common.SysError(common.LogText("closed site release invite offset net failed site=%d comm=%d: %s", *auditEvent.SiteId, commissionID, netErr.Error()))
+			}
+		}
 	}
 	return nil
 }

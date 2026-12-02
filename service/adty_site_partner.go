@@ -866,31 +866,38 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	if referredSite.ReferrerRate != nil {
 		ratePercent = *referredSite.ReferrerRate
 	}
+	rawDeltaSupply := supplyNetUSD
+	calcBase := rawDeltaSupply
 	usedHistoricalRate := false
 	priorNetCap := decimal.Zero
 	if res.RowsAffected > 0 {
-		// R7-P1-01 / R9-P0-01: Preserve the rate locked on first settlement for this
+		// R7-P1-01 / R9-P0-01 / R10-P1-01: Preserve the rate locked on first settlement for this
 		// hour slot (including an explicit 0% lock) so later rate increases never
 		// retroactively pay historical 0% hours or distort same-hour refunds.
 		if existing.RatePercent.IsPositive() {
 			ratePercent = existing.RatePercent
-		} else if !supplyNetUSD.IsNegative() || !existing.SupplyNetUSD.Add(supplyNetUSD).IsNegative() {
+		} else if !rawDeltaSupply.IsNegative() || !existing.SupplyNetUSD.Add(rawDeltaSupply).IsNegative() {
 			// Slot was locked at 0% and either received more positive supply or a same-hour
 			// refund still within this 0% slot's positive supply: stay locked at 0%, update
 			// base_amount & settle_at watermark, and never pay or claw back prior hours.
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("id = ?", existing.Id).
 				Updates(map[string]any{
-					"base_amount": existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
+					"base_amount": existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8),
 					"settle_at":   now,
 				}).Error; err != nil {
 				return false, err
 			}
 			return true, nil
 		} else {
-			// Same-hour refund exceeded this 0%-locked slot's positive supply; claw back
-			// only the net negative excess against prior positive partner hours.
-			excessNeg := existing.SupplyNetUSD.Add(supplyNetUSD).Round(8)
+			// Same-hour refund pushed or deepened this 0%-locked slot below zero; claw back
+			// ONLY the newly negative delta against prior positive partner hours (never
+			// re-counting already-negative existing.SupplyNetUSD and never overwriting base_amount delta).
+			newBase := existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8)
+			clawbackBase := rawDeltaSupply
+			if existing.SupplyNetUSD.IsPositive() {
+				clawbackBase = newBase
+			}
 			var priorRows []model.ReferralCommission
 			if err := tx.Select("id", "rate", "commission_amount").
 				Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND status NOT IN ?",
@@ -911,19 +918,19 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				if err := tx.Model(&model.ReferralCommission{}).
 					Where("id = ?", existing.Id).
 					Updates(map[string]any{
-						"base_amount": excessNeg,
+						"base_amount": newBase,
 						"settle_at":   now,
 					}).Error; err != nil {
 					return false, err
 				}
 				return true, nil
 			}
-			supplyNetUSD = excessNeg
+			calcBase = clawbackBase
 			ratePercent = histRate
 			usedHistoricalRate = true
 		}
 	} else if !ratePercent.IsPositive() {
-		if !supplyNetUSD.IsNegative() {
+		if !rawDeltaSupply.IsNegative() {
 			// R9-P0-01: Persist a locked rate=0 ReferralCommission row for positive supply
 			// settled during a 0%-rate hour so a subsequent rate increase cannot trigger
 			// reconcileAllDeferredPartnerHoursLocked to retroactively pay this historical hour.
@@ -934,7 +941,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				HourSlot:           hourSlot,
 				ReferrerSiteId:     referrerSite.Id,
 				ReferredSiteId:     referredSite.Id,
-				SupplyNetUSD:       supplyNetUSD.Round(8),
+				SupplyNetUSD:       rawDeltaSupply.Round(8),
 				RatePercent:        decimal.Zero,
 				GrossCommissionUSD: decimal.Zero,
 				OffsetAppliedUSD:   decimal.Zero,
@@ -971,16 +978,27 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		ratePercent = histRate
 		usedHistoricalRate = true
 	}
-	grossUSD := supplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
-	if res.RowsAffected > 0 && existing.RatePercent.Equal(ratePercent) {
+	grossUSD := calcBase.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+	if res.RowsAffected > 0 && !usedHistoricalRate && existing.RatePercent.Equal(ratePercent) {
 		priorGross := existing.SupplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
-		cumGross := existing.SupplyNetUSD.Add(supplyNetUSD).Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
+		cumGross := existing.SupplyNetUSD.Add(rawDeltaSupply).Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 		grossUSD = cumGross.Sub(priorGross)
 	}
 	if usedHistoricalRate && grossUSD.IsNegative() && grossUSD.Abs().GreaterThan(priorNetCap) {
 		grossUSD = priorNetCap.Neg().Round(8)
 	}
 	if grossUSD.IsZero() {
+		if res.RowsAffected > 0 {
+			if err := tx.Model(&model.ReferralCommission{}).
+				Where("id = ?", existing.Id).
+				Updates(map[string]any{
+					"base_amount": existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8),
+					"settle_at":   now,
+				}).Error; err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		return false, nil
 	}
 	// GAP-P0-03: Block positive partner commission payouts when the referrer site is
@@ -1102,13 +1120,13 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 
 	if res.RowsAffected > 0 {
 		updates := map[string]any{
-			"base_amount":        existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
+			"base_amount":        existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8),
 			"commission_amount":  existing.GrossCommissionUSD.Add(grossUSD).Round(8),
 			"offset_applied_usd": existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
 			"credited_usd":       existing.CreditedUSD.Add(credited).Round(8),
 			"settle_at":          now,
 		}
-		if !existing.RatePercent.IsPositive() {
+		if !existing.RatePercent.IsPositive() && !usedHistoricalRate {
 			updates["rate"] = ratePercent
 		}
 		if err := tx.Model(&model.ReferralCommission{}).
@@ -1119,12 +1137,18 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		return true, nil
 	}
 
+	storedRate := ratePercent
+	if usedHistoricalRate {
+		// R10-P1-01: Keep a 0%-rate hour locked at 0 even when historical rate was used
+		// for a refund clawback, so later positive supply or reconciliation cannot mispay.
+		storedRate = decimal.Zero
+	}
 	earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
 		HourSlot:           hourSlot,
 		ReferrerSiteId:     referrerSite.Id,
 		ReferredSiteId:     referredSite.Id,
-		SupplyNetUSD:       supplyNetUSD.Round(8),
-		RatePercent:        ratePercent,
+		SupplyNetUSD:       rawDeltaSupply.Round(8),
+		RatePercent:        storedRate,
 		GrossCommissionUSD: grossUSD,
 		OffsetAppliedUSD:   offsetApplied,
 		CreditedUSD:        credited,

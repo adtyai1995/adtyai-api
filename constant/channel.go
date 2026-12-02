@@ -205,3 +205,53 @@ func IsAdvancedCustomChannel(channelType int) bool {
 		return false
 	}
 }
+
+// IsActiveChannelType reports whether channelType is one of the 23 active
+// provider types allowed for newly created channels (R10-P2-06).
+func IsActiveChannelType(channelType int) bool {
+	switch channelType {
+	case ChannelTypeOpenAI,
+		ChannelTypeMidjourney,
+		ChannelTypeAzure,
+		ChannelTypeCustom,
+		ChannelTypeAnthropic,
+		ChannelTypeAli,
+		ChannelTypeOpenRouter,
+		ChannelTypeGemini,
+		ChannelTypeMoonshot,
+		ChannelTypeAws,
+		ChannelTypeMiniMax,
+		ChannelTypeVertexAi,
+		ChannelTypeDeepSeek,
+		ChannelTypeVolcEngine,
+		ChannelTypeXai,
+		ChannelTypeCodex,
+		ChannelTypeAdvancedCustom,
+		ChannelTypeSub2API,
+		ChannelTypeNewAPI,
+		ChannelTypeTaskPlugin,
+		ChannelTypeVLLM,
+		ChannelTypeSGLang,
+		ChannelTypeZhipu:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsSupportedChannelType reports whether channelType is one of the 27 retained
+// backend channel constants (23 active + 4 legacy video types kept for existing rows).
+func IsSupportedChannelType(channelType int) bool {
+	if IsActiveChannelType(channelType) {
+		return true
+	}
+	switch channelType {
+	case ChannelTypeKling,
+		ChannelTypeJimeng,
+		ChannelTypeVidu,
+		ChannelTypeDoubaoVideo:
+		return true
+	default:
+		return false
+	}
+}

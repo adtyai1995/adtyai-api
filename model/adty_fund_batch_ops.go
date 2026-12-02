@@ -422,8 +422,8 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 
 // AdtyAfterPrincipalReducedTx debits the subsite operating wallet when a
 // subsite customer's principal batch is reduced by a financial adjustment or
-// staff balance decrease (R1-007 / A.11 / DEC-004).
-var AdtyAfterPrincipalReducedTx func(tx *gorm.DB, siteID int, quota int64, refType, refID, idemKey string) error
+// staff balance decrease (R1-007 / A.11 / DEC-004 / R10-P2-04).
+var AdtyAfterPrincipalReducedTx func(tx *gorm.DB, siteID, userID int, quota int64, refType, refID, idemKey string) error
 
 // ReduceAdtyAdjustmentBatchTx debits only the approved, named lot. The enclosing
 // wallet transaction rolls back if this lot cannot cover the complete reduction.
