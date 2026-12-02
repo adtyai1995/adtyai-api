@@ -368,13 +368,18 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 		if err != nil {
 			midjourneyTask.ImageUrl = ""
 		} else {
-			midjourneyTask.ImageUrl = strings.TrimRight(system_setting.GetServerAddress(), "/") + imagePath
-			if originTask.Status != "SUCCESS" {
-				sep := "?"
-				if strings.Contains(midjourneyTask.ImageUrl, "?") {
-					sep = "&"
+			apiBase := strings.TrimRight(service.AdtySiteAPIBaseURL(service.AdtySiteForRequest(c)), "/")
+			if apiBase == "" {
+				midjourneyTask.ImageUrl = ""
+			} else {
+				midjourneyTask.ImageUrl = apiBase + imagePath
+				if originTask.Status != "SUCCESS" {
+					sep := "?"
+					if strings.Contains(midjourneyTask.ImageUrl, "?") {
+						sep = "&"
+					}
+					midjourneyTask.ImageUrl += sep + "rand=" + strconv.FormatInt(time.Now().UnixNano(), 10)
 				}
-				midjourneyTask.ImageUrl += sep + "rand=" + strconv.FormatInt(time.Now().UnixNano(), 10)
 			}
 		}
 	} else {

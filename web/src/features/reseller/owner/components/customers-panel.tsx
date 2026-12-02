@@ -57,12 +57,8 @@ function RiskBadge(props: { customer: OwnerCustomer }) {
     case 'migration':
       label = t('Suspected move from the main site')
       break
-    case 'partner_overlap':
-      label = t('Partner overlap')
-      break
     default:
-      label = flag
-      break
+      return null
   }
   return <StatusBadge variant='warning' label={label} />
 }

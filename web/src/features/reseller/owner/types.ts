@@ -29,7 +29,7 @@ import type {
 export type { OwnerCustomer, OwnerPage, OwnerTopUp, SiteDomain, SiteDomainRole }
 
 /** Customer risk flags shown in site owner customer lists. */
-export type OwnerCustomerRiskFlag = 'self_use' | 'migration' | 'partner_overlap'
+export type OwnerCustomerRiskFlag = 'self_use' | 'migration'
 
 /** One enabled site tier entry in GET /api/adty/site/tier-progress. */
 export type OwnerSiteTierItem = {

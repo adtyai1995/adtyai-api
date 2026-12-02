@@ -11,15 +11,18 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,6 +91,51 @@ func TestResolveMultipartImageCount(t *testing.T) {
 
 	_, err = resolveMultipartImageCount(url.Values{"parameters": {`{invalid`}}, 1)
 	require.Error(t, err)
+
+	// Case-insensitive and top-level extra image-count fields (NEW-P1-04).
+	got, err = resolveMultipartImageCount(url.Values{"Batch_Size": {"6"}}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 6, got)
+
+	got, err = resolveMultipartImageCount(url.Values{"num_outputs": {"7"}}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 7, got)
+
+	got, err = resolveMultipartImageCount(url.Values{"sampleCount": {"3"}}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got)
+
+	_, err = resolveMultipartImageCount(url.Values{"num_outputs": {"999"}}, 1)
+	require.Error(t, err)
+}
+
+func TestModeF_P1_04_NonPassThroughMultipartImageEditValidatesExtraCountFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldPass := model_setting.GetGlobalSettings().PassThroughRequestEnabled
+	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
+	t.Cleanup(func() {
+		model_setting.GetGlobalSettings().PassThroughRequestEnabled = oldPass
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(nil))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=testbound")
+	req.PostForm = url.Values{"batch_size": {"999"}, "prompt": {"edit this"}}
+	c.Request = req
+	c.Set("channel_type", constant.ChannelTypeOpenAI)
+
+	info := &relaycommon.RelayInfo{
+		RelayMode: relayconstant.RelayModeImagesEdits,
+		Request: &dto.ImageRequest{
+			Model:  "gpt-image-1",
+			Prompt: "edit this",
+		},
+	}
+
+	apiErr := ImageHelper(c, info)
+	require.NotNil(t, apiErr, "NEW-P1-04: non-passthrough multipart image edit with invalid batch_size=999 must be rejected before adaptor conversion")
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Contains(t, apiErr.Error(), "batch_size")
 }
 
 func TestGetAndValidateGeminiRequestBounds(t *testing.T) {
