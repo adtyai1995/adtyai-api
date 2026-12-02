@@ -893,6 +893,14 @@ describe('SitePartnerReferralCard', () => {
 
     expect(await screen.findByText('2026-12-01T10')).toBeTruthy()
     expect(screen.getByText('2026-11-30T09')).toBeTruthy()
+    // NEW-P2-14: offset_applied_usd, credited_usd, and pending_net_usd columns must render.
+    expect(
+      screen.getByRole('columnheader', { name: 'Offset applied' })
+    ).toBeTruthy()
+    expect(screen.getByRole('columnheader', { name: 'Credited' })).toBeTruthy()
+    expect(
+      screen.getByRole('columnheader', { name: 'Pending net' })
+    ).toBeTruthy()
     expect(getAdminSitePartnerEarningsMock).toHaveBeenCalledWith(
       42,
       'referrer',
@@ -912,6 +920,7 @@ describe('SitePartnerReferralCard', () => {
     expect(
       within(dialog).getByText('Void frozen partner commission #501')
     ).toBeTruthy()
+    expect(within(dialog).getByText(/Pending net.*Gross/i)).toBeTruthy()
 
     const confirmVoidBtn = within(dialog).getByRole('button', {
       name: 'Confirm void',

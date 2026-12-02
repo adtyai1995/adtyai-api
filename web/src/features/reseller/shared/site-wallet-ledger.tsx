@@ -141,6 +141,21 @@ export function SiteWalletLedger(props: {
         )
       },
     },
+    {
+      id: 'reason',
+      header: t('Reason'),
+      cell: (row: SiteWalletLedgerEntry) => {
+        const visible = props.showOperator || row.type === 'margin_root_debit'
+        const text = visible ? row.reason.trim() : ''
+        return text ? (
+          <span className='max-w-xs text-xs break-words whitespace-pre-wrap'>
+            {text}
+          </span>
+        ) : (
+          '—'
+        )
+      },
+    },
     ...(props.showOperator
       ? [
           {

@@ -829,6 +829,21 @@ export function SitePartnerReferralCard(props: {
                     cell: (row) => amountCell(row.gross_commission_usd),
                   },
                   {
+                    id: 'offset-applied',
+                    header: t('Offset applied'),
+                    cell: (row) => amountCell(row.offset_applied_usd),
+                  },
+                  {
+                    id: 'credited',
+                    header: t('Credited'),
+                    cell: (row) => amountCell(row.credited_usd),
+                  },
+                  {
+                    id: 'pending-net',
+                    header: t('Pending net'),
+                    cell: (row) => amountCell(row.pending_net_usd),
+                  },
+                  {
                     id: 'status',
                     header: t('Status'),
                     cell: (row) => (
@@ -984,10 +999,14 @@ export function SitePartnerReferralCard(props: {
           })}
           description={
             voidingRow
-              ? t('Hour slot {{slot}} · Gross commission {{amount}}', {
-                  slot: voidingRow.hour_slot,
-                  amount: formatMoney(voidingRow.gross_commission_usd),
-                })
+              ? t(
+                  'Hour slot {{slot}} · Pending net {{pending}} (Gross {{gross}})',
+                  {
+                    slot: voidingRow.hour_slot,
+                    pending: formatMoney(voidingRow.pending_net_usd),
+                    gross: formatMoney(voidingRow.gross_commission_usd),
+                  }
+                )
               : undefined
           }
           contentClassName='sm:max-w-lg'

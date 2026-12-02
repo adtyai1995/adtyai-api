@@ -39,6 +39,7 @@ import {
   getArchivedSites,
   getArchivedWebsiteDomains,
   getOwnerEarnings,
+  getOwnerWalletLedger,
   getSiteMarginRefunds,
   getSiteWithdrawRules,
 } from '../api'
@@ -53,6 +54,7 @@ vi.mock('../api', async () => {
     getArchivedSites: vi.fn(),
     getArchivedWebsiteDomains: vi.fn(),
     getOwnerEarnings: vi.fn(),
+    getOwnerWalletLedger: vi.fn(),
     getArchivedOwnerWallets: vi.fn(),
     getSiteWithdrawRules: vi.fn(),
     getSiteMarginRefunds: vi.fn(),
@@ -139,6 +141,30 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
       },
       page: { items: [], total: 0, page: 1, page_size: 20 },
     } as never)
+    vi.mocked(getOwnerWalletLedger).mockResolvedValue({
+      items: [
+        {
+          id: 91,
+          site_id: 7,
+          wallet_id: 702,
+          wallet_kind: 'margin',
+          delta: '-15.00',
+          hold_delta: '0',
+          balance_before: '515.00',
+          balance_after: '500.00',
+          type: 'margin_root_debit',
+          ref_type: 'root_margin_debit',
+          ref_id: 'arch-debit-1',
+          reason: 'Post-close arbitration deduction',
+          operator_id: 1,
+          allow_overdraft: false,
+          created_at: 1_700_000_500,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
     vi.mocked(getArchivedOwnerWallets).mockResolvedValue([
       {
         kind: 'margin',
@@ -170,6 +196,10 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
     renderWithQuery(<ArchivedAccountsPanel />)
 
     const addressInput = await screen.findByLabelText('USDT address')
+    expect(getOwnerWalletLedger).toHaveBeenCalledWith('', 1, 20, 7)
+    expect(
+      await screen.findByText('Post-close arbitration deduction')
+    ).toBeTruthy()
     fireEvent.change(addressInput, { target: { value: validTrc20 } })
     const submitBtn = screen.getByRole('button', {
       name: 'Request full USDT margin refund',

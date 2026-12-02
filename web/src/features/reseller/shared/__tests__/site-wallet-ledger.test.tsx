@@ -119,4 +119,92 @@ describe('SiteWalletLedger defense-in-depth wallet kind filter', () => {
     expect(screen.queryByText('SECRET-OP-ROW')).toBeNull()
     expect(screen.queryByText('Operating wallet')).toBeNull()
   })
+
+  it('shows margin_root_debit reason to owners while hiding internal reasons, and shows all reasons to admins (NEW-P2-12)', async () => {
+    const page: SiteWalletLedgerPage = {
+      total: 2,
+      page: 1,
+      page_size: 20,
+      items: [
+        {
+          id: 11,
+          site_id: 10,
+          wallet_id: 102,
+          wallet_kind: 'margin',
+          delta: '-25.00',
+          hold_delta: '0',
+          balance_before: '100.00',
+          balance_after: '75.00',
+          type: 'margin_root_debit',
+          ref_type: 'root_margin_debit',
+          ref_id: 'debit-key-1',
+          reason: 'Chargeback settlement adjustment',
+          operator_id: 1,
+          operator_username: 'root_admin',
+          allow_overdraft: false,
+          created_at: 1_700_000_300,
+        },
+        {
+          id: 12,
+          site_id: 10,
+          wallet_id: 101,
+          wallet_kind: 'earnings',
+          delta: '10.00',
+          hold_delta: '0',
+          balance_before: '0.00',
+          balance_after: '10.00',
+          type: 'site_earning_settlement',
+          ref_type: 'settlement',
+          ref_id: 'settle-1',
+          reason: 'INTERNAL-SYSTEM-NOTE',
+          operator_id: 1,
+          operator_username: 'root_admin',
+          allow_overdraft: false,
+          created_at: 1_700_000_400,
+        },
+      ],
+    }
+
+    const ownerClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={ownerClient}>
+        <SiteWalletLedger
+          label='Owner Margin Ledger'
+          queryKey={['test-reason-owner']}
+          kinds={['earnings', 'margin']}
+          fetchPage={() => Promise.resolve(page)}
+        />
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Chargeback settlement adjustment')).toBeTruthy()
+    })
+    expect(screen.queryByText('INTERNAL-SYSTEM-NOTE')).toBeNull()
+    expect(screen.queryByText(/root_admin/)).toBeNull()
+
+    cleanup()
+
+    const adminClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={adminClient}>
+        <SiteWalletLedger
+          label='Admin Ledger'
+          queryKey={['test-reason-admin']}
+          kinds={['earnings', 'margin']}
+          showOperator
+          fetchPage={() => Promise.resolve(page)}
+        />
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Chargeback settlement adjustment')).toBeTruthy()
+      expect(screen.getByText('INTERNAL-SYSTEM-NOTE')).toBeTruthy()
+    })
+  })
 })

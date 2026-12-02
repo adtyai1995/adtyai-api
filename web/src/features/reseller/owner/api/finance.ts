@@ -251,11 +251,19 @@ export async function cancelSiteMarginRefund(
 export async function getOwnerWalletLedger(
   kind: string,
   page: number,
-  pageSize: number
+  pageSize: number,
+  siteId?: number
 ): Promise<SiteWalletLedgerPage> {
   const res = await api.get<ApiResponse<SiteWalletLedgerPage>>(
     `${BASE}/wallet-ledgers`,
-    { params: { kind: kind || undefined, p: page, page_size: pageSize } }
+    {
+      params: {
+        ...archivedQuery(siteId),
+        kind: kind || undefined,
+        p: page,
+        page_size: pageSize,
+      },
+    }
   )
   return requireServerSuccess(res.data).data
 }

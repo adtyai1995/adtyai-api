@@ -34,6 +34,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
+import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
@@ -57,6 +58,7 @@ import {
   getArchivedSites,
   getArchivedWebsiteDomains,
   getOwnerEarnings,
+  getOwnerWalletLedger,
   getSiteMarginRefunds,
   getSiteWithdrawRules,
   OWNER_PAGE_SIZE,
@@ -497,6 +499,16 @@ export function ArchivedAccountsPanel() {
             </NativeSelect>
             <ArchivedDomains siteId={siteId} />
             <ArchiveLedger siteId={siteId} />
+            <SiteWalletLedger
+              label={t('Wallet ledger')}
+              kinds={['earnings', 'margin']}
+              queryKey={siteOwnerKeys.list('archived-wallet-ledger', {
+                siteId,
+              })}
+              fetchPage={(kind, page, pageSize) =>
+                getOwnerWalletLedger(kind, page, pageSize, siteId)
+              }
+            />
             <ArchivedMarginRefundPanel
               key={`margin-${siteId}`}
               siteId={siteId}
