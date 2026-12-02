@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TopNavLink } from '../types'
 import { Footer } from './footer'
 import { PublicHeader, type PublicHeaderProps } from './public-header'
+import { SiteClosingBanner } from './site-closing-notice'
 
 type PublicLayoutProps = {
   children: React.ReactNode
@@ -49,10 +50,14 @@ export function PublicLayout(props: PublicLayoutProps) {
 
       {props.showMainContainer !== false ? (
         <main className='mx-auto w-full max-w-[1180px] flex-1 px-5 pt-[104px] pb-20 sm:px-10'>
+          <SiteClosingBanner className='mb-6 rounded-lg border' />
           {props.children}
         </main>
       ) : (
-        props.children
+        <>
+          <SiteClosingBanner className='mt-[72px]' />
+          {props.children}
+        </>
       )}
 
       <Footer />

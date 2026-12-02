@@ -258,10 +258,13 @@ export async function deleteTicketImageRequest(
 
 export async function exportAllTickets(
   listParams: TicketListParams,
-  t: TFunction
+  t: TFunction,
+  resolveGroupName?: (group: string) => string
 ): Promise<void> {
   const rows: Ticket[] = []
   let before = 0
+  const shouldMapGroup =
+    Boolean(resolveGroupName) && listParams.scope !== 'platform'
   for (;;) {
     const response = await api.get('/api/adty/tickets', {
       params: {
@@ -276,7 +279,18 @@ export async function exportAllTickets(
       throw createServerError(response.data, t('Failed to load data'))
     }
     const batch = (response.data.data as TicketList).tickets ?? []
-    rows.push(...batch)
+    for (const item of batch) {
+      if (shouldMapGroup && item.related_group && resolveGroupName) {
+        const rawGroup = item.related_group.trim()
+        rows.push({
+          ...item,
+          related_group:
+            rawGroup === 'auto' ? t('Auto') : resolveGroupName(rawGroup),
+        })
+      } else {
+        rows.push(item)
+      }
+    }
     const last = batch.at(-1)
     if (batch.length < 100 || !last) break
     before = last.id

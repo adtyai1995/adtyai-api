@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -45,6 +46,7 @@ interface Props {
 
 export function CacheStatsDialog(props: Props) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const [loading, setLoading] = useState(false)
   const [stats, setStats] = useState<Record<string, unknown> | null>(null)
   const seqRef = useRef(0)
@@ -91,10 +93,13 @@ export function CacheStatsDialog(props: Props) {
         value: (s.rule_name || props.target?.rule_name || '') as string,
       })
     }
-    if (s.using_group || props.target?.using_group) {
+    const rawGroup = String(
+      s.using_group || props.target?.using_group || ''
+    ).trim()
+    if (rawGroup) {
       data.push({
         key: t('Group'),
-        value: (s.using_group || props.target?.using_group || '') as string,
+        value: rawGroup === 'auto' ? t('Auto') : groupName(rawGroup),
       })
     }
     if (props.target?.key_hint) {
@@ -128,18 +133,20 @@ export function CacheStatsDialog(props: Props) {
     const totalTokens = Number(s.total_tokens || 0)
 
     if (promptTokens > 0) {
-      data.push({ key: 'Prompt tokens', value: promptTokens })
+      data.push({ key: t('Prompt tokens'), value: promptTokens })
     }
     if (cachedTokens > 0) {
-      data.push({ key: 'Cached tokens', value: cachedTokens })
+      data.push({ key: t('Cached tokens'), value: cachedTokens })
     }
     if (completionTokens > 0) {
-      data.push({ key: 'Completion tokens', value: completionTokens })
+      data.push({ key: t('Completion tokens'), value: completionTokens })
     }
-    if (totalTokens > 0) data.push({ key: 'Total tokens', value: totalTokens })
+    if (totalTokens > 0) {
+      data.push({ key: t('Total tokens'), value: totalTokens })
+    }
 
     return data
-  }, [stats, props.target, t])
+  }, [stats, props.target, t, groupName])
 
   return (
     <Dialog

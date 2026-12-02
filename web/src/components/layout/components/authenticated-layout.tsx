@@ -33,6 +33,10 @@ import { useAuthStore } from '@/stores/auth-store'
 import { resolveSidebarView } from '../lib/sidebar-view-registry'
 import { AppHeader } from './app-header'
 import { AppSidebar } from './app-sidebar'
+import {
+  SiteClosingBanner,
+  SiteClosingConfirmDialog,
+} from './site-closing-notice'
 
 type AuthenticatedLayoutProps = {
   children?: React.ReactNode
@@ -69,6 +73,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const wideSidebar = resolveSidebarView(pathname) !== null
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
   const signedIn = userId > 0
+  const [closingDialogOpen, setClosingDialogOpen] = useState(false)
 
   // R-32 #6: Clear menu badges on landing so direct URL navigation also clears them immediately.
   useEffect(() => {
@@ -104,9 +109,16 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
               'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'
             )}
           >
+            <SiteClosingBanner
+              onOpenDetails={() => setClosingDialogOpen(true)}
+            />
             {props.children ?? <AnimatedOutlet />}
           </SidebarInset>
         </div>
+        <SiteClosingConfirmDialog
+          forceOpen={closingDialogOpen}
+          onForceOpenChange={setClosingDialogOpen}
+        />
       </SidebarProvider>
     </LayoutProvider>
   )

@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
@@ -46,7 +47,15 @@ interface TaskDetailsDialogProps {
 
 export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const access = resolveTaskDetailAccess(props.log, props.isAdmin, props.isRoot)
+  const rawGroup = (props.log.group || '').trim()
+  let displayGroup = '-'
+  if (rawGroup === 'auto') {
+    displayGroup = t('Auto')
+  } else if (rawGroup) {
+    displayGroup = groupName(rawGroup)
+  }
   const plugin = access.plugin
   const runtime = access.runtime
   const properties = props.log.properties
@@ -140,7 +149,7 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
               value={`#${props.log.channel_id}`}
               mono
             />
-            <DetailRow label={t('Group')} value={props.log.group || '-'} />
+            <DetailRow label={t('Group')} value={displayGroup} />
             <DetailRow
               label={t('Quota')}
               value={formatLogQuota(props.log.quota)}

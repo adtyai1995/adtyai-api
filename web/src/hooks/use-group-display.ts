@@ -37,7 +37,7 @@ export type GroupDisplay = {
 /** Reads localized names loaded by GroupDisplaySync. */
 export function useGroupDisplay(): GroupDisplay {
   const { i18n } = useTranslation()
-  const lang = toContentLang(i18n.resolvedLanguage || i18n.language)
+  const lang = toContentLang(i18n?.resolvedLanguage || i18n?.language)
   const catalog = useGroupDisplayStore((state) => state.groups)
   const byId = useMemo(() => {
     const map = new Map<string, GroupDisplayItem>()

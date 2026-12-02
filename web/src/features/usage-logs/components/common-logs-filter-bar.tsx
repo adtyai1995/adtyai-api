@@ -141,10 +141,14 @@ export function CommonLogsFilterBar<TData>(
     enabled: !isAdmin,
   })
   const groupOptions = useMemo(() => {
-    const groups = isAdmin
+    const activeGroups = isAdmin
       ? (adminGroups?.data ?? [])
       : Object.keys(userGroups?.data ?? {})
-    return groups
+    const unique = new Set<string>(activeGroups)
+    for (const item of groupDisplay.groups) {
+      if (item.id) unique.add(item.id)
+    }
+    return [...unique]
       .filter((group) => group !== 'auto')
       .sort(groupDisplay.compare)
       .map((group) => ({
@@ -355,7 +359,6 @@ export function CommonLogsFilterBar<TData>(
     <LogsFilterField className={sensitiveInputClass}>
       <Combobox
         options={groupOptions}
-        allowCustomValue
         aria-label={t('Group')}
         emptyText={t('No group found.')}
         placeholder={t('Group')}

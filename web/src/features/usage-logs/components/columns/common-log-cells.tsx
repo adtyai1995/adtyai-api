@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/tooltip'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { cn } from '@/lib/utils'
 
@@ -49,6 +50,7 @@ import {
 
 export function CommonLogChannelCell(props: { log: UsageLog }) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const { sensitiveVisible, setAffinityTarget, setAffinityDialogOpen } =
     useUsageLogsContext()
   const { log } = props
@@ -174,9 +176,16 @@ export function CommonLogChannelCell(props: { log: UsageLog }) {
               </p>
               <p>
                 {t('Group')}:{' '}
-                {sensitiveVisible
-                  ? affinity.using_group || affinity.selected_group || '-'
-                  : '••••'}
+                {(() => {
+                  if (!sensitiveVisible) return '••••'
+                  const raw = (
+                    affinity.using_group ||
+                    affinity.selected_group ||
+                    ''
+                  ).trim()
+                  if (!raw) return '-'
+                  return raw === 'auto' ? t('Auto') : groupName(raw)
+                })()}
               </p>
             </div>
           )}

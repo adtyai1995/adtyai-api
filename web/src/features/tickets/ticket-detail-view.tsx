@@ -27,6 +27,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { formatDateTimeObject } from '@/lib/time'
 import { parsePositiveIntId } from '@/lib/url-validation'
@@ -76,6 +77,7 @@ export function TicketDetailView(props: {
   onDeleteImage: (imageId: number) => Promise<void>
 }) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const [confirmDeleteImageId, setConfirmDeleteImageId] = useState<
     number | null
   >(null)
@@ -86,11 +88,19 @@ export function TicketDetailView(props: {
     detail?.ticket.status === 'closed' || detail?.ticket.status === 'resolved'
   const parsedAssigneeId = parsePositiveIntId(props.assignee)
 
+  const rawRelatedGroup = (detail?.ticket.related_group || '').trim()
+  let displayRelatedGroup = ''
+  if (rawRelatedGroup === 'auto') {
+    displayRelatedGroup = t('Auto')
+  } else if (rawRelatedGroup) {
+    displayRelatedGroup = groupName(rawRelatedGroup)
+  }
+
   const relatedEntries = detail
     ? Object.entries({
         [t('Business reference')]: detail.ticket.related_ref,
         [t('Model')]: detail.ticket.related_model,
-        [t('Group')]: detail.ticket.related_group,
+        [t('Group')]: displayRelatedGroup,
         [t('Error')]: detail.ticket.related_error,
         [t('Request time')]:
           detail.ticket.related_at &&

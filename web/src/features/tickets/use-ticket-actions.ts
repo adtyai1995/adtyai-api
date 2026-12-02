@@ -21,6 +21,7 @@ import { useRef, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { useGroupDisplay } from '@/hooks/use-group-display'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
@@ -76,6 +77,7 @@ export type TicketActionsInput = {
 
 export function useTicketActions(input: TicketActionsInput) {
   const { t } = useTranslation()
+  const { name: groupName } = useGroupDisplay()
   const queryClient = useQueryClient()
   const attempts = useRef(new Map<string, { key: string; value: string }>())
 
@@ -349,7 +351,7 @@ export function useTicketActions(input: TicketActionsInput) {
     input.setPending(true)
     input.setError('')
     try {
-      await exportAllTickets(input.listParams, t)
+      await exportAllTickets(input.listParams, t, groupName)
     } catch (cause) {
       input.setError(getServerErrorMessage(cause, t('Failed to load data')))
     } finally {

@@ -321,12 +321,15 @@ export function useChannelMutateLifecycle(
     setConfigurationSection,
   ])
 
+  const autoFilledBaseUrlRef = useRef<string | null>(null)
+
   // Handle type change - set default values for specific types
   useEffect(() => {
     if (isEditing) return
     if (currentType === 45) {
       const currentBaseUrlValue = form.getValues('base_url')
       if (!currentBaseUrlValue) {
+        autoFilledBaseUrlRef.current = 'https://ark.cn-beijing.volces.com'
         form.setValue('base_url', 'https://ark.cn-beijing.volces.com')
       }
     }
@@ -428,6 +431,7 @@ export function useChannelMutateLifecycle(
           plugin.baseUrl
         )
         if (baseUrl !== null) {
+          autoFilledBaseUrlRef.current = baseUrl || null
           form.setValue('base_url', baseUrl, {
             shouldDirty: true,
             shouldValidate: true,
@@ -441,7 +445,40 @@ export function useChannelMutateLifecycle(
         ) {
           return
         }
+        const currentUrl = (form.getValues('base_url') || '').trim()
+        const previousPlugin =
+          providerTarget?.kind === 'plugin'
+            ? taskPluginOptionsQuery.data?.find(
+                (item) => item.key === providerTarget.key
+              )
+            : undefined
+        const previousAutoUrl =
+          autoFilledBaseUrlRef.current ||
+          previousPlugin?.baseUrl?.trim() ||
+          (providerTarget?.kind === 'builtin' && providerTarget.type === 45
+            ? 'https://ark.cn-beijing.volces.com'
+            : '')
         form.setValue('type', target.type, { shouldDirty: true })
+        if (target.type === 45) {
+          if (!currentUrl || (!isEditing && currentUrl === previousAutoUrl)) {
+            autoFilledBaseUrlRef.current = 'https://ark.cn-beijing.volces.com'
+            form.setValue('base_url', 'https://ark.cn-beijing.volces.com', {
+              shouldDirty: true,
+              shouldValidate: true,
+            })
+          }
+        } else if (
+          !isEditing &&
+          currentUrl &&
+          previousAutoUrl &&
+          currentUrl === previousAutoUrl
+        ) {
+          autoFilledBaseUrlRef.current = null
+          form.setValue('base_url', '', {
+            shouldDirty: true,
+            shouldValidate: true,
+          })
+        }
         if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
           const label = CHANNEL_TYPE_OPTIONS.find(
             (option) => option.value === target.type
