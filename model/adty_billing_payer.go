@@ -54,6 +54,9 @@ func freezeBillingPayerTx(tx *gorm.DB, row *BillingOperation, newAcceptance bool
 				}
 			}
 			row.PayerKind, row.PayerTeamId = root.PayerKind, root.PayerTeamId
+			if root.TokenUnlimited {
+				row.TokenUnlimited = true
+			}
 			if row.PayerKind == BillingPayerOwner {
 				row.SiteId = root.SiteId
 			}
@@ -83,6 +86,9 @@ func freezeBillingPayerTx(tx *gorm.DB, row *BillingOperation, newAcceptance bool
 					}
 				}
 				row.PayerKind, row.PayerTeamId = siblings[0].PayerKind, siblings[0].PayerTeamId
+				if siblings[0].TokenUnlimited {
+					row.TokenUnlimited = true
+				}
 				if row.PayerKind == BillingPayerOwner {
 					row.SiteId = siblings[0].SiteId
 				}
@@ -101,6 +107,49 @@ func freezeBillingPayerTx(tx *gorm.DB, row *BillingOperation, newAcceptance bool
 		return nil
 	}
 	return captureBillingPayerTx(tx, row)
+}
+
+// freezeBillingTokenUnlimitedTx propagates the immutable TokenUnlimited snapshot from the
+// originating root (or direct sibling) BillingOperation to follow-up task/Midjourney
+// settlement rows so unlimited API Keys are never falsely clamped to remain_quota == 0 on
+// upward overage adjustments. When no root BillingOperation exists (legacy task/MJ fallback),
+// it reads the token's unlimited_quota snapshot.
+func freezeBillingTokenUnlimitedTx(tx *gorm.DB, row *BillingOperation) error {
+	if row == nil || row.TokenUnlimited || row.TokenId <= 0 {
+		return nil
+	}
+	if row.EarningRootKey != "" && row.EarningRootKey != row.OperationKey {
+		var roots []BillingOperation
+		if err := tx.Select("user_id", "token_id", "token_unlimited").
+			Where("operation_key = ?", row.EarningRootKey).Limit(1).Find(&roots).Error; err != nil {
+			return err
+		}
+		if len(roots) > 0 && roots[0].UserId == row.UserId && roots[0].TokenId == row.TokenId {
+			row.TokenUnlimited = roots[0].TokenUnlimited
+			return nil
+		}
+		if row.Kind == "direct" {
+			var siblings []BillingOperation
+			if err := tx.Select("token_unlimited").
+				Where("earning_root_key = ? AND user_id = ? AND token_id = ? AND operation_key <> ?", row.EarningRootKey, row.UserId, row.TokenId, row.OperationKey).
+				Order("created_at, operation_key").Limit(1).Find(&siblings).Error; err != nil {
+				return err
+			}
+			if len(siblings) > 0 {
+				row.TokenUnlimited = siblings[0].TokenUnlimited
+				return nil
+			}
+		}
+	}
+	var tok Token
+	if err := tx.Unscoped().Select("id", "user_id", "unlimited_quota").
+		Where("id = ?", row.TokenId).Limit(1).Find(&tok).Error; err != nil {
+		return err
+	}
+	if tok.Id > 0 && tok.UserId == row.UserId {
+		row.TokenUnlimited = tok.UnlimitedQuota
+	}
+	return nil
 }
 
 func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {

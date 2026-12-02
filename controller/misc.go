@@ -551,6 +551,13 @@ func sendPasswordResetInstructions(c *gin.Context, user *model.User) error {
 	if err != nil || current == nil || current.Id != user.Id || current.Status != common.UserStatusEnabled {
 		return common.NewMessage("Invalid parameters")
 	}
+	eligible, eligErr := model.IsEligibleForSelfServicePasswordReset(current, service.AdtyRequestSiteID(c))
+	if eligErr != nil {
+		return eligErr
+	}
+	if !eligible {
+		return nil
+	}
 	email := model.NormalizeEmail(current.Email)
 	site := service.AdtySiteById(current.SiteId)
 	if current.SiteId == 0 {
@@ -626,6 +633,11 @@ func ResetPassword(c *gin.Context) {
 	siteID := service.AdtyRequestSiteID(c)
 	user, err := model.ResolveUserForEmailChallenge(req.Email, req.Username, siteID)
 	if err != nil {
+		common.ApiErrorT(c, "Password reset link is invalid or has expired")
+		return
+	}
+	eligible, eligErr := model.IsEligibleForSelfServicePasswordReset(user, siteID)
+	if eligErr != nil || !eligible {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}

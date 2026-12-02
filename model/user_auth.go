@@ -143,14 +143,14 @@ func ResetUserPasswordByIdentity(email, username, password string, siteID int) (
 	if err != nil {
 		return outcome, err
 	}
-	return resetUserPasswordWithOutcome(user, password)
+	return resetUserPasswordWithOutcome(user, password, siteID)
 }
 
 func ResetUserPasswordByEmailWithOutcome(email string, password string, siteID int) (PasswordResetOutcome, error) {
 	return ResetUserPasswordByIdentity(email, "", password, siteID)
 }
 
-func resetUserPasswordWithOutcome(user *User, password string) (PasswordResetOutcome, error) {
+func resetUserPasswordWithOutcome(user *User, password string, reqSiteID int) (PasswordResetOutcome, error) {
 	outcome := PasswordResetOutcome{}
 	if user == nil || user.Id <= 0 || password == "" {
 		return outcome, common.NewMessage("Email or password is empty!")
@@ -173,6 +173,13 @@ func resetUserPasswordWithOutcome(user *User, password string) (PasswordResetOut
 			return err
 		}
 		if NormalizeEmail(current.Email) != NormalizeEmail(email) || current.SiteId != siteID || current.Status != common.UserStatusEnabled || current.AuthVersion != user.AuthVersion {
+			return ErrEmailNotFound
+		}
+		eligible, eligErr := IsEligibleForSelfServicePasswordResetTx(tx, &current, reqSiteID)
+		if eligErr != nil {
+			return eligErr
+		}
+		if !eligible {
 			return ErrEmailNotFound
 		}
 		currentUsername = current.Username

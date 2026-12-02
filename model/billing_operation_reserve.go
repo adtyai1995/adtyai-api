@@ -437,6 +437,9 @@ func QueueTaskBillingOperation(task *Task, target int, refund bool) (string, err
 		if err := freezeBillingPayerTx(tx, &row, false); err != nil {
 			return err
 		}
+		if err := freezeBillingTokenUnlimitedTx(tx, &row); err != nil {
+			return err
+		}
 		if err := freezeBillingSiteOwnerTx(tx, &row, false); err != nil {
 			return err
 		}
@@ -497,6 +500,9 @@ func QueueMidjourneyBillingOperation(task *Midjourney, refund bool) (string, err
 			}
 		}
 		if err := freezeBillingPayerTx(tx, &row, false); err != nil {
+			return err
+		}
+		if err := freezeBillingTokenUnlimitedTx(tx, &row); err != nil {
 			return err
 		}
 		if err := freezeBillingSiteOwnerTx(tx, &row, false); err != nil {

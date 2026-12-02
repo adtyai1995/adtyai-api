@@ -359,6 +359,18 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 						return err
 					}
 				}
+				// Engage the operating_shortfall circuit breaker on the locked AdtySite row
+				// so positive earnings, 5% partner profits, withdrawals, and margin transfers
+				// cannot bypass the deficit until resolved.
+				if hasSiteTbl, sErr := model.AdtyTableExists(tx, &model.AdtySite{}); sErr != nil {
+					return sErr
+				} else if hasSiteTbl {
+					if err := tx.Model(&model.AdtySite{}).
+						Where("id = ? AND settle_hold_reason <> ?", sid, AdtyAnomalyOperatingShortfall).
+						Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error; err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
@@ -84,6 +85,74 @@ func isActiveSiteOwnerForSite(userID, siteID int) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// IsEligibleForSelfServicePasswordResetTx checks whether user may initiate or complete
+// public email-based self-service password reset on reqSiteID.
+// Admins, Root, and subsite staff are unconditionally excluded; active/closing/pending/deleting
+// subsite owners are excluded on the main site (reqSiteID == 0) so they only recover on their
+// own subsite domain (while purely closed/archived site owners may still recover on the main site).
+func IsEligibleForSelfServicePasswordResetTx(tx *gorm.DB, user *User, reqSiteID int) (bool, error) {
+	if user == nil || user.Id <= 0 || user.Status != common.UserStatusEnabled {
+		return false, nil
+	}
+	if user.Role >= common.RoleAdminUser || user.StaffSiteId != 0 {
+		return false, nil
+	}
+	if tx == nil {
+		tx = DB
+	}
+	if tx == nil {
+		return true, nil
+	}
+	if reqSiteID == 0 && user.SiteId == 0 {
+		hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+		if err != nil {
+			return false, err
+		}
+		if hasSiteTable {
+			var count int64
+			if err := tx.Model(&AdtySite{}).
+				Where("owner_user_id = ? AND status IN ?", user.Id, []string{
+					AdtySiteStatusPending,
+					AdtySiteStatusActive,
+					AdtySiteStatusClosing,
+					AdtySiteStatusDeleting,
+				}).
+				Count(&count).Error; err != nil {
+				return false, err
+			}
+			if count > 0 {
+				return false, nil
+			}
+		}
+	}
+	if reqSiteID > 0 && user.SiteId == 0 {
+		hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+		if err != nil {
+			return false, err
+		}
+		if !hasSiteTable {
+			return false, nil
+		}
+		var count int64
+		if err := tx.Model(&AdtySite{}).
+			Where("id = ? AND owner_user_id = ? AND status NOT IN (?, ?, ?)", reqSiteID, user.Id, AdtySiteStatusClosed, AdtySiteStatusDeleting, AdtySiteStatusPending).
+			Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count == 0 {
+			return false, nil
+		}
+	}
+	if reqSiteID > 0 && user.SiteId > 0 && user.SiteId != reqSiteID {
+		return false, nil
+	}
+	return true, nil
+}
+
+func IsEligibleForSelfServicePasswordReset(user *User, reqSiteID int) (bool, error) {
+	return IsEligibleForSelfServicePasswordResetTx(DB, user, reqSiteID)
 }
 
 // GetUniqueUserOrSiteOwnerByEmail resolves a unique account matching email on siteID.
