@@ -409,14 +409,25 @@ func lockSiteInviteWithdrawalCanonicalTx(tx *gorm.DB, withdrawalID int64, ownerI
 }
 
 func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64, ownerID, actorRole int, denyAdminTarget, platform bool, checkUserID int) (*model.AdtyWithdrawal, error) {
+	raw, _, err := lockSiteInviteWithdrawalCanonicalWithCollateralTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, checkUserID, false)
+	return raw, err
+}
+
+// lockSiteInviteWithdrawalCanonicalWithCollateralTx acquires locks in canonical global order:
+// AdtySite -> User -> ReferralCommission(id ASC) -> AdtyWithdrawal.
+// When lockAllAffiliateComms is true, it locks all site_invite commission rows of
+// (stub.SiteId, stub.UserId) together with item commission IDs in a single ORDER BY id ASC
+// query BEFORE locking AdtyWithdrawal, returning the affiliate's locked rows for
+// PendingNegativeUSD collateral checks (R7-P0-02).
+func lockSiteInviteWithdrawalCanonicalWithCollateralTx(tx *gorm.DB, withdrawalID int64, ownerID, actorRole int, denyAdminTarget, platform bool, checkUserID int, lockAllAffiliateComms bool) (*model.AdtyWithdrawal, []model.AdtySiteInviteCommission, error) {
 	var stub model.AdtyWithdrawal
 	if err := tx.Select("id", "site_id", "user_id", "items").
 		Where("id = ? AND domain = ?", withdrawalID, model.AdtyWithdrawalDomainSiteInvite).
 		First(&stub).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if checkUserID > 0 && stub.UserId != checkUserID {
-		return nil, gorm.ErrRecordNotFound
+		return nil, nil, gorm.ErrRecordNotFound
 	}
 	seenComm := make(map[int64]struct{}, len(stub.Items))
 	commIDs := make([]int64, 0, len(stub.Items))
@@ -431,7 +442,7 @@ func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64
 	slices.Sort(commIDs)
 	if ownerID > 0 {
 		if err := requireSiteInviteProcessor(tx, ownerID, stub.SiteId, platform); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if stub.UserId > 0 {
@@ -439,27 +450,47 @@ func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64
 		if err := model.AdtyLockForUpdate(tx).Select("id", "role").First(&target, stub.UserId).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				if platform && (actorRole > 0 || denyAdminTarget) {
-					return nil, err
+					return nil, nil, err
 				}
 			} else {
-				return nil, err
+				return nil, nil, err
 			}
 		} else if platform && (actorRole > 0 || denyAdminTarget) {
 			if ownerID > 0 && ownerID == target.Id {
-				return nil, model.ErrUserQuotaPermission
+				return nil, nil, model.ErrUserQuotaPermission
 			}
 			if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= target.Role {
-				return nil, model.ErrUserQuotaPermission
+				return nil, nil, model.ErrUserQuotaPermission
 			}
 			if denyAdminTarget && target.Role >= common.RoleAdminUser {
-				return nil, model.ErrAdminTargetSessionRequired
+				return nil, nil, model.ErrAdminTargetSessionRequired
 			}
 		}
 	}
-	if len(commIDs) > 0 {
+	var affRows []model.AdtySiteInviteCommission
+	if lockAllAffiliateComms && stub.SiteId > 0 && stub.UserId > 0 {
+		var lockedComms []model.ReferralCommission
+		q := model.AdtyLockForUpdate(tx)
+		if len(commIDs) > 0 {
+			q = q.Where("program_kind = ? AND ((site_id = ? AND affiliate_user_id = ?) OR id IN ?)",
+				model.ReferralProgramSiteInvite, stub.SiteId, stub.UserId, commIDs)
+		} else {
+			q = q.Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?",
+				model.ReferralProgramSiteInvite, stub.SiteId, stub.UserId)
+		}
+		if err := q.Order("id ASC").Find(&lockedComms).Error; err != nil {
+			return nil, nil, err
+		}
+		affRows = make([]model.AdtySiteInviteCommission, 0, len(lockedComms))
+		for _, r := range lockedComms {
+			if r.SiteId == stub.SiteId && r.AffiliateUserId == stub.UserId {
+				affRows = append(affRows, r.ToAdtySiteInviteCommission())
+			}
+		}
+	} else if len(commIDs) > 0 {
 		var lockedComms []model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND id IN ?", model.ReferralProgramSiteInvite, commIDs).Order("id ASC").Find(&lockedComms).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	var raw model.AdtyWithdrawal
@@ -468,16 +499,45 @@ func lockSiteInviteWithdrawalCanonicalForActorTx(tx *gorm.DB, withdrawalID int64
 		q = q.Where("user_id = ?", checkUserID)
 	}
 	if err := q.First(&raw).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &raw, nil
+	return &raw, affRows, nil
+}
+
+// verifySiteInviteWithdrawalCollateralTx checks that the affiliate's remaining
+// unfrozen withdrawable site-invite commissions cover cross-bucket PendingNegativeUSD.
+// Callers MUST already hold AdtySite -> User -> ReferralCommission(id ASC) -> AdtyWithdrawal
+// (and AdtySiteWallet earnings->margin if the transaction touches wallets) per Lock Order #7.
+func verifySiteInviteWithdrawalCollateralTx(tx *gorm.DB, siteID, userID int, affRows []model.AdtySiteInviteCommission) error {
+	pendingNeg, err := adtySiteInvitePendingNegativeTx(tx, siteID, userID, true)
+	if err != nil {
+		return err
+	}
+	if !pendingNeg.IsPositive() {
+		return nil
+	}
+	now := time.Now()
+	totalFree := decimal.Zero
+	for i := range affRows {
+		if !SiteInviteCommissionWithdrawable(&affRows[i], now) {
+			continue
+		}
+		free := siteInviteCommissionFree(&affRows[i])
+		if free.IsPositive() {
+			totalFree = totalFree.Add(free)
+		}
+	}
+	if totalFree.LessThan(pendingNeg) {
+		return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
+	}
+	return nil
 }
 
 func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, approve bool, reason string, platform bool, requiredStatus, ip, ua string) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
+		lockedRaw, affRows, err := lockSiteInviteWithdrawalCanonicalWithCollateralTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0, approve)
 		if err != nil {
 			return err
 		}
@@ -501,6 +561,9 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 		beforeSnap := map[string]any{"id": row.Id, "site_id": row.SiteId, "status": row.Status, "amount_usd": row.AmountUSD.String()}
 		if approve {
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
+				return err
+			}
+			if err := verifySiteInviteWithdrawalCollateralTx(tx, row.SiteId, row.UserId, affRows); err != nil {
 				return err
 			}
 			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
@@ -576,7 +639,7 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		lockedRaw, err := lockSiteInviteWithdrawalCanonicalForActorTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0)
+		lockedRaw, affRows, err := lockSiteInviteWithdrawalCanonicalWithCollateralTx(tx, withdrawalID, ownerID, actorRole, denyAdminTarget, platform, 0, true)
 		if err != nil {
 			return err
 		}
@@ -597,6 +660,15 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 			return common.NewMessage("This withdrawal cannot be marked as paid")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
+			return err
+		}
+		// Pre-lock earnings -> margin BEFORE locking AdtyCommissionOffset so canonical Lock Order #7 holds.
+		if row.SiteId > 0 {
+			if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+				return err
+			}
+		}
+		if err := verifySiteInviteWithdrawalCollateralTx(tx, row.SiteId, row.UserId, affRows); err != nil {
 			return err
 		}
 		if row.Method == "usdt" && txID == "" {

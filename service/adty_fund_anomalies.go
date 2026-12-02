@@ -168,34 +168,54 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 			operating = wallet.Balance
 		}
 		if wallet.Kind == model.AdtySiteWalletMargin {
-			// R3-P1-08: Archived full-margin refunds legitimately freeze 100% of margin balance
-			// (explicitly bypassing 0.9T cycle limits); exclude active margin_refund holds
-			// from cycle-cap anomaly detection so full refunds never trigger false margin_anomaly.
-			effectiveFrozen := wallet.FrozenUSD
-			if hasWd, wErr := model.AdtyTableExists(model.DB, &model.AdtyWithdrawal{}); wErr == nil && hasWd {
-				var refundHeld struct {
-					Total decimal.Decimal
-				}
-				if qErr := model.DB.Model(&model.AdtyWithdrawal{}).
-					Select("COALESCE(SUM(amount_usd), 0) AS total").
-					Where("site_id = ? AND domain = ? AND status IN ?",
-						siteID,
-						model.AdtyWithdrawalDomainSiteOwnerMarginRefund,
-						[]string{model.AdtyWithdrawalStatusPending, model.AdtyWithdrawalStatusPaying}).
-					Scan(&refundHeld).Error; qErr != nil {
+			siteClosed := false
+			if hasSite, sErr := model.AdtyTableExists(model.DB, &model.AdtySite{}); sErr == nil && hasSite {
+				var st model.AdtySite
+				if qErr := model.DB.Select("status").Where("id = ?", siteID).Limit(1).Find(&st).Error; qErr != nil {
 					return nil, qErr
 				}
-				if refundHeld.Total.IsPositive() {
-					effectiveFrozen = effectiveFrozen.Sub(refundHeld.Total)
-					if effectiveFrozen.IsNegative() {
-						effectiveFrozen = decimal.Zero
+				siteClosed = st.Status == model.AdtySiteStatusClosed
+			}
+			if siteClosed {
+				// Closed sites are exempt from the active-site 0.9T cycle cap (both full
+				// margin refunds and closed-site invite commission coverage use unoccupied
+				// margin); only negative balance or frozen > balance is a real margin anomaly.
+				totalFrozen := wallet.FrozenUSD.Add(wallet.ExcessFrozenUSD)
+				if wallet.Balance.IsNegative() {
+					marginGap = wallet.Balance.Abs()
+				} else if totalFrozen.GreaterThan(wallet.Balance) {
+					marginGap = totalFrozen.Sub(wallet.Balance)
+				}
+			} else {
+				// R3-P1-08: Archived full-margin refunds legitimately freeze 100% of margin balance
+				// (explicitly bypassing 0.9T cycle limits); exclude active margin_refund holds
+				// from cycle-cap anomaly detection so full refunds never trigger false margin_anomaly.
+				effectiveFrozen := wallet.FrozenUSD
+				if hasWd, wErr := model.AdtyTableExists(model.DB, &model.AdtyWithdrawal{}); wErr == nil && hasWd {
+					var refundHeld struct {
+						Total decimal.Decimal
+					}
+					if qErr := model.DB.Model(&model.AdtyWithdrawal{}).
+						Select("COALESCE(SUM(amount_usd), 0) AS total").
+						Where("site_id = ? AND domain = ? AND status IN ?",
+							siteID,
+							model.AdtyWithdrawalDomainSiteOwnerMarginRefund,
+							[]string{model.AdtyWithdrawalStatusPending, model.AdtyWithdrawalStatusPaying}).
+						Scan(&refundHeld).Error; qErr != nil {
+						return nil, qErr
+					}
+					if refundHeld.Total.IsPositive() {
+						effectiveFrozen = effectiveFrozen.Sub(refundHeld.Total)
+						if effectiveFrozen.IsNegative() {
+							effectiveFrozen = decimal.Zero
+						}
 					}
 				}
-			}
-			ceiling := decimal.Max(AdtyMarginCycleLimit(wallet.CycleTierUSD), wallet.CycleCarryFrozenUSD)
-			over := wallet.CycleUsedUSD.Add(effectiveFrozen).Sub(ceiling)
-			if over.IsPositive() {
-				marginGap = over
+				ceiling := decimal.Max(AdtyMarginCycleLimit(wallet.CycleTierUSD), wallet.CycleCarryFrozenUSD)
+				over := wallet.CycleUsedUSD.Add(effectiveFrozen).Sub(ceiling)
+				if over.IsPositive() {
+					marginGap = over
+				}
 			}
 		}
 	}

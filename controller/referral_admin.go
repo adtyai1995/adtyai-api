@@ -576,13 +576,33 @@ func UpdateReferralAffiliate(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
-// GetAdminReferralCommissions 列出佣金（含作废、扣回）。
+// GetAdminReferralCommissions 列出佣金（含作废、扣回）；传 program_kind=site_invite_closed 可查看已关分站待处置邀请佣金。
 func GetAdminReferralCommissions(c *gin.Context) {
 	siteID, ok := referralAdminScopeOrError(c)
 	if !ok {
 		return
 	}
-	query := service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?)", model.ReferralProgramMain), "affiliate_user_id", siteID)
+	programKind := strings.TrimSpace(c.Query("program_kind"))
+	var query *gorm.DB
+	if programKind == "site_invite_closed" {
+		if siteID != nil && *siteID != 0 {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+			return
+		}
+		query = model.DB.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND EXISTS (SELECT 1 FROM adty_sites s WHERE s.id = referral_commissions.site_id AND s.status = ?)",
+				model.ReferralProgramSiteInvite, model.AdtySiteStatusClosed)
+		if rawSite := strings.TrimSpace(c.Query("site_id")); rawSite != "" {
+			sid, err := strconv.Atoi(rawSite)
+			if err != nil || sid <= 0 {
+				common.ApiErrorT(c, "Invalid parameters")
+				return
+			}
+			query = query.Where("site_id = ?", sid)
+		}
+	} else {
+		query = service.ScopeAdtyReferralUsersQuery(model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?)", model.ReferralProgramMain), "affiliate_user_id", siteID)
+	}
 	if status := strings.TrimSpace(c.Query("status")); status != "" && status != "all" {
 		query = query.Where("status = ?", status)
 	}
@@ -703,7 +723,7 @@ func PostAdminReferralCommissionRelease(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("commission.release", int64(id))) == nil {
 		return
 	}
-	if err := service.ReleaseMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
+	if err := service.ReleaseAdminReferralCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
 	}
@@ -711,7 +731,7 @@ func PostAdminReferralCommissionRelease(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"released": true})
 }
 
-// PostAdminReferralCommissionVoid 作废风控暂扣的推广佣金（扣减待结算）。
+// PostAdminReferralCommissionVoid 作废风控暂扣的推广佣金（扣减待结算），或核销已关分站无资覆盖的待覆盖佣金缺口。
 func PostAdminReferralCommissionVoid(c *gin.Context) {
 	siteID, ok := referralAdminScopeOrError(c)
 	if !ok {
@@ -738,7 +758,7 @@ func PostAdminReferralCommissionVoid(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("commission.void", int64(id))) == nil {
 		return
 	}
-	if err := service.VoidMainReferralRiskHeldCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
+	if err := service.VoidAdminReferralCommissionForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		writeReferralError(c, err)
 		return
 	}

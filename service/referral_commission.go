@@ -1028,16 +1028,72 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 	return settledCount, firstErr
 }
 
-// EnsureAdtyReferralCommissionScope enforces target site scope for a main-site referral commission record.
+// EnsureAdtyReferralCommissionScope enforces target site scope for a platform
+// referral commission action (main_referral, or closed-site site_invite for
+// global/main-site referral admins).
 func EnsureAdtyReferralCommissionScope(siteID *int, commissionID int) error {
 	if siteID == nil {
 		return nil
 	}
 	var c model.ReferralCommission
-	if err := model.DB.Select("id", "affiliate_user_id").Where("id = ? AND program_kind IN ('', ?)", commissionID, model.ReferralProgramMain).First(&c).Error; err != nil {
+	if err := model.DB.Select("id", "program_kind", "site_id", "affiliate_user_id").Where("id = ?", commissionID).First(&c).Error; err != nil {
 		return err
 	}
+	if c.ProgramKind == model.ReferralProgramSiteInvite {
+		if *siteID != 0 {
+			return common.NewMessage("No permission to perform this action")
+		}
+		var site model.AdtySite
+		if err := model.DB.Select("id", "status").First(&site, c.SiteId).Error; err != nil {
+			return err
+		}
+		if site.Status != model.AdtySiteStatusClosed {
+			return common.NewMessage("Only closed site invite commissions can be managed by platform admins")
+		}
+		return nil
+	}
+	if c.ProgramKind != "" && c.ProgramKind != model.ReferralProgramMain {
+		return gorm.ErrRecordNotFound
+	}
 	return EnsureAdtyReferralTargetUserScope(siteID, c.AffiliateUserId)
+}
+
+// ReleaseAdminReferralCommissionForActor dispatches platform commission release
+// to main_referral (risk_held) or closed-site site_invite (risk_held/pending_coverage).
+func ReleaseAdminReferralCommissionForActor(commissionID, adminID, actorRole int, denyAdminTarget bool, reason, ip, ua string) error {
+	if commissionID <= 0 {
+		return common.NewMessage("Invalid parameters")
+	}
+	var peek model.ReferralCommission
+	if err := model.DB.Select("id", "program_kind").Where("id = ?", commissionID).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.NewMessage("Commission record not found")
+		}
+		return err
+	}
+	if peek.ProgramKind == model.ReferralProgramSiteInvite {
+		return ReleaseClosedSiteInviteCommissionForActor(int64(commissionID), adminID, actorRole, denyAdminTarget, reason, ip, ua)
+	}
+	return ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole, denyAdminTarget, reason, ip, ua)
+}
+
+// VoidAdminReferralCommissionForActor dispatches platform commission void
+// to main_referral (risk_held) or closed-site site_invite (risk_held/pending_coverage).
+func VoidAdminReferralCommissionForActor(commissionID, adminID, actorRole int, denyAdminTarget bool, reason, ip, ua string) error {
+	if commissionID <= 0 {
+		return common.NewMessage("Invalid parameters")
+	}
+	var peek model.ReferralCommission
+	if err := model.DB.Select("id", "program_kind").Where("id = ?", commissionID).First(&peek).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return common.NewMessage("Commission record not found")
+		}
+		return err
+	}
+	if peek.ProgramKind == model.ReferralProgramSiteInvite {
+		return VoidClosedSiteInviteCommissionForActor(int64(commissionID), adminID, actorRole, denyAdminTarget, reason, ip, ua)
+	}
+	return VoidMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole, denyAdminTarget, reason, ip, ua)
 }
 
 // ReleaseMainReferralRiskHeldCommission releases one risk-held main-site referral commission into available balance.

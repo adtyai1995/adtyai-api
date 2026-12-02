@@ -252,8 +252,12 @@ func SiteBonusEarningCovers(siteID int, bonus decimal.Decimal) error {
 	if err := model.DB.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).Limit(1).Find(&margin).Error; err != nil {
 		return err
 	}
+	uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(model.DB, siteID, false)
+	if negErr != nil {
+		return negErr
+	}
 	allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{
-		TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD,
+		TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD, UncoveredNegative: uncoveredNeg,
 	})
 	if margin.Id == 0 || short.GreaterThan(allowed) {
 		return ErrAdtySiteBonusQuotaUnavailable
@@ -273,6 +277,10 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 		return nil
 	}
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {
+		return err
+	}
+	// Pre-lock earnings -> margin BEFORE ownerEarningsWalletTx locks AdtyCommissionOffset (Lock Order #3/#8).
+	if err := preLockAdtySiteWalletsTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
 		return err
 	}
 	var earning model.AdtySiteWallet
@@ -317,7 +325,11 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", ext.SiteId, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
 			return err
 		}
-		allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD})
+		uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(tx, ext.SiteId, true)
+		if negErr != nil {
+			return negErr
+		}
+		allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD, UncoveredNegative: uncoveredNeg})
 		if rest.GreaterThan(allowed) {
 			return ErrAdtySiteBonusQuotaUnavailable
 		}

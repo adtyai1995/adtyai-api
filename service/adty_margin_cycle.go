@@ -50,13 +50,14 @@ func snapshotAdtyMarginCycle(wallet model.AdtySiteWallet) (*string, error) {
 // commitments above the tier floor (e.g. site vouchers) that reduce free cash
 // without occupying the 90% gift/commission cycle cap. Balance is the real margin cash.
 type AdtyMarginDrawInput struct {
-	TierUSD      decimal.Decimal
-	Balance      decimal.Decimal
-	Used         decimal.Decimal
-	Frozen       decimal.Decimal
-	ExcessFrozen decimal.Decimal
-	Reserved     decimal.Decimal
-	CycleOpened  bool
+	TierUSD           decimal.Decimal
+	Balance           decimal.Decimal
+	Used              decimal.Decimal
+	Frozen            decimal.Decimal
+	ExcessFrozen      decimal.Decimal
+	Reserved          decimal.Decimal
+	UncoveredNegative decimal.Decimal
+	CycleOpened       bool
 }
 
 // AdtyMarginCycleLimit is 90% of the frozen tier. The other 10% stays retained.
@@ -84,7 +85,11 @@ func AdtyMarginNewDraw(in AdtyMarginDrawInput) decimal.Decimal {
 	}
 	capRoom := limit.Sub(occupied)
 	retained := in.TierUSD.Sub(limit)
-	cashRoom := in.Balance.Sub(in.Frozen).Sub(in.ExcessFrozen).Sub(in.Reserved).Sub(retained)
+	uncovered := in.UncoveredNegative
+	if uncovered.IsNegative() {
+		uncovered = decimal.Zero
+	}
+	cashRoom := in.Balance.Sub(in.Frozen).Sub(in.ExcessFrozen).Sub(in.Reserved).Sub(retained).Sub(uncovered)
 	room := decimal.Min(capRoom, cashRoom)
 	if room.IsNegative() {
 		return decimal.Zero

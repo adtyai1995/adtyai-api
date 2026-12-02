@@ -60,6 +60,38 @@ func adtySiteOwnerPendingNegativeTx(tx *gorm.DB, siteID int, lock bool) (decimal
 	return total.Round(8), nil
 }
 
+// adtyMarginUncoveredNegativeTx computes cross-bucket PendingNegativeUSD that
+// exceeds the site's current raw free earnings balance and therefore must be
+// reserved against free margin before any new margin draw or freeze (R7-P0-01).
+// Callers passing lockOffset=true MUST already hold AdtySiteWallet locks in
+// canonical (earnings -> margin) order before locking AdtyCommissionOffset.
+func adtyMarginUncoveredNegativeTx(tx *gorm.DB, siteID int, lockOffset bool) (decimal.Decimal, error) {
+	if tx == nil || siteID <= 0 {
+		return decimal.Zero, nil
+	}
+	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, lockOffset)
+	if err != nil || !pendingNeg.IsPositive() {
+		return decimal.Zero, err
+	}
+	var earnWallet model.AdtySiteWallet
+	earnRes := tx.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).Limit(1).Find(&earnWallet)
+	if earnRes.Error != nil {
+		return decimal.Zero, earnRes.Error
+	}
+	earnRawFree := decimal.Zero
+	if earnRes.RowsAffected > 0 {
+		earnRawFree = earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
+		if earnRawFree.IsNegative() {
+			earnRawFree = decimal.Zero
+		}
+	}
+	uncovered := pendingNeg.Sub(earnRawFree)
+	if uncovered.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return uncovered.Round(8), nil
+}
+
 // adtyMainReferralPendingNegativeTx sums all positive PendingNegativeUSD buckets
 // for affiliateID (scope='main_referral', owner_key LIKE 'mref:<affiliateID>:%')
 // in deterministic (scope ASC, owner_key ASC) order.

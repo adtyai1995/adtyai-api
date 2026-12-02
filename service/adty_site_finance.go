@@ -315,13 +315,23 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	cycleTier := wallet.CycleTierUSD
 	cycleCarryFrozen := wallet.CycleCarryFrozenUSD
 	if kind == model.AdtySiteWalletMargin && change.SkipMarginCycleCheck {
-		// GAP-P1-12: Archived (closed) site one-shot full margin refund is exempt
-		// from the 0.1T floor and 0.9T cycle draw cap, while still strictly
-		// preventing negative balance or balance < frozen.
+		// GAP-P1-12 / R7-P1-02: Archived (closed) site one-shot full margin refund and
+		// closed-site invite commission coverage are exempt from the 0.1T floor and 0.9T
+		// cycle draw cap, while still strictly preventing negative balance, balance < frozen,
+		// or bypassing cross-bucket PendingNegativeUSD.
 		netNewUse := change.HoldDelta.Sub(delta)
 		if netNewUse.IsPositive() {
 			if after.IsNegative() || after.Sub(totalFrozenAfter).IsNegative() {
 				return nil, ErrAdtySiteWalletInsufficient
+			}
+			if !change.AllowOverdraft {
+				uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(tx, siteID, true)
+				if negErr != nil {
+					return nil, negErr
+				}
+				if after.Sub(totalFrozenAfter).Sub(uncoveredNeg).IsNegative() {
+					return nil, ErrAdtySiteWalletInsufficient
+				}
 			}
 		}
 		if after.IsNegative() {
@@ -342,28 +352,9 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				if err != nil {
 					return nil, err
 				}
-				pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, true)
+				uncoveredNeg, err := adtyMarginUncoveredNegativeTx(tx, siteID, true)
 				if err != nil {
 					return nil, err
-				}
-				uncoveredNeg := decimal.Zero
-				if pendingNeg.IsPositive() {
-					var earnWallet model.AdtySiteWallet
-					earnRes := tx.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).Limit(1).Find(&earnWallet)
-					if earnRes.Error != nil {
-						return nil, earnRes.Error
-					}
-					earnRawFree := decimal.Zero
-					if earnRes.RowsAffected > 0 {
-						earnRawFree = earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
-						if earnRawFree.IsNegative() {
-							earnRawFree = decimal.Zero
-						}
-					}
-					uncoveredNeg = pendingNeg.Sub(earnRawFree)
-					if uncoveredNeg.IsNegative() {
-						uncoveredNeg = decimal.Zero
-					}
 				}
 				if after.Sub(totalFrozenAfter).Sub(uncoveredNeg).LessThan(floor) {
 					return nil, ErrAdtySiteWalletInsufficient
@@ -379,6 +370,20 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		}
 		netNewUse := change.HoldDelta.Sub(delta)
+		uncoveredNeg := decimal.Zero
+		uncoveredLoaded := false
+		loadUncoveredNeg := func() (decimal.Decimal, error) {
+			if uncoveredLoaded {
+				return uncoveredNeg, nil
+			}
+			v, err := adtyMarginUncoveredNegativeTx(tx, siteID, true)
+			if err != nil {
+				return decimal.Zero, err
+			}
+			uncoveredNeg = v
+			uncoveredLoaded = true
+			return uncoveredNeg, nil
+		}
 		if (delta.IsNegative() || change.HoldDelta.IsPositive()) && (kind == model.AdtySiteWalletOperating || !change.AllowOverdraft) {
 			// R4-011: For non-operating wallets (earnings/margin), settling an already-reserved
 			// hold (delta < 0, HoldDelta <= delta, netNewUse <= 0) does not reduce free balance
@@ -389,8 +394,18 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 					return nil, ErrAdtySiteWalletInsufficient
 				}
 			}
-			if netNewUse.IsPositive() && after.Sub(totalFrozenAfter).LessThan(minimum) {
-				return nil, ErrAdtySiteWalletInsufficient
+			if netNewUse.IsPositive() {
+				effectiveAfter := after.Sub(totalFrozenAfter)
+				if kind == model.AdtySiteWalletMargin && !change.AllowOverdraft {
+					neg, err := loadUncoveredNeg()
+					if err != nil {
+						return nil, err
+					}
+					effectiveAfter = effectiveAfter.Sub(neg)
+				}
+				if effectiveAfter.LessThan(minimum) {
+					return nil, ErrAdtySiteWalletInsufficient
+				}
 			}
 		}
 		if kind == model.AdtySiteWalletMargin && delta.IsNegative() && cycleTier.IsPositive() && !change.AllowOverdraft {
@@ -399,17 +414,27 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				consumed := decimal.Min(change.HoldDelta.Abs(), newDraw)
 				newDraw = newDraw.Sub(consumed)
 			}
-			allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{
-				TierUSD: cycleTier, Balance: before, Used: cycleUsed, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD,
-			})
-			if newDraw.GreaterThan(allowed) {
-				return nil, ErrAdtySiteWalletInsufficient
+			if newDraw.IsPositive() {
+				neg, err := loadUncoveredNeg()
+				if err != nil {
+					return nil, err
+				}
+				allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{
+					TierUSD: cycleTier, Balance: before, Used: cycleUsed, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD, UncoveredNegative: neg,
+				})
+				if newDraw.GreaterThan(allowed) {
+					return nil, ErrAdtySiteWalletInsufficient
+				}
 			}
 			cycleUsed = cycleUsed.Add(delta.Abs())
 		}
 		if kind == model.AdtySiteWalletMargin && delta.IsZero() && change.HoldDelta.IsPositive() && cycleTier.IsPositive() && !change.AllowOverdraft {
+			neg, err := loadUncoveredNeg()
+			if err != nil {
+				return nil, err
+			}
 			allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{
-				TierUSD: cycleTier, Balance: before, Used: cycleUsed, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD,
+				TierUSD: cycleTier, Balance: before, Used: cycleUsed, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD, UncoveredNegative: neg,
 			})
 			if change.HoldDelta.GreaterThan(allowed) {
 				return nil, ErrAdtySiteWalletInsufficient
@@ -599,6 +624,9 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: siteID, AccountID: operator}); err != nil {
 				return err
 			}
+		}
+		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+			return err
 		}
 		if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, amount.Neg(), AdtySiteWalletChange{
 			Type: "earning_to_margin", IdempotencyKey: earnKey, OperatorID: operator,

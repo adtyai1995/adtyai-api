@@ -866,14 +866,49 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	if referredSite.ReferrerRate != nil {
 		ratePercent = *referredSite.ReferrerRate
 	}
-	if !ratePercent.IsPositive() {
-		return false, nil
+	usedHistoricalRate := false
+	priorNetCap := decimal.Zero
+	if res.RowsAffected > 0 && existing.RatePercent.IsPositive() {
+		// R7-P1-01: Preserve the rate locked on first settlement for this hour slot so
+		// later rate changes never overwrite the slot's rate or distort same-hour refunds.
+		ratePercent = existing.RatePercent
+	} else if !ratePercent.IsPositive() {
+		if !supplyNetUSD.IsNegative() {
+			return false, nil
+		}
+		// Negative supply refunds arriving after the partner rate was lowered to 0% must
+		// still claw back against previously settled partner earnings using the latest
+		// historical positive rate, capped at net settled partner commissions for the pair.
+		var priorRows []model.ReferralCommission
+		if err := tx.Select("id", "rate", "commission_amount").
+			Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND status NOT IN ?",
+				model.ReferralProgramSitePartner, referrerSite.Id, referredSite.Id,
+				[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack}).
+			Order("id DESC").
+			Find(&priorRows).Error; err != nil {
+			return false, err
+		}
+		histRate := decimal.Zero
+		for _, pr := range priorRows {
+			if !histRate.IsPositive() && pr.Rate.IsPositive() && pr.CommissionAmount.IsPositive() {
+				histRate = pr.Rate
+			}
+			priorNetCap = priorNetCap.Add(pr.CommissionAmount)
+		}
+		if !histRate.IsPositive() || !priorNetCap.IsPositive() {
+			return false, nil
+		}
+		ratePercent = histRate
+		usedHistoricalRate = true
 	}
 	grossUSD := supplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 	if res.RowsAffected > 0 && existing.RatePercent.Equal(ratePercent) {
 		priorGross := existing.SupplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 		cumGross := existing.SupplyNetUSD.Add(supplyNetUSD).Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 		grossUSD = cumGross.Sub(priorGross)
+	}
+	if usedHistoricalRate && grossUSD.IsNegative() && grossUSD.Abs().GreaterThan(priorNetCap) {
+		grossUSD = priorNetCap.Neg().Round(8)
 	}
 	if grossUSD.IsZero() {
 		return false, nil
@@ -950,16 +985,19 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	}
 
 	if res.RowsAffected > 0 {
+		updates := map[string]any{
+			"base_amount":        existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
+			"commission_amount":  existing.GrossCommissionUSD.Add(grossUSD).Round(8),
+			"offset_applied_usd": existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
+			"credited_usd":       existing.CreditedUSD.Add(credited).Round(8),
+			"settle_at":          now,
+		}
+		if !existing.RatePercent.IsPositive() {
+			updates["rate"] = ratePercent
+		}
 		if err := tx.Model(&model.ReferralCommission{}).
 			Where("id = ?", existing.Id).
-			Updates(map[string]any{
-				"base_amount":        existing.SupplyNetUSD.Add(supplyNetUSD).Round(8),
-				"rate":               ratePercent,
-				"commission_amount":  existing.GrossCommissionUSD.Add(grossUSD).Round(8),
-				"offset_applied_usd": existing.OffsetAppliedUSD.Add(offsetApplied).Round(8),
-				"credited_usd":       existing.CreditedUSD.Add(credited).Round(8),
-				"settle_at":          now,
-			}).Error; err != nil {
+			Updates(updates).Error; err != nil {
 			return false, err
 		}
 		return true, nil

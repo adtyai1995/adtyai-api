@@ -283,6 +283,10 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {
 		return err
 	}
+	// Pre-lock earnings -> margin BEFORE ownerEarningsWalletTx locks AdtyCommissionOffset (Lock Order #3/#8).
+	if err := preLockAdtySiteWalletsTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
 	var earning model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", ext.SiteId, model.AdtySiteWalletEarnings).First(&earning).Error; err != nil {
 		return err
@@ -326,7 +330,11 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", ext.SiteId, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
 			return err
 		}
-		allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD})
+		uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(tx, ext.SiteId, true)
+		if negErr != nil {
+			return negErr
+		}
+		allowed := AdtyMarginNewDraw(AdtyMarginDrawInput{TierUSD: margin.CycleTierUSD, Balance: margin.Balance, Used: margin.CycleUsedUSD, Frozen: margin.FrozenUSD, ExcessFrozen: margin.ExcessFrozenUSD, UncoveredNegative: uncoveredNeg})
 		if rest.GreaterThan(allowed) {
 			return errGiftGuaranteeShort
 		}

@@ -871,6 +871,7 @@ func checkAdtySiteMarginRefundPendingSettlementTx(tx *gorm.DB, siteID int) error
 				model.BillingReserved,
 				model.BillingSettlePending,
 				model.BillingRefundPending,
+				model.BillingDead,
 			}).
 			Count(&inFlight).Error; err != nil {
 			return err

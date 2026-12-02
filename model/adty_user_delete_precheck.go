@@ -313,8 +313,8 @@ func rejectUnfinishedVouchersForDelete(tx *gorm.DB, userId int) error {
 }
 
 // rejectUnsettledSiteEarningsForDelete refuses cancellation when daily site
-// earnings for this owner are still pending settlement, including leftovers
-// after the site has already closed. It does not book, void, or pay out.
+// earnings or R-49 hourly earning events for this owner are still unsettled or
+// awaiting review, including leftovers after the site has already closed (R7-P1-03).
 func rejectUnsettledSiteEarningsForDelete(tx *gorm.DB, userId int) error {
 	blocked, err := userDeleteHasRows(tx, &AdtySiteEarningDaily{},
 		"site_owner_user_id = ? AND kind IN ? AND status = ?",
@@ -325,6 +325,49 @@ func rejectUnsettledSiteEarningsForDelete(tx *gorm.DB, userId int) error {
 	}
 	if blocked {
 		return ErrUserDeleteUnsettledSiteEarning
+	}
+	hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+	if err != nil || !hasSiteTable {
+		return err
+	}
+	hasEventTable, err := AdtyTableExists(tx, &AdtySiteEarningEvent{})
+	if err != nil || !hasEventTable {
+		return err
+	}
+	var ownedSiteIDs []int
+	if err := tx.Model(&AdtySite{}).
+		Where("owner_user_id = ?", userId).
+		Pluck("id", &ownedSiteIDs).Error; err != nil {
+		return err
+	}
+	if len(ownedSiteIDs) == 0 {
+		return nil
+	}
+	var pendingEvents int64
+	if err := tx.Model(&AdtySiteEarningEvent{}).
+		Where("site_id IN ? AND (projected = ? OR review_status = ?)", ownedSiteIDs, false, AdtyEarningNeedsReview).
+		Count(&pendingEvents).Error; err != nil {
+		return err
+	}
+	if pendingEvents > 0 {
+		return ErrUserDeleteUnsettledSiteEarning
+	}
+	var childSiteIDs []int
+	if err := tx.Model(&AdtySite{}).
+		Where("referrer_site_id IN ?", ownedSiteIDs).
+		Pluck("id", &childSiteIDs).Error; err != nil {
+		return err
+	}
+	if len(childSiteIDs) > 0 {
+		var childNeg int64
+		if err := tx.Model(&AdtySiteEarningEvent{}).
+			Where("site_id IN ? AND projected = ? AND quota < 0", childSiteIDs, false).
+			Count(&childNeg).Error; err != nil {
+			return err
+		}
+		if childNeg > 0 {
+			return ErrUserDeleteUnsettledSiteEarning
+		}
 	}
 	return nil
 }
@@ -509,6 +552,16 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 	if len(closedSiteIDs) == 0 {
 		return nil
 	}
+	// 0. Closed sites must not have an active settlement hold (e.g. operating_shortfall).
+	var heldSites int64
+	if err := tx.Model(&AdtySite{}).
+		Where("id IN ? AND settle_hold_reason <> ''", closedSiteIDs).
+		Count(&heldSites).Error; err != nil {
+		return err
+	}
+	if heldSites > 0 {
+		return ErrUserDeleteArchivedSiteNotCleared
+	}
 	// 1. All site wallets (earnings, margin, operating) must have zero balance & zero freezes.
 	if hasAcc, err := AdtyTableExists(tx, &AdtyAccount{}); err != nil {
 		return err
@@ -601,8 +654,8 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 	if hasOrphan && hasOrder {
 		var openOrphans int64
 		if err := tx.Model(&PaymentOrphanEvent{}).
-			Joins("JOIN payment_orders ON payment_orders.trade_no = adty_payment_orphan_events.reference_id").
-			Where("payment_orders.site_id IN ? AND adty_payment_orphan_events.status = ?", closedSiteIDs, PaymentOrphanStatusPendingReview).
+			Where("status = ? AND EXISTS (SELECT 1 FROM payment_orders a WHERE a.site_id IN ? AND (a.trade_no = adty_payment_orphan_events.reference_id OR (adty_payment_orphan_events.session_id <> '' AND a.trade_no = adty_payment_orphan_events.session_id)))",
+				PaymentOrphanStatusPendingReview, closedSiteIDs).
 			Count(&openOrphans).Error; err != nil {
 			return err
 		}
@@ -635,6 +688,70 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 			return err
 		}
 		if openComms > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 5c. No unprojected or needs_review R-49 earning events (or child-site unprojected negative events).
+	if hasEarnEvents, err := AdtyTableExists(tx, &AdtySiteEarningEvent{}); err != nil {
+		return err
+	} else if hasEarnEvents {
+		var pendingEvents int64
+		if err := tx.Model(&AdtySiteEarningEvent{}).
+			Where("site_id IN ? AND (projected = ? OR review_status = ?)", closedSiteIDs, false, AdtyEarningNeedsReview).
+			Count(&pendingEvents).Error; err != nil {
+			return err
+		}
+		if pendingEvents > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+		var childSiteIDs []int
+		if err := tx.Model(&AdtySite{}).
+			Where("referrer_site_id IN ?", closedSiteIDs).
+			Pluck("id", &childSiteIDs).Error; err != nil {
+			return err
+		}
+		if len(childSiteIDs) > 0 {
+			var childNeg int64
+			if err := tx.Model(&AdtySiteEarningEvent{}).
+				Where("site_id IN ? AND projected = ? AND quota < 0", childSiteIDs, false).
+				Count(&childNeg).Error; err != nil {
+				return err
+			}
+			if childNeg > 0 {
+				return ErrUserDeleteArchivedSiteNotCleared
+			}
+		}
+	}
+	// 5d. No unsettled operating principal events.
+	if hasOp, err := AdtyTableExists(tx, &AdtyOperatingPrincipalEvent{}); err != nil {
+		return err
+	} else if hasOp {
+		var unsettledOp int64
+		if err := tx.Model(&AdtyOperatingPrincipalEvent{}).
+			Where("site_id IN ? AND settled = ?", closedSiteIDs, false).
+			Count(&unsettledOp).Error; err != nil {
+			return err
+		}
+		if unsettledOp > 0 {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+	}
+	// 5e. No in-flight or dead billing operations on closed sites.
+	if hasBO, err := AdtyTableExists(tx, &BillingOperation{}); err != nil {
+		return err
+	} else if hasBO {
+		var inFlight int64
+		if err := tx.Model(&BillingOperation{}).
+			Where("site_id IN ? AND state IN ?", closedSiteIDs, []string{
+				BillingReserved,
+				BillingSettlePending,
+				BillingRefundPending,
+				BillingDead,
+			}).
+			Count(&inFlight).Error; err != nil {
+			return err
+		}
+		if inFlight > 0 {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
 	}
@@ -848,10 +965,10 @@ func hasForfeitableAssets(balanceQuota int64, commByStatus map[string]decimal.De
 // GetUserDeletePrecheckSummary computes read-only precheck data for GET /api/user/self/delete-precheck.
 func GetUserDeletePrecheckSummary(userId int) (*UserDeletePrecheckSummary, error) {
 	summary := &UserDeletePrecheckSummary{
-		CanDelete:           true,
-		CommissionsByStatus: map[string]string{},
-		PersonalBalanceUSD:  "0",
-		PendingNegativeUSD:  "0",
+		CanDelete:            true,
+		CommissionsByStatus:  map[string]string{},
+		PersonalBalanceUSD:   "0",
+		PendingNegativeUSD:   "0",
 		TeamLockedBalanceUSD: "0",
 	}
 	if err := CheckUserDeletePreconditions(userId); err != nil {

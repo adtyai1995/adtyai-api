@@ -340,6 +340,11 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	if !need.IsPositive() {
 		return markSiteCommissionCovered(tx, &row, now, days)
 	}
+	// Pre-lock earnings -> margin BEFORE freezeSiteCommissionSourceTx locks AdtyCommissionOffset (Lock Order #3/#8).
+	if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
+	siteClosed := site.Status == model.AdtySiteStatusClosed
 	taken, err := freezeSiteCommissionSourceTx(tx, row.SiteId, model.AdtySiteWalletEarnings, need, row.TradeNo)
 	if err != nil {
 		return err
@@ -347,7 +352,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	row.CoveredUSD = row.CoveredUSD.Add(taken)
 	row.EarningsHoldUSD = row.EarningsHoldUSD.Add(taken)
 	if row.CoveredUSD.LessThan(target) {
-		marginTaken, err := freezeSiteCommissionMarginTx(tx, row.SiteId, target.Sub(row.CoveredUSD), row.TradeNo)
+		marginTaken, err := freezeSiteCommissionMarginTx(tx, row.SiteId, target.Sub(row.CoveredUSD), row.TradeNo, siteClosed)
 		if err != nil {
 			return err
 		}
@@ -355,14 +360,42 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		row.MarginHoldUSD = row.MarginHoldUSD.Add(marginTaken)
 	}
 	if row.CoveredUSD.LessThan(target) {
-		return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 			"covered_usd": row.CoveredUSD, "earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		if siteClosed {
+			if hasAnom, anomErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); anomErr != nil {
+				return anomErr
+			} else if hasAnom {
+				shortfall := target.Sub(row.CoveredUSD).Round(8)
+				if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
+					Kind:       "closed_site_commission_shortfall",
+					Ref:        fmt.Sprintf("site:%d:comm:%d", site.Id, row.Id),
+					OrderRef:   row.TradeNo,
+					SiteID:     site.Id,
+					AccountID:  row.InviterId,
+					Difference: shortfall.String(),
+					Evidence: mustAnomalyEvidence(map[string]any{
+						"commission_id": row.Id,
+						"site_id":       site.Id,
+						"inviter_id":    row.InviterId,
+						"target_usd":    target.Round(8).String(),
+						"covered_usd":   row.CoveredUSD.Round(8).String(),
+						"shortfall_usd": shortfall.String(),
+					}),
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	return markSiteCommissionCovered(tx, &row, now, days)
 }
 
-func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal, tradeNo string) (decimal.Decimal, error) {
+func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal, tradeNo string, siteClosed bool) (decimal.Decimal, error) {
 	if !need.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -371,10 +404,12 @@ func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal,
 	} else if err != nil {
 		return decimal.Zero, err
 	}
-	var authorization model.Option
-	lookup := tx.Where(&model.Option{Key: commissionMarginOptionKey(siteID)}).Limit(1).Find(&authorization)
-	if lookup.Error != nil || strings.TrimSpace(authorization.Value) != "1" {
-		return decimal.Zero, lookup.Error
+	if !siteClosed {
+		var authorization model.Option
+		lookup := tx.Where(&model.Option{Key: commissionMarginOptionKey(siteID)}).Limit(1).Find(&authorization)
+		if lookup.Error != nil || strings.TrimSpace(authorization.Value) != "1" {
+			return decimal.Zero, lookup.Error
+		}
 	}
 	var wallet model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletMargin).First(&wallet).Error; err != nil {
@@ -383,15 +418,30 @@ func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal,
 		}
 		return decimal.Zero, err
 	}
-	room := AdtyMarginNewDraw(AdtyMarginDrawInput{
-		TierUSD: wallet.CycleTierUSD, Balance: wallet.Balance, Used: wallet.CycleUsedUSD, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD,
-	})
+	uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(tx, siteID, true)
+	if negErr != nil {
+		return decimal.Zero, negErr
+	}
+	var room decimal.Decimal
+	if siteClosed {
+		// Closed sites may use all remaining unoccupied margin (exempt from active-site
+		// 0.9T cycle cap and authorization switch) while strictly preserving existing
+		// freezes and cross-bucket PendingNegativeUSD.
+		room = wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD).Sub(uncoveredNeg)
+		if room.IsNegative() {
+			room = decimal.Zero
+		}
+	} else {
+		room = AdtyMarginNewDraw(AdtyMarginDrawInput{
+			TierUSD: wallet.CycleTierUSD, Balance: wallet.Balance, Used: wallet.CycleUsedUSD, Frozen: wallet.FrozenUSD, ExcessFrozen: wallet.ExcessFrozenUSD, UncoveredNegative: uncoveredNeg,
+		})
+	}
 	take := decimal.Min(need, room)
 	already, err := siteCommissionFrozenHoldTx(tx, siteID, model.AdtySiteWalletMargin, tradeNo)
 	if err != nil {
 		return decimal.Zero, err
 	}
-	return applySiteCommissionFreezeTx(tx, siteID, model.AdtySiteWalletMargin, tradeNo, take, already)
+	return applySiteCommissionFreezeTx(tx, siteID, model.AdtySiteWalletMargin, tradeNo, take, already, siteClosed)
 }
 
 func freezeSiteCommissionSourceTx(tx *gorm.DB, siteID int, kind string, need decimal.Decimal, tradeNo string) (decimal.Decimal, error) {
@@ -423,7 +473,7 @@ func freezeSiteCommissionSourceTx(tx *gorm.DB, siteID int, kind string, need dec
 	if err != nil {
 		return decimal.Zero, err
 	}
-	return applySiteCommissionFreezeTx(tx, siteID, kind, tradeNo, take, already)
+	return applySiteCommissionFreezeTx(tx, siteID, kind, tradeNo, take, already, false)
 }
 
 // siteCommissionFrozenHoldTx sums commission_freeze holds already booked for
@@ -447,7 +497,7 @@ func siteCommissionFrozenHoldTx(tx *gorm.DB, siteID int, kind, tradeNo string) (
 // uniquely keyed. Later increments append the cumulative hold so a partial
 // freeze can be resumed after a top-up. A replay of the same increment is a
 // no-op and must not be added to CoveredUSD again.
-func applySiteCommissionFreezeTx(tx *gorm.DB, siteID int, kind, tradeNo string, take, already decimal.Decimal) (decimal.Decimal, error) {
+func applySiteCommissionFreezeTx(tx *gorm.DB, siteID int, kind, tradeNo string, take, already decimal.Decimal, skipMarginCycle bool) (decimal.Decimal, error) {
 	if !take.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -468,6 +518,7 @@ func applySiteCommissionFreezeTx(tx *gorm.DB, siteID int, kind, tradeNo string, 
 	}
 	if _, err := applyAdtySiteWalletChangeTx(tx, siteID, kind, decimal.Zero, AdtySiteWalletChange{
 		Type: "commission_freeze", RefType: "site_invite", RefID: tradeNo, IdempotencyKey: key, HoldDelta: take,
+		SkipMarginCycleCheck: skipMarginCycle && kind == model.AdtySiteWalletMargin,
 	}); err != nil {
 		if errors.Is(err, ErrAdtySiteWalletInsufficient) {
 			return decimal.Zero, nil

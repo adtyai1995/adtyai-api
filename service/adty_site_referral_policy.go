@@ -209,6 +209,28 @@ func verifyOwnerSiteWritableTx(tx *gorm.DB, siteID, ownerID int) (*model.AdtySit
 	return &site, nil
 }
 
+// verifyOwnerSiteActiveOrClosingTx allows owners of active or closing subsites
+// to dispose of existing risk-held invite commissions before closure completes (R7-P1-02).
+func verifyOwnerSiteActiveOrClosingTx(tx *gorm.DB, siteID, ownerID int) (*model.AdtySite, error) {
+	db := tx
+	if db == nil {
+		db = model.DB
+	} else {
+		db = model.AdtyLockForUpdate(db)
+	}
+	var site model.AdtySite
+	if err := db.First(&site, siteID).Error; err != nil {
+		return nil, err
+	}
+	if site.OwnerUserId != ownerID {
+		return nil, common.NewMessage("No permission to perform this action")
+	}
+	if site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing {
+		return nil, common.NewMessage("Site is not active")
+	}
+	return &site, nil
+}
+
 // SaveAdtyOwnerSiteMarketing updates only the fields submitted by the owner.
 func SaveAdtyOwnerSiteMarketing(siteID, ownerID int, input AdtySiteMarketingUpdate) error {
 	return SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID, input, "", "")

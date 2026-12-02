@@ -503,6 +503,19 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 			if !referralWithdrawalHasPositivePayout(&withdrawal) {
 				return common.NewMessage("Withdrawal net amount is no longer positive; reject or cancel instead")
 			}
+			// R7-P0-02: Lock AdtyAccount -> AdtyCommissionOffset (Lock Order #6) and verify
+			// remaining unfrozen available collateral still covers cross-bucket PendingNegativeUSD.
+			account, err := lockReferralAccountTx(tx, withdrawal.AffiliateId)
+			if err != nil {
+				return err
+			}
+			pendingNeg, err := adtyMainReferralPendingNegativeTx(tx, withdrawal.AffiliateId, true)
+			if err != nil {
+				return err
+			}
+			if pendingNeg.IsPositive() && normalizeReferralMoney(account.AvailableAmount).LessThan(pendingNeg) {
+				return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
+			}
 			if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", withdrawal.Id).Updates(map[string]any{
 				"status": model.ReferralWithdrawalStatusApproved, "approved_at": now, "reviewed_by": adminId,
 			}).Error; err != nil {
@@ -585,6 +598,14 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
 			return err
+		}
+		// R7-P0-02: Re-verify unfrozen available collateral covers PendingNegativeUSD under Lock Order #6.
+		pendingNeg, err := adtyMainReferralPendingNegativeTx(tx, withdrawal.AffiliateId, true)
+		if err != nil {
+			return err
+		}
+		if pendingNeg.IsPositive() && normalizeReferralMoney(account.AvailableAmount).LessThan(pendingNeg) {
+			return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
 		}
 		var receiptKey *string
 		if withdrawal.AccountType == model.ReferralWithdrawToUSDT || withdrawal.AccountType == model.ReferralWithdrawToAlipay {
