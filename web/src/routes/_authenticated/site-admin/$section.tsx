@@ -21,6 +21,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { SiteAdmin } from '@/features/reseller/admin'
 import {
   canOpenSiteAdminSection,
+  getFirstAccessibleSiteAdminSection,
   isSiteAdminSection,
   SITE_ADMIN_DEFAULT_SECTION,
   SITE_ADMIN_MOVED_SECTIONS,
@@ -39,9 +40,13 @@ export const Route = createFileRoute('/_authenticated/site-admin/$section')({
       })
     }
     if (!isSiteAdminSection(params.section)) {
+      const fallback = getFirstAccessibleSiteAdminSection(user)
+      if (!fallback) {
+        throw redirect({ to: '/403' })
+      }
       throw redirect({
         to: '/site-admin/$section',
-        params: { section: SITE_ADMIN_DEFAULT_SECTION },
+        params: { section: fallback },
       })
     }
     const section = SITE_ADMIN_SECTIONS.find(

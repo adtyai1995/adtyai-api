@@ -44,6 +44,7 @@ import {
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getUserGroups, getUserModels } from '@/lib/api'
+import dayjs, { SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -378,12 +379,14 @@ export function ApiKeysMutateDrawer({
       return
     }
 
-    const now = new Date()
-    now.setMonth(now.getMonth() + months)
-    now.setDate(now.getDate() + days)
-    now.setHours(now.getHours() + hours)
+    const next = dayjs()
+      .utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
+      .add(months, 'month')
+      .add(days, 'day')
+      .add(hours, 'hour')
+      .toDate()
 
-    form.setValue('expired_time', now)
+    form.setValue('expired_time', next)
   }
 
   return (

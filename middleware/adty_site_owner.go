@@ -74,7 +74,7 @@ func adtyOwnerDashboardAllowed(c *gin.Context, user *model.UserBase) bool {
 
 	if archivedOnly {
 		if c.GetBool("use_access_token") {
-			abortWithWebMessage(c, http.StatusForbidden, "AUTH_SESSION_REQUIRED", common.NewMessage("This operation requires a browser login session"))
+			abortWithWebMessage(c, http.StatusForbidden, "AUTH_SESSION_REQUIRED", common.NewMessage(accessTokenSessionRequiredMsg))
 			return false
 		}
 		if !adtyArchivedOwnerPathAllowed(method, rawPath, fullPath) {

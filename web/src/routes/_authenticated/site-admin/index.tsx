@@ -18,13 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { SITE_ADMIN_DEFAULT_SECTION } from '@/features/reseller/admin/sections'
+import { getFirstAccessibleSiteAdminSection } from '@/features/reseller/admin/sections'
+import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/site-admin/')({
   beforeLoad: () => {
+    const user = useAuthStore.getState().auth.user
+    const section = getFirstAccessibleSiteAdminSection(user)
+    if (!section) {
+      throw redirect({ to: '/403' })
+    }
     throw redirect({
       to: '/site-admin/$section',
-      params: { section: SITE_ADMIN_DEFAULT_SECTION },
+      params: { section },
     })
   },
 })

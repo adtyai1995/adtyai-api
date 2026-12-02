@@ -24,7 +24,7 @@ dayjs.extend(relativeTime)
 dayjs.extend(utc)
 
 export const SHANGHAI_TIMEZONE = 'Asia/Shanghai'
-const SHANGHAI_UTC_OFFSET_MINUTES = 8 * 60
+export const SHANGHAI_UTC_OFFSET_MINUTES = 8 * 60
 
 /** Format any dayjs-compatible value in fixed Asia/Shanghai (UTC+8, no DST). */
 export function formatShanghai(

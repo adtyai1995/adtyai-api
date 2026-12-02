@@ -94,13 +94,10 @@ function WithdrawalWork(
 export function AdminReferral(props: ReferralEntry = {}) {
   const initialStatus = props.initialStatus
   const { t, i18n } = useTranslation()
-  const [activeTab, setActiveTab] = useState('withdrawals')
-  const [commissionFilterAffiliate, setCommissionFilterAffiliate] =
-    useState<CommissionAffiliateFilter | null>(null)
-  const [settingsVisited, setSettingsVisited] = useState(false)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
+  const canRead = canAdmin(user, ADTY_PERMISSIONS.REFERRAL_READ)
   const canReview = canAdmin(user, ADTY_PERMISSIONS.REFERRAL_REVIEW)
   const canPayout = canAdmin(user, ADTY_PERMISSIONS.REFERRAL_PAYOUT)
   const canAdjust = canAdmin(user, ADTY_PERMISSIONS.REFERRAL_ADJUST)
@@ -109,13 +106,23 @@ export function AdminReferral(props: ReferralEntry = {}) {
     user,
     ADTY_PERMISSIONS.REFERRAL_SETTINGS_READ
   )
+  const [activeTab, setActiveTab] = useState(() =>
+    canRead ? 'withdrawals' : 'settings'
+  )
+  const [commissionFilterAffiliate, setCommissionFilterAffiliate] =
+    useState<CommissionAffiliateFilter | null>(null)
+  const [settingsVisited, setSettingsVisited] = useState(() => !canRead)
+  const effectiveTab = !canRead && canReadSettings ? 'settings' : activeTab
+  const showSettingsPanel = settingsVisited || effectiveTab === 'settings'
   const overview = useAuthQuery({
     queryKey: adminReferralKeys.overview,
     queryFn: getReferralOverview,
+    enabled: canRead,
   })
   const badges = useAuthQuery({
     queryKey: adminReferralKeys.badges,
     queryFn: getReferralBadges,
+    enabled: canRead,
   })
   const { requestVerification, dialogProps: verificationDialogProps } =
     useSecureVerification()
@@ -165,14 +172,14 @@ export function AdminReferral(props: ReferralEntry = {}) {
         </SectionPageLayout.Description>
         <SectionPageLayout.Content>
           <div className='flex flex-col gap-6'>
-            {overview.isError && (
+            {canRead && overview.isError && (
               <ErrorState onRetry={() => void overview.refetch()} />
             )}
-            {badges.isError && (
+            {canRead && badges.isError && (
               <ErrorState onRetry={() => void badges.refetch()} />
             )}
-            {overview.isPending && <LoadingState />}
-            {data && (
+            {canRead && overview.isPending && <LoadingState />}
+            {canRead && data && (
               <div className='border-border bg-border grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border lg:grid-cols-3 xl:grid-cols-6'>
                 {[
                   {
@@ -215,7 +222,7 @@ export function AdminReferral(props: ReferralEntry = {}) {
               </div>
             )}
             <Tabs
-              value={activeTab}
+              value={effectiveTab}
               onValueChange={(value) => {
                 setActiveTab(value)
                 if (value === 'settings') setSettingsVisited(true)
@@ -226,31 +233,35 @@ export function AdminReferral(props: ReferralEntry = {}) {
                   variant='line'
                   className='border-border h-auto flex-wrap justify-start gap-x-6 gap-y-1 rounded-none border-b p-0 [--tab-underline:var(--brand)] group-data-horizontal/tabs:h-auto'
                 >
-                  <TabsTrigger
-                    value='withdrawals'
-                    className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
-                  >
-                    {t('Withdrawals')}
-                    {pendingWithdrawals > 0 && ` (${pendingWithdrawals})`}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value='affiliates'
-                    className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
-                  >
-                    {t('Affiliates')}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value='commissions'
-                    className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
-                  >
-                    {t('Commission details')}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value='audit-logs'
-                    className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
-                  >
-                    {t('Admin activity')}
-                  </TabsTrigger>
+                  {canRead && (
+                    <>
+                      <TabsTrigger
+                        value='withdrawals'
+                        className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
+                      >
+                        {t('Withdrawals')}
+                        {pendingWithdrawals > 0 && ` (${pendingWithdrawals})`}
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value='affiliates'
+                        className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
+                      >
+                        {t('Affiliates')}
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value='commissions'
+                        className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
+                      >
+                        {t('Commission details')}
+                      </TabsTrigger>
+                      <TabsTrigger
+                        value='audit-logs'
+                        className='text-dim hover:text-foreground data-active:text-foreground h-auto flex-none px-0 pt-0 pb-2.5 text-[13.5px] font-medium'
+                      >
+                        {t('Admin activity')}
+                      </TabsTrigger>
+                    </>
+                  )}
                   {canReadSettings && (
                     <TabsTrigger
                       value='settings'
@@ -271,42 +282,48 @@ export function AdminReferral(props: ReferralEntry = {}) {
                   </Button>
                 )}
               </div>
-              <TabsContent value='withdrawals' className='pt-2'>
-                <WithdrawalWork
-                  key={`${canReview}-${canPayout}-${initialStatus ?? ''}`}
-                  initialStatus={initialStatus}
-                  canReview={canReview}
-                  canPayout={canPayout}
-                />
-              </TabsContent>
-              <TabsContent value='affiliates' className='pt-2'>
-                <AffiliatePanel
-                  canAdjust={canAdjust}
-                  onViewCommissions={(row) => {
-                    setCommissionFilterAffiliate({
-                      affiliateId: row.id,
-                      userId: row.user_id,
-                      username: row.username,
-                    })
-                    setActiveTab('commissions')
-                  }}
-                />
-              </TabsContent>
-              <TabsContent value='commissions' className='pt-2'>
-                <CommissionsPanel
-                  canAdjust={canAdjust}
-                  affiliateFilter={commissionFilterAffiliate}
-                  onClearAffiliateFilter={() =>
-                    setCommissionFilterAffiliate(null)
-                  }
-                />
-              </TabsContent>
-              <TabsContent value='audit-logs' className='pt-2'>
-                <AuditLogPanel />
-              </TabsContent>
+              {canRead && (
+                <>
+                  <TabsContent value='withdrawals' className='pt-2'>
+                    <WithdrawalWork
+                      key={`${canReview}-${canPayout}-${initialStatus ?? ''}`}
+                      initialStatus={initialStatus}
+                      canReview={canReview}
+                      canPayout={canPayout}
+                    />
+                  </TabsContent>
+                  <TabsContent value='affiliates' className='pt-2'>
+                    <AffiliatePanel
+                      canAdjust={canAdjust}
+                      onViewCommissions={(row) => {
+                        setCommissionFilterAffiliate({
+                          affiliateId: row.id,
+                          userId: row.user_id,
+                          username: row.username,
+                        })
+                        setActiveTab('commissions')
+                      }}
+                    />
+                  </TabsContent>
+                  <TabsContent value='commissions' className='pt-2'>
+                    <CommissionsPanel
+                      canAdjust={canAdjust}
+                      affiliateFilter={commissionFilterAffiliate}
+                      onClearAffiliateFilter={() =>
+                        setCommissionFilterAffiliate(null)
+                      }
+                    />
+                  </TabsContent>
+                  <TabsContent value='audit-logs' className='pt-2'>
+                    <AuditLogPanel />
+                  </TabsContent>
+                </>
+              )}
               {canReadSettings && (
                 <TabsContent value='settings' keepMounted className='pt-2'>
-                  {settingsVisited && <SettingsPanel canWrite={canSettings} />}
+                  {showSettingsPanel && (
+                    <SettingsPanel canWrite={canSettings} />
+                  )}
                 </TabsContent>
               )}
             </Tabs>

@@ -58,6 +58,7 @@ import type {
   SidebarBadges,
   SidebarData,
 } from '@/components/layout/types'
+import { getFirstAccessibleSiteAdminSection } from '@/features/reseller/admin/sections'
 import {
   ORDER_MANAGEMENT_BADGE_KINDS,
   OWNER_TICKET_BADGE_KINDS,
@@ -132,6 +133,19 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
       canAdmin(state.auth.user, ADTY_PERMISSIONS.TICKET_MANAGE) ||
       canAdmin(state.auth.user, ADTY_PERMISSIONS.TICKET_MANAGE_ALL)
   )
+  const firstSiteAdminSection = useAuthStore((state) =>
+    getFirstAccessibleSiteAdminSection(state.auth.user)
+  )
+  const canReadReferralAdmin = useAuthStore((state) =>
+    canAdmin(state.auth.user, ADTY_PERMISSIONS.REFERRAL_READ)
+  )
+  const canOpenReferralAdmin = useAuthStore((state) => {
+    const user = state.auth.user
+    return (
+      canAdmin(user, ADTY_PERMISSIONS.REFERRAL_READ) ||
+      canAdmin(user, ADTY_PERMISSIONS.REFERRAL_SETTINGS_READ)
+    )
+  })
   const showStandalonePaymentChannels = useAuthStore((state) => {
     const user = state.auth.user
     if (!user || user.role >= ROLE.SUPER_ADMIN) return false
@@ -501,33 +515,42 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
               icon: Users,
               requiredPermission: ADTY_PERMISSIONS.USER_READ,
             },
-            {
-              title: t('Referral admin'),
-              url: '/admin-referral',
-              icon: HandCoins,
-              badge: referralAdminBadge,
-              linkOptions: withdrawalFilter
-                ? {
-                    to: '/admin-referral',
-                    search: { withdrawals: withdrawalFilter },
-                  }
-                : undefined,
-              requiredPermission: ADTY_PERMISSIONS.REFERRAL_READ,
-            },
+            ...(canOpenReferralAdmin
+              ? [
+                  {
+                    title: t('Referral admin'),
+                    url: '/admin-referral' as const,
+                    icon: HandCoins,
+                    badge: canReadReferralAdmin
+                      ? referralAdminBadge
+                      : undefined,
+                    linkOptions:
+                      canReadReferralAdmin && withdrawalFilter
+                        ? {
+                            to: '/admin-referral' as const,
+                            search: { withdrawals: withdrawalFilter },
+                          }
+                        : undefined,
+                  },
+                ]
+              : []),
             {
               title: t('Team management'),
               url: '/admin-teams',
               icon: Users,
               requiredRole: ROLE.SUPER_ADMIN,
             },
-            {
-              title: t('Reseller sites'),
-              url: '/site-admin/sites',
-              activeUrls: ['/site-admin'],
-              icon: Store,
-              badge: resellerSitesBadge,
-              requiredPermission: ADTY_PERMISSIONS.SITE_READ,
-            },
+            ...(firstSiteAdminSection
+              ? [
+                  {
+                    title: t('Reseller sites'),
+                    url: `/site-admin/${firstSiteAdminSection}`,
+                    activeUrls: ['/site-admin'],
+                    icon: Store,
+                    badge: resellerSitesBadge,
+                  },
+                ]
+              : []),
             {
               title: t('Site Owner Manual'),
               url: '/site-owner/manual',
@@ -590,6 +613,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   }, [
     t,
     platformTickets,
+    firstSiteAdminSection,
+    canReadReferralAdmin,
+    canOpenReferralAdmin,
     showStandalonePaymentChannels,
     staffWorkspaceBadge,
     personalTicketsBadge,

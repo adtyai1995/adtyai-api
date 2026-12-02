@@ -328,13 +328,36 @@ export function SiteReferralPanel(props: {
       ? t('Not set')
       : ''
 
+  const ruleMin: Record<SiteRuleKey, number> = {
+    cookie_ttl_days: 1,
+    cancel_window_minutes: 0,
+    self_invite_window_days: 1,
+    batch_register_threshold: 1,
+    batch_register_window_hours: 1,
+  }
+
+  const ruleErrors: Partial<Record<SiteRuleKey, string>> = {}
+  for (const key of SITE_RULE_KEYS) {
+    const raw = draft[key].trim()
+    if (raw === '') continue
+    const n = Number(raw)
+    if (!Number.isInteger(n) || n < ruleMin[key]) {
+      ruleErrors[key] =
+        ruleMin[key] >= 1 && Number.isInteger(n) && n <= 0
+          ? t('Must be greater than 0')
+          : t('Invalid parameters')
+    }
+  }
+  const hasRuleError = Object.values(ruleErrors).some(Boolean)
+
   const hasValidationError = Boolean(
     rateCleared ||
     rateInvalid ||
     usdtChainError ||
     minMissingError ||
     feeMissingError ||
-    cnyMissingError
+    cnyMissingError ||
+    hasRuleError
   )
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
@@ -360,17 +383,9 @@ export function SiteReferralPanel(props: {
     cancel_window_minutes: t('Cancel window (minutes)'),
     self_invite_window_days: t('Self-invite check window (days)'),
     batch_register_threshold: t(
-      'Sign-ups from one IP before freezing (0 = off)'
+      'Sign-ups from one IP before freezing (min 1; leave blank for platform default)'
     ),
     batch_register_window_hours: t('Batch sign-up window (hours)'),
-  }
-
-  const ruleMin: Record<SiteRuleKey, number> = {
-    cookie_ttl_days: 1,
-    cancel_window_minutes: 0,
-    self_invite_window_days: 1,
-    batch_register_threshold: 0,
-    batch_register_window_hours: 1,
   }
 
   return (
@@ -564,6 +579,7 @@ export function SiteReferralPanel(props: {
                 label: ruleLabels[key],
                 value: draft[key],
                 min: ruleMin[key],
+                error: ruleErrors[key],
                 placeholder: t('Not set'),
               }))}
               onChange={(key, value) => set(key as SiteRuleKey, value)}

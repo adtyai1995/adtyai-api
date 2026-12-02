@@ -42,7 +42,10 @@ export const Route = createFileRoute('/_authenticated/admin-referral/')({
   },
   beforeLoad: () => {
     const { auth } = useAuthStore.getState()
-    if (!canAdmin(auth.user, ADTY_PERMISSIONS.REFERRAL_READ)) {
+    if (
+      !canAdmin(auth.user, ADTY_PERMISSIONS.REFERRAL_READ) &&
+      !canAdmin(auth.user, ADTY_PERMISSIONS.REFERRAL_SETTINGS_READ)
+    ) {
       throw redirect({ to: '/403' })
     }
   },

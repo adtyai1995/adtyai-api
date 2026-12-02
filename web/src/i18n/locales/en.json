@@ -6130,6 +6130,7 @@
     "Sign up to start earning": "Sign up to start earning",
     "Sign-ups": "Sign-ups",
     "Sign-ups from one IP before freezing (0 = off)": "Sign-ups from one IP before freezing (0 = off)",
+    "Sign-ups from one IP before freezing (min 1; leave blank for platform default)": "Sign-ups from one IP before freezing (min 1; leave blank for platform default)",
     "Signature type": "Signature type",
     "Signed in": "Signed in",
     "Signed out": "Signed out",

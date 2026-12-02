@@ -45,11 +45,15 @@ import { TwoFASetupDialog } from './dialogs/two-fa-setup-dialog'
 
 interface TwoFACardProps {
   loading: boolean
+  remediationMode?: boolean
 }
 
 type DialogKey = 'disable' | 'backup'
 
-export function TwoFACard({ loading: pageLoading }: TwoFACardProps) {
+export function TwoFACard({
+  loading: pageLoading,
+  remediationMode = false,
+}: TwoFACardProps) {
   const { t } = useTranslation()
   const { status, loading, error, refetch } = useTwoFA(!pageLoading)
   const dialogs = useDialogs<DialogKey>()
@@ -153,8 +157,8 @@ export function TwoFACard({ loading: pageLoading }: TwoFACardProps) {
               )}
             </div>
 
-            {/* Actions Section - Only show when enabled */}
-            {status.enabled && (
+            {/* Actions Section - Only show when enabled and not locked in security remediation */}
+            {status.enabled && !remediationMode && (
               <div className='flex flex-wrap items-center gap-2 border-t pt-5'>
                 <Button
                   variant='outline'
@@ -185,21 +189,25 @@ export function TwoFACard({ loading: pageLoading }: TwoFACardProps) {
         {...setup.setupDialogProps}
       />
 
-      <TwoFADisableDialog
-        open={dialogs.isOpen('disable')}
-        onOpenChange={(open) =>
-          open ? dialogs.open('disable') : dialogs.close('disable')
-        }
-        onSuccess={refetch}
-      />
+      {!remediationMode && (
+        <>
+          <TwoFADisableDialog
+            open={dialogs.isOpen('disable')}
+            onOpenChange={(open) =>
+              open ? dialogs.open('disable') : dialogs.close('disable')
+            }
+            onSuccess={refetch}
+          />
 
-      <TwoFABackupDialog
-        open={dialogs.isOpen('backup')}
-        onOpenChange={(open) =>
-          open ? dialogs.open('backup') : dialogs.close('backup')
-        }
-        onSuccess={refetch}
-      />
+          <TwoFABackupDialog
+            open={dialogs.isOpen('backup')}
+            onOpenChange={(open) =>
+              open ? dialogs.open('backup') : dialogs.close('backup')
+            }
+            onSuccess={refetch}
+          />
+        </>
+      )}
     </>
   )
 }

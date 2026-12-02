@@ -90,6 +90,7 @@ export function Security() {
     const mustChangePassword = Boolean(authUser?.must_change_password)
     const twofaRebindRequired = Boolean(authUser?.twofa_rebind_required)
     const showRemediationAlert = mustChangePassword || twofaRebindRequired
+    const showAccountBindingsCard = !showRemediationAlert
     const showLoginSessionsCard = !showRemediationAlert
     const showAccessTokensCard =
       !showRemediationAlert && !isArchivedOnlySiteOwner
@@ -97,7 +98,8 @@ export function Security() {
       profile.role < ROLE.SUPER_ADMIN &&
       !isActiveSiteOwner &&
       !showRemediationAlert
-    const showPrivacyCard = !(isAnySiteOwner && profile.role < ROLE.ADMIN)
+    const showPrivacyCard =
+      !showRemediationAlert && !(isAnySiteOwner && profile.role < ROLE.ADMIN)
     let remediationMessage = t(
       'You must rebind two-factor authentication before accessing other console pages.'
     )
@@ -138,17 +140,22 @@ export function Security() {
                 hasPassword={profile.has_password}
                 onUpdate={refreshProfile}
               />
-              <TitledCard
-                title={t('Account Bindings')}
-                icon={<Link2 className='size-4' />}
-                headerClassName='px-4 py-3 !pb-3 sm:px-5 sm:py-3 sm:!pb-3'
-                contentClassName='px-4 py-3 sm:px-5 sm:py-3.5'
-                titleClassName='text-sm sm:text-sm'
-                iconClassName='size-7 sm:size-7'
-                disableHoverEffect
-              >
-                <AccountBindings profile={profile} onUpdate={refreshProfile} />
-              </TitledCard>
+              {showAccountBindingsCard && (
+                <TitledCard
+                  title={t('Account Bindings')}
+                  icon={<Link2 className='size-4' />}
+                  headerClassName='px-4 py-3 !pb-3 sm:px-5 sm:py-3 sm:!pb-3'
+                  contentClassName='px-4 py-3 sm:px-5 sm:py-3.5'
+                  titleClassName='text-sm sm:text-sm'
+                  iconClassName='size-7 sm:size-7'
+                  disableHoverEffect
+                >
+                  <AccountBindings
+                    profile={profile}
+                    onUpdate={refreshProfile}
+                  />
+                </TitledCard>
+              )}
             </section>
             {(showLoginSessionsCard || showAccessTokensCard) && (
               <section aria-labelledby='security-access' className='space-y-4'>
@@ -188,7 +195,10 @@ export function Security() {
               >
                 {t('Security verification')}
               </h3>
-              <TwoFACard loading={loading} />
+              <TwoFACard
+                loading={loading}
+                remediationMode={showRemediationAlert}
+              />
             </div>
             {showPrivacyCard && (
               <section aria-labelledby='security-privacy' className='space-y-4'>

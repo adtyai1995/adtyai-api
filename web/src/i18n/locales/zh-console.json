@@ -5521,6 +5521,7 @@
     "Sign out this device?": "退出当前设备？",
     "Sign-ups": "注册",
     "Sign-ups from one IP before freezing (0 = off)": "同一 IP 注册多少个后冻结（0 为关闭）",
+    "Sign-ups from one IP before freezing (min 1; leave blank for platform default)": "同一 IP 注册多少个后冻结（最小 1；留空沿用平台默认）",
     "Signature type": "签名类型",
     "Signed up": "注册时间",
     "SiliconFlow": "SiliconFlow",

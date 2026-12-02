@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils'
 export interface CalendarProps {
   selected?: Date
   month?: Date
+  today?: Date
   onMonthChange?: (month: Date) => void
   onSelect?: (date: Date | undefined) => void
   locale?: string
@@ -61,7 +62,8 @@ function isSameDay(a: Date | undefined, b: Date): boolean {
 
 export function Calendar(props: CalendarProps) {
   const { t } = useTranslation()
-  const today = React.useMemo(() => new Date(), [])
+  const fallbackToday = React.useMemo(() => new Date(), [])
+  const today = props.today ?? fallbackToday
   const currentYear = today.getFullYear()
   const minYear = props.startMonth?.getFullYear() ?? currentYear - 100
   const maxYear = props.endMonth?.getFullYear() ?? currentYear + 100

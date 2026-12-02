@@ -29,7 +29,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { toIntlLocale } from '@/i18n/languages'
-import dayjs from '@/lib/dayjs'
+import dayjs, { formatShanghai, SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
 interface DateTimePickerProps {
@@ -39,31 +39,62 @@ interface DateTimePickerProps {
   className?: string
 }
 
+/** Project a real instant into a local-midnight Date whose Y/M/D match Asia/Shanghai for Calendar display. */
+function toShanghaiCalendarDate(instant: Date): Date {
+  const d = dayjs(instant).utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
+  return new Date(d.year(), d.month(), d.date())
+}
+
+/** Combine a Calendar wall-clock Y/M/D with HH:mm[:ss] as a fixed Asia/Shanghai (UTC+8) instant. */
+function fromShanghaiWallDateTime(
+  year: number,
+  monthZeroBased: number,
+  day: number,
+  timeStr: string
+): Date {
+  const [hours = 0, minutes = 0, seconds = 0] = timeStr.split(':').map(Number)
+  return new Date(
+    Date.UTC(year, monthZeroBased, day, hours, minutes, seconds) -
+      SHANGHAI_UTC_OFFSET_MINUTES * 60_000
+  )
+}
+
 export function DateTimePicker(props: DateTimePickerProps) {
   const { t, i18n } = useTranslation()
   const placeholderText = props.placeholder ?? t('Select date')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const currentYear = new Date().getFullYear()
+  const shanghaiToday = React.useMemo(
+    () => toShanghaiCalendarDate(new Date()),
+    []
+  )
+  const currentYear = shanghaiToday.getFullYear()
   const [open, setOpen] = React.useState(false)
   const [date, setDate] = React.useState<Date | undefined>(props.value)
-  const [month, setMonth] = React.useState<Date | undefined>(props.value)
-  const [time, setTime] = React.useState<string>('00:00:00')
+  const [month, setMonth] = React.useState<Date | undefined>(() =>
+    props.value ? toShanghaiCalendarDate(props.value) : undefined
+  )
+  const [time, setTime] = React.useState<string>(() =>
+    props.value ? formatShanghai(props.value, 'HH:mm:ss') : '00:00:00'
+  )
 
   React.useEffect(() => {
     setDate(props.value)
-    setMonth(props.value)
+    setMonth(props.value ? toShanghaiCalendarDate(props.value) : undefined)
     if (props.value) {
-      setTime(dayjs(props.value).format('HH:mm:ss'))
+      setTime(formatShanghai(props.value, 'HH:mm:ss'))
     }
   }, [props.value])
 
   const handleDateSelect = (selectedDate: Date | undefined) => {
     if (selectedDate) {
-      const [hours, minutes, seconds = 0] = time.split(':').map(Number)
-      const newDate = new Date(selectedDate)
-      newDate.setHours(hours, minutes, seconds, 0)
+      const newDate = fromShanghaiWallDateTime(
+        selectedDate.getFullYear(),
+        selectedDate.getMonth(),
+        selectedDate.getDate(),
+        time
+      )
       setDate(newDate)
-      setMonth(newDate)
+      setMonth(toShanghaiCalendarDate(newDate))
       props.onChange?.(newDate)
       setOpen(false)
     } else {
@@ -82,9 +113,13 @@ export function DateTimePicker(props: DateTimePickerProps) {
 
     if (date) {
       // A browser may omit :00 seconds from the value.
-      const [hours, minutes, seconds = 0] = newTime.split(':').map(Number)
-      const newDate = new Date(date)
-      newDate.setHours(hours, minutes, seconds, 0)
+      const current = dayjs(date).utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
+      const newDate = fromShanghaiWallDateTime(
+        current.year(),
+        current.month(),
+        current.date(),
+        newTime
+      )
       setDate(newDate)
       props.onChange?.(newDate)
     }
@@ -96,6 +131,8 @@ export function DateTimePicker(props: DateTimePickerProps) {
     setTime('00:00:00')
     props.onChange?.(undefined)
   }
+
+  const calendarSelected = date ? toShanghaiCalendarDate(date) : undefined
 
   return (
     <div className={cn('flex gap-2', props.className)}>
@@ -111,13 +148,14 @@ export function DateTimePicker(props: DateTimePickerProps) {
             />
           }
         >
-          {date ? dayjs(date).format('YYYY-MM-DD') : placeholderText}
+          {date ? formatShanghai(date, 'YYYY-MM-DD') : placeholderText}
           <ChevronDownIcon className='h-4 w-4 opacity-50' />
         </PopoverTrigger>
         <PopoverContent className='w-auto overflow-hidden p-0' align='start'>
           <Calendar
-            selected={date}
+            selected={calendarSelected}
             month={month}
+            today={shanghaiToday}
             onMonthChange={setMonth}
             onSelect={handleDateSelect}
             locale={locale}

@@ -75,6 +75,17 @@ export function canOpenSiteAdminSection(
   return canAdmin(user, section.permission)
 }
 
+/** Return the first reseller admin section the user is allowed to open, or null if none. */
+export function getFirstAccessibleSiteAdminSection(
+  user: AuthUser | null | undefined
+): SiteAdminSectionId | null {
+  return (
+    SITE_ADMIN_SECTIONS.find((section) =>
+      canOpenSiteAdminSection(user, section)
+    )?.id ?? null
+  )
+}
+
 /** The platform ticket workspace needs ticket handling permission, not a site permission. */
 export function canOpenPlatformTickets(
   user: AuthUser | null | undefined

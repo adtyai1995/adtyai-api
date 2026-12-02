@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Time utility functions for consistent time handling across the application
  */
-import dayjs from '@/lib/dayjs'
+import dayjs, { formatShanghai, SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 
 /**
  * Time granularity type
@@ -34,13 +34,13 @@ function dateToUnixTimestamp(date: Date): number {
 }
 
 /**
- * Get start of day for a Unix timestamp (seconds)
- * Sets time to 00:00:00
+ * Get start of day for a Unix timestamp (seconds) in fixed Asia/Shanghai (UTC+8, no DST).
+ * Sets time to 00:00:00+08:00 regardless of the browser's local timezone.
  */
 function toStartOfDay(tsSec: number): number {
-  const d = new Date(tsSec * 1000)
-  d.setHours(0, 0, 0, 0)
-  return Math.floor(d.getTime() / 1000)
+  const offsetSeconds = SHANGHAI_UTC_OFFSET_MINUTES * 60
+  const shifted = tsSec + offsetSeconds
+  return Math.floor(shifted / 86400) * 86400 - offsetSeconds
 }
 
 /**
@@ -100,14 +100,14 @@ export function computeTimeRange(
 }
 
 /**
- * Format Date object to YYYY-MM-DD HH:mm:ss
+ * Format Date object to YYYY-MM-DD HH:mm:ss in fixed Asia/Shanghai (UTC+8).
  */
 export function formatDateTimeObject(date: Date): string {
-  return dayjs(date).format('YYYY-MM-DD HH:mm:ss')
+  return formatShanghai(date, 'YYYY-MM-DD HH:mm:ss')
 }
 
 /**
- * Format timestamp for chart display based on time granularity
+ * Format timestamp for chart display based on time granularity in fixed Asia/Shanghai (UTC+8).
  * @param timestamp Unix timestamp in seconds
  * @param granularity Time granularity: 'hour', 'day', or 'week'
  * @returns Formatted string suitable for chart axis
@@ -116,7 +116,7 @@ export function formatChartTime(
   timestamp: number,
   granularity: TimeGranularity = 'day'
 ): string {
-  const d = dayjs(timestamp * 1000)
+  const d = dayjs.unix(timestamp).utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
   let result = d.format('MM-DD')
 
   if (granularity === 'hour') {
