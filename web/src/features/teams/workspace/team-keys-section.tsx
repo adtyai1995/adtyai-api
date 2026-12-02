@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { api, getSelf } from '@/lib/api'
+import { formatQuota } from '@/lib/format'
 import { createServerError } from '@/lib/server-error-message'
 import { parsePositiveIntId } from '@/lib/url-validation'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
@@ -119,6 +120,10 @@ export function TeamBindAndLifecycleActions(
   )
 
   if (isLeader) {
+    const closeConfirmDescription = t(
+      'Closing this team is permanent and cannot be undone. Remaining shared balance ({{balance}}) will be locked in the closed team account, all bound team API keys will be revoked immediately, and all independent team employee accounts will be permanently disabled.',
+      { balance: formatQuota(team.shared_quota) }
+    )
     return (
       <>
         {bindControls}
@@ -127,10 +132,26 @@ export function TeamBindAndLifecycleActions(
           variant='outline'
           disabled={props.pending}
           onClick={() => {
-            if (!confirmClose) {
-              setConfirmClose(true)
-              return
+            props.onClearError()
+            setConfirmClose(true)
+          }}
+        >
+          {t('Close team')}
+        </Button>
+        <ConfirmDialog
+          open={confirmClose}
+          onOpenChange={(open) => {
+            if (!open && !props.pending) {
+              setConfirmClose(false)
+              props.onClearError()
             }
+          }}
+          title={t('Close team')}
+          desc={closeConfirmDescription}
+          confirmText={t('Confirm close')}
+          destructive
+          isLoading={props.pending}
+          handleConfirm={() => {
             void props.onRun(async () => {
               const response = await api.post(
                 `/api/adty/teams/${team.team_id}/close`
@@ -142,8 +163,12 @@ export function TeamBindAndLifecycleActions(
             })
           }}
         >
-          {confirmClose ? t('Confirm close') : t('Close team')}
-        </Button>
+          {props.error && (
+            <p role='alert' className='text-destructive text-sm'>
+              {props.error}
+            </p>
+          )}
+        </ConfirmDialog>
       </>
     )
   }

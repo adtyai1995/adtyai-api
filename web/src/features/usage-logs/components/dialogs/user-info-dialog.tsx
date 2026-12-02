@@ -23,7 +23,6 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { Label } from '@/components/ui/label'
 import { useAuthQuery } from '@/hooks/use-auth-query'
-import { useGroupDisplay } from '@/hooks/use-group-display'
 import { formatCompactNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -51,7 +50,6 @@ export function UserInfoDialog({
   onOpenChange,
 }: UserInfoDialogProps) {
   const { t } = useTranslation()
-  const { name: groupName } = useGroupDisplay()
   const operatorId = useAuthStore((state) => state.auth.user?.id)
 
   const {
@@ -98,6 +96,7 @@ export function UserInfoDialog({
         <div className='space-y-4 py-4'>
           {/* Basic Info */}
           <div className='grid grid-cols-2 gap-4'>
+            <InfoItem label={t('User ID')} value={userInfo.id} />
             <InfoItem label={t('Username')} value={userInfo.username} />
             {userInfo.display_name && (
               <InfoItem
@@ -125,16 +124,6 @@ export function UserInfoDialog({
               label={t('Request Count')}
               value={formatCompactNumber(userInfo.request_count)}
             />
-            {userInfo.group && (
-              <InfoItem
-                label={t('User Group')}
-                value={
-                  userInfo.group.trim() === 'auto'
-                    ? t('Auto')
-                    : groupName(userInfo.group.trim())
-                }
-              />
-            )}
           </div>
 
           {/* Remark */}

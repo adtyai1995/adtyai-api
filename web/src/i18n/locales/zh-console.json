@@ -1117,6 +1117,7 @@
     "Closing a reseller site requires a fresh verification.": "关闭分站需要重新完成安全验证。",
     "Closing a site migrates its customers to the main site, stops API domains, and preserves settled earnings.": "关闭分站会将其客户迁移至主站、停用 API 域名，并保留已结算收益。",
     "Closing sites": "关闭中分站",
+    "Closing this team is permanent and cannot be undone. Remaining shared balance ({{balance}}) will be locked in the closed team account, all bound team API keys will be revoked immediately, and all independent team employee accounts will be permanently disabled.": "关闭团队后不可逆且无法恢复。当前剩余共享余额（{{balance}}）将永久锁定在原团队账户中，所有绑定的团队 API Key 将立即停用，全部独立团队员工账号也将被永久禁用。",
     "Closing your account revokes active sessions and tokens after unsettled obligations are cleared. Historical order, financial, and audit records are retained as required.": "账号注销需先结清未完结事项，注销后将吊销全部会话与访问令牌，历史订单、财务及审计记录按规定保留。",
     "Closing your team locks remaining team balance ({{amount}} USD) until settled. Close or settle the team before deleting your account.": "关闭团队后，剩余团队余额（{{amount}} USD）将被锁定直至结清。请先关闭或结清团队后再注销账号。",
     "Closure notification delivery": "关站邮件投递",
