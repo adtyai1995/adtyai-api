@@ -173,7 +173,7 @@ func rejectTeamStaffOrOwnerIdentityTx(tx *gorm.DB, userId int) error {
 	}
 	if hasSiteTable {
 		var owned int64
-		if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ? AND status <> ?", userId, model.AdtySiteStatusClosed).Count(&owned).Error; err != nil {
+		if err := tx.Model(&model.AdtySite{}).Where("owner_user_id = ?", userId).Count(&owned).Error; err != nil {
 			return err
 		}
 		if owned > 0 {

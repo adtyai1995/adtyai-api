@@ -642,10 +642,6 @@ const (
 	ReferralAffiliateStatusApproved = "approved"
 	ReferralAffiliateStatusDisabled = "disabled"
 
-	ReferralPartnerStatusPending  = "pending"
-	ReferralPartnerStatusApproved = "approved"
-	ReferralPartnerStatusRejected = "rejected"
-
 	ReferralCommissionStatusPending    = "pending"
 	ReferralCommissionStatusRiskHeld   = "risk_held"
 	ReferralCommissionStatusAvailable  = "available"

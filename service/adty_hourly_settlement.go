@@ -666,7 +666,15 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 		}
 	}
 
-	// 3. Flush siteID's subsite customer invite commissions up to now.
+	// 3. Release matured partner commissions FIRST so newly credited earnings
+	// are immediately available to cover pending subsite invite commissions before close.
+	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
+		common.SysError(common.LogText("close flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
+		if firstErr == nil {
+			firstErr = pRelErr
+		}
+	}
+	// 4. Flush siteID's subsite customer invite commissions up to now.
 	if _, invErr := settleSiteInviteConsumeHourTx(slot, windowEnd, now, siteID); invErr != nil {
 		common.SysError(common.LogText("close flush site invite commissions failed site=%d: %s", siteID, invErr.Error()))
 		if firstErr == nil {
@@ -678,12 +686,6 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	}
 	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
 		common.SysError(common.LogText("close flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
-	}
-	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
-		common.SysError(common.LogText("close flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
-		if firstErr == nil {
-			firstErr = pRelErr
-		}
 	}
 	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {
 		firstErr = dailyErr
@@ -737,6 +739,12 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 		}
 	}
 
+	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
+		common.SysError(common.LogText("post-close tail flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
+		if firstErr == nil {
+			firstErr = pRelErr
+		}
+	}
 	if _, invErr := settleSiteInviteConsumeHourTx(slot, windowEnd, now, siteID); invErr != nil {
 		common.SysError(common.LogText("post-close tail flush site invite commissions failed site=%d: %s", siteID, invErr.Error()))
 		if firstErr == nil {
@@ -748,12 +756,6 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 	}
 	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
 		common.SysError(common.LogText("post-close tail flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
-	}
-	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
-		common.SysError(common.LogText("post-close tail flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
-		if firstErr == nil {
-			firstErr = pRelErr
-		}
 	}
 	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {
 		firstErr = dailyErr

@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -30,15 +31,67 @@ const (
 	AdtyBillingModePerToken = "per_token"
 )
 
+const (
+	adtyTopUpCreditedKeyWithPaid = "Top-up credited: {{face}} plus {{bonus}} bonus ({{quota}} credited in total), paid {{paid}} {{currency}}"
+	adtyTopUpCreditedKeyNoPaid   = "Top-up credited: {{face}} plus {{bonus}} bonus ({{quota}} credited in total)"
+)
+
 // AdtyProjectUserLog 把一条日志改成客户能看的样子，列表和导出都调它。
 func AdtyProjectUserLog(log *Log) {
 	log.ChannelId = 0
 	log.ChannelName = ""
 	log.UpstreamRequestId = ""
-	log.Other = adtyProjectUserLogOther(log.Other)
+	if log.Type == LogTypeTopup {
+		log.Content = adtyScrubCNYTopUpContent(log.Content)
+	}
+	log.Other = adtyProjectUserLogOther(log.Other, log.Type == LogTypeTopup)
 }
 
-func adtyProjectUserLogOther(value string) string {
+func adtyScrubCNYTopUpContent(content string) string {
+	if !strings.HasPrefix(content, "Top-up credited:") {
+		return content
+	}
+	idx := strings.Index(content, ", paid ")
+	if idx < 0 {
+		return content
+	}
+	tail := strings.TrimSpace(content[idx+len(", paid "):])
+	if strings.HasSuffix(strings.ToUpper(tail), " CNY") || strings.EqualFold(tail, "CNY") {
+		return content[:idx]
+	}
+	return content
+}
+
+func adtyScrubCNYContentParts(raw json.RawMessage) json.RawMessage {
+	var parts []*common.Message
+	if err := common.Unmarshal(raw, &parts); err != nil || len(parts) == 0 {
+		return raw
+	}
+	changed := false
+	for _, part := range parts {
+		if part == nil || part.Key != adtyTopUpCreditedKeyWithPaid {
+			continue
+		}
+		curr, _ := part.Params["currency"].(string)
+		if !strings.EqualFold(strings.TrimSpace(curr), "CNY") {
+			continue
+		}
+		part.Key = adtyTopUpCreditedKeyNoPaid
+		delete(part.Params, "paid")
+		delete(part.Params, "currency")
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	encoded, err := common.Marshal(parts)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+func adtyProjectUserLogOther(value string, scrubCNYTopUp bool) string {
 	if value == "" {
 		return ""
 	}
@@ -56,6 +109,10 @@ func adtyProjectUserLogOther(value string) string {
 			raw = adtyKeepFields(raw, true, "name", "count")
 		case "stream_status":
 			raw = adtyKeepFields(raw, false, "status", "end_reason")
+		case logOtherContentPartsKey:
+			if scrubCNYTopUp {
+				raw = adtyScrubCNYContentParts(raw)
+			}
 		}
 		if raw != nil {
 			out[key] = raw

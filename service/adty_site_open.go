@@ -671,6 +671,19 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			if effectiveTierMode == "" {
 				effectiveTierMode = AdtySiteTierModeAuto
 			}
+			if tierCode != "" && effectiveTierMode == AdtySiteTierModeAuto {
+				initMargin := decimal.Zero
+				if preset.InitialMarginUSD != nil && preset.InitialMarginUSD.IsPositive() {
+					initMargin = *preset.InitialMarginUSD
+				}
+				initialStats := AdtySiteTierStats{
+					MarginBalanceUSD: initMargin,
+					PrincipalUSD:     decimal.Zero,
+				}
+				if !initialStats.Meets(*selectedTier) {
+					return common.NewMessage("Auto mode requires the site to meet the selected level's deposit and principal requirements; use manual mode to pin an unearned level")
+				}
+			}
 			site.TierCode = selectedTier.Code
 			site.TierMode = effectiveTierMode
 			site.TierCostFactor = selectedTier.CostFactor

@@ -368,6 +368,17 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 						if err := downgradeMarginCycleTierTx(tx, batchIDs, input.DepositUSD); err != nil {
 							return err
 						}
+						// NEW-P2-01: On tier deposit increase (including 0-tier -> positive deposit),
+						// immediately raise cycle_tier_usd (or open Cycle #1 if netFree >= newDeposit)
+						// while strictly preserving existing cycle_used_usd & cycle_carry_frozen_usd.
+						if input.DepositUSD.IsPositive() {
+							nowTier := time.Now().Unix()
+							for _, sid := range batchIDs {
+								if err := upgradeMarginCycleTierTx(tx, sid, input.DepositUSD, nowTier); err != nil {
+									return err
+								}
+							}
+						}
 					}
 				}
 			}

@@ -21,8 +21,3 @@ func GetGroupRatioDecimal(name string) decimal.Decimal {
 	common.SysLog(common.LogText("group ratio not found: %s", name))
 	return decimal.NewFromInt(1)
 }
-
-// GetGroupGroupRatioDecimal reads the decimal group-group ratio authority.
-func GetGroupGroupRatioDecimal(userGroup, usingGroup string) (decimal.Decimal, bool) {
-	return groupGroupRatioStore.getDecimal(userGroup, usingGroup)
-}

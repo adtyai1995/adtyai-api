@@ -1255,19 +1255,29 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 	if hasOff, oErr := AdtyTableExists(tx, &AdtyCommissionOffset{}); oErr == nil && hasOff {
 		var affIDs []int
 		if hasAff, aErr := AdtyTableExists(tx, &ReferralAffiliate{}); aErr == nil && hasAff {
-			_ = tx.Model(&ReferralAffiliate{}).Where("user_id = ?", userId).Pluck("id", &affIDs).Error
-		}
-		for _, aid := range affIDs {
-			if err := tx.Model(&AdtyCommissionOffset{}).
-				Where("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%%", aid)).
-				Update("pending_negative_usd", decimal.Zero).Error; err != nil {
+			if err := tx.Model(&ReferralAffiliate{}).Where("user_id = ?", userId).Order("id ASC").Pluck("id", &affIDs).Error; err != nil {
 				return err
 			}
 		}
-		if err := tx.Model(&AdtyCommissionOffset{}).
-			Where("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeSiteInvite, fmt.Sprintf("sinv:%%:%d:%%", userId)).
-			Update("pending_negative_usd", decimal.Zero).Error; err != nil {
+		// Canonical lock order (NEW-P2-05): acquire FOR UPDATE locks on all matching
+		// adty_commission_offsets rows in a single (scope ASC, owner_key ASC) query
+		// before updating by locked primary keys so concurrent hourly settlement cannot deadlock.
+		cond := tx.Session(&gorm.Session{NewDB: true}).Where("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeSiteInvite, fmt.Sprintf("sinv:%%:%d:%%", userId))
+		for _, aid := range affIDs {
+			cond = cond.Or("scope = ? AND owner_key LIKE ?", AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%%", aid))
+		}
+		var lockedOffsets []AdtyCommissionOffset
+		if err := AdtyLockForUpdate(tx).Select("id").Where(cond).Order("scope ASC, owner_key ASC").Find(&lockedOffsets).Error; err != nil {
 			return err
+		}
+		if len(lockedOffsets) > 0 {
+			ids := make([]int64, 0, len(lockedOffsets))
+			for _, row := range lockedOffsets {
+				ids = append(ids, row.Id)
+			}
+			if err := tx.Model(&AdtyCommissionOffset{}).Where("id IN ?", ids).Update("pending_negative_usd", decimal.Zero).Error; err != nil {
+				return err
+			}
 		}
 	}
 	if hasIntent, iErr := AdtyTableExists(tx, &AuditIntent{}); iErr == nil && hasIntent {

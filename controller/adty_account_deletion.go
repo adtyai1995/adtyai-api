@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -222,24 +221,4 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 		return false
 	}
 	return true
-}
-
-func consumeAccountDeletionCode(c *gin.Context, userID int, email string) (string, time.Time, bool) {
-	var body struct {
-		Code string `json:"verification_code"`
-	}
-	if c.Request.Body != nil {
-		_ = common.DecodeJson(c.Request.Body, &body)
-	}
-	code := strings.TrimSpace(body.Code)
-	if code == "" || strings.TrimSpace(email) == "" {
-		common.ApiErrorT(c, "Email confirmation code is invalid")
-		return "", time.Time{}, false
-	}
-	issued, status := common.ConsumeVerificationCodeWithKeyStatus(accountDeletionCodeKey(userID, email), code, common.AccountDeletionPurpose)
-	if status != common.VerificationOK {
-		common.ApiErrorT(c, "Email confirmation code is invalid")
-		return "", time.Time{}, false
-	}
-	return code, issued, true
 }

@@ -41,6 +41,7 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: top level
 	"GET /api/uptime/status":            accessTokenAnyRule,
+	"GET /api/uptime/probe/models":      accessTokenScopeRule("option:read"),
 	"POST /api/uptime/probe":            accessTokenScopeRule("option:write"),
 	"GET /api/models":                   accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":              accessTokenScopeRule("log:read"),

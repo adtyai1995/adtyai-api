@@ -44,7 +44,9 @@ services:
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
       - TZ=${TZ:-Asia/Shanghai}
       - BATCH_UPDATE_ENABLED=true
-      # Local HTTP dev mode: keep Secure=false and leave TRUSTED_URL unset. This disables the refresh/logout OriginGuard so the :5173 -> :3000 dev proxy works.
+      # Local HTTP dev mode: enable DEBUG + DEV_INSECURE_COOKIES alongside SESSION_COOKIE_SECURE=false so cookies and the :5173 -> :3000 dev proxy work locally. Never set these in production.
+      - DEBUG=true
+      - DEV_INSECURE_COOKIES=true
       - SESSION_COOKIE_SECURE=false
       # For HTTPS only: set Secure=true and list every exact trusted HTTPS browser Origin. This does not configure relay CORS.
       # - SESSION_COOKIE_SECURE=true

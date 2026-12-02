@@ -2336,11 +2336,13 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 	}
 	released := 0
 	var firstErr error
+	creditedSites := make(map[int]struct{})
 	for _, cand := range candidates {
 		if cand.Id <= 0 || cand.SiteId <= 0 {
 			continue
 		}
 		rowReleased := false
+		rowCredited := false
 		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
 			// Canonical lock order: AdtySite -> AdtySiteWallet(earnings) -> ReferralCommission -> AdtyCommissionOffset.
 			var referrerSite model.AdtySite
@@ -2472,6 +2474,9 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 				}
 			}
 			rowReleased = true
+			if credited.IsPositive() {
+				rowCredited = true
+			}
 			return nil
 		})
 		if txErr != nil {
@@ -2483,6 +2488,28 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 		}
 		if rowReleased {
 			released++
+		}
+		if rowCredited {
+			creditedSites[cand.SiteId] = struct{}{}
+		}
+	}
+	// NEW-P2-06: After crediting released partner commissions to referrer earnings
+	// wallets, resume pending gift fulfillments and site-invite commission coverage
+	// for each credited referrer site (matching earnings settlement & margin credit hooks).
+	if len(creditedSites) > 0 {
+		siteIDs := make([]int, 0, len(creditedSites))
+		for sid := range creditedSites {
+			siteIDs = append(siteIDs, sid)
+		}
+		slices.Sort(siteIDs)
+		resumeAt := time.Unix(nowUnix, 0)
+		for _, sid := range siteIDs {
+			if _, gErr := ResumePendingAdtyGiftFulfillments(sid); gErr != nil {
+				common.SysError(common.LogText("resume pending gifts after partner release site=%d failed: %s", sid, gErr.Error()))
+			}
+			if cErr := ResumeAdtySiteInviteCoverage(sid, resumeAt); cErr != nil {
+				common.SysError(common.LogText("resume site invite coverage after partner release site=%d failed: %s", sid, cErr.Error()))
+			}
 		}
 	}
 	return released, firstErr

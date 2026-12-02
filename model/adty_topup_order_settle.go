@@ -527,6 +527,7 @@ func finishAdtyTopUpCredit(order *PaymentOrder, credited int, callerIp string) {
 }
 
 // adtyTopUpCreditedMessage 是用户看到的入账说明，里面的数字必须等于实际到账。
+// DEC-027 / NEW-P2-07: Epay CNY 实付金额与隐含汇率不得写入面向客户/站长的日志。
 func adtyTopUpCreditedMessage(order *PaymentOrder, credited int) *common.Message {
 	bonusQuota := int64(credited) - order.FaceQuota()
 	if bonusQuota < 0 {
@@ -535,6 +536,17 @@ func adtyTopUpCreditedMessage(order *PaymentOrder, credited int) *common.Message
 	bonusUSD := order.BonusUSD
 	if int64(credited) < order.CreditQuota {
 		bonusUSD = decimal.NewFromInt(bonusQuota).Div(common.QuotaPerUnitDecimal())
+	}
+	paidCurrency := strings.TrimSpace(order.PaidCurrency)
+	if paidCurrency == "" {
+		paidCurrency = strings.TrimSpace(order.PayCurrency)
+	}
+	if strings.EqualFold(paidCurrency, "CNY") || order.Provider == PaymentProviderAdtyEpay {
+		return common.NewMessage("Top-up credited: {{face}} plus {{bonus}} bonus ({{quota}} credited in total)", map[string]any{
+			"face":  "$" + order.FaceUSD.StringFixed(2),
+			"bonus": "$" + bonusUSD.StringFixed(2),
+			"quota": logger.FormatQuota(credited),
+		})
 	}
 	return common.NewMessage("Top-up credited: {{face}} plus {{bonus}} bonus ({{quota}} credited in total), paid {{paid}} {{currency}}", map[string]any{
 		"face":     "$" + order.FaceUSD.StringFixed(2),
