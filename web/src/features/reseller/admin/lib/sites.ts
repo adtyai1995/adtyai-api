@@ -17,9 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { parseSiteBrand } from '@/lib/site-types'
-import { isValidOptionalHttpUrl } from '@/lib/url-validation'
+import {
+  isValidOptionalHttpsUrl,
+  isValidOptionalHttpUrl,
+} from '@/lib/url-validation'
 
-export { isValidOptionalHttpUrl, parseSiteBrand }
+export { isValidOptionalHttpsUrl, isValidOptionalHttpUrl, parseSiteBrand }
 
 /** Columns the site list asks the server to sort (GET /api/adty/admin/sites). */
 export type SiteSortKey =

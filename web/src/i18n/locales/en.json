@@ -4387,6 +4387,8 @@
     "Only risk-held commissions can be voided": "Only risk-held commissions can be voided",
     "Only risk-held or pending-coverage commissions can be released": "Only risk-held or pending-coverage commissions can be released",
     "Only risk-held or pending-coverage commissions can be voided": "Only risk-held or pending-coverage commissions can be voided",
+    "Only risk-held, pending-coverage, or covered commissions can be released": "Only risk-held, pending-coverage, or covered commissions can be released",
+    "Only risk-held, pending-coverage, or covered commissions can be voided": "Only risk-held, pending-coverage, or covered commissions can be voided",
     "Only send USDT on the {{chain}} network.": "Only send USDT on the {{chain}} network.",
     "Only show syncable models": "Only show syncable models",
     "Only shows service health overview; does not expose request counts, per-request logs, or internal channel info.": "Only shows service health overview; does not expose request counts, per-request logs, or internal channel info.",

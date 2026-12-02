@@ -32,7 +32,7 @@ import {
   type LoginSession,
 } from '@/stores/auth-store'
 
-export type RefreshOutcome =
+type RefreshOutcome =
   | { kind: 'authenticated'; bundle: AuthBundle }
   | { kind: 'anonymous' }
   | { kind: 'transient_error'; error: unknown }
@@ -326,10 +326,7 @@ function createRefreshRunner(
     kind: 'transient_error',
     error: new AuthRefreshSupersededError(),
   })
-  const run = async (
-    raceAttempt: number,
-    allowMismatchRetry: boolean
-  ): Promise<RefreshOutcome> => {
+  const run = async (raceAttempt: number): Promise<RefreshOutcome> => {
     if (runtime.isCurrent && !runtime.isCurrent()) return superseded()
     const response = await runtime.request(runtime.getExpectedSID())
     if (runtime.isCurrent && !runtime.isCurrent()) return superseded()
@@ -346,17 +343,16 @@ function createRefreshRunner(
       const delay = refreshRaceDelays[raceAttempt]
       if (delay !== undefined) {
         await runtime.wait(delay)
-        return run(raceAttempt + 1, allowMismatchRetry)
+        return run(raceAttempt + 1)
       }
       runtime.clear(false)
       return { kind: 'out_of_sync', code }
     }
 
+    // R9-P1-10: Never strip X-Auth-Session and retry on AUTH_SESSION_MISMATCH;
+    // adopting a different account's refresh cookie would silently cross-bind
+    // stale requests or actions to the other account.
     if (response.status === 409 && code === 'AUTH_SESSION_MISMATCH') {
-      if (allowMismatchRetry) {
-        runtime.clear(false, 'idle')
-        return run(0, false)
-      }
       runtime.clear(false)
       return { kind: 'out_of_sync', code }
     }
@@ -383,7 +379,7 @@ function createRefreshRunner(
     }
   }
 
-  return () => run(0, true)
+  return () => run(0)
 }
 
 async function requestRefresh(
@@ -534,6 +530,8 @@ function getCommonHeaders(): Record<string, string> {
 
 export async function getFreshAuthHeaders(): Promise<Record<string, string>> {
   const auth = useAuthStore.getState().auth
+  const initialUserId = auth.user?.id
+  const initialSid = auth.session?.sid
   const refreshBefore = Math.floor(Date.now() / 1000) + 60
   if (
     auth.accessToken &&
@@ -545,11 +543,23 @@ export async function getFreshAuthHeaders(): Promise<Record<string, string>> {
 
   const outcome = await refreshAuthentication()
   if (outcome.kind === 'authenticated') {
+    const sameIdentity =
+      !initialUserId ||
+      (outcome.bundle.user.id === initialUserId &&
+        (!initialSid || outcome.bundle.session.sid === initialSid))
+    if (!sameIdentity) {
+      throw new Error(t('Session expired!'))
+    }
     return getCommonHeaders()
   }
 
   const current = useAuthStore.getState().auth
+  const sameCurrentIdentity =
+    !initialUserId ||
+    (current.user?.id === initialUserId &&
+      (!initialSid || current.session?.sid === initialSid))
   if (
+    sameCurrentIdentity &&
     current.accessToken &&
     current.accessExpiresAt &&
     current.accessExpiresAt > Math.floor(Date.now() / 1000)

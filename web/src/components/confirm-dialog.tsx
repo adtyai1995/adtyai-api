@@ -58,10 +58,17 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
     isLoading,
     disabled = false,
     handleConfirm,
+    onOpenChange,
     ...actions
   } = props
   return (
-    <AlertDialog {...actions}>
+    <AlertDialog
+      {...actions}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && isLoading) return
+        onOpenChange(nextOpen)
+      }}
+    >
       <AlertDialogContent className={cn(className)}>
         <AlertDialogHeader className='text-start'>
           <AlertDialogTitle>{title}</AlertDialogTitle>

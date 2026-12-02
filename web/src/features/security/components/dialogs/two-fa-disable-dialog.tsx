@@ -53,6 +53,7 @@ export function TwoFADisableDialog(props: TwoFADisableDialogProps) {
   }, [props.open, security.sessionKey, cancel])
 
   const handleOpenChange = (open: boolean) => {
+    if (!open && (security.pending || security.showVerification)) return
     if (!open) {
       security.cancel()
       setConfirmed(false)

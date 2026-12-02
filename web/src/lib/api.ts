@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import axios from 'axios'
 
-import { refreshAuthentication, type RefreshOutcome } from '@/lib/auth-session'
 import { api, type ApiRequestConfig } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -59,44 +58,50 @@ export function securityProofConfig(
 
 interface LogoutRuntime {
   getExpectedSID: () => string | undefined
+  getAccessToken: () => string | null
   request: (
     expectedSID?: string
   ) => Promise<{ success: boolean; message: string }>
-  refresh: () => Promise<RefreshOutcome>
+  revokeStaleSession?: (sid: string, accessToken: string) => Promise<void>
 }
 
 async function executeLogout(
-  runtime: LogoutRuntime,
-  allowMismatchRecovery = true
+  runtime: LogoutRuntime
 ): Promise<{ success: boolean; message: string }> {
+  const sid = runtime.getExpectedSID()
   try {
-    return await runtime.request(runtime.getExpectedSID())
+    return await runtime.request(sid)
   } catch (error: unknown) {
     const code = axios.isAxiosError(error)
       ? error.response?.data?.code
       : undefined
     if (
-      allowMismatchRecovery &&
       axios.isAxiosError(error) &&
       error.response?.status === 409 &&
       code === 'AUTH_SESSION_MISMATCH'
     ) {
-      const outcome = await runtime.refresh()
-      if (outcome.kind === 'authenticated') {
-        return executeLogout(runtime, false)
+      // R9-P1-10: The browser refresh cookie already belongs to another session.
+      // Never refresh into and sign out that account; best-effort revoke only
+      // this tab's stale sid without cookies and let this tab clear local state.
+      const token = runtime.getAccessToken()
+      if (sid && token && runtime.revokeStaleSession) {
+        try {
+          await runtime.revokeStaleSession(sid, token)
+        } catch {
+          // Best-effort stale-session revocation only.
+        }
       }
-      if (outcome.kind === 'anonymous') {
-        return { success: true, message: '' }
-      }
+      return { success: true, message: '' }
     }
     throw error
   }
 }
 
-/** Signs out the current user session, recovering once from session-id drift. */
+/** Signs out the current user session without affecting another tab's session on mismatch. */
 export async function logout(): Promise<{ success: boolean; message: string }> {
   return executeLogout({
     getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
+    getAccessToken: () => useAuthStore.getState().auth.accessToken,
     request: async (sid) => {
       const res = await api.post('/api/user/auth/logout', undefined, {
         headers: sid ? { 'X-Auth-Session': sid } : undefined,
@@ -105,7 +110,17 @@ export async function logout(): Promise<{ success: boolean; message: string }> {
       })
       return res.data
     },
-    refresh: refreshAuthentication,
+    revokeStaleSession: async (sid, accessToken) => {
+      if (typeof globalThis.fetch !== 'function') return
+      await globalThis.fetch('/api/user/auth/logout', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'X-Auth-Session': sid,
+        },
+      })
+    },
   })
 }
 

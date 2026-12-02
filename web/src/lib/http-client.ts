@@ -44,6 +44,8 @@ declare module 'axios' {
     disableDuplicate?: boolean
     skipAuthRefresh?: boolean
     authRetry?: boolean
+    authUserId?: number
+    authSessionId?: string
     acceptAuthRotation?: boolean
     singleUseAuthorization?: boolean
   }
@@ -178,17 +180,35 @@ api.interceptors.response.use(
     if (status === 401 && isSameOriginRequest(config)) {
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true
+        const currentAuth = useAuthStore.getState().auth
+        const initialUserId = config.authUserId ?? currentAuth.user?.id
+        const initialSid = config.authSessionId ?? currentAuth.session?.sid
         const outcome = await refreshAuthentication()
         if (outcome.kind === 'authenticated') {
-          const token = useAuthStore.getState().auth.accessToken
-          if (token) {
-            const headers = AxiosHeaders.from(
-              config.headers as AxiosHeaders | RawAxiosHeaders | undefined
-            )
-            headers.set('Authorization', `Bearer ${token}`)
-            config.headers = headers
+          const sameIdentity =
+            !initialUserId ||
+            (outcome.bundle.user.id === initialUserId &&
+              (!initialSid || outcome.bundle.session.sid === initialSid))
+          if (sameIdentity) {
+            const token = outcome.bundle.access_token
+            if (token) {
+              const headers = AxiosHeaders.from(
+                config.headers as AxiosHeaders | RawAxiosHeaders | undefined
+              )
+              headers.set('Authorization', `Bearer ${token}`)
+              config.headers = headers
+            }
+            return api.request(config)
           }
-          return api.request(config)
+          clearAuthentication(false)
+          if (!skipErrorHandler) {
+            handleServerError({
+              message: t('Session expired!'),
+              [safeServerErrorMessage]: true,
+              cause: error,
+            })
+          }
+          redirectToSignIn()
         }
 
         if (outcome.kind === 'anonymous' || outcome.kind === 'out_of_sync') {
@@ -247,7 +267,14 @@ api.interceptors.request.use(async (config) => {
     }
     return config
   }
-  const accessToken = useAuthStore.getState().auth.accessToken
+  const auth = useAuthStore.getState().auth
+  if (auth.user?.id && config.authUserId === undefined) {
+    config.authUserId = auth.user.id
+  }
+  if (auth.session?.sid && config.authSessionId === undefined) {
+    config.authSessionId = auth.session.sid
+  }
+  const accessToken = auth.accessToken
   if (accessToken) {
     config.headers.set('Authorization', `Bearer ${accessToken}`)
   }

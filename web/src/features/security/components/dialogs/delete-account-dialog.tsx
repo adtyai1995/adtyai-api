@@ -189,6 +189,7 @@ export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
   )
 
   const handleOpenChange = (open: boolean) => {
+    if (!open && (security.pending || security.showVerification)) return
     if (!open) {
       precheckAbortRef.current?.abort()
       precheckAbortRef.current = null

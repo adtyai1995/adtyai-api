@@ -49,23 +49,17 @@ function shouldClearActiveSessionAfterPasswordReset(
 ): boolean {
   const currentUser = useAuthStore.getState().auth.user
   if (!currentUser) return false
-  const normalizedResetEmail = resetEmail.trim().toLowerCase()
-  const normalizedCurrentEmail = (currentUser.email ?? '').trim().toLowerCase()
-  if (
-    normalizedCurrentEmail &&
-    normalizedCurrentEmail === normalizedResetEmail
-  ) {
-    return true
-  }
   const normalizedResetUsername = (resetUsername ?? '').trim().toLowerCase()
   const normalizedCurrentUsername = currentUser.username.trim().toLowerCase()
-  if (
-    normalizedResetUsername &&
-    normalizedCurrentUsername === normalizedResetUsername
-  ) {
-    return true
+  if (normalizedResetUsername) {
+    return normalizedCurrentUsername === normalizedResetUsername
   }
-  return !normalizedCurrentEmail && !normalizedResetUsername
+  const normalizedResetEmail = resetEmail.trim().toLowerCase()
+  const normalizedCurrentEmail = (currentUser.email ?? '').trim().toLowerCase()
+  return (
+    Boolean(normalizedCurrentEmail) &&
+    normalizedCurrentEmail === normalizedResetEmail
+  )
 }
 
 function isRateLimitedError(error: unknown): boolean {
@@ -140,6 +134,7 @@ export function ResetPasswordConfirm({
               headers: sid ? { 'X-Auth-Session': sid } : undefined,
               skipAuthRefresh: true,
               skipBusinessError: true,
+              skipErrorHandler: true,
             } as Record<string, unknown>)
             .catch(() => {})
         }

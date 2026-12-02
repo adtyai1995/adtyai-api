@@ -596,7 +596,8 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
       <ConfirmDialog
         open={revoking !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !verification.isActive) setRevoking(null)
+          if (!open && (verification.isActive || revoke.isPending)) return
+          if (!open) setRevoking(null)
         }}
         title={t('Revoke credentials')}
         desc={t(
@@ -610,7 +611,8 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
       <ConfirmDialog
         open={deleting !== null && !verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !verification.isActive) setDeleting(null)
+          if (!open && (verification.isActive || remove.isPending)) return
+          if (!open) setDeleting(null)
         }}
         title={t('Delete payment channel')}
         desc={deleteDesc}

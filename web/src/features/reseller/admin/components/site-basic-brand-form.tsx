@@ -59,6 +59,7 @@ import {
   validSiteVisibility,
 } from '../lib/site-visibility'
 import {
+  isValidOptionalHttpsUrl,
   isValidOptionalHttpUrl,
   parseSiteBrand,
   siteNotice,
@@ -198,7 +199,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
     visibilityChanged
 
   const voucherUrlInvalid = !isValidOptionalHttpUrl(brand.voucher_purchase_url)
-  const docsUrlInvalid = !isValidOptionalHttpUrl(brand.docs_url)
+  const docsUrlInvalid = !isValidOptionalHttpsUrl(brand.docs_url)
 
   const dirty = hasChanges || reason !== ''
   useDraftNavigation(dirty)
@@ -603,12 +604,12 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
               />
               {docsUrlInvalid ? (
                 <p className='text-destructive text-xs'>
-                  {t('Enter a valid http:// or https:// URL')}
+                  {t('Enter a valid https:// URL')}
                 </p>
               ) : (
                 <p className='text-muted-foreground text-xs'>
                   {t(
-                    'Optional external http(s) documentation link; leave empty to use the built-in same-domain /docs/ documentation'
+                    'Optional external https:// documentation link (cannot point to a platform domain); leave empty to use the built-in same-domain /docs/ documentation'
                   )}
                 </p>
               )}
@@ -681,7 +682,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
       <ConfirmDialog
         open={takingDown && !verification.isActive}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && verification.isActive) return
+          if (!nextOpen && (verification.isActive || takedown.isPending)) return
           setTakingDown(nextOpen)
         }}
         title={t('Take down notice')}

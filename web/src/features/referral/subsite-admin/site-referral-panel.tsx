@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Info } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -207,13 +207,54 @@ export function SiteReferralPanel(props: {
   const [enabled, setEnabled] = useState(false)
   const [methods, setMethods] = useState<CashWithdrawMethod[]>([])
   const [networks, setNetworks] = useState<UsdtNetwork[]>([])
+  const previousSaved = useRef<SiteReferralView | null>(null)
+  const resetOnNextSaved = useRef(false)
 
   useEffect(() => {
     if (!saved) return
-    setDraft(toDraft(saved))
-    setEnabled(saved.enabled === true)
-    setMethods(canonicalWithdrawMethods(saved.withdraw_methods))
-    setNetworks(canonicalWithdrawNetworks(saved.withdraw_usdt_networks))
+    const prev = previousSaved.current
+    if (!prev || resetOnNextSaved.current) {
+      resetOnNextSaved.current = false
+      setDraft(toDraft(saved))
+      setEnabled(saved.enabled === true)
+      setMethods(canonicalWithdrawMethods(saved.withdraw_methods))
+      setNetworks(canonicalWithdrawNetworks(saved.withdraw_usdt_networks))
+      previousSaved.current = saved
+      return
+    }
+    if (prev === saved) return
+    const prevDraft = toDraft(prev)
+    const nextDraft = toDraft(saved)
+    setDraft((current) => {
+      if (!current) return nextDraft
+      const merged = { ...current }
+      for (const key of Object.keys(nextDraft) as Array<
+        keyof SiteSettingsDraft
+      >) {
+        if (current[key] === prevDraft[key]) {
+          merged[key] = nextDraft[key]
+        }
+      }
+      return merged
+    })
+    setEnabled((current) =>
+      current === (prev.enabled === true) ? saved.enabled === true : current
+    )
+    const prevMethodsJSON = JSON.stringify(
+      canonicalWithdrawMethods(prev.withdraw_methods)
+    )
+    const nextMethods = canonicalWithdrawMethods(saved.withdraw_methods)
+    setMethods((current) =>
+      JSON.stringify(current) === prevMethodsJSON ? nextMethods : current
+    )
+    const prevNetworksJSON = JSON.stringify(
+      canonicalWithdrawNetworks(prev.withdraw_usdt_networks)
+    )
+    const nextNetworks = canonicalWithdrawNetworks(saved.withdraw_usdt_networks)
+    setNetworks((current) =>
+      JSON.stringify(current) === prevNetworksJSON ? nextNetworks : current
+    )
+    previousSaved.current = saved
   }, [saved])
 
   const savedMethods = saved
@@ -248,6 +289,7 @@ export function SiteReferralPanel(props: {
     },
     onSuccess: async (submitted) => {
       if (!submitted) return
+      resetOnNextSaved.current = true
       await client.invalidateQueries({ queryKey: siteOwnerKeys.all })
       await client.invalidateQueries({
         queryKey: ['adty-site-invite-withdraw-rules'],

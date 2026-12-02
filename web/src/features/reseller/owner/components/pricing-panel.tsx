@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SettingsSection } from '@/components/settings/settings-section'
@@ -64,10 +64,16 @@ export function PricingPanel(props: { site: OwnerSite }) {
   const fieldId = useId()
   const savedDefault = siteMarkups(props.site.prices).defaultMarkup || '1'
   const [retailMultiplier, setRetailMultiplier] = useState(savedDefault)
+  const previousSavedDefault = useRef(savedDefault)
 
   useEffect(() => {
-    setRetailMultiplier(siteMarkups(props.site.prices).defaultMarkup || '1')
-  }, [props.site.prices])
+    if (previousSavedDefault.current !== savedDefault) {
+      setRetailMultiplier((current) =>
+        current === previousSavedDefault.current ? savedDefault : current
+      )
+      previousSavedDefault.current = savedDefault
+    }
+  }, [savedDefault])
 
   const trimmed = retailMultiplier.trim()
   const dirty = trimmed !== savedDefault
@@ -75,17 +81,27 @@ export function PricingPanel(props: { site: OwnerSite }) {
   useDraftNavigation(dirty)
 
   const pending = pendingIncreases(props.site.prices)
-  const save = useVerifiedOwnerMutation<void>({
+  const save = useVerifiedOwnerMutation<string, string>({
     action: 'pricing',
     target: () => 0,
-    run: (_vars, proof) =>
-      savePricing(
+    run: async (submittedMarkup, proof) => {
+      await savePricing(
         {
-          default_markup: trimmed,
+          default_markup: submittedMarkup,
           expected_version: props.site.pricing_version,
         },
         proof
-      ),
+      )
+      return submittedMarkup
+    },
+    onSuccess: (submittedMarkup) => {
+      if (submittedMarkup !== undefined) {
+        previousSavedDefault.current = submittedMarkup
+        setRetailMultiplier((current) =>
+          current.trim() === submittedMarkup ? submittedMarkup : current
+        )
+      }
+    },
   })
 
   const closing = props.site.status === 'closing'
@@ -147,7 +163,7 @@ export function PricingPanel(props: { site: OwnerSite }) {
             onSubmit={(event) => {
               event.preventDefault()
               if (closing || !dirty || !valid || save.isPending) return
-              save.mutate()
+              save.mutate(trimmed)
             }}
           >
             <div className='space-y-1.5'>
@@ -195,7 +211,10 @@ export function PricingPanel(props: { site: OwnerSite }) {
                   type='button'
                   variant='outline'
                   disabled={save.isPending}
-                  onClick={() => setRetailMultiplier(savedDefault)}
+                  onClick={() => {
+                    previousSavedDefault.current = savedDefault
+                    setRetailMultiplier(savedDefault)
+                  }}
                 >
                   {t('Reset')}
                 </Button>

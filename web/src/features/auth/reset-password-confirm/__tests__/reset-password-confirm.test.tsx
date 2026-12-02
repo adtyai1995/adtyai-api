@@ -153,6 +153,7 @@ describe('ResetPasswordConfirm (R8-P2-03)', () => {
         headers: { 'X-Auth-Session': 'sid-alice-1' },
         skipAuthRefresh: true,
         skipBusinessError: true,
+        skipErrorHandler: true,
       })
     )
   })
@@ -192,6 +193,80 @@ describe('ResetPasswordConfirm (R8-P2-03)', () => {
       id: 42,
       username: 'alice',
     })
+    expect(apiPostMock).not.toHaveBeenCalledWith(
+      '/api/user/auth/logout',
+      expect.anything(),
+      expect.anything()
+    )
+  })
+
+  it('keeps active session when a different migrated username shares the same email (R9-P1-09)', async () => {
+    seedActiveSession('shared@example.com', 'alice', 'sid-alice-shared')
+    apiPostMock.mockResolvedValue({ data: { success: true, message: '' } })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    queryClient.setQueryData(['user', 'self'], { id: 42, username: 'alice' })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ResetPasswordConfirm
+          email='shared@example.com'
+          token='reset-token-shared'
+          username='bob'
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'NewStrongPass789!' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'auth.resetPasswordConfirm.confirm' })
+    )
+
+    await waitFor(() => {
+      expect(toastSuccessMock).toHaveBeenCalled()
+    })
+    expect(useAuthStore.getState().auth.user?.username).toBe('alice')
+    expect(useAuthStore.getState().auth.session?.sid).toBe('sid-alice-shared')
+    expect(apiPostMock).not.toHaveBeenCalledWith(
+      '/api/user/auth/logout',
+      expect.anything(),
+      expect.anything()
+    )
+  })
+
+  it('keeps active session for an unrelated account without email when reset link omits username (R9-P1-09)', async () => {
+    seedActiveSession('', 'oauth_user', 'sid-oauth-1')
+    apiPostMock.mockResolvedValue({ data: { success: true, message: '' } })
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ResetPasswordConfirm
+          email='other@example.com'
+          token='reset-token-no-user'
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'NewStrongPass000!' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'auth.resetPasswordConfirm.confirm' })
+    )
+
+    await waitFor(() => {
+      expect(toastSuccessMock).toHaveBeenCalled()
+    })
+    expect(useAuthStore.getState().auth.user?.username).toBe('oauth_user')
+    expect(useAuthStore.getState().auth.session?.sid).toBe('sid-oauth-1')
     expect(apiPostMock).not.toHaveBeenCalledWith(
       '/api/user/auth/logout',
       expect.anything(),

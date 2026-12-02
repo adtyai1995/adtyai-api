@@ -48,6 +48,7 @@ export function TwoFABackupDialog(props: TwoFABackupDialogProps) {
   }, [props.open, security.sessionKey, cancel])
 
   const handleOpenChange = (open: boolean) => {
+    if (!open && (security.pending || security.showVerification)) return
     const changed = !open && backupCodes.length > 0
     if (!open) {
       security.cancel()

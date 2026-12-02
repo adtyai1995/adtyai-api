@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -136,15 +136,52 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     UsdtNetwork[]
   >([])
   const saved = query.data
+  const previousSaved = useRef<ReferralSettings | null>(null)
 
   useEffect(() => {
     if (!saved) return
-    setDrafts(toDrafts(saved))
-    setEnabled(saved.enabled)
-    setWithdrawMethods(canonicalWithdrawMethods(saved.withdraw_methods))
-    setWithdrawUsdtNetworks(
-      canonicalWithdrawNetworks(saved.withdraw_usdt_networks)
+    const prev = previousSaved.current
+    if (!prev) {
+      setDrafts(toDrafts(saved))
+      setEnabled(saved.enabled)
+      setWithdrawMethods(canonicalWithdrawMethods(saved.withdraw_methods))
+      setWithdrawUsdtNetworks(
+        canonicalWithdrawNetworks(saved.withdraw_usdt_networks)
+      )
+      previousSaved.current = saved
+      return
+    }
+    if (prev === saved) return
+    const prevDrafts = toDrafts(prev)
+    const nextDrafts = toDrafts(saved)
+    setDrafts((current) => {
+      if (!current) return nextDrafts
+      const merged = { ...current }
+      for (const key of Object.keys(nextDrafts) as Array<keyof Drafts>) {
+        if (current[key] === prevDrafts[key]) {
+          merged[key] = nextDrafts[key]
+        }
+      }
+      return merged
+    })
+    setEnabled((current) =>
+      current === prev.enabled ? saved.enabled : current
     )
+    const prevMethodsJSON = JSON.stringify(
+      canonicalWithdrawMethods(prev.withdraw_methods)
+    )
+    const nextMethods = canonicalWithdrawMethods(saved.withdraw_methods)
+    setWithdrawMethods((current) =>
+      JSON.stringify(current) === prevMethodsJSON ? nextMethods : current
+    )
+    const prevNetworksJSON = JSON.stringify(
+      canonicalWithdrawNetworks(prev.withdraw_usdt_networks)
+    )
+    const nextNetworks = canonicalWithdrawNetworks(saved.withdraw_usdt_networks)
+    setWithdrawUsdtNetworks((current) =>
+      JSON.stringify(current) === prevNetworksJSON ? nextNetworks : current
+    )
+    previousSaved.current = saved
   }, [saved])
 
   const save = useMutation({
@@ -171,6 +208,13 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     },
     onSuccess: (next) => {
       if (!next) return
+      previousSaved.current = next
+      setDrafts(toDrafts(next))
+      setEnabled(next.enabled)
+      setWithdrawMethods(canonicalWithdrawMethods(next.withdraw_methods))
+      setWithdrawUsdtNetworks(
+        canonicalWithdrawNetworks(next.withdraw_usdt_networks)
+      )
       setAuthQueryData(queryClient, adminReferralKeys.settings, next)
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })

@@ -78,12 +78,6 @@ export function TeamPanel(props: TeamPanelProps = {}) {
     returnTradeNo && returnTradeNo !== dismissedReturnTradeNo
   )
 
-  const returnOrderQuery = useAuthQuery({
-    queryKey: ['adty-team', 'return', returnTradeNo],
-    enabled: returning,
-    queryFn: () => getAdtyOrder(returnTradeNo ?? ''),
-  })
-
   const mine = useAuthQuery({
     queryKey: ['adty-team', 'mine'],
     queryFn: async () => {
@@ -100,6 +94,12 @@ export function TeamPanel(props: TeamPanelProps = {}) {
   const team = mine.data
   const isActive = team?.status === 'active'
   const isLeader = team?.role === 'leader'
+
+  const returnOrderQuery = useAuthQuery({
+    queryKey: ['adty-team', 'return', returnTradeNo],
+    enabled: returning && Boolean(team?.team_id),
+    queryFn: () => getAdtyOrder(returnTradeNo ?? ''),
+  })
 
   const pendingOrders = useAuthQuery({
     queryKey: ['adty-team', 'pending-orders', team?.team_id],
@@ -175,9 +175,16 @@ export function TeamPanel(props: TeamPanelProps = {}) {
     }
   }
 
+  const returnedOrder = returnOrderQuery.data
+  const returnedMatchesTeam = Boolean(
+    returnedOrder &&
+    team?.team_id &&
+    returnedOrder.ext?.business === 'team_topup' &&
+    returnedOrder.ext?.team_id === team.team_id
+  )
   const returnedCheckout: AdtyOrderExt | null =
-    returning && returnOrderQuery.data
-      ? buildReturnedCheckout(returnOrderQuery.data)
+    returning && returnedOrder && returnedMatchesTeam
+      ? buildReturnedCheckout(returnedOrder)
       : null
   const activeCheckout = checkout ?? returnedCheckout
   const activeGatewayReturn = !checkout && Boolean(returnedCheckout)

@@ -3964,6 +3964,8 @@
     "Only risk-held commissions can be voided": "仅处于风控暂扣状态的佣金可以作废",
     "Only risk-held or pending-coverage commissions can be released": "仅风控暂扣或待覆盖状态的佣金支持放行覆盖",
     "Only risk-held or pending-coverage commissions can be voided": "仅风控暂扣或待覆盖状态的佣金支持作废核销",
+    "Only risk-held, pending-coverage, or covered commissions can be released": "仅风控暂扣、待覆盖或已覆盖状态的佣金支持放行",
+    "Only risk-held, pending-coverage, or covered commissions can be voided": "仅风控暂扣、待覆盖或已覆盖状态的佣金支持作废核销",
     "Only send USDT on the {{chain}} network.": "只能通过 {{chain}} 网络转 USDT。",
     "Only show syncable models": "仅看可同步",
     "Only shows service health overview; does not expose request counts, per-request logs, or internal channel info.": "仅展示服务健康概况，不公开站点请求数量、逐请求记录或内部渠道信息。",

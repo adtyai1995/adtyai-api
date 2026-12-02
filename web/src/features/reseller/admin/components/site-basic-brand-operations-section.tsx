@@ -71,7 +71,7 @@ export function SiteHomeAndOperationsSections(props: {
       <SettingsSection
         title={t('Custom Home Page')}
         description={t(
-          'Enter Markdown, HTML, or an http:// or https:// URL (embedded as an iframe). Setting custom home page content replaces the default homepage and hides default status info.'
+          'Enter Markdown, HTML, or an https:// URL (embedded as an iframe). Setting custom home page content replaces the default homepage and hides default status info.'
         )}
       >
         <div className='space-y-2'>

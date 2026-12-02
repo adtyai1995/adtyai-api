@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -46,8 +47,11 @@ function UsersContent() {
     verificationActive,
   } = useUsers()
 
+  const [isResettingTwoFA, setIsResettingTwoFA] = useState(false)
+
   const handleResetTwoFA = async () => {
-    if (!currentRow) return
+    if (!currentRow || isResettingTwoFA) return
+    setIsResettingTwoFA(true)
     try {
       const proof = await requestVerification({
         scope: 'admin.user.2fa.disable',
@@ -72,6 +76,7 @@ function UsersContent() {
         t(ERROR_MESSAGES.UNEXPECTED)
       )
     } finally {
+      setIsResettingTwoFA(false)
       setOpen(null)
     }
   }
@@ -102,13 +107,17 @@ function UsersContent() {
         open={
           open === 'reset-2fa' && Boolean(currentRow) && !verificationActive
         }
-        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen && (isResettingTwoFA || verificationActive)) return
+          if (!isOpen) setOpen(null)
+        }}
         title={t('Reset Two-Factor Authentication')}
         desc={t(
           'Reset 2FA for {{username}}? The user must set up 2FA again to continue using it.',
           { username: currentRow?.username ?? '' }
         )}
         confirmText={t('Reset 2FA')}
+        isLoading={isResettingTwoFA || verificationActive}
         handleConfirm={handleResetTwoFA}
       />
       {currentRow && (
