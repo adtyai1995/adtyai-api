@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/common_handler"
@@ -55,7 +56,25 @@ func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayIn
 	return a.ConvertOpenAIRequest(c, info, openaiRequest)
 }
 
+func zhipuSpecialClaudeBase(info *relaycommon.RelayInfo) (string, bool) {
+	if info == nil || info.ChannelType != constant.ChannelTypeZhipu || info.RelayFormat != types.RelayFormatClaude {
+		return "", false
+	}
+	if info.RelayMode == relayconstant.RelayModeResponses || info.RelayMode == relayconstant.RelayModeResponsesCompact {
+		return "", false
+	}
+	special, ok := constant.ChannelSpecialBases[strings.TrimSpace(info.ChannelBaseUrl)]
+	if !ok || strings.TrimSpace(special.ClaudeBaseURL) == "" {
+		return "", false
+	}
+	return strings.TrimRight(strings.TrimSpace(special.ClaudeBaseURL), "/"), true
+}
+
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ClaudeRequest) (any, error) {
+	if _, ok := zhipuSpecialClaudeBase(info); ok {
+		adaptor := claude.Adaptor{}
+		return adaptor.ConvertClaudeRequest(c, info, request)
+	}
 	//if !strings.Contains(request.Model, "claude") {
 	//	return nil, fmt.Errorf("you are using openai channel type with path /v1/messages, only claude model supported convert, but got %s", request.Model)
 	//}
@@ -178,6 +197,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		rawURL = strings.ReplaceAll(rawURL, "{model}", url.PathEscape(info.UpstreamModelName))
 		return rawURL, nil
 	default:
+		if claudeBase, ok := zhipuSpecialClaudeBase(info); ok {
+			return fmt.Sprintf("%s/v1/messages", claudeBase), nil
+		}
 		if (info.RelayFormat == types.RelayFormatClaude || info.RelayFormat == types.RelayFormatGemini) &&
 			info.RelayMode != relayconstant.RelayModeResponses &&
 			info.RelayMode != relayconstant.RelayModeResponsesCompact {
@@ -191,6 +213,10 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
+	if _, ok := zhipuSpecialClaudeBase(info); ok {
+		adaptor := claude.Adaptor{}
+		return adaptor.SetupRequestHeader(c, header, info)
+	}
 	channel.SetupApiRequestHeader(info, c, header)
 	if info.ChannelType == constant.ChannelTypeAzure {
 		header.Set("api-key", info.ApiKey)
@@ -843,6 +869,10 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if _, ok := zhipuSpecialClaudeBase(info); ok {
+		adaptor := claude.Adaptor{}
+		return adaptor.DoResponse(c, resp, info)
+	}
 	if info != nil && info.FinalRequestRelayFormat == "" {
 		switch info.RelayMode {
 		case relayconstant.RelayModeResponses:

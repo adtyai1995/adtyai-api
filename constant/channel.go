@@ -114,11 +114,14 @@ var ChannelBaseURLs = []string{
 	"https://open.bigmodel.cn/api/paas/v4",      // 64 Zhipu GLM
 }
 
-// ZhipuAPIRoot accepts a versioned API root or a bare OpenAI-compatible gateway.
+// ZhipuAPIRoot accepts a versioned API root, built-in Coding Plan preset, or a bare OpenAI-compatible gateway.
 func ZhipuAPIRoot(base string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if base == "" {
 		return GetChannelBaseURL(ChannelTypeZhipu)
+	}
+	if special, ok := ChannelSpecialBases[base]; ok && special.OpenAIBaseURL != "" {
+		return strings.TrimRight(special.OpenAIBaseURL, "/")
 	}
 	u, err := url.Parse(base)
 	if err == nil && u.Host != "" && u.Path == "" {

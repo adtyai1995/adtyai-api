@@ -313,6 +313,13 @@ func resolveAdtyPlatformChannel(modelName, requestHost string) (*model.Channel, 
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(constant.GetChannelBaseURL(selected.Type))
 	}
+	if special, ok := constant.ChannelSpecialBases[baseURL]; ok {
+		if protocol == adtyTranslationProtocolAnthropic && special.ClaudeBaseURL != "" {
+			baseURL = strings.TrimRight(special.ClaudeBaseURL, "/")
+		} else if special.OpenAIBaseURL != "" {
+			baseURL = strings.TrimRight(special.OpenAIBaseURL, "/")
+		}
+	}
 	if selected.Type == constant.ChannelTypeZhipu {
 		baseURL = constant.ZhipuAPIRoot(baseURL)
 	}

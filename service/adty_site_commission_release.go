@@ -1565,9 +1565,7 @@ func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, comm
 	if note == "" {
 		note = "Closed-site invite commission resolved by admin"
 	}
-	if len(note) > 255 {
-		note = note[:255]
-	}
+	note = truncateText(note, 255)
 	return tx.Model(&model.AdtyAnomalyDisposition{}).
 		Where("kind = ? AND ref = ? AND status IN ?", "closed_site_commission_shortfall", ref, []string{"open", "reviewing"}).
 		Updates(map[string]any{

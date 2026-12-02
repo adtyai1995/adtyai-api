@@ -613,10 +613,13 @@ const PUBLIC_ZH_REQUIRED_FILES = new Set([
 ])
 const PUBLIC_ZH_REQUIRED_KEYS = [
   'Site is not open for registration',
+  'This team is closed',
   'This team registration link has already been used',
   'This team registration link has been revoked',
   'This team registration link has expired',
   'Team name must contain 1 to 64 characters',
+  'Model pricing is disabled',
+  'This feature is currently disabled',
   'The referral program is not open',
   'This referral link is invalid',
   'Unable to issue the referral cookie right now',

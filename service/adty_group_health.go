@@ -109,15 +109,16 @@ func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string
 	if baseURL == "" {
 		baseURL = strings.TrimSpace(constant.GetChannelBaseURL(channelType))
 	}
-	if channelType == constant.ChannelTypeZhipu {
-		return constant.ZhipuAPIRoot(baseURL)
-	}
 	if special, ok := constant.ChannelSpecialBases[baseURL]; ok {
 		if protocol == adtyTranslationProtocolAnthropic && special.ClaudeBaseURL != "" {
 			baseURL = special.ClaudeBaseURL
 		} else if special.OpenAIBaseURL != "" {
 			baseURL = special.OpenAIBaseURL
 		}
+		return strings.TrimRight(baseURL, "/")
+	}
+	if channelType == constant.ChannelTypeZhipu {
+		return constant.ZhipuAPIRoot(baseURL)
 	}
 	if channelType == constant.ChannelTypeOpenRouter && strings.TrimSuffix(baseURL, "/") == "https://openrouter.ai/api" {
 		return "https://openrouter.ai/api/v1"
