@@ -333,8 +333,6 @@ func AccessTokenScopeAllowsRoute(scopes []string, scopeVersion, role int, method
 	switch key {
 	case "GET /api/adty/admin/reseller/settings":
 		return requiredScope == AccessTokenScopeOf(authz.AdtySiteSettingsRead) && AccessTokenScopeGranted(scopes, "option:read")
-	case "PUT /api/adty/admin/reseller/settings":
-		return requiredScope == AccessTokenScopeOf(authz.AdtySiteSettings) && AccessTokenScopeGranted(scopes, "option:write")
 	}
 	return false
 }

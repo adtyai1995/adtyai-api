@@ -151,6 +151,7 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 	trimmed := strings.TrimSpace(key)
 	if strings.HasPrefix(trimmed, "fetch_setting.") ||
 		strings.HasPrefix(trimmed, "quota_setting.") ||
+		strings.HasPrefix(trimmed, "grok.") ||
 		strings.HasPrefix(trimmed, "adty_epay_setting.") ||
 		strings.HasPrefix(trimmed, "adty_topup_setting.") ||
 		strings.HasPrefix(trimmed, "adty_bepusdt.") ||
@@ -189,6 +190,15 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"TaskPluginEnabled",
 		"SelfUseModeEnabled",
 		"HomePageContent",
+		"GroupRatio",
+		"GroupGroupRatio",
+		"TopupGroupRatio",
+		"adty_group_model_allow",
+		"QuotaForNewUser",
+		"PreConsumedQuota",
+		"Price",
+		"USDExchangeRate",
+		"MinTopUp",
 		"tool_price_setting.prices",
 		"global.pass_through_request_enabled":
 		return true

@@ -287,13 +287,13 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 	common.ApiSuccess(c, site)
 }
 
-// ResumeAdtySiteSettlement 清掉对账暂停并立刻再结一次。数字还是对不上时响应里仍有 settle_hold_reason。
+// ResumeAdtySiteSettlement 清掉对账暂停并立刻再结一次（仅限 Root 会话 + 生命周期 Step-Up）。
 func ResumeAdtySiteSettlement(c *gin.Context) {
 	id, ok := siteIdParam(c)
 	if !ok {
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteAdjustOperation(id, "settlement_resume")) == nil {
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "settlement_resume")) == nil {
 		return
 	}
 	site, eventID, err := service.ResumeAdtySiteSettlementWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), time.Now())

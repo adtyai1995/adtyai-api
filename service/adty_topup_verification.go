@@ -197,9 +197,9 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyTopUpManualComplete:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentOrphanCredit:   authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyPaymentOrphanResolve:  authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtyTopUpQuery:           authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtySiteEarningReview:    authz.AdtyFinanceManualCredit,
-	VerificationScopeAdtyAdminSiteAdjust:      authz.AdtySiteAdjust,
+	VerificationScopeAdtyTopUpQuery:            authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtySiteEarningReview:     authz.AdtyFinanceManualCredit,
+	VerificationScopeAdtyAdminSiteAdjust:       authz.AdtySiteAdjust,
 }
 
 func adtyIsRootControlPlaneVerificationScope(scope string) bool {
@@ -641,7 +641,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 			if context.SiteID != 0 {
 				return nil, false
 			}
-		case "close", "delete", "review", "tier", "tier_principal", "commission_margin", "close_mail_resolve":
+		case "close", "delete", "review", "tier", "tier_principal", "commission_margin", "close_mail_resolve", "settlement_resume":
 			if context.SiteID <= 0 {
 				return nil, false
 			}
@@ -666,7 +666,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]json.RawMessage, raw
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
 		switch context.Action {
-		case "adjust", "settlement_resume":
+		case "adjust":
 			if context.SiteID <= 0 {
 				return nil, false
 			}

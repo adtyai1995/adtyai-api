@@ -614,6 +614,7 @@ func DeleteOldAdtyOutboxDeliveriesBatchAfter(ctx context.Context, cutoff, lastID
 		"cancelled",
 		"completed",
 		"skipped",
+		"revoked",
 	}
 	var ids []int64
 	if err := DB.WithContext(ctx).Model(&AdtyOutboxDelivery{}).

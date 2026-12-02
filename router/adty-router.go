@@ -669,6 +669,8 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.DELETE("/:id", controller.DeleteAdtyAdminSite)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/review", "session", "")
 	rootWallets.POST("/:id/review", controller.ReviewAdtyAdminSite)
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/settlement/resume", "session", "")
+	rootWallets.POST("/:id/settlement/resume", controller.ResumeAdtySiteSettlement)
 	// R-49: 主站公开分站合作入口 + Root 招商意向/推荐关系/每小时结算运维路由
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/partner/public", "any", "")
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/partner/click", "session", "")
@@ -718,7 +720,6 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/sites/:id/customers", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSiteCustomers},
 		{http.MethodPost, "/sites/customers/:id/review", authz.AdtySiteReview, nil, false, controller.ReviewAdtySiteCustomer},
 		{http.MethodPut, "/sites/:id", authz.AdtySiteAdjust, nil, true, controller.AdjustAdtyAdminSite},
-		{http.MethodPost, "/sites/:id/settlement/resume", authz.AdtySiteAdjust, nil, true, controller.ResumeAdtySiteSettlement},
 		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, nil, false, controller.DisableAdtyAdminSiteDomain},
 		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, nil, false, controller.ClearAdtyAdminSiteNotice},
 		{http.MethodGet, "/reseller/usage", authz.AdtySiteRead, nil, false, controller.GetAdtyResellerUsage},

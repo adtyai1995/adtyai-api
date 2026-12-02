@@ -358,6 +358,13 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
 		}
+		// Model pricing and request policy options are owned by dedicated session-only
+		// Root 2FA Step-Up endpoints (PATCH /api/option/model_pricing, POST /api/option/rest_model_ratio,
+		// PATCH /api/option/request_policy) and must never be bypassed via generic PUT /api/option/ (R5-P0-02).
+		if model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
 		if strings.HasPrefix(option.Key, "adty_legal_setting.site_agreement") ||
 			strings.HasPrefix(option.Key, "adty_legal_setting.site_customer_terms") {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))

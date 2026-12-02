@@ -530,7 +530,7 @@ func sendAmbiguousPasswordResetUsernameGuide(c *gin.Context, email string, siteI
 		site = nil
 	}
 	brandName := service.AdtyBrandFor(site).Name
-	resetURL := service.AdtySitePublicBaseURL(site) + "/user/reset"
+	resetURL := service.AdtySitePublicBaseURL(site) + "/forgot-password"
 	subject := brandName + " 密码重置账号指引 / Password reset account guide"
 	msg := service.AdtyMailMessage{
 		Title: "名下可用用户名清单 / Eligible accounts for password reset",

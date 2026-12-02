@@ -787,7 +787,6 @@ func IsAdtyReferralEnabledForSite(siteID int) bool {
 type AdtyPublicReferralInfo struct {
 	Enabled              bool     `json:"enabled"`
 	DefaultRatePercent   string   `json:"default_rate_percent,omitempty"`
-	ObservationDays      int      `json:"observation_days"`
 	MinWithdrawUSD       string   `json:"min_withdraw_usd,omitempty"`
 	USDTWithdrawFeeUSD   string   `json:"usdt_withdraw_fee_usd,omitempty"`
 	WithdrawMethods      []string `json:"withdraw_methods"`
@@ -822,7 +821,6 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 		}
 		info := AdtyPublicReferralInfo{
 			Enabled:              true,
-			ObservationDays:      max(cfg.FreezeDays, 0),
 			WithdrawMethods:      []string{},
 			WithdrawUSDTNetworks: []string{},
 		}
@@ -890,9 +888,6 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 	}
 	if rate.Rate.IsPositive() {
 		info.DefaultRatePercent = formatAdtyPublicDecimal(rate.Rate.Mul(decimal.NewFromInt(100)))
-	}
-	if site.MarketingPolicy.ObservationDays != nil && *site.MarketingPolicy.ObservationDays > 0 {
-		info.ObservationDays = int(*site.MarketingPolicy.ObservationDays)
 	}
 	methods, networks := usableSiteInviteWithdrawConfig(site.MarketingPolicy)
 	if methods != nil {

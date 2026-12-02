@@ -396,12 +396,12 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		if input.Enabled != nil {
 			rate.Enabled = *input.Enabled
 		}
-		if policy.ObservationDays == nil || rate.Enabled {
+		// RET-07 / R5-P2-06: Observation period is retired (0-freeze hourly settlement);
+		// always clamp stored observation_days to 0 regardless of enabled state.
+		if policy.ObservationDays == nil || *policy.ObservationDays != 0 {
 			zero := int64(0)
-			if policy.ObservationDays == nil || *policy.ObservationDays != 0 {
-				policy.ObservationDays = &zero
-				updates["observation_days"] = zero
-			}
+			policy.ObservationDays = &zero
+			updates["observation_days"] = zero
 		}
 		if (input.Enabled != nil || input.Rate != nil || input.PendingCoverageCap != nil || input.ObservationDays != nil) && rate.Enabled &&
 			((!rateFound && input.Rate == nil) || policy.PendingCoverageCap == nil || !policy.PendingCoverageCap.IsPositive()) {

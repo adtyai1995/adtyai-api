@@ -58,8 +58,6 @@ var (
 	AdtySiteRead         = Permission{Resource: ResourceAdtySite, Action: ActionRead}
 	AdtySiteReview       = Permission{Resource: ResourceAdtySite, Action: ActionReview}
 	AdtySiteAdjust       = Permission{Resource: ResourceAdtySite, Action: ActionAdjust}
-	AdtySiteSettings     = Permission{Resource: ResourceAdtySite, Action: ActionSettings}
-	AdtySiteCreate       = Permission{Resource: ResourceAdtySite, Action: ActionCreate}
 	AdtySiteDelete       = Permission{Resource: ResourceAdtySite, Action: ActionDelete}
 	AdtySiteSettingsRead = Permission{Resource: ResourceAdtySite, Action: ActionSettingsRead}
 )
@@ -135,12 +133,10 @@ var adtyResources = []ResourceDefinition{
 		LabelKey: "Reseller sites",
 		Actions: []ActionDefinition{
 			{Action: ActionRead, LabelKey: "View reseller sites", DescriptionKey: "View reseller sites, their customers and statistics."},
-			{Action: ActionCreate, LabelKey: "Create reseller sites", DescriptionKey: "Open reseller sites manually."},
-			{Action: ActionReview, LabelKey: "Review reseller sites", DescriptionKey: "Approve or reject applications, review flagged customers and reports."},
-			{Action: ActionAdjust, LabelKey: "Adjust reseller sites", DescriptionKey: "Change a site's cost factor, visibility, or close sites."},
+			{Action: ActionReview, LabelKey: "Review reseller sites", DescriptionKey: "Review flagged customers and reports."},
+			{Action: ActionAdjust, LabelKey: "Adjust reseller sites", DescriptionKey: "Adjust site details and visibility."},
 			{Action: ActionDelete, LabelKey: "Delete reseller site records", DescriptionKey: "Remove site domains and notices."},
 			{Action: ActionSettingsRead, LabelKey: "View reseller settings", DescriptionKey: "View reseller configuration without changing it."},
-			{Action: ActionSettings, LabelKey: "Reseller settings", DescriptionKey: "Change reseller settings. Secrets remain Root-only."},
 		},
 	},
 }

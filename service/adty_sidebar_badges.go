@@ -168,7 +168,9 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 			// (skip badgeAfterSeen so they only clear when the real pending count reaches 0, 10.2 #14).
 			counts[AdtyBadgeSiteWithdrawalsPending] = countBadgeOrZero(
 				AdtyBadgeSiteWithdrawalsPending,
-				model.DB.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND status = ?", model.AdtyWithdrawalDomainSiteOwner, model.AdtyWithdrawalStatusPending),
+				model.DB.Model(&model.AdtyWithdrawal{}).Where("domain IN ? AND status = ?",
+					[]string{model.AdtyWithdrawalDomainSiteOwner, model.AdtyWithdrawalDomainSiteOwnerMarginRefund},
+					model.AdtyWithdrawalStatusPending),
 			)
 			counts[AdtyBadgeFundAnomaliesOpen] = countBadgeOrZero(
 				AdtyBadgeFundAnomaliesOpen,
@@ -193,7 +195,7 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 		)
 	}
 	collectAdtyTicketBadgesInto(counts, actor, requestSite, seenMap, tokenScopes...)
-	if requestSite == nil && tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceRead)) {
+	if requestSite == nil && tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceManualCredit)) {
 		collectAdtyPaymentOrphanBadge(counts, actor, seenMap)
 	}
 	return counts, nil
@@ -341,19 +343,21 @@ func collectAdtyReferralAdminBadgeCounts(counts map[string]int64, actor adtyTick
 			counts[AdtyBadgeReferralWithdrawalsApproved] = platformSums.Approved + closedApproved
 		}
 	}
-	// Risk-held referral commissions awaiting review are state-driven (10.2 #14).
-	riskHeld, err := runCount(
-		AdtyBadgeReferralCommissionsFrozen,
-		scopeReferralUserQuery(
-			model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND status = ?", model.ReferralProgramMain, model.ReferralCommissionStatusRiskHeld),
-			"affiliate_user_id",
-			siteID,
-		),
-	)
-	if err != nil {
-		return err
+	// Risk-held referral commissions awaiting review are state-driven and actionable only by AdtyReferralAdjust (R5-P2-09).
+	if can(authz.AdtyReferralAdjust) {
+		riskHeld, err := runCount(
+			AdtyBadgeReferralCommissionsFrozen,
+			scopeReferralUserQuery(
+				model.DB.Model(&model.ReferralCommission{}).Where("program_kind IN ('', ?) AND status = ?", model.ReferralProgramMain, model.ReferralCommissionStatusRiskHeld),
+				"affiliate_user_id",
+				siteID,
+			),
+		)
+		if err != nil {
+			return err
+		}
+		counts[AdtyBadgeReferralCommissionsFrozen] = riskHeld
 	}
-	counts[AdtyBadgeReferralCommissionsFrozen] = riskHeld
 	return nil
 }
 
@@ -527,7 +531,7 @@ func collectAdtyPaymentOrphanBadge(counts map[string]int64, actor adtyTicketActo
 	if actor.User.Role < common.RoleAdminUser {
 		return
 	}
-	if AdtyAdminPermissionsEnabled() && actor.User.Role < common.RoleRootUser && !AdtyAdminRoleCan(actor.User.Id, actor.User.Role, authz.AdtyFinanceRead) {
+	if AdtyAdminPermissionsEnabled() && actor.User.Role < common.RoleRootUser && !AdtyAdminRoleCan(actor.User.Id, actor.User.Role, authz.AdtyFinanceManualCredit) {
 		return
 	}
 	// Payment orphans pending review are state-driven and skip badgeAfterSeen (10.2 #14).

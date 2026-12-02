@@ -602,6 +602,9 @@ func ResumeAdtySiteSettlementWithAudit(siteId, operatorId int, now time.Time) (*
 }
 
 func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int, denyAdminTarget bool, now time.Time) (*model.AdtySite, string, error) {
+	if actorRole > 0 && actorRole != common.RoleRootUser {
+		return nil, "", model.ErrUserQuotaPermission
+	}
 	var site model.AdtySite
 	var auditEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -616,6 +619,38 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 		}
 		if strings.TrimSpace(site.SettleHoldReason) == "" {
 			return common.NewMessage("This site is not on settlement hold")
+		}
+		// Never allow manually clearing an earning_needs_review hold while unresolved
+		// needs_review earning events remain; those must be adjudicated via the earning review flow.
+		if hasEarn, eErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); eErr != nil {
+			return eErr
+		} else if hasEarn {
+			var pendingReviews int64
+			if err := tx.Model(&model.AdtySiteEarningEvent{}).
+				Where("site_id = ? AND review_status = ?", site.Id, model.AdtyEarningNeedsReview).
+				Count(&pendingReviews).Error; err != nil {
+				return err
+			}
+			if pendingReviews > 0 {
+				return ErrAdtySiteSettlementHeld
+			}
+		}
+		// Require open/reviewing operating_shortfall anomaly dispositions to be reconciled
+		// and resolved before resuming settlement (R5-P1-08).
+		if site.SettleHoldReason == AdtyAnomalyOperatingShortfall {
+			if hasAnom, aErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); aErr != nil {
+				return aErr
+			} else if hasAnom {
+				var openShortfalls int64
+				if err := tx.Model(&model.AdtyAnomalyDisposition{}).
+					Where("site_id = ? AND kind = ? AND status IN ?", site.Id, AdtyAnomalyOperatingShortfall, []string{"open", "reviewing"}).
+					Count(&openShortfalls).Error; err != nil {
+					return err
+				}
+				if openShortfalls > 0 {
+					return ErrAdtySiteCloseBlocked
+				}
+			}
 		}
 		old := site.SettleHoldReason
 		if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {

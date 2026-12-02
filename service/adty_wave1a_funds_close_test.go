@@ -305,7 +305,16 @@ func TestWave1AOperatingShortfallCircuitBreakerAndPartnerHold(t *testing.T) {
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", 31, model.AdtySiteWalletEarnings).First(&earnA).Error)
 	assert.True(t, earnA.Balance.Equal(decimal.RequireFromString("50")), "held referrer earnings must remain unchanged, got %s", earnA.Balance)
 
-	// Once Root resumes site A settlement, deferred partner commission ($100 * 5% = $5) reconciles cleanly.
+	// Non-Root admin cannot resume settlement, and even Root must resolve the open
+	// operating_shortfall anomaly disposition before resuming (R5-P1-08).
+	_, _, err = ResumeAdtySiteSettlementWithAuditForActor(31, 2, common.RoleAdminUser, false, time.Unix(now+3600, 0))
+	require.ErrorIs(t, err, model.ErrUserQuotaPermission)
+	_, _, err = ResumeAdtySiteSettlementWithAuditForActor(31, 1, common.RoleRootUser, false, time.Unix(now+3600, 0))
+	require.ErrorIs(t, err, ErrAdtySiteCloseBlocked)
+
+	// Once Root resolves the operating_shortfall disposition and resumes site A settlement,
+	// deferred partner commission ($100 * 5% = $5) reconciles cleanly.
+	require.NoError(t, db.Model(&model.AdtyAnomalyDisposition{}).Where("id = ?", disp.Id).Update("status", "resolved").Error)
 	_, _, err = ResumeAdtySiteSettlementWithAuditForActor(31, 1, common.RoleRootUser, false, time.Unix(now+3600, 0))
 	require.NoError(t, err)
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", 31, model.AdtySiteWalletEarnings).First(&earnA).Error)

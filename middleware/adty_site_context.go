@@ -259,7 +259,34 @@ var adtyPlatformAdminAPIPrefixes = []string{
 	"/api/models/", "/api/status/test", "/api/uptime/probe",
 }
 
+func adtyIsPlatformUserAdminAPI(path string) bool {
+	switch path {
+	case "/api/user", "/api/user/", "/api/user/search", "/api/user/sites", "/api/user/manage", "/api/user/2fa/stats":
+		return true
+	}
+	if !strings.HasPrefix(path, "/api/user/") {
+		return false
+	}
+	rest := strings.TrimPrefix(path, "/api/user/")
+	seg := rest
+	if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+		seg = rest[:idx]
+	}
+	if seg == "" {
+		return false
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func adtyPlatformSubdomainAdminAPI(path string) bool {
+	if adtyIsPlatformUserAdminAPI(path) {
+		return true
+	}
 	// Never block customer self-service endpoints on subsites.
 	if path == "/api/audit/self" ||
 		path == "/api/log/token" ||

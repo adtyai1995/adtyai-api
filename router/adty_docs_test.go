@@ -353,14 +353,12 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 	mainOn := service.AdtyPublicReferralInfoForSite(0)
 	assert.True(t, mainOn.Enabled)
 	assert.Equal(t, "12.5", mainOn.DefaultRatePercent)
-	assert.Equal(t, 7, mainOn.ObservationDays)
 	assert.Equal(t, "20", mainOn.MinWithdrawUSD)
 	assert.Equal(t, "1.5", mainOn.USDTWithdrawFeeUSD)
 	assert.Equal(t, []string{"usdt", "alipay"}, mainOn.WithdrawMethods)
 	assert.Equal(t, []string{"TRC20", "BEP20"}, mainOn.WithdrawUSDTNetworks)
 
-	// 3. Subsite enabled -> fractional Rate (0.15 => "15") + observation days + usable withdraw methods.
-	obs := int64(5)
+	// 3. Subsite enabled -> fractional Rate (0.15 => "15") + usable withdraw methods.
 	minUSD := decimal.RequireFromString("10")
 	feeUSD := decimal.RequireFromString("1")
 	methodsStr := `["usdt"]`
@@ -371,7 +369,6 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 		RootDomain:  "adtyai-fz.top",
 		Status:      model.AdtySiteStatusActive,
 		MarketingPolicy: model.AdtySiteMarketingPolicy{
-			ObservationDays:      &obs,
 			MinUSD:               &minUSD,
 			FeeUSD:               &feeUSD,
 			WithdrawMethods:      &methodsStr,
@@ -388,7 +385,6 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 	subOn := service.AdtyPublicReferralInfoForSite(site.Id)
 	assert.True(t, subOn.Enabled)
 	assert.Equal(t, "15", subOn.DefaultRatePercent)
-	assert.Equal(t, 5, subOn.ObservationDays)
 	assert.Equal(t, "10", subOn.MinWithdrawUSD)
 	assert.Equal(t, "1", subOn.USDTWithdrawFeeUSD)
 	assert.Equal(t, []string{"usdt"}, subOn.WithdrawMethods)
