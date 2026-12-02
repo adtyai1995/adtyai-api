@@ -75,12 +75,15 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 		kind = model.AdtySiteWalletEarnings
 		var site model.AdtySite
 		if err := tx.Select("id", "owner_user_id").First(&site, row.SiteId).Error; err != nil {
-			return err
+			return er
 		}
 		operatorID = site.OwnerUserId
 	case model.AdtyStaffFundingSourceMargin:
 		kind = model.AdtySiteWalletMargin
 		marginExcessOnly = true
+		if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+			return er
+		}
 	default:
 		return common.NewMessage("Select an authorized funding source")
 	}
@@ -92,7 +95,7 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 		OperatorID: operatorID, Reason: row.Reason, IdempotencyKey: key + ":fund",
 		MarginExcessOnly: marginExcessOnly,
 	}); err != nil {
-		return err
+		return er
 	}
 	return adtyMoveOperatingPrincipalTx(tx, row.SiteId, row.DeltaQuota, "principal_credit", "financial_adjustment", ref, key+":operating", false)
 }
@@ -125,16 +128,16 @@ func RecordAdtyStaffReadAudit(c *gin.Context, staff *model.AdtySiteStaff, action
 			},
 		})
 		if auditErr != nil {
-			return auditErr
+			return auditEr
 		}
 		if err := model.AppendAuditIntentTx(tx, entry); err != nil {
-			return err
+			return er
 		}
 		auditEntry = &entry
 		return nil
 	})
 	if err != nil {
-		return err
+		return er
 	}
 	if auditEntry != nil {
 		deliverAdtyCommittedAudit(*auditEntry)

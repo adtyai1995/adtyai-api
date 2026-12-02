@@ -35,7 +35,7 @@ func adtySiteOwnerPendingNegativeTx(tx *gorm.DB, siteID int, lock bool) (decimal
 	}
 	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if err != nil || !hasTable {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	siteKey := fmt.Sprintf("site:%d", siteID)
 	partnerPrefix := fmt.Sprintf("partner:%d:%%", siteID)
@@ -49,7 +49,7 @@ func adtySiteOwnerPendingNegativeTx(tx *gorm.DB, siteID int, lock bool) (decimal
 		model.AdtyCommissionOffsetScopeSiteEarning, siteKey,
 		model.AdtyCommissionOffsetScopeSitePartner, partnerPrefix,
 	).Order("scope ASC, owner_key ASC").Find(&rows).Error; err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	total := decimal.Zero
 	for _, r := range rows {
@@ -69,7 +69,7 @@ func adtyMainReferralPendingNegativeTx(tx *gorm.DB, affiliateID int, lock bool) 
 	}
 	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if err != nil || !hasTable {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	prefix := fmt.Sprintf("mref:%d:%%", affiliateID)
 	q := tx
@@ -81,7 +81,7 @@ func adtyMainReferralPendingNegativeTx(tx *gorm.DB, affiliateID int, lock bool) 
 		"scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
 		model.AdtyCommissionOffsetScopeMainReferral, prefix,
 	).Order("scope ASC, owner_key ASC").Find(&rows).Error; err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	total := decimal.Zero
 	for _, r := range rows {
@@ -101,7 +101,7 @@ func adtySiteInvitePendingNegativeTx(tx *gorm.DB, siteID, inviterID int, lock bo
 	}
 	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if err != nil || !hasTable {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	prefix := fmt.Sprintf("sinv:%d:%d:%%", siteID, inviterID)
 	q := tx
@@ -113,7 +113,7 @@ func adtySiteInvitePendingNegativeTx(tx *gorm.DB, siteID, inviterID int, lock bo
 		"scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
 		model.AdtyCommissionOffsetScopeSiteInvite, prefix,
 	).Order("scope ASC, owner_key ASC").Find(&rows).Error; err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, er
 	}
 	total := decimal.Zero
 	for _, r := range rows {
@@ -127,7 +127,7 @@ func adtySiteInvitePendingNegativeTx(tx *gorm.DB, siteID, inviterID int, lock bo
 // applySiteOwnerCrossBucketOffsetTx offsets a site-owner earnings delta against
 // ALL negative carry-forward buckets owned by siteID (both site_earning 'site:<id>'
 // and site_partner 'partner:<id>:*') under FOR UPDATE locks in (scope ASC, owner_key ASC)
-// order. Positive deltas first offset the primary bucket and then any other
+// order. Positive deltas first offset the primary bucket and then any othe
 // positive buckets of the same site; negative deltas accumulate onto the primary bucket.
 func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, primaryOwnerKey string, rawDelta decimal.Decimal) (effective, offsetApplied decimal.Decimal, err error) {
 	primaryScope = strings.TrimSpace(primaryScope)
@@ -141,7 +141,7 @@ func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, pr
 	}
 	hasTable, tblErr := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if tblErr != nil {
-		return decimal.Zero, decimal.Zero, tblErr
+		return decimal.Zero, decimal.Zero, tblEr
 	}
 	if !hasTable {
 		if rawDelta.IsPositive() {
@@ -161,7 +161,7 @@ func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, pr
 		model.AdtyCommissionOffsetScopeSiteEarning, siteKey,
 		model.AdtyCommissionOffsetScopeSitePartner, partnerPrefix,
 	).Order("scope ASC, owner_key ASC").Find(&rows).Error; err != nil {
-		return decimal.Zero, decimal.Zero, err
+		return decimal.Zero, decimal.Zero, er
 	}
 	if len(rows) == 0 {
 		return rawDelta, decimal.Zero, nil
@@ -188,7 +188,7 @@ func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, pr
 		if err := tx.Model(&model.AdtyCommissionOffset{}).
 			Where("id = ?", row.Id).
 			Update("pending_negative_usd", nextPending).Error; err != nil {
-			return err
+			return er
 		}
 		row.PendingNegativeUSD = nextPending
 		remaining = remaining.Sub(take).Round(8)
@@ -199,7 +199,7 @@ func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, pr
 	for i := range rows {
 		if rows[i].Scope == primaryScope && rows[i].OwnerKey == primaryOwnerKey {
 			if err := applyRow(&rows[i]); err != nil {
-				return decimal.Zero, decimal.Zero, err
+				return decimal.Zero, decimal.Zero, er
 			}
 		}
 	}
@@ -208,10 +208,129 @@ func applySiteOwnerCrossBucketOffsetTx(tx *gorm.DB, siteID int, primaryScope, pr
 			continue
 		}
 		if err := applyRow(&rows[i]); err != nil {
-			return decimal.Zero, decimal.Zero, err
+			return decimal.Zero, decimal.Zero, er
 		}
 	}
 	return remaining, applied, nil
+}
+
+// applyCrossBucketPrefixOffsetTx applies rawDelta (scale=8) across all
+// pending_negative_usd buckets for (scope, prefixPattern) in deterministic
+// owner_key ASC order, prioritizing primaryOwnerKey first. Negative deltas
+// accumulate onto primaryOwnerKey.
+func applyCrossBucketPrefixOffsetTx(tx *gorm.DB, scope, primaryOwnerKey, prefixPattern string, rawDelta decimal.Decimal) (effective, offsetApplied decimal.Decimal, err error) {
+	scope = strings.TrimSpace(scope)
+	primaryOwnerKey = strings.TrimSpace(primaryOwnerKey)
+	prefixPattern = strings.TrimSpace(prefixPattern)
+	rawDelta = rawDelta.Round(8)
+	if tx == nil || scope == "" || primaryOwnerKey == "" || prefixPattern == "" {
+		return decimal.Zero, decimal.Zero, common.NewMessage("Invalid parameters")
+	}
+	if rawDelta.IsZero() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+	hasTable, tblErr := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
+	if tblErr != nil {
+		return decimal.Zero, decimal.Zero, tblEr
+	}
+	if !hasTable {
+		if rawDelta.IsPositive() {
+			return rawDelta, decimal.Zero, nil
+		}
+		return decimal.Zero, decimal.Zero, nil
+	}
+	if rawDelta.IsNegative() {
+		return applyAdtyCommissionOffsetTx(tx, scope, primaryOwnerKey, rawDelta)
+	}
+	var rows []model.AdtyCommissionOffset
+	if err := model.AdtyLockForUpdate(tx).Where(
+		"scope = ? AND owner_key LIKE ? AND pending_negative_usd > 0",
+		scope, prefixPattern,
+	).Order("owner_key ASC").Find(&rows).Error; err != nil {
+		return decimal.Zero, decimal.Zero, er
+	}
+	if len(rows) == 0 {
+		return rawDelta, decimal.Zero, nil
+	}
+	remaining := rawDelta
+	applied := decimal.Zero
+	applyRow := func(row *model.AdtyCommissionOffset) error {
+		if !remaining.IsPositive() {
+			return nil
+		}
+		pending := row.PendingNegativeUSD.Round(8)
+		if !pending.IsPositive() {
+			return nil
+		}
+		take := decimal.Min(remaining, pending).Round(8)
+		if !take.IsPositive() {
+			return nil
+		}
+		nextPending := pending.Sub(take).Round(8)
+		if nextPending.IsNegative() {
+			nextPending = decimal.Zero
+		}
+		if err := tx.Model(&model.AdtyCommissionOffset{}).
+			Where("id = ?", row.Id).
+			Update("pending_negative_usd", nextPending).Error; err != nil {
+			return er
+		}
+		row.PendingNegativeUSD = nextPending
+		remaining = remaining.Sub(take).Round(8)
+		applied = applied.Add(take).Round(8)
+		return nil
+	}
+	for i := range rows {
+		if rows[i].OwnerKey == primaryOwnerKey {
+			if err := applyRow(&rows[i]); err != nil {
+				return decimal.Zero, decimal.Zero, er
+			}
+		}
+	}
+	for i := range rows {
+		if rows[i].OwnerKey == primaryOwnerKey {
+			continue
+		}
+		if err := applyRow(&rows[i]); err != nil {
+			return decimal.Zero, decimal.Zero, er
+		}
+	}
+	return remaining, applied, nil
+}
+
+// applyMainReferralCrossBucketOffsetTx offsets a main referral affiliate's
+// positive commission across all mref:<affiliateID>:% pending negative buckets
+// (primary invitee first, then other invitees in owner_key ASC order), matching
+// the cross-invitee deduction enforced at withdrawal time.
+func applyMainReferralCrossBucketOffsetTx(tx *gorm.DB, affiliateID, inviteeUserID int, rawDelta decimal.Decimal) (effective, offsetApplied decimal.Decimal, err error) {
+	if affiliateID <= 0 || inviteeUserID <= 0 {
+		return decimal.Zero, decimal.Zero, common.NewMessage("Invalid parameters")
+	}
+	return applyCrossBucketPrefixOffsetTx(
+		tx,
+		model.AdtyCommissionOffsetScopeMainReferral,
+		fmt.Sprintf("mref:%d:%d", affiliateID, inviteeUserID),
+		fmt.Sprintf("mref:%d:%%", affiliateID),
+		rawDelta,
+	)
+}
+
+// applySiteInviteCrossBucketOffsetTx offsets a subsite promoter's positive
+// commission across all sinv:<siteID>:<inviterID>:% pending negative buckets
+// (primary invitee first, then other invitees in owner_key ASC order), so
+// churned-invitee negative offsets never permanently lock promoter payouts o
+// site owner FrozenUSD.
+func applySiteInviteCrossBucketOffsetTx(tx *gorm.DB, siteID, inviterID, inviteeID int, rawDelta decimal.Decimal) (effective, offsetApplied decimal.Decimal, err error) {
+	if siteID <= 0 || inviterID <= 0 || inviteeID <= 0 {
+		return decimal.Zero, decimal.Zero, common.NewMessage("Invalid parameters")
+	}
+	return applyCrossBucketPrefixOffsetTx(
+		tx,
+		model.AdtyCommissionOffsetScopeSiteInvite,
+		fmt.Sprintf("sinv:%d:%d:%d", siteID, inviterID, inviteeID),
+		fmt.Sprintf("sinv:%d:%d:%%", siteID, inviterID),
+		rawDelta,
+	)
 }
 
 // addSiteOwnerNegativeCarryTx adds deficitUSD (> 0) to (scope, ownerKey) in adty_commission_offsets.
@@ -222,7 +341,7 @@ func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD
 	}
 	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if err != nil || !hasTable {
-		return err
+		return er
 	}
 	seed := model.AdtyCommissionOffset{
 		Scope:              scope,
@@ -233,13 +352,13 @@ func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD
 		Columns:   []clause.Column{{Name: "scope"}, {Name: "owner_key"}},
 		DoNothing: true,
 	}).Create(&seed).Error; err != nil {
-		return err
+		return er
 	}
 	var row model.AdtyCommissionOffset
 	if err := model.AdtyLockForUpdate(tx).
 		Where("scope = ? AND owner_key = ?", scope, ownerKey).
 		First(&row).Error; err != nil {
-		return err
+		return er
 	}
 	base := row.PendingNegativeUSD.Round(8)
 	if base.IsNegative() {
@@ -248,10 +367,10 @@ func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD
 	next := base.Add(deficitUSD).Round(8)
 	return tx.Model(&model.AdtyCommissionOffset{}).
 		Where("id = ?", row.Id).
-		Update("pending_negative_usd", next).Error
+		Update("pending_negative_usd", next).Erro
 }
 
-// settleAdtySiteCloseResidualNegativeTx forcibly settles any residual site-owner
+// settleAdtySiteCloseResidualNegativeTx forcibly settles any residual site-owne
 // PendingNegativeUSD (across site_earning and site_partner buckets) during site
 // closure or post-close tail flush: first deducting available earnings balance,
 // then deducting unencumbered margin balance (Balance - FrozenUSD - ExcessFrozenUSD,
@@ -263,15 +382,15 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 	}
 	hasOffsetTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
 	if err != nil || !hasOffsetTable {
-		return err
+		return er
 	}
 	hasWalletTable, err := model.AdtyTableExists(tx, &model.AdtySiteWallet{})
 	if err != nil || !hasWalletTable {
-		return err
+		return er
 	}
 	// Canonical lock order: AdtySite (already locked by caller) -> AdtySiteWallet(earnings -> margin) -> AdtyCommissionOffset.
 	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-		return err
+		return er
 	}
 	siteKey := fmt.Sprintf("site:%d", site.Id)
 	partnerPrefix := fmt.Sprintf("partner:%d:%%", site.Id)
@@ -281,7 +400,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 		model.AdtyCommissionOffsetScopeSiteEarning, siteKey,
 		model.AdtyCommissionOffsetScopeSitePartner, partnerPrefix,
 	).Order("scope ASC, owner_key ASC").Find(&rows).Error; err != nil {
-		return err
+		return er
 	}
 	totalPending := decimal.Zero
 	for _, r := range rows {
@@ -303,7 +422,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 
 	var earnWallet model.AdtySiteWallet
 	if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&earnWallet).Error; err != nil {
-		return err
+		return er
 	}
 	earnAvail := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
 	if earnAvail.IsNegative() {
@@ -311,15 +430,23 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 	}
 	deductEarn := decimal.Min(remaining, earnAvail).Round(8)
 	if deductEarn.IsPositive() {
+		earnKey := fmt.Sprintf("site-close-neg:%d:earn:%s", site.Id, refSuffix)
+		var existingEarn int64
+		if err := tx.Model(&model.AdtySiteWalletLedger{}).Where("idempotency_key = ?", earnKey).Count(&existingEarn).Error; err != nil {
+			return er
+		}
+		if existingEarn > 0 {
+			return ErrAdtySiteWalletIdempotencyConflict
+		}
 		if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, deductEarn.Neg(), AdtySiteWalletChange{
 			Type:           "site_close_negative_settle",
 			RefType:        "site_close",
 			RefID:          fmt.Sprintf("site:%d", site.Id),
 			Reason:         "Site close settlement of residual pending negative balance from earnings",
-			IdempotencyKey: fmt.Sprintf("site-close-neg:%d:earn:%s", site.Id, refSuffix),
+			IdempotencyKey: earnKey,
 			AllowOverdraft: false,
 		}); err != nil {
-			return err
+			return er
 		}
 		remaining = remaining.Sub(deductEarn).Round(8)
 		deductedTotal = deductedTotal.Add(deductEarn).Round(8)
@@ -329,7 +456,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 	if remaining.IsPositive() {
 		var marginWallet model.AdtySiteWallet
 		if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&marginWallet).Error; err != nil {
-			return err
+			return er
 		}
 		// Never pierce FrozenUSD or ExcessFrozenUSD; unencumbered margin may cover residual close debt regardless of 0.1T floor.
 		marginUnencumbered := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Round(8)
@@ -338,15 +465,23 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 		}
 		deductMargin = decimal.Min(remaining, marginUnencumbered).Round(8)
 		if deductMargin.IsPositive() {
+			marginKey := fmt.Sprintf("site-close-neg:%d:margin:%s", site.Id, refSuffix)
+			var existingMargin int64
+			if err := tx.Model(&model.AdtySiteWalletLedger{}).Where("idempotency_key = ?", marginKey).Count(&existingMargin).Error; err != nil {
+				return er
+			}
+			if existingMargin > 0 {
+				return ErrAdtySiteWalletIdempotencyConflict
+			}
 			if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, deductMargin.Neg(), AdtySiteWalletChange{
 				Type:           "site_close_negative_settle",
 				RefType:        "site_close",
 				RefID:          fmt.Sprintf("site:%d", site.Id),
 				Reason:         "Site close settlement of residual pending negative balance from unencumbered margin",
-				IdempotencyKey: fmt.Sprintf("site-close-neg:%d:margin:%s", site.Id, refSuffix),
+				IdempotencyKey: marginKey,
 				AllowOverdraft: true,
 			}); err != nil {
-				return err
+				return er
 			}
 			remaining = remaining.Sub(deductMargin).Round(8)
 			deductedTotal = deductedTotal.Add(deductMargin).Round(8)
@@ -371,7 +506,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 			if err := tx.Model(&model.AdtyCommissionOffset{}).
 				Where("id = ?", rows[i].Id).
 				Update("pending_negative_usd", nextPending).Error; err != nil {
-				return err
+				return er
 			}
 			toApply = toApply.Sub(take).Round(8)
 		}
@@ -384,7 +519,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 		))
 		hasAnomalyTable, tblErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
 		if tblErr != nil {
-			return tblErr
+			return tblEr
 		}
 		if hasAnomalyTable {
 			if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
@@ -405,7 +540,7 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 					"reason":              "site close residual pending_negative_usd exceeded available earnings and unencumbered margin",
 				}),
 			}); err != nil {
-				return err
+				return er
 			}
 		}
 	}
@@ -418,7 +553,7 @@ func ownerEarningsWalletWithLockTx(tx *gorm.DB, siteID, ownerID int, wallet *mod
 	}
 	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, lockOffset)
 	if err != nil {
-		return decimal.Zero, decimal.Zero, err
+		return decimal.Zero, decimal.Zero, er
 	}
 	available := wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD).Sub(pendingNeg)
 	if available.IsNegative() {

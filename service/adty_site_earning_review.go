@@ -17,7 +17,7 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 	}
 	var event model.AdtySiteEarningEvent
 	if err := model.DB.Where("operation_key = ?", operationKey).First(&event).Error; err != nil {
-		return "", false, err
+		return "", false, er
 	}
 	var keys []string
 	var auditEvent *model.AuditLog
@@ -26,12 +26,12 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 		if actorRole > 0 || denyAdminTarget {
 			var site model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id").First(&site, event.SiteId).Error; err != nil {
-				return err
+				return er
 			}
 			if site.OwnerUserId > 0 {
-				var owner model.User
+				var owner model.Use
 				if err := model.AdtyLockForUpdate(tx).Select("id", "role").First(&owner, site.OwnerUserId).Error; err != nil {
-					return err
+					return er
 				}
 				if adminId > 0 && adminId == owner.Id {
 					return model.ErrUserQuotaPermission
@@ -44,40 +44,40 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 				}
 			}
 		}
-		var customers []model.AdtySiteCustomer
+		var customers []model.AdtySiteCustome
 		if err := model.AdtyLockForUpdate(tx).Where("user_id = ?", event.UserId).Limit(1).Find(&customers).Error; err != nil {
-			return err
+			return er
 		}
 		var root model.BillingOperation
 		if err := model.AdtyLockForUpdate(tx).Where("operation_key = ? AND kind = ? AND user_id = ? AND site_id = ?",
 			event.RootOperationKey, "earning_root", event.UserId, event.SiteId).First(&root).Error; err != nil {
-			return err
+			return er
 		}
 		if root.EarningReviewStatus != model.AdtyEarningNeedsReview && root.EarningReviewStatus != decision {
 			return model.ErrBillingOperationConflict
 		}
 		if root.EarningReviewStatus == model.AdtyEarningNeedsReview {
 			if err := tx.Model(&root).Update("earning_review_status", decision).Error; err != nil {
-				return err
+				return er
 			}
-			var auditErr error
+			var auditErr erro
 			auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, event.SiteId, "earning_review", adminId,
 				map[string]any{"root_operation_key": root.OperationKey, "status": model.AdtyEarningNeedsReview},
 				map[string]any{"operation_key": operationKey, "root_operation_key": root.OperationKey, "original_charge": decision}, strings.TrimSpace(reason))
 			if auditErr != nil {
-				return auditErr
+				return auditEr
 			}
 		} else {
 			replayed = true
 		}
 		if err := tx.Model(&model.AdtySiteEarningEvent{}).Where("root_operation_key = ? AND review_status = ?", root.OperationKey, model.AdtyEarningNeedsReview).
 			Updates(map[string]any{"review_status": decision, "risk_released": decision == model.AdtyEarningOriginalReleased}).Error; err != nil {
-			return err
+			return er
 		}
-		return tx.Model(&model.AdtySiteEarningEvent{}).Where("root_operation_key = ? AND projected = ?", root.OperationKey, false).Pluck("operation_key", &keys).Error
+		return tx.Model(&model.AdtySiteEarningEvent{}).Where("root_operation_key = ? AND projected = ?", root.OperationKey, false).Pluck("operation_key", &keys).Erro
 	})
 	if err != nil {
-		return "", false, err
+		return "", false, er
 	}
 	eventID := ""
 	if auditEvent != nil {
@@ -91,12 +91,12 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 	nowUnix := time.Now().Unix()
 	clearedHold, err := clearAdtyEarningReviewHold(event.SiteId)
 	if err != nil {
-		return eventID, replayed, err
+		return eventID, replayed, er
 	}
 	if clearedHold || len(keys) > 0 {
 		unlock, lockErr := acquireAdtyHourlySettlementLock()
 		if lockErr != nil {
-			return eventID, replayed, lockErr
+			return eventID, replayed, lockEr
 		}
 		defer unlock()
 	}
@@ -111,7 +111,7 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 			Where("operation_key IN ?", keys).
 			Select("COALESCE(MAX(created_at), 0)").
 			Scan(&maxCreatedAt).Error; err != nil {
-			return eventID, replayed, err
+			return eventID, replayed, er
 		}
 		maxCutoff := max(maxCreatedAt, event.CreatedAt)
 		if maxCutoff <= 0 {
@@ -122,7 +122,7 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 			Where("site_id = ? AND projected = ? AND created_at <= ? AND (review_status <> ? OR review_status IS NULL)",
 				event.SiteId, false, maxCutoff, model.AdtyEarningNeedsReview).
 			Pluck("created_at", &createdAts).Error; err != nil {
-			return eventID, replayed, err
+			return eventID, replayed, er
 		}
 		loc := model.AdtyBusinessLocation(nil)
 		nowLoc := time.Unix(nowUnix, 0).In(loc)
@@ -150,7 +150,7 @@ func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, ac
 				windowEnd = slotMaxCreated[slotStart] + 1
 			}
 			if _, err := settleAdtySiteHourStep1(event.SiteId, hourSlot, windowEnd, nowUnix); err != nil {
-				return eventID, replayed, err
+				return eventID, replayed, er
 			}
 		}
 	}
@@ -162,19 +162,26 @@ func clearAdtyEarningReviewHold(siteId int) (bool, error) {
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
-			return err
+			return er
 		}
 		var unresolved int64
 		if err := tx.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, model.AdtyEarningNeedsReview).Count(&unresolved).Error; err != nil {
-			return err
+			return er
 		}
-		if unresolved == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
-			if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
-				return err
+		if unresolved == 0 {
+			if site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
+				if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
+					return er
+				}
+				cleared = true
+			} else if strings.TrimSpace(site.SettleHoldReason) == "" {
+				// Even if ResumeAdtySiteSettlement previously cleared another hold reason
+				// (e.g. operating_shortfall) while needs_review items remained, resolving
+				// the final review item unblocks deferred partner payouts and must reconcile.
+				cleared = true
 			}
-			cleared = true
 		}
 		return nil
 	})
-	return cleared, err
+	return cleared, er
 }
