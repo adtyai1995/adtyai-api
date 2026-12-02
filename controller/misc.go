@@ -280,7 +280,7 @@ func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw str
 		if c != nil && targetHost == service.AdtyNormalizeHost(c.Request.Host) {
 			return ""
 		}
-		if service.AdtyIsMainHost(targetHost) || service.AdtyHostAllowsRelay(targetHost) || service.AdtyIsApiOnlyHost(targetHost) {
+		if service.AdtyIsPlatformOrSiteDomainHost(targetHost) {
 			return ""
 		}
 		if site != nil {
@@ -288,12 +288,6 @@ func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw str
 				return ""
 			}
 			if root := strings.ToLower(strings.TrimSpace(site.RootDomain)); root != "" && (targetHost == root || strings.HasSuffix(targetHost, "."+root)) {
-				return ""
-			}
-		}
-		for _, root := range adty_setting.GetResellerSetting().RootDomains {
-			r := strings.ToLower(strings.TrimSpace(root))
-			if r != "" && (targetHost == r || strings.HasSuffix(targetHost, "."+r)) {
 				return ""
 			}
 		}
@@ -659,6 +653,11 @@ func ResetPassword(c *gin.Context) {
 		}
 		common.ApiError(c, err)
 		return
+	}
+	if rawAccessToken, ok := dashboardBearer(c.GetHeader("Authorization")); ok {
+		if identity, parseErr := service.ParseAccessToken(rawAccessToken); parseErr == nil && identity.UserID == outcome.UserID {
+			service.ClearRefreshCookie(c)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

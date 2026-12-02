@@ -912,9 +912,9 @@ func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error
 
 // verifyAdtySiteOwnerWithdrawalPayoutTx re-validates that a regular site_owner
 // earnings withdrawal still has zero settle holds (e.g. operating_shortfall or
-// earning_needs_review) and zero cross-bucket pending negative balance before
-// moving to paying or paid. Callers must already hold AdtySite -> AdtyWithdrawal
-// locks in canonical Lock Order #8.
+// earning_needs_review) and that remaining unfrozen earnings collateral covers
+// cross-bucket PendingNegativeUSD before moving to paying or paid (R8-P1-01).
+// Callers must already hold AdtySite -> AdtyWithdrawal locks in canonical Lock Order #8.
 func verifyAdtySiteOwnerWithdrawalPayoutTx(tx *gorm.DB, site *model.AdtySite) error {
 	if tx == nil || site == nil || site.Id <= 0 {
 		return nil
@@ -930,7 +930,21 @@ func verifyAdtySiteOwnerWithdrawalPayoutTx(tx *gorm.DB, site *model.AdtySite) er
 		return negErr
 	}
 	if negTotal.IsPositive() {
-		return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
+		var earnWallet model.AdtySiteWallet
+		res := tx.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).Limit(1).Find(&earnWallet)
+		if res.Error != nil {
+			return res.Error
+		}
+		freeEarn := decimal.Zero
+		if res.RowsAffected > 0 {
+			freeEarn = earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
+			if freeEarn.IsNegative() {
+				freeEarn = decimal.Zero
+			}
+		}
+		if freeEarn.LessThan(negTotal) {
+			return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
+		}
 	}
 	return nil
 }

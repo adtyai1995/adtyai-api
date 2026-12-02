@@ -441,7 +441,7 @@ func TestExpiredEpayOrdersRespectExpiredQuerySecondsSetting(t *testing.T) {
 	var queried []string
 	adtyEpayQuery = func(ctx context.Context, c *model.AdtyEpayChannel, tradeNo string) (*AdtyEpayQueryResult, error) {
 		queried = append(queried, tradeNo)
-		return &AdtyEpayQueryResult{Paid: false}, nil
+		return &AdtyEpayQueryResult{Paid: false, RawStatus: "0", OutTradeNo: tradeNo}, nil
 	}
 
 	// Default / 0 disables follow-up queries for expired non-team orders.

@@ -225,6 +225,7 @@ func TestRound7P1_01_SitePartnerLockedRateAndZeroRateRefundClawback(t *testing.T
 	require.True(t, ok)
 
 	// 2. Root raises rate to 10%, then same-hour H1 refund -$1000 arrives -> must use locked 5% (-$50), NOT 10% (-$100), and keep rate=5.
+	// With R8-P1-01, negative partner commissions debit free earnings first ($50 -> $0) instead of trapping an offset while free earnings exist.
 	childSite.ReferrerRate = &r10
 	ok, err = settleSitePartnerHourTxWithCutoff(db, refSite, childSite, "2026-07-01T10", decimal.NewFromInt(-1000), "b2", 1010, true)
 	require.NoError(t, err)
@@ -235,24 +236,34 @@ func TestRound7P1_01_SitePartnerLockedRateAndZeroRateRefundClawback(t *testing.T
 	assert.True(t, h1.Rate.Equal(r5), "rate must stay locked at 5%%, got %s", h1.Rate)
 	assert.True(t, h1.CommissionAmount.IsZero(), "net H1 commission should be 0, got %s", h1.CommissionAmount)
 
-	var off model.AdtyCommissionOffset
-	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSitePartner, "partner:983:984").First(&off).Error)
-	assert.True(t, off.PendingNegativeUSD.Equal(decimal.NewFromInt(50)), "expected $50 negative offset, got %s", off.PendingNegativeUSD)
+	var earn model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", 983, model.AdtySiteWalletEarnings).First(&earn).Error)
+	assert.True(t, earn.Balance.IsZero(), "expected $50 clawback debited directly from free earnings, got balance=%s", earn.Balance)
 
-	// 3. Reset offset and settle H2 at 5% (+$100 on $2000), then lower rate to 0% and refund -$3000 in H3 -> must claw back at historical 5%, capped at net settled ($100).
-	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Where("owner_key = ?", "partner:983:984").Update("pending_negative_usd", decimal.Zero).Error)
+	var offCount int64
+	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Where("scope = ? AND owner_key = ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeSitePartner, "partner:983:984").Count(&offCount).Error)
+	assert.Equal(t, int64(0), offCount, "expected zero pending offset when free earnings covered full -$50 clawback")
+
+	// 3. Settle H2 at 5% (+$100 on $2000), freeze $60 of earnings (leaving $40 free),
+	// then lower rate to 0% and refund -$3000 in H3 -> must claw back at historical 5%, capped at net settled ($100),
+	// debiting $40 from free earnings and carrying only the uncovered $60 into PendingNegativeUSD.
 	childSite.ReferrerRate = &r5
 	ok, err = settleSitePartnerHourTxWithCutoff(db, refSite, childSite, "2026-07-01T11", decimal.NewFromInt(2000), "b3", 1020, true)
 	require.NoError(t, err)
 	require.True(t, ok)
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", 983, model.AdtySiteWalletEarnings).Update("frozen_usd", decimal.NewFromInt(60)).Error)
 
 	childSite.ReferrerRate = &r0
 	ok, err = settleSitePartnerHourTxWithCutoff(db, refSite, childSite, "2026-07-01T12", decimal.NewFromInt(-3000), "b4", 1030, true)
 	require.NoError(t, err)
 	require.True(t, ok)
 
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", 983, model.AdtySiteWalletEarnings).First(&earn).Error)
+	assert.True(t, earn.Balance.Equal(decimal.NewFromInt(60)), "expected $40 free earnings debited leaving $60 frozen, got %s", earn.Balance)
+
+	var off model.AdtyCommissionOffset
 	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSitePartner, "partner:983:984").First(&off).Error)
-	assert.True(t, off.PendingNegativeUSD.Equal(decimal.NewFromInt(100)), "expected capped $100 clawback under 0%% rate, got %s", off.PendingNegativeUSD)
+	assert.True(t, off.PendingNegativeUSD.Equal(decimal.NewFromInt(60)), "expected $60 uncovered offset after $40 earnings debit under 0%% rate cap ($100 total), got %s", off.PendingNegativeUSD)
 
 	// Second refund in H4 under 0% rate must see netPriorCap = 0 and create no fabricated debt.
 	ok, err = settleSitePartnerHourTxWithCutoff(db, refSite, childSite, "2026-07-01T13", decimal.NewFromInt(-1000), "b5", 1040, true)

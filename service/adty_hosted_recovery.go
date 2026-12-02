@@ -103,7 +103,7 @@ func isPermanentAdtyTopUpCreditReject(err error) bool {
 func completeAdtyRecoveredTopUpWithOrphans(ext *model.PaymentOrder, facts model.AdtyPaymentFacts, resolutionNote string) (alreadyDone bool, credited int, frozen *model.PaymentOrder, err error) {
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		lockedOrphans, _, lockErr := model.LockOrderPaymentOrphansForCreditTx(tx, ext.TradeNo, ext.Provider,
-			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "team-query:" + ext.TradeNo})
+			[]string{"hosted-query:" + ext.TradeNo, "epay-query:" + ext.TradeNo, "epay-status:" + ext.TradeNo, "team-query:" + ext.TradeNo})
 		if lockErr != nil {
 			return lockErr
 		}
@@ -158,6 +158,11 @@ func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.PaymentOrd
 		outcome := "failed"
 		if errors.Is(err, ErrAdtyEpayOrderRefunded) && model.DB != nil {
 			if reviewErr := recordAdtyEpayRefundedOrphan(ext, err); reviewErr != nil {
+				return reviewErr
+			}
+			outcome = "rejected"
+		} else if isAdtyEpayOrderNonUnpaidHoldError(err) && model.DB != nil {
+			if reviewErr := recordAdtyEpayNonUnpaidStatusOrphan(ext, err); reviewErr != nil {
 				return reviewErr
 			}
 			outcome = "rejected"

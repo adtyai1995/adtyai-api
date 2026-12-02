@@ -37,6 +37,9 @@ func isReservedWebPath(path string) bool {
 func isSubsiteBlockedBrandAssetPath(p string) bool {
 	switch p {
 	case "/site.webmanifest",
+		"/adty-home.json",
+		"/adty-site-home.json",
+		"/adty-home-styles.json",
 		"/favicon.ico",
 		"/favicon-16x16.png",
 		"/favicon-32x32.png",

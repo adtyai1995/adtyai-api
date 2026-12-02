@@ -762,7 +762,7 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 		if adtyEpayChannelQueryError(channel) != nil {
 			return nil, ErrAdtyEpayChosenChannelUnavailable
 		}
-		result, err := QueryAdtyEpayOrder(ctx, channel, trade)
+		result, err := adtyEpayQuery(ctx, channel, trade)
 		if err != nil && !errors.Is(err, errEpayOrderAbsent) {
 			return nil, ErrAdtyEpayChosenChannelUnavailable
 		}
@@ -772,7 +772,20 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 				expectedType = method.Method
 			}
 			merchantID := strings.TrimSpace(result.MerchantId)
-			if result.OutTradeNo != trade || (merchantID != "" && merchantID != strings.TrimSpace(channel.MerchantId)) || result.TypeCode != expectedType || !result.MoneyCNY.Equal(ext.PayAmount) {
+			if result.OutTradeNo != trade || (merchantID != "" && merchantID != strings.TrimSpace(channel.MerchantId)) {
+				return nil, model.ErrPaymentMethodMismatch
+			}
+			if result.Refunded || strings.TrimSpace(result.RawStatus) == "2" {
+				refundedErr := &epayOrderRefundedError{GatewayTradeNo: strings.TrimSpace(result.GatewayTradeNo)}
+				_ = recordAdtyEpayRefundedOrphan(ext, refundedErr)
+				return nil, refundedErr
+			}
+			if !result.Paid && strings.TrimSpace(result.RawStatus) != "0" {
+				statusErr := epayNonUnpaidStatusError(result.RawStatus, result.GatewayTradeNo)
+				_ = recordAdtyEpayNonUnpaidStatusOrphan(ext, statusErr)
+				return nil, statusErr
+			}
+			if result.TypeCode != expectedType || !result.MoneyCNY.Equal(ext.PayAmount) {
 				return nil, model.ErrPaymentMethodMismatch
 			}
 			if result.Paid {

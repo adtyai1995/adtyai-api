@@ -24,8 +24,7 @@ func adtyStripBrandControlChars(s string) string {
 	}, s)
 }
 
-func adtyIsPlatformDomainHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+func adtyMatchesPlatformBaseSettings(h string) bool {
 	if h == "" {
 		return false
 	}
@@ -59,6 +58,35 @@ func adtyIsPlatformDomainHost(host string) bool {
 		if checkHost(builtin) {
 			return true
 		}
+	}
+	return false
+}
+
+// AdtyIsPlatformOrSiteDomainHost reports whether host belongs to the platform's
+// own main/API/reseller infrastructure or any active site/custom domain using
+// in-memory settings and the synchronized site snapshot (zero DB queries on
+// anonymous read paths such as GET /api/home_page_content).
+func AdtyIsPlatformOrSiteDomainHost(host string) bool {
+	h := AdtyNormalizeHost(host)
+	if h == "" {
+		return false
+	}
+	if AdtyIsMainHost(h) || adtyMatchesPlatformBaseSettings(h) {
+		return true
+	}
+	if model.DB == nil {
+		return false
+	}
+	return AdtyHostAllowsRelay(h) || AdtyIsApiOnlyHost(h) || AdtyIsCustomDomainHost(h) || AdtySiteForHost(h) != nil
+}
+
+func adtyIsPlatformDomainHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+	if AdtyIsPlatformOrSiteDomainHost(h) {
+		return true
 	}
 	if model.DB != nil {
 		if hasDomains, err := model.AdtyTableExists(model.DB, &model.AdtySiteDomain{}); err == nil && hasDomains {

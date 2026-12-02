@@ -46,12 +46,65 @@ var ErrAdtyEpayQueryRequiresHTTPS = errors.New("authenticated HTTPS Epay query i
 // which must not be silently swallowed as an ordinary unpaid order.
 var ErrAdtyEpayOrderRefunded = errors.New("epay order was refunded or reversed at gateway")
 
+// ErrAdtyEpayOrderFrozen, ErrAdtyEpayOrderPreauth, and ErrAdtyEpayOrderStatusUnknown
+// represent non-unpaid Epay gateway statuses (status="3" frozen, status="4" preauth,
+// or any unrecognized non-"0" status) that must never be treated as confirmed unpaid.
+var (
+	ErrAdtyEpayOrderFrozen        = errors.New("epay order is frozen at gateway")
+	ErrAdtyEpayOrderPreauth       = errors.New("epay order is pre-authorized at gateway")
+	ErrAdtyEpayOrderStatusUnknown = errors.New("epay order returned unrecognized non-unpaid gateway status")
+)
+
 type epayOrderRefundedError struct {
 	GatewayTradeNo string
 }
 
 func (e *epayOrderRefundedError) Error() string { return ErrAdtyEpayOrderRefunded.Error() }
 func (e *epayOrderRefundedError) Unwrap() error { return ErrAdtyEpayOrderRefunded }
+
+type epayOrderStatusError struct {
+	Base           error
+	RawStatus      string
+	GatewayTradeNo string
+}
+
+func (e *epayOrderStatusError) Error() string {
+	if e == nil || e.Base == nil {
+		return ErrAdtyEpayOrderStatusUnknown.Error()
+	}
+	return e.Base.Error()
+}
+
+func (e *epayOrderStatusError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Base
+}
+
+func isAdtyEpayOrderNonUnpaidHoldError(err error) bool {
+	return errors.Is(err, ErrAdtyEpayOrderFrozen) ||
+		errors.Is(err, ErrAdtyEpayOrderPreauth) ||
+		errors.Is(err, ErrAdtyEpayOrderStatusUnknown)
+}
+
+func epayNonUnpaidStatusError(rawStatus, gatewayTradeNo string) error {
+	trimmed := strings.TrimSpace(rawStatus)
+	var base error
+	switch trimmed {
+	case "3":
+		base = ErrAdtyEpayOrderFrozen
+	case "4":
+		base = ErrAdtyEpayOrderPreauth
+	default:
+		base = ErrAdtyEpayOrderStatusUnknown
+	}
+	return &epayOrderStatusError{
+		Base:           base,
+		RawStatus:      trimmed,
+		GatewayTradeNo: strings.TrimSpace(gatewayTradeNo),
+	}
+}
 
 func recordEpayChannelUnverifiableOrphan(ext *model.PaymentOrder, reason string) {
 	RecordAdtyGatewayUnverifiableOrphan(ext, reason)
@@ -262,6 +315,10 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 			if reviewErr := recordAdtyEpayRefundedOrphan(&ext, err); reviewErr != nil {
 				continue
 			}
+		} else if err != nil && isAdtyEpayOrderNonUnpaidHoldError(err) {
+			if reviewErr := recordAdtyEpayNonUnpaidStatusOrphan(&ext, err); reviewErr != nil {
+				continue
+			}
 		} else if err != nil && finalTeamCheck && httpsQueryable {
 			if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
 				Provider: ext.Provider, EventID: "team-query:" + ext.TradeNo, EventType: "team_payment_query",
@@ -278,7 +335,7 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 				if errors.Is(err, ErrAdtyEpayQueryRequiresHTTPS) {
 					common.SysLog(common.LogText("epay follow-up query unavailable trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 				}
-				if errors.Is(err, ErrAdtyEpayOrderRefunded) {
+				if errors.Is(err, ErrAdtyEpayOrderRefunded) || isAdtyEpayOrderNonUnpaidHoldError(err) {
 					outcome = "rejected"
 				} else if !finalTeamCheck && (errors.Is(err, model.ErrPaymentMethodMismatch) || errors.Is(err, model.ErrPaymentAmountMismatch)) {
 					if reviewErr := adtyQueuePaymentReview(ext.TradeNo, strings.TrimSpace(ext.GatewayTradeId), err.Error(), ""); reviewErr != nil {
@@ -327,6 +384,10 @@ func recordAdtyEpayRefundedOrphan(ext *model.PaymentOrder, err error) error {
 	if ext == nil || model.DB == nil {
 		return nil
 	}
+	hasTable, tblErr := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
+	if tblErr != nil || !hasTable {
+		return tblErr
+	}
 	sessionID := strings.TrimSpace(ext.GatewayTradeId)
 	payload := ""
 	var refundedErr *epayOrderRefundedError
@@ -351,6 +412,62 @@ func recordAdtyEpayRefundedOrphan(ext *model.PaymentOrder, err error) error {
 		Payload:     payload,
 	}); reviewErr != nil {
 		common.SysError(common.LogText("record epay refunded reversal failed trade_no=%s: %s", ext.TradeNo, reviewErr.Error()))
+		return reviewErr
+	}
+	return nil
+}
+
+// recordAdtyEpayNonUnpaidStatusOrphan persists a manual-review orphan when Epay
+// reports status="3" (frozen), status="4" (preauth), or any unrecognized non-"0"
+// status so the order is never silently canceled, expired, counted toward unpaid_streak,
+// or allowed to regenerate team checkout submit links (R8-P1-04).
+func recordAdtyEpayNonUnpaidStatusOrphan(ext *model.PaymentOrder, err error) error {
+	if ext == nil || model.DB == nil {
+		return nil
+	}
+	hasTable, tblErr := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
+	if tblErr != nil || !hasTable {
+		return tblErr
+	}
+	sessionID := strings.TrimSpace(ext.GatewayTradeId)
+	rawStatus := ""
+	var statusErr *epayOrderStatusError
+	if errors.As(err, &statusErr) {
+		if strings.TrimSpace(statusErr.GatewayTradeNo) != "" {
+			sessionID = strings.TrimSpace(statusErr.GatewayTradeNo)
+		}
+		rawStatus = strings.TrimSpace(statusErr.RawStatus)
+	}
+	reason := "Epay gateway query reported non-unpaid hold status"
+	switch rawStatus {
+	case "3":
+		reason = "Epay gateway query reported order frozen (status=3)"
+	case "4":
+		reason = "Epay gateway query reported order pre-authorized (status=4)"
+	default:
+		if rawStatus != "" {
+			reason = fmt.Sprintf("Epay gateway query reported unrecognized non-unpaid status (status=%s)", rawStatus)
+		}
+	}
+	payload := ""
+	if encoded, mErr := common.Marshal(map[string]any{
+		"gateway_trade_no": sessionID,
+		"raw_status":       rawStatus,
+		"trade_no":         ext.TradeNo,
+	}); mErr == nil {
+		payload = string(encoded)
+	}
+	if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+		Provider:    ext.Provider,
+		EventID:     "epay-status:" + ext.TradeNo,
+		EventType:   "payment_query",
+		ReferenceID: ext.TradeNo,
+		SessionID:   sessionID,
+		Reason:      reason,
+		Error:       err.Error(),
+		Payload:     payload,
+	}); reviewErr != nil {
+		common.SysError(common.LogText("record epay non-unpaid status orphan failed trade_no=%s status=%s: %s", ext.TradeNo, rawStatus, reviewErr.Error()))
 		return reviewErr
 	}
 	return nil
@@ -559,6 +676,11 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 	defer cancel()
 	facts, err := (adtyEpayProvider{}).Query(ctx, ext)
 	if err != nil {
+		if errors.Is(err, ErrAdtyEpayOrderRefunded) {
+			_ = recordAdtyEpayRefundedOrphan(ext, err)
+		} else if isAdtyEpayOrderNonUnpaidHoldError(err) {
+			_ = recordAdtyEpayNonUnpaidStatusOrphan(ext, err)
+		}
 		common.SysLog(common.LogText("epay cancel query failed trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 		return err
 	}
@@ -610,11 +732,14 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 	if merchantID := strings.TrimSpace(result.MerchantId); merchantID != "" && merchantID != strings.TrimSpace(channel.MerchantId) {
 		return nil, model.ErrPaymentMethodMismatch
 	}
-	if result.Refunded || result.RawStatus == "2" {
+	if result.Refunded || strings.TrimSpace(result.RawStatus) == "2" {
 		return nil, &epayOrderRefundedError{GatewayTradeNo: strings.TrimSpace(result.GatewayTradeNo)}
 	}
 	if !result.Paid {
-		return nil, nil
+		if strings.TrimSpace(result.RawStatus) == "0" {
+			return nil, nil
+		}
+		return nil, epayNonUnpaidStatusError(result.RawStatus, result.GatewayTradeNo)
 	}
 	method := channel.MethodByTypeCode(result.TypeCode)
 	if method == nil || method.Method != ext.Method || strings.TrimSpace(result.GatewayTradeNo) == "" || ext.GatewayTradeId != "" && ext.GatewayTradeId != result.GatewayTradeNo {

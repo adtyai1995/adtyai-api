@@ -96,8 +96,19 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 				return false, 0, nil, ErrAdminTargetSessionRequired
 			}
 		}
-		if adtyPaymentVoucherDiffers(order, facts) {
+		if adtyPaymentReplayDiffers(order, facts) {
 			return false, 0, order, ErrAdtyDuplicatePayment
+		}
+		// If a BEpusdt order was first credited via active query (PaidTxHash == "") and
+		// now receives a matching verified callback with a non-empty TxHash, persist the
+		// TxHash so any subsequent callback with a different TxHash is caught as duplicate.
+		if facts.Source != AdtyPaymentSourceManual && strings.TrimSpace(order.PaidTxHash) == "" {
+			if incomingHash := strings.TrimSpace(facts.TxHash); incomingHash != "" {
+				if err := tx.Model(&PaymentOrder{}).Where("id = ?", order.Id).Update("paid_tx_hash", incomingHash).Error; err != nil {
+					return false, 0, nil, err
+				}
+				order.PaidTxHash = incomingHash
+			}
 		}
 		err = appendAdtyPaymentEventTx(tx, order, facts.Source, "replayed", facts.OperatorId)
 		return true, 0, order, err
@@ -325,15 +336,40 @@ func adtyPaymentVoucherDiffers(order *PaymentOrder, facts AdtyPaymentFacts) bool
 	return incoming != "" && stored != "" && !strings.EqualFold(incoming, stored)
 }
 
+// adtyPaymentReplayDiffers verifies that a replay notification for an already
+// completed order matches all stored payment facts (R8-P1-03). Manual completions
+// keep voucher-only comparison; non-manual callbacks/queries verify gateway trade
+// ID, paid amount, and (for BEpusdt) fiat amount, method, deposit address, and
+// callback tx hash so altered or conflicting replays route to duplicate_payment review.
+func adtyPaymentReplayDiffers(order *PaymentOrder, facts AdtyPaymentFacts) bool {
+	if adtyPaymentVoucherDiffers(order, facts) {
+		return true
+	}
+	if facts.Source == AdtyPaymentSourceManual {
+		return false
+	}
+	if err := checkAdtyPaymentFacts(order, facts); err != nil {
+		return true
+	}
+	if order.PaidAmount.IsPositive() && !facts.PaidAmount.Equal(order.PaidAmount) {
+		return true
+	}
+	return false
+}
+
 func recordDuplicatePaymentReview(tradeNo string, facts AdtyPaymentFacts, cause error) error {
 	if DB == nil {
 		return nil
+	}
+	sessionID := strings.TrimSpace(facts.TxHash)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(facts.GatewayTradeId)
 	}
 	if err := RecordPaymentOrphanEvent(&PaymentOrphanEvent{
 		Provider:    facts.Provider,
 		EventType:   "duplicate_payment",
 		ReferenceID: tradeNo,
-		SessionID:   strings.TrimSpace(facts.TxHash),
+		SessionID:   sessionID,
 		Reason:      "a completed order received a different payment voucher",
 		Error:       cause.Error(),
 		Payload:     facts.Payload,

@@ -101,6 +101,7 @@ func TestEpayProviderQueryAllowsMissingPIDButRejectsMismatchedPID(t *testing.T) 
 		adtyEpayQuery = func(ctx context.Context, ch *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
 			return &AdtyEpayQueryResult{
 				Paid:           false,
+				RawStatus:      "0",
 				TypeCode:       "alipay",
 				GatewayTradeNo: "GW1",
 				OutTradeNo:     outTradeNo,

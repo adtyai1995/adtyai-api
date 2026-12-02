@@ -85,7 +85,7 @@ func ensureUnconfirmableExpireOrphanTx(tx *gorm.DB, ext *model.PaymentOrder, rea
 		}
 		return true, nil
 	}
-	for _, eid := range []string{"unconfirmable-expire:" + ext.TradeNo, "epay-channel-unavailable:" + ext.TradeNo, "gateway-unavailable:" + ext.TradeNo} {
+	for _, eid := range []string{"unconfirmable-expire:" + ext.TradeNo, "epay-channel-unavailable:" + ext.TradeNo, "gateway-unavailable:" + ext.TradeNo, "epay-status:" + ext.TradeNo} {
 		var existing model.PaymentOrphanEvent
 		res := tx.Where("event_id = ?", eid).Limit(1).Find(&existing)
 		if res.Error != nil {
@@ -154,8 +154,8 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 	if hasOrphanTable {
 		var openUnknownCount int64
 		if err := tx.Model(&model.PaymentOrphanEvent{}).
-			Where("reference_id = ? AND provider = ? AND event_type = ? AND status NOT IN ?",
-				ext.TradeNo, ext.Provider, "channel_deleted_unknown",
+			Where("reference_id = ? AND provider = ? AND (event_type = ? OR event_id LIKE ?) AND status NOT IN ?",
+				ext.TradeNo, ext.Provider, "channel_deleted_unknown", "epay-status:%",
 				[]string{model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusNeverCredited}).
 			Count(&openUnknownCount).Error; err != nil {
 			return false, err
@@ -163,10 +163,20 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		if openUnknownCount > 0 {
 			return false, nil
 		}
+		var epayStatusNeverCredited int64
+		if err := tx.Model(&model.PaymentOrphanEvent{}).
+			Where("reference_id = ? AND provider = ? AND event_id LIKE ? AND status = ?",
+				ext.TradeNo, ext.Provider, "epay-status:%", model.PaymentOrphanStatusNeverCredited).
+			Count(&epayStatusNeverCredited).Error; err != nil {
+			return false, err
+		}
+		if epayStatusNeverCredited > 0 {
+			return true, nil
+		}
 		var orphanCount int64
 		if err := tx.Model(&model.PaymentOrphanEvent{}).
-			Where("reference_id = ? AND provider = ? AND event_type IN ? AND event_id NOT LIKE ? AND status <> ?",
-				ext.TradeNo, ext.Provider, []string{"payment_callback", "payment_query"}, "reversal:%", model.PaymentOrphanStatusDismissed).
+			Where("reference_id = ? AND provider = ? AND event_type IN ? AND event_id NOT LIKE ? AND event_id NOT LIKE ? AND status <> ?",
+				ext.TradeNo, ext.Provider, []string{"payment_callback", "payment_query"}, "reversal:%", "epay-status:%", model.PaymentOrphanStatusDismissed).
 			Count(&orphanCount).Error; err != nil {
 			return false, err
 		}

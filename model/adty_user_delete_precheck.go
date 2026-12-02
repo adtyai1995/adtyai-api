@@ -1025,27 +1025,44 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 	if err != nil {
 		return err
 	}
+	var user User
+	if err := tx.Unscoped().Select("id", "username", "role", "site_id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
+		return err
+	}
 	if !hasForfeitableAssets(balQ, commMap, negTotal) {
+		// Even when quota + quota_pending == 0 (e.g. +X / -X unmerged batch delta),
+		// clear both columns so the periodic batch updater never touches a deleted user (R8-P1-02).
+		if user.Quota != 0 || user.QuotaPending != 0 {
+			if err := tx.Unscoped().Model(&User{}).Where("id = ?", userId).Updates(map[string]any{
+				"quota":         0,
+				"quota_pending": 0,
+			}).Error; err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	if !waiveAssets {
 		return ErrUserDeleteAssetsRequireWaiver
 	}
-	// Zero personal quota & batches inside the deletion transaction.
-	var user User
-	if err := tx.Unscoped().Select("id", "username", "role", "site_id", "quota", "quota_pending").First(&user, userId).Error; err != nil {
-		return err
-	}
-	if user.Quota > 0 {
-		if err := tx.Unscoped().Model(&User{}).Where("id = ?", userId).Update("quota", 0).Error; err != nil {
+	// R8-P1-02: Compute live balance across quota + quota_pending and atomically clear
+	// BOTH columns so BATCH_UPDATE_ENABLED=true never revives ghost quota or conflicts on HardDelete.
+	liveQuota := int64(user.Quota) + int64(user.QuotaPending)
+	if user.Quota != 0 || user.QuotaPending != 0 {
+		if err := tx.Unscoped().Model(&User{}).Where("id = ?", userId).Updates(map[string]any{
+			"quota":         0,
+			"quota_pending": 0,
+		}).Error; err != nil {
 			return err
 		}
+	}
+	if liveQuota > 0 {
 		if hasLedger, lErr := AdtyTableExists(tx, &AdtyBalanceLedger{}); lErr == nil && hasLedger {
 			idem := fmt.Sprintf("account-delete-forfeit:%d", userId)
 			entry := &AdtyBalanceLedger{
 				UserId:         userId,
-				DeltaQuota:     -int64(user.Quota),
-				BalanceBefore:  int64(user.Quota),
+				DeltaQuota:     -liveQuota,
+				BalanceBefore:  liveQuota,
 				BalanceAfter:   0,
 				Type:           AdtyLedgerTypeManualAdjust,
 				RefType:        "account_delete_forfeit",

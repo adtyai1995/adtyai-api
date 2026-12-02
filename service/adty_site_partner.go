@@ -938,50 +938,96 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	}
 
 	ownerKey := fmt.Sprintf("partner:%d:%d", referrerSite.Id, referredSite.Id)
-	effective, offsetApplied, err := applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
-	if err != nil {
-		return false, err
-	}
-	effective = effective.Round(8)
-	offsetApplied = offsetApplied.Round(8)
-	if grossUSD.IsNegative() && referrerSite.Status == model.AdtySiteStatusClosed {
-		suffixHash := batchHash
-		if suffixHash == "" {
-			suffixHash = adtyHourlyStringBatchHash([]string{
-				"partner-neg",
-				strconv.Itoa(referredSite.Id),
-				hourSlot,
-				grossUSD.StringFixed(8),
-				strconv.FormatInt(now, 10),
-			})
-		}
-		if err := settleAdtySiteCloseResidualNegativeTx(
-			tx,
-			referrerSite,
-			fmt.Sprintf("post-close-p:%d:%s:%s", referredSite.Id, hourSlot, suffixHash),
-		); err != nil {
-			return false, err
-		}
-	}
-
 	idemKey := fmt.Sprintf("site-partner:%d:%d:%s", referrerSite.Id, referredSite.Id, hourSlot)
 	if batchHash != "" {
 		idemKey = fmt.Sprintf("site-partner:%d:%d:%s:%s", referrerSite.Id, referredSite.Id, hourSlot, batchHash)
 	}
 
+	effective := decimal.Zero
+	offsetApplied := decimal.Zero
 	credited := decimal.Zero
-	if effective.IsPositive() {
-		if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
-			Type:           "site_referral_earning",
-			RefType:        "site_partner",
-			RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
-			Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
-			IdempotencyKey: idemKey,
-			AllowOverdraft: true,
-		}); err != nil {
+	if grossUSD.IsNegative() {
+		// R8-P1-01: Align with settleAdtySiteHourStep1 — debit available earnings first
+		// on negative partner supply reversals, carrying only any uncovered deficit into
+		// adty_commission_offsets so small child refunds do not create unnecessary debt.
+		if err := ensureAdtySiteWalletsTx(tx, referrerSite.Id); err != nil {
 			return false, err
 		}
-		credited = effective
+		var earnWallet model.AdtySiteWallet
+		if err := model.AdtyLockForUpdate(tx).
+			Where("site_id = ? AND kind = ?", referrerSite.Id, model.AdtySiteWalletEarnings).
+			First(&earnWallet).Error; err != nil {
+			return false, err
+		}
+		deficit := grossUSD.Abs().Round(8)
+		avail := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD).Round(8)
+		if avail.IsNegative() {
+			avail = decimal.Zero
+		}
+		deduct := decimal.Min(avail, deficit).Round(8)
+		if deduct.IsPositive() {
+			if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, deduct.Neg(), AdtySiteWalletChange{
+				Type:           "site_referral_earning",
+				RefType:        "site_partner",
+				RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
+				Reason:         fmt.Sprintf("Partner referral commission reversal (%s)", hourSlot),
+				IdempotencyKey: idemKey,
+				AllowOverdraft: false,
+			}); err != nil {
+				return false, err
+			}
+			credited = deduct.Neg().Round(8)
+		}
+		carry := deficit.Sub(deduct).Round(8)
+		if carry.IsPositive() {
+			var err error
+			effective, offsetApplied, err = applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, carry.Neg())
+			if err != nil {
+				return false, err
+			}
+			effective = effective.Round(8)
+			offsetApplied = offsetApplied.Round(8)
+			if referrerSite.Status == model.AdtySiteStatusClosed {
+				suffixHash := batchHash
+				if suffixHash == "" {
+					suffixHash = adtyHourlyStringBatchHash([]string{
+						"partner-neg",
+						strconv.Itoa(referredSite.Id),
+						hourSlot,
+						grossUSD.StringFixed(8),
+						strconv.FormatInt(now, 10),
+					})
+				}
+				if err := settleAdtySiteCloseResidualNegativeTx(
+					tx,
+					referrerSite,
+					fmt.Sprintf("post-close-p:%d:%s:%s", referredSite.Id, hourSlot, suffixHash),
+				); err != nil {
+					return false, err
+				}
+			}
+		}
+	} else {
+		var err error
+		effective, offsetApplied, err = applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
+		if err != nil {
+			return false, err
+		}
+		effective = effective.Round(8)
+		offsetApplied = offsetApplied.Round(8)
+		if effective.IsPositive() {
+			if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+				Type:           "site_referral_earning",
+				RefType:        "site_partner",
+				RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
+				Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
+				IdempotencyKey: idemKey,
+				AllowOverdraft: true,
+			}); err != nil {
+				return false, err
+			}
+			credited = effective
+		}
 	}
 
 	if res.RowsAffected > 0 {

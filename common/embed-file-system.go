@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 )
 
 // ServeFileSystem extends http.FileSystem with existence checks used by
@@ -28,9 +29,10 @@ func (e *embedFileSystem) Exists(_ string, path string) bool {
 }
 
 func (e *embedFileSystem) Open(name string) (http.File, error) {
-	if name == "/" {
-		// This will make sure the index page goes to NoRouter handler,
-		// which will use the replaced index bytes with analytic codes.
+	switch strings.TrimPrefix(name, "/") {
+	case "", "adty-home.json", "adty-site-home.json", "adty-home-styles.json":
+		// Keep "/" routed through NoRoute (for SSR head/analytics/branding) and never
+		// expose server-internal prerender build artifacts over HTTP on any host (R8-P2-01).
 		return nil, os.ErrNotExist
 	}
 	return e.FileSystem.Open(name)
