@@ -32,7 +32,6 @@ import { ref, type Ref } from 'vue'
 export interface PublicReferralInfo {
   enabled: boolean
   defaultRatePercent: string
-  observationDays: number
   minWithdrawUSD: string
   usdtWithdrawFeeUSD: string
   withdrawMethods: string[]
@@ -72,7 +71,6 @@ declare global {
 export const DEFAULT_REFERRAL: PublicReferralInfo = {
   enabled: true,
   defaultRatePercent: '',
-  observationDays: 0,
   minWithdrawUSD: '',
   usdtWithdrawFeeUSD: '',
   withdrawMethods: [],
@@ -156,7 +154,6 @@ function parseReferralInfo(data: Record<string, unknown>): PublicReferralInfo {
     return {
       enabled: Boolean(obj.enabled),
       defaultRatePercent: String(obj.default_rate_percent ?? '').trim(),
-      observationDays: Math.max(0, Number(obj.observation_days ?? 0) || 0),
       minWithdrawUSD: String(obj.min_withdraw_usd ?? '').trim(),
       usdtWithdrawFeeUSD: String(obj.usdt_withdraw_fee_usd ?? '').trim(),
       withdrawMethods: toStringArray(obj.withdraw_methods),

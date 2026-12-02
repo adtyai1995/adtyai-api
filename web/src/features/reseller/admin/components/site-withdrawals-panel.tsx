@@ -82,10 +82,15 @@ function statusVariant(status: string) {
   return 'neutral' as const
 }
 
+function isMarginRefundRow(row?: AdminSiteWithdrawal | null): boolean {
+  return row?.domain === 'site_owner_margin_refund'
+}
+
 /**
- * Root reviews site earnings withdrawals: pending → paying → paid, or reject
- * (pending or paying), which returns the amount to the earnings wallet. Money
- * moves offline; USDT payouts need the transaction hash.
+ * Root reviews site earnings withdrawals and archived margin refunds:
+ * pending → paying → paid, or reject (pending or paying), which returns the
+ * amount to the originating site wallet (earnings or margin). Money moves
+ * offline; USDT payouts need the transaction hash.
  */
 export function SiteWithdrawalsPanel() {
   const { t } = useTranslation()
@@ -217,6 +222,7 @@ export function SiteWithdrawalsPanel() {
       : txId.trim() !== '' || proof.trim() !== '')
 
   const dialogConfig = (() => {
+    const marginRefund = isMarginRefundRow(action?.row)
     if (action?.kind === 'paid') {
       return {
         title: t('Record payout'),
@@ -238,16 +244,22 @@ export function SiteWithdrawalsPanel() {
     if (action?.kind === 'recall') {
       return {
         title: t('Recall to pending'),
-        description: t(
-          'The request returns to pending review with the earnings still frozen.'
-        ),
+        description: marginRefund
+          ? t(
+              'The request returns to pending review with the margin still frozen.'
+            )
+          : t(
+              'The request returns to pending review with the earnings still frozen.'
+            ),
         submitText: t('Recall to pending'),
         variant: 'brand' as const,
       }
     }
     return {
-      title: t('Reject withdrawal'),
-      description: t('The amount returns to the site earnings wallet.'),
+      title: marginRefund ? t('Reject margin refund') : t('Reject withdrawal'),
+      description: marginRefund
+        ? t('The amount returns to the site margin wallet.')
+        : t('The amount returns to the site earnings wallet.'),
       submitText: t('Reject'),
       variant: 'destructive' as const,
     }
@@ -303,8 +315,17 @@ export function SiteWithdrawalsPanel() {
                   id: 'site',
                   header: t('Site'),
                   cell: (row) => (
-                    <div className='flex flex-col'>
-                      <span>{row.subdomain || `#${row.site_id}`}</span>
+                    <div className='flex flex-col gap-0.5'>
+                      <div className='flex flex-wrap items-center gap-1.5'>
+                        <span>{row.subdomain || `#${row.site_id}`}</span>
+                        {isMarginRefundRow(row) && (
+                          <StatusBadge
+                            label={t('Margin refund')}
+                            variant='neutral'
+                            copyable={false}
+                          />
+                        )}
+                      </div>
                       <span className='text-muted-foreground text-xs'>
                         {t('Owner')}:{' '}
                         {formatUserIdentity(
@@ -463,9 +484,11 @@ export function SiteWithdrawalsPanel() {
         )
       )}
       <ConfirmDialog
-        open={action?.kind === 'paying'}
+        open={action?.kind === 'paying' && !verification.isActive}
         onOpenChange={(value) => {
-          if (!value && !mutation.isPending) setAction(null)
+          if (!value && !mutation.isPending && !verification.isActive) {
+            setAction(null)
+          }
         }}
         title={t('Mark as paying')}
         desc={t(
@@ -477,13 +500,16 @@ export function SiteWithdrawalsPanel() {
       />
       <Dialog
         open={
-          action?.kind === 'paid' ||
-          action?.kind === 'reject' ||
-          action?.kind === 'failed' ||
-          action?.kind === 'recall'
+          (action?.kind === 'paid' ||
+            action?.kind === 'reject' ||
+            action?.kind === 'failed' ||
+            action?.kind === 'recall') &&
+          !verification.isActive
         }
         onOpenChange={(value) => {
-          if (!value && !mutation.isPending) setAction(null)
+          if (!value && !mutation.isPending && !verification.isActive) {
+            setAction(null)
+          }
         }}
         title={dialogConfig.title}
         description={dialogConfig.description}

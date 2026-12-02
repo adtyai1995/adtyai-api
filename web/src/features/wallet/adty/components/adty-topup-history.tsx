@@ -379,13 +379,15 @@ export function AdtyTopupHistory(props: {
               cell: (row) => (
                 <span className='flex items-center gap-2'>
                   <code className='font-mono text-xs'>{row.trade_no}</code>
-                  <Link
-                    to='/support'
-                    hash={`ticket:${row.ext?.team_id ? 'team_order' : 'topup'}:${encodeURIComponent(row.trade_no)}`}
-                    className='text-muted-foreground text-xs'
-                  >
-                    {t('Submit ticket')}
-                  </Link>
+                  {props.business !== 'owner_margin_topup' && (
+                    <Link
+                      to='/support'
+                      hash={`ticket:${row.ext?.team_id ? 'team_order' : 'topup'}:${encodeURIComponent(row.trade_no)}`}
+                      className='text-muted-foreground text-xs'
+                    >
+                      {t('Submit ticket')}
+                    </Link>
+                  )}
                 </span>
               ),
             },

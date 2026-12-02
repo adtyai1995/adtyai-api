@@ -306,7 +306,7 @@ export type VerificationOperation =
       scope: 'adty.admin.site.adjust'
       context: {
         site_id: number
-        action: 'adjust' | 'settlement_resume'
+        action: 'adjust'
       }
     }
   | {
@@ -344,6 +344,7 @@ export type VerificationOperation =
           | 'commission_margin'
           | 'hourly_settlement_run'
           | 'close_mail_resolve'
+          | 'settlement_resume'
       }
     }
   | {

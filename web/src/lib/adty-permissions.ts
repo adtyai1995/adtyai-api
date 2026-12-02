@@ -56,12 +56,10 @@ export const ADTY_PERMISSIONS = {
   PAYMENT_READ: { resource: 'adty_payment', action: 'read' },
   PAYMENT_OPERATE: { resource: 'adty_payment', action: 'operate' },
   SITE_READ: { resource: 'adty_site', action: 'read' },
-  SITE_CREATE: { resource: 'adty_site', action: 'create' },
   SITE_REVIEW: { resource: 'adty_site', action: 'review' },
   SITE_ADJUST: { resource: 'adty_site', action: 'adjust' },
   SITE_DELETE: { resource: 'adty_site', action: 'delete' },
   SITE_SETTINGS_READ: { resource: 'adty_site', action: 'settings_read' },
-  SITE_SETTINGS: { resource: 'adty_site', action: 'settings' },
   CHANNEL_READ: { resource: 'channel', action: 'read' },
   CHANNEL_OPERATE: { resource: 'channel', action: 'operate' },
 } as const satisfies Record<string, AdtyPermission>

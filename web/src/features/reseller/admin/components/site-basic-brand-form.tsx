@@ -315,16 +315,11 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
 
   const settlement = useMutation({
     mutationFn: async () => {
-      if (
-        !canAdmin(
-          useAuthStore.getState().auth.user,
-          ADTY_PERMISSIONS.SITE_ADJUST
-        )
-      ) {
+      if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
       const proof = await verification.requestVerification({
-        scope: 'adty.admin.site.adjust',
+        scope: 'adty.admin.site.lifecycle',
         context: { site_id: site.id, action: 'settlement_resume' },
         title: t('Confirm it is you'),
         description: t(
@@ -404,17 +399,19 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
                   reason: site.settle_hold_reason,
                 })}
               </span>
-              {canAdjust && !isClosedOrDeleting && (
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={busy || isClosedOrDeleting}
-                  onClick={() => settlement.mutate()}
-                >
-                  {t('Resume settlement')}
-                </Button>
-              )}
+              {isRoot &&
+                !isClosedOrDeleting &&
+                site.settle_hold_reason !== 'earning_needs_review' && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={busy || isClosedOrDeleting}
+                    onClick={() => settlement.mutate()}
+                  >
+                    {t('Resume settlement')}
+                  </Button>
+                )}
             </AlertDescription>
           </Alert>
         )}

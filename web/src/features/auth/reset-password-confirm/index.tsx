@@ -141,8 +141,24 @@ export function ResetPasswordConfirm({
         <div className='space-y-4'>
           {!isValidResetLink && (
             <Alert variant='destructive'>
-              <AlertDescription>
-                {t('Invalid reset link, please request a new password reset.')}
+              <AlertDescription className='flex flex-col gap-2'>
+                <span>
+                  {t(
+                    'Invalid reset link, please request a new password reset.'
+                  )}
+                </span>
+                <div>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    onClick={() =>
+                      navigate({ to: '/forgot-password', replace: true })
+                    }
+                  >
+                    {t('Request a new reset link')}
+                  </Button>
+                </div>
               </AlertDescription>
             </Alert>
           )}

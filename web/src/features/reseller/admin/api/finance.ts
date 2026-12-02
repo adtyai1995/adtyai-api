@@ -198,11 +198,12 @@ export async function saveAdminSiteCommissionMargin(
   requireServerSuccess(res.data)
 }
 
-/** One site earnings withdrawal in Root's review list. Amounts are USD. */
+/** One site earnings withdrawal or margin refund in Root's review list. Amounts are USD. */
 export type AdminSiteWithdrawal = {
   attempt_number: number
   attempt_open: boolean
   id: number
+  domain?: string
   site_id: number
   owner_user_id: number
   owner_username?: string

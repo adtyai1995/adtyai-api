@@ -1,6 +1,6 @@
 # Referral Program
 
-Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** and unlock per entry after a **24-hour maturity buffer**. Live program terms for the current site are displayed directly below.
+Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with **instant unlock (zero freeze period)** upon settlement. Live program terms for the current site are displayed directly below.
 
 <ReferralSummary />
 
@@ -17,22 +17,22 @@ Invite developers and teams to ADTY AI and earn ongoing first-tier commission wh
 Always ask invitees to open your referral link and complete sign-up in the same browser session so the signed referral cookie is captured (unless they enter an invite code on a registration page that supports manual entry). Attribution cannot be retroactively attached after an account has already registered without a referrer.
 :::
 
-## Hourly Settlement, 24-Hour Maturity & Commission Basis
+## Hourly Settlement & Commission Basis
 
 - **Paid-principal consumption basis (finalized usage only)**: Commission is calculated strictly on net USD spent from referred users' paid personal online top-up principal once requests reach an irreversible finalized state (completed synchronous settlements or succeeded asynchronous tasks). Recharge bonuses, quota vouchers, commission-to-balance transfers, manual admin adjustments, and shared team balances do not generate commission.
-- **Hourly batch settlement & 24-hour per-entry maturity**: Commissions settle automatically at the top of each hour and record a per-entry maturity timestamp (`available_at = settled_at + 24h`). Both balance transfers and external cash withdrawals can only use matured entries (`available_at <= now`) after deducting any outstanding negative offsets. Meanwhile, the console **Referral** page displays live current-hour estimated earnings.
+- **Hourly batch settlement & instant unlock**: Commissions settle automatically at the top of each hour with zero freeze period. Both balance transfers and external cash withdrawals can immediately use settled commissions after deducting any outstanding negative offsets. Meanwhile, the console **Referral** page displays live current-hour estimated earnings.
 - **Active-rate pricing**: Each hourly settlement uses the referral rate in effect at settlement time.
 - **Commission eligibility**: Top-ups and failed asynchronous tasks do not generate commissions.
 - **Risk review hold**: If an affiliate account is paused for risk review (such as suspected batch registration), hourly commissions are still recorded as pending review (`risk_held`) until an administrator releases or voids them after inspection.
 
 ## Redeeming Your Commission
 
-Matured commission (24 hours after hourly settlement, net of any pending negative offsets) can be redeemed in two ways, depending on site settings:
+Settled commission (net of any pending negative offsets) can be redeemed in two ways, depending on site settings:
 
 ### 1. Transfer to Account Balance (Always Available)
 
 - **Fee**: **0%**
-- **Minimum amount**: **$0** (no minimum threshold for matured commission)
+- **Minimum amount**: **$0** (no minimum threshold for settled commission)
 - **Processing time**: **Instant**, with no manual approval required
 
 Converted funds enter your USD wallet balance immediately and can be spent on any model API request right away.
@@ -43,7 +43,7 @@ When the current site has external cash withdrawals enabled (see the **Cash With
 
 - Supported payout rails (such as USDT on configured networks or Alipay), minimum withdrawal amount, and any fixed network/processing fees follow the live rules shown above and in your console.
 - External withdrawal requests go through risk and manual review before payout dispatch.
-- Where offline payout protection applies, once the site operator marks a payout as sent with proof, the request enters a **72-hour affiliate dispute cooling window**: you may click **Confirm Receipt** early once funds arrive, or file a dispute with supporting evidence within 72 hours if you have not received the funds so the platform can arbitrate.
+- Once the site operator records offline payout proof and marks the withdrawal as paid, the payout freeze is released; if funds have not arrived, open a ticket in the **Support Center** with your order details and supporting evidence for platform arbitration.
 - Double-check your payout address and selected blockchain network carefully—on-chain transfers sent to an incorrect address or mismatched network cannot be reversed.
 
 ## Anti-Fraud & Fair Play Rules

@@ -65,11 +65,21 @@ const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
   'adty_bepusdt.base_url',
   'adty_bepusdt.secret',
   'adty_bepusdt.trade_types',
+  'GroupRatio',
+  'GroupGroupRatio',
+  'TopupGroupRatio',
+  'adty_group_model_allow',
+  'QuotaForNewUser',
+  'PreConsumedQuota',
+  'Price',
+  'USDExchangeRate',
+  'MinTopUp',
 ])
 
 const SECURITY_BOUNDARY_OPTION_PREFIXES = [
   'fetch_setting.',
   'quota_setting.',
+  'grok.',
   'adty_epay_setting.',
   'adty_topup_setting.',
   'adty_bepusdt.',

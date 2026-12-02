@@ -80,9 +80,7 @@ export function DateTimePicker(props: DateTimePickerProps) {
   React.useEffect(() => {
     setDate(props.value)
     setMonth(props.value ? toShanghaiCalendarDate(props.value) : undefined)
-    if (props.value) {
-      setTime(formatShanghai(props.value, 'HH:mm:ss'))
-    }
+    setTime(props.value ? formatShanghai(props.value, 'HH:mm:ss') : '00:00:00')
   }, [props.value])
 
   const handleDateSelect = (selectedDate: Date | undefined) => {

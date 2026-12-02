@@ -21,13 +21,13 @@ const rateDisplay = computed(() => {
 })
 
 const settlementDisplay = computed(() =>
-  isZh.value ? '每小时整点 · 满 24 小时解锁' : 'Hourly · 24h maturity'
+  isZh.value ? '每小时整点 · 0 冻结直结' : 'Hourly · Instant unlock'
 )
 
 const settlementSub = computed(() =>
   isZh.value
-    ? '每小时整点批量结算入账（实时展示当小时预估），逐条满 24 小时解锁转余额与提现'
-    : 'Settled in hourly batches (with live current-hour estimates); each entry unlocks after 24 hours for balance transfer or withdrawal'
+    ? '每小时整点批量结算入账（实时展示当小时预估），扣除待抵扣负额后即可转余额或提现'
+    : 'Settled in hourly batches (with live current-hour estimates); immediately available for balance transfer or withdrawal after deducting any pending negative offsets'
 )
 
 const cashMethodsDisplay = computed(() => {
@@ -119,7 +119,7 @@ const cashThresholdSub = computed(() => {
 
         <div class="adty-stat-box">
           <div class="adty-stat-label">
-            {{ isZh ? '结算周期与成熟解锁' : 'Settlement & Maturity' }}
+            {{ isZh ? '结算周期与解锁' : 'Settlement Schedule' }}
           </div>
           <div class="adty-stat-value">{{ settlementDisplay }}</div>
           <div class="adty-stat-sub">{{ settlementSub }}</div>
@@ -135,8 +135,8 @@ const cashThresholdSub = computed(() => {
           <div class="adty-stat-sub">
             {{
               isZh
-                ? '已满 24 小时成熟佣金无最低门槛，免人工审核'
-                : 'No minimum amount or manual approval for matured (24h+) commission'
+                ? '入账后扣除待抵扣负额即无最低门槛、免人工审核转入'
+                : 'No minimum amount or manual approval after hourly settlement'
             }}
           </div>
         </div>

@@ -122,9 +122,81 @@ const subsiteIsolatedSanitizeOptions = {
 
 const CSS_IMPORT_RULE_PATTERN =
   /@import\b(?:[^;"'()]|\([^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*(?:;|$)/gi
-const CSS_URL_FUNCTION_PATTERN =
-  /\b(?:url|image-set)\s*\((?:[^()"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)/gi
+const CSS_URL_FUNCTION_START_PATTERN =
+  /^(url|(?:-(?:webkit|moz|o|ms)-)?image-set|image)\s*\(/i
+const CSS_URL_FUNCTION_TEST_PATTERN =
+  /(?:^|[^a-zA-Z0-9_-])(?:url|(?:-(?:webkit|moz|o|ms)-)?image-set|image)\s*\(/i
 const MAX_CSS_CLEANUP_PASSES = 10
+
+function scanAndStripCssUrlFunctions(css: string): string {
+  let out = ''
+  let i = 0
+  while (i < css.length) {
+    const prev = i > 0 ? css[i - 1] : ''
+    if (!prev || !/[a-zA-Z0-9_-]/.test(prev)) {
+      const match = CSS_URL_FUNCTION_START_PATTERN.exec(css.slice(i))
+      if (match) {
+        const fnName = (match[1] ?? '').toLowerCase()
+        const openParenIdx = i + match[0].length - 1
+        let j = openParenIdx + 1
+        let depth = 1
+        let quote = ''
+        while (j < css.length && depth > 0) {
+          const ch = css[j]
+          if (quote !== '') {
+            if (ch === '\\') {
+              j += 2
+              continue
+            }
+            if (ch === quote) {
+              quote = ''
+            }
+          } else if (ch === '"' || ch === "'") {
+            quote = ch
+          } else if (ch === '(') {
+            depth += 1
+          } else if (ch === ')') {
+            depth -= 1
+          }
+          j += 1
+        }
+        if (depth === 0) {
+          if (fnName === 'url') {
+            const inner = css
+              .slice(openParenIdx + 1, j - 1)
+              .trim()
+              .replaceAll(/^["']|["']$/g, '')
+              .trim()
+            // Only allow intra-document fragment references (e.g. `url(#clip)`).
+            if (/^#[a-zA-Z0-9_-]+$/.test(inner)) {
+              out += `url(${inner})`
+            } else {
+              out += 'none'
+            }
+          } else {
+            // Strip every image-set() / -webkit-image-set() / image() call
+            // regardless of nested type(...), url(#a), or gradient(...) args.
+            out += 'none'
+          }
+          i = j
+          continue
+        }
+        // Fail closed on unclosed parentheses or quotes: drop up to the next
+        // declaration/block delimiter (or end of input).
+        let stop = openParenIdx + 1
+        while (stop < css.length && css[stop] !== ';' && css[stop] !== '}') {
+          stop += 1
+        }
+        out += 'none'
+        i = stop
+        continue
+      }
+    }
+    out += css[i]
+    i += 1
+  }
+  return out
+}
 
 function decodeCssEscapes(css: string): string {
   return css
@@ -159,25 +231,23 @@ function stripExternalCssUrls(css: string): string {
   let current = css
   for (let pass = 0; pass < MAX_CSS_CLEANUP_PASSES; pass += 1) {
     const decoded = decodeCssEscapes(current)
-    const target = /\b(?:url|image-set)\s*\(/i.test(decoded) ? decoded : current
-    const next = target.replaceAll(CSS_URL_FUNCTION_PATTERN, (match) => {
-      const inner = match
-        .slice(match.indexOf('(') + 1, -1)
-        .trim()
-        .replaceAll(/^["']|["']$/g, '')
-        .trim()
-      // Only allow intra-document fragment references (e.g. `url(#clip)`).
-      if (/^#[a-zA-Z0-9_-]+$/.test(inner)) {
-        return `url(${inner})`
-      }
-      return 'none'
-    })
+    const target = CSS_URL_FUNCTION_TEST_PATTERN.test(decoded)
+      ? decoded
+      : current
+    const next = scanAndStripCssUrlFunctions(target)
     if (next === current) {
-      return next
+      break
     }
     current = next
   }
-  return current.replaceAll(/\b(?:url|image-set)\s*\(/gi, 'none(')
+  // Fail-closed post-loop scrubber: never leave residual image-set/image or
+  // non-fragment url() calls behind even if an obfuscation escapes the loop.
+  return current
+    .replaceAll(
+      /(^|[^a-zA-Z0-9_-])(?:(?:-(?:webkit|moz|o|ms)-)?image-set|image)\s*\(/gi,
+      '$1none('
+    )
+    .replaceAll(/(^|[^a-zA-Z0-9_-])url\s*\((?!#[a-zA-Z0-9_-]+\))/gi, '$1none(')
 }
 
 function isHttpsUrl(value: string): boolean {
