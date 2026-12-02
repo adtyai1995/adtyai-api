@@ -207,7 +207,9 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 	var result *AdtyVoucherRedeemed
 	var credit int64
 	var voucherHint model.AdtyVoucher
-	_ = model.DB.Select("target_site_id", "source_site_id", "source_kind").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error
+	if err := model.DB.Select("target_site_id", "source_site_id", "source_kind").Where("code_hash = ?", hash).Limit(1).Find(&voucherHint).Error; err != nil {
+		return nil, 0, 0, err
+	}
 	preLockSiteID := voucherHint.TargetSiteId
 	if preLockSiteID == 0 {
 		preLockSiteID = voucherHint.SourceSiteId
@@ -254,6 +256,9 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 			actualSiteID = voucher.SourceSiteId
 		}
 		if actualSiteID > 0 && (lockedSite == nil || lockedSite.Id != actualSiteID) {
+			return ErrAdtyVoucherInvalid
+		}
+		if voucher.SourceKind == model.AdtyVoucherSourcePlatform && !preLockPlatformLiability {
 			return ErrAdtyVoucherInvalid
 		}
 		if voucher.Status == model.AdtyVoucherStatusRedeemed {

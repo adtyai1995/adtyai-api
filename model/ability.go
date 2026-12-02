@@ -379,42 +379,53 @@ func FixAbility() (int, int, error) {
 	}
 	defer fixLock.Unlock()
 
-	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
-		var acquired bool
-		if err := DB.Raw("SELECT pg_try_advisory_lock(hashtext('adty:channel:fix_ability'))").Scan(&acquired).Error; err != nil {
+	runRepair := func() (int, int, error) {
+		var channels []*Channel
+		if err := DB.Find(&channels).Error; err != nil {
 			return 0, 0, err
 		}
-		if !acquired {
-			return 0, 0, common.NewMessage("A repair task is already running. Please try again later")
+		defer func() { _ = RefreshChannelCache() }()
+		successCount := 0
+		failCount := 0
+		// 每个渠道在自己的事务里先删再写。失败会留下原来的能力行，不会先把整张表清空。
+		for _, channel := range channels {
+			err := DB.Transaction(func(tx *gorm.DB) error {
+				return channel.UpdateAbilities(tx)
+			})
+			if err != nil {
+				common.SysLog(common.LogText("Add abilities for channel %d failed: %s", channel.Id, err.Error()))
+				failCount++
+				continue
+			}
+			successCount++
 		}
-		defer func() {
-			_ = DB.Exec("SELECT pg_advisory_unlock(hashtext('adty:channel:fix_ability'))").Error
-		}()
+		if err := deleteAbilitiesForMissingChannels(); err != nil {
+			return successCount, failCount, err
+		}
+		return successCount, failCount, nil
 	}
 
-	var channels []*Channel
-	if err := DB.Find(&channels).Error; err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = RefreshChannelCache() }()
-	successCount := 0
-	failCount := 0
-	// 每个渠道在自己的事务里先删再写。失败会留下原来的能力行，不会先把整张表清空。
-	for _, channel := range channels {
-		err := DB.Transaction(func(tx *gorm.DB) error {
-			return channel.UpdateAbilities(tx)
+	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
+		var successCount, failCount int
+		err := DB.Connection(func(conn *gorm.DB) error {
+			var acquired bool
+			if err := conn.Raw("SELECT pg_try_advisory_lock(hashtext('adty:channel:fix_ability'))").Scan(&acquired).Error; err != nil {
+				return err
+			}
+			if !acquired {
+				return common.NewMessage("A repair task is already running. Please try again later")
+			}
+			defer func() {
+				_ = conn.Exec("SELECT pg_advisory_unlock(hashtext('adty:channel:fix_ability'))").Error
+			}()
+			var runErr error
+			successCount, failCount, runErr = runRepair()
+			return runErr
 		})
-		if err != nil {
-			common.SysLog(common.LogText("Add abilities for channel %d failed: %s", channel.Id, err.Error()))
-			failCount++
-			continue
-		}
-		successCount++
-	}
-	if err := deleteAbilitiesForMissingChannels(); err != nil {
 		return successCount, failCount, err
 	}
-	return successCount, failCount, nil
+
+	return runRepair()
 }
 
 // deleteAbilitiesForMissingChannels removes only orphan ability rows whose

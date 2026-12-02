@@ -351,6 +351,33 @@ func applySiteInviteCrossBucketOffsetTx(tx *gorm.DB, siteID, inviterID, inviteeI
 	)
 }
 
+// getAdtyCommissionOffsetPendingNegativeTx locks and reads the existing
+// PendingNegativeUSD for one exact (scope, ownerKey) bucket so multi-hour
+// historical-rate refund clawbacks never fabricate negative debt exceeding
+// lifetime settled commissions for that pair.
+func getAdtyCommissionOffsetPendingNegativeTx(tx *gorm.DB, scope, ownerKey string) (decimal.Decimal, error) {
+	scope = strings.TrimSpace(scope)
+	ownerKey = strings.TrimSpace(ownerKey)
+	if tx == nil || scope == "" || ownerKey == "" {
+		return decimal.Zero, nil
+	}
+	hasTable, err := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
+	if err != nil || !hasTable {
+		return decimal.Zero, err
+	}
+	var rows []model.AdtyCommissionOffset
+	if err := model.AdtyLockForUpdate(tx).
+		Where("scope = ? AND owner_key = ?", scope, ownerKey).
+		Limit(1).
+		Find(&rows).Error; err != nil {
+		return decimal.Zero, err
+	}
+	if len(rows) == 0 || !rows[0].PendingNegativeUSD.IsPositive() {
+		return decimal.Zero, nil
+	}
+	return rows[0].PendingNegativeUSD.Round(8), nil
+}
+
 // addSiteOwnerNegativeCarryTx adds deficitUSD (> 0) to (scope, ownerKey) in adty_commission_offsets.
 func addSiteOwnerNegativeCarryTx(tx *gorm.DB, scope, ownerKey string, deficitUSD decimal.Decimal) error {
 	deficitUSD = deficitUSD.Round(8)

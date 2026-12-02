@@ -572,6 +572,25 @@ func requirePositiveOptionFloat(key, value string) error {
 	return nil
 }
 
+// preLockOptionKeysTx seeds missing rows and acquires FOR UPDATE locks on
+// options in deterministic key ASC order to prevent PG18 AB-BA deadlocks.
+func preLockOptionKeysTx(tx *gorm.DB, keys []string) error {
+	if tx == nil || len(keys) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(keys)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	for _, k := range sorted {
+		seed := Option{Key: k}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&seed).Error; err != nil {
+			return err
+		}
+	}
+	var rows []Option
+	return lockForUpdate(tx).Where(commonKeyCol+" IN ?", sorted).Order(commonKeyCol + " ASC").Find(&rows).Error
+}
+
 // UpdateOptionWithAudit freezes the optional SQL snapshot inside the writer's
 // transaction. Policy, pricing and group writers retain their existing locks.
 func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(string) AuditLog) error {
@@ -608,16 +627,27 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(s
 	if isQuotaDisplayOption(key) {
 		values = expandQuotaDisplayOptions(values)
 	}
+	valueKeys := make([]string, 0, len(values))
+	for k := range values {
+		valueKeys = append(valueKeys, k)
+	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		// Pre-lock every target option key in canonical key ASC order BEFORE
+		// freeze(tx) locks `key` (prevents DisplayInCurrencyEnabled vs
+		// general_setting.quota_display_type AB-BA deadlock, R6-P1-05).
+		if adtyGroupConfigOption(key) {
+			if err := preLockAdtyGroupOptionsTx(tx, valueKeys); err != nil {
+				return err
+			}
+		} else {
+			if err := preLockOptionKeysTx(tx, valueKeys); err != nil {
+				return err
+			}
+		}
 		if err := freeze(tx); err != nil {
 			return err
 		}
 		if adtyGroupConfigOption(key) {
-			if len(snapshot) == 0 {
-				if err := preLockAdtyGroupOptionsTx(tx, []string{key}); err != nil {
-					return err
-				}
-			}
 			if ValidateAdtyGroupOptionTx != nil {
 				if err := ValidateAdtyGroupOptionTx(tx, key, value); err != nil {
 					return err

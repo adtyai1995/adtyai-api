@@ -630,7 +630,8 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 		if row.Type == "adjustment" || row.Type == model.AdtyLedgerTypeManualAdjust ||
 			(row.WalletKind != model.AdtySiteWalletOperating &&
 				(row.Type == "financial_adjustment" || row.Type == "staff_balance" ||
-					row.Type == "owner_customer_balance" || row.Type == "owner_team_balance")) {
+					row.Type == "owner_customer_balance" || row.Type == "owner_team_balance" ||
+					row.Type == "site_close_negative_settle")) {
 			sheet.AdjustmentUSD = sheet.AdjustmentUSD.Add(row.Delta)
 		}
 		if row.Type == "gift_reserve" {
@@ -770,7 +771,9 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 	}
 
 	var withdrawals []model.AdtyWithdrawal
-	if err := tx.Where("domain = ? AND site_id = ? AND status = ? AND paid_at >= ? AND paid_at < ?", model.AdtyWithdrawalDomainSiteOwner, siteID, model.AdtyWithdrawalStatusPaid, start, end).Find(&withdrawals).Error; err != nil {
+	if err := tx.Where("domain IN ? AND site_id = ? AND status = ? AND paid_at >= ? AND paid_at < ?",
+		[]string{model.AdtyWithdrawalDomainSiteOwner, model.AdtyWithdrawalDomainSiteOwnerMarginRefund},
+		siteID, model.AdtyWithdrawalStatusPaid, start, end).Find(&withdrawals).Error; err != nil {
 		return sheet, err
 	}
 	for _, row := range withdrawals {

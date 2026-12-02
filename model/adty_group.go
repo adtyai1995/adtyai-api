@@ -377,6 +377,7 @@ func CreateAdtyGroup(name, desc string) (*AdtyGroup, error) {
 				}
 			}
 			InvalidatePricingCache()
+			publishOptionsReload()
 			return created, nil
 		}
 		if !isAdtyUniqueViolation(err) {

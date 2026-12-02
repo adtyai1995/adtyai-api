@@ -239,7 +239,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								}); err != nil {
 									return err
 								}
-								if strings.TrimSpace(site.SettleHoldReason) == "" || site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
+								if site.SettleHoldReason != AdtyAnomalyOperatingShortfall {
 									if err := tx.Model(&model.AdtySite{}).
 										Where("id = ?", site.Id).
 										Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error; err != nil {

@@ -150,6 +150,7 @@ func SyncActiveAdtyGroupsToOptions() error {
 		}
 	}
 	InvalidatePricingCache()
+	publishOptionsReload()
 	return nil
 }
 

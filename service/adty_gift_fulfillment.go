@@ -515,10 +515,8 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		if ext.Id == 0 || ext.SiteId != peek.SiteId {
 			return nil
 		}
-		// 本金已经全额退掉的单子不再补发：终结由退款钩子
-		// （cancelPendingGiftFulfillmentOnFullRefundTx）负责，这里只兜底。
-		// 部分退款不缩小这笔赠金——退款口径是「本金退、赠金不退」，赠金在实付时
-		// 就已成立，扣下的那部分仍要兑现。
+		// 本金已经全额退掉的单子不再补发：终结与部分退款按比例缩减由退款钩子
+		// （cancelPendingGiftFulfillmentOnFullRefundTx）负责，这里对全额退款做兜底。
 		if face := ext.FaceQuota(); face > 0 && ext.RefundQuota >= face {
 			return nil
 		}

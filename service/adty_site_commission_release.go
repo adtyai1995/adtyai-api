@@ -455,11 +455,26 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			priorGross := priorBase.Mul(rate).Round(8)
 			cumGross := priorBase.Add(netUSD).Mul(rate).Round(8)
 			rawComm := cumGross.Sub(priorGross)
-			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
-				rawComm = priorSettledCap.Neg().Round(8)
+			if usedHistoricalRate && rawComm.IsNegative() {
+				existingNeg, negErr := getAdtyCommissionOffsetPendingNegativeTx(
+					tx,
+					model.AdtyCommissionOffsetScopeSiteInvite,
+					fmt.Sprintf("sinv:%d:%d:%d", siteID, invite.InviterId, inviteeID),
+				)
+				if negErr != nil {
+					return negErr
+				}
+				remainingCap := priorSettledCap.Sub(existingNeg)
+				if !remainingCap.IsPositive() {
+					rawComm = decimal.Zero
+				} else if rawComm.Abs().GreaterThan(remainingCap) {
+					rawComm = remainingCap.Neg().Round(8)
+				}
 			}
 			var effective decimal.Decimal
-			if rawComm.IsPositive() && affFound && !aff.SettlementEnabled {
+			if rawComm.IsZero() {
+				effective = decimal.Zero
+			} else if rawComm.IsPositive() && affFound && !aff.SettlementEnabled {
 				// Risk-frozen promoters must NOT consume cross-bucket PendingNegativeUSD before
 				// owner review; otherwise voiding a fraudulent commission permanently erases debt.
 				effective = rawComm.Round(8)

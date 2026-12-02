@@ -225,22 +225,22 @@ func UpdateRequestPolicyOptions(values map[string]string, audits ...func(*gorm.D
 	if err != nil {
 		return err
 	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		// Pre-lock options in canonical key ASC order before audits/writes, and use
+		// SaveOptionsTx (sorted ON CONFLICT DO UPDATE) to avoid PG18 40P01/23505 races.
+		if err := preLockOptionKeysTx(tx, keys); err != nil {
+			return err
+		}
 		for _, audit := range audits {
 			if err := audit(tx); err != nil {
 				return err
 			}
 		}
-		for key, value := range values {
-			option := Option{Key: key}
-			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&option).Update("value", value).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return SaveOptionsTx(tx, values)
 	}); err != nil {
 		return err
 	}
@@ -250,5 +250,6 @@ func UpdateRequestPolicyOptions(values map[string]string, audits ...func(*gorm.D
 		}
 	}
 	requestPolicySnapshot.Store(snapshot)
+	publishOptionsReload()
 	return nil
 }

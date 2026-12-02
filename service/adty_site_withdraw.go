@@ -645,6 +645,10 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		}
 		if len(existingRaw) > 0 {
 			existingRow := existingRaw[0].ToAdtySiteWithdrawal()
+			existingPayout, payoutErr := decimal.NewFromString(existingRow.PayoutAmount)
+			if input.ExpectedPayout != nil && (payoutErr != nil || !input.ExpectedPayout.Equal(existingPayout)) {
+				return model.ErrAdtyIdempotencyConflict
+			}
 			existingRate, rateErr := decimal.NewFromString(existingRow.Rate)
 			if existingRow.SiteId != input.SiteID || existingRow.OwnerUserId != input.OwnerID ||
 				existingRow.Network != network || existingRow.AccountNo != accountNo ||
@@ -905,6 +909,31 @@ func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error
 	return checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id)
 }
 
+// verifyAdtySiteOwnerWithdrawalPayoutTx re-validates that a regular site_owner
+// earnings withdrawal still has zero settle holds (e.g. operating_shortfall or
+// earning_needs_review) and zero cross-bucket pending negative balance before
+// moving to paying or paid. Callers must already hold AdtySite -> AdtyWithdrawal
+// locks in canonical Lock Order #8.
+func verifyAdtySiteOwnerWithdrawalPayoutTx(tx *gorm.DB, site *model.AdtySite) error {
+	if tx == nil || site == nil || site.Id <= 0 {
+		return nil
+	}
+	if strings.TrimSpace(site.SettleHoldReason) != "" {
+		return ErrAdtySiteSettlementHeld
+	}
+	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings); err != nil {
+		return err
+	}
+	negTotal, negErr := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)
+	if negErr != nil {
+		return negErr
+	}
+	if negTotal.IsPositive() {
+		return common.NewMessage("Outstanding negative balance must be cleared before withdrawal payout")
+	}
+	return nil
+}
+
 func CancelAdtySiteMarginRefund(siteID, ownerID int, id int64, clientIP ...string) error {
 	return releaseAdtySiteWithdrawalWithDomain(id, siteID, ownerID, model.AdtySiteWithdrawCancelled, true, model.AdtyWithdrawalDomainSiteOwnerMarginRefund, firstAdtyAuditIP(clientIP...))
 }
@@ -917,8 +946,9 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// Pre-lock AdtySite BEFORE AdtyWithdrawal for archived margin refunds so canonical
-		// Lock Order #8 (AdtySite -> AdtyWithdrawal -> AdtySiteWallet -> AdtyCommissionOffset) holds.
+		// Pre-lock AdtySite BEFORE AdtyWithdrawal for all site withdrawals (earnings &
+		// margin refunds) so canonical Lock Order #8 (AdtySite -> AdtyWithdrawal ->
+		// AdtySiteWallet -> AdtyCommissionOffset) holds.
 		var peek struct {
 			Domain string
 			SiteId int
@@ -927,7 +957,7 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 			return err
 		}
 		var lockedSite *model.AdtySite
-		if peek.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund && peek.SiteId > 0 {
+		if peek.SiteId > 0 {
 			var s model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).First(&s, peek.SiteId).Error; err != nil {
 				return err
@@ -957,11 +987,15 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: ownerID}); err != nil {
 			return err
 		}
-		if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+		if row.SiteId > 0 {
 			if lockedSite == nil || lockedSite.Id != row.SiteId {
 				return ErrAdtySiteWithdrawLocked
 			}
-			if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+			if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+				if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+					return err
+				}
+			} else if err := verifyAdtySiteOwnerWithdrawalPayoutTx(tx, lockedSite); err != nil {
 				return err
 			}
 		}
@@ -1131,8 +1165,9 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 	var auditEvent *model.AuditLog
 	replayed := false
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// Pre-lock AdtySite BEFORE AdtyWithdrawal for archived margin refunds so canonical
-		// Lock Order #8 (AdtySite -> AdtyWithdrawal -> AdtySiteWallet -> AdtyCommissionOffset) holds.
+		// Pre-lock AdtySite BEFORE AdtyWithdrawal for all site withdrawals (earnings &
+		// margin refunds) so canonical Lock Order #8 (AdtySite -> AdtyWithdrawal ->
+		// AdtySiteWallet -> AdtyCommissionOffset) holds.
 		var peek struct {
 			Domain string
 			SiteId int
@@ -1141,7 +1176,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 			return err
 		}
 		var lockedSite *model.AdtySite
-		if peek.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund && peek.SiteId > 0 {
+		if peek.SiteId > 0 {
 			var s model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).First(&s, peek.SiteId).Error; err != nil {
 				return err
@@ -1177,11 +1212,15 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: ownerID}); err != nil {
 			return err
 		}
-		if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+		if row.SiteId > 0 {
 			if lockedSite == nil || lockedSite.Id != row.SiteId {
 				return ErrAdtySiteWithdrawLocked
 			}
-			if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+			if row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
+				if err := verifyAdtySiteMarginRefundPayoutTx(tx, lockedSite); err != nil {
+					return err
+				}
+			} else if err := verifyAdtySiteOwnerWithdrawalPayoutTx(tx, lockedSite); err != nil {
 				return err
 			}
 		}

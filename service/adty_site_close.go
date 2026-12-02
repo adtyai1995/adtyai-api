@@ -661,7 +661,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				"pending_tier_cost_factor":    gorm.Expr("NULL"),
 				"pending_tier_cost_factor_at": 0,
 			}
-			if shortfallHit && (strings.TrimSpace(site.SettleHoldReason) == "" || site.SettleHoldReason == model.AdtyEarningReviewHoldReason) {
+			if shortfallHit && site.SettleHoldReason != AdtyAnomalyOperatingShortfall {
 				siteCloseUpdates["settle_hold_reason"] = AdtyAnomalyOperatingShortfall
 				site.SettleHoldReason = AdtyAnomalyOperatingShortfall
 			}

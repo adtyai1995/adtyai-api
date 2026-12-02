@@ -542,156 +542,199 @@ func ApplyTokenMetadataUpdate(userID, tokenID int, spec TokenMetadataUpdate, aud
 	if userID <= 0 || tokenID <= 0 {
 		return nil, common.NewMessage("Token ID or user ID is empty")
 	}
+	// R6-P1-06: When spec does not explicitly pass group, an expired/exhausted or
+	// enabled token may auto-re-enable or stay enabled on its existing group.
+	// Pre-lock adty_groups BEFORE locking tokens (with 1 retry if group changed
+	// concurrently) so soft-deleting a group cannot race with token re-activation.
+	hintedGroup := ""
+	preLockExistingGroup := false
+	if !spec.GroupSet {
+		var peek struct {
+			Group  string
+			Status int
+		}
+		res := DB.Model(&Token{}).Select(commonGroupCol, "status").Where("id = ? AND user_id = ?", tokenID, userID).Limit(1).Scan(&peek)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected > 0 && peek.Status != common.TokenStatusDisabled {
+			hintedGroup = strings.TrimSpace(peek.Group)
+			preLockExistingGroup = hintedGroup != ""
+		}
+	}
 	var key string
 	var result Token
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		if spec.GroupSet && strings.TrimSpace(spec.Group) != "" {
-			if err := lockAssignableAdtyGroupsTx(tx, []string{strings.TrimSpace(spec.Group)}); err != nil {
+	maxAttempts := 1
+	if !spec.GroupSet {
+		maxAttempts = 2
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		key = ""
+		result = Token{}
+		lockedExistingGroup := ""
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			if spec.GroupSet && strings.TrimSpace(spec.Group) != "" {
+				if err := lockAssignableAdtyGroupsTx(tx, []string{strings.TrimSpace(spec.Group)}); err != nil {
+					return err
+				}
+			} else if !spec.GroupSet && preLockExistingGroup && hintedGroup != "" {
+				if err := lockAssignableAdtyGroupsTx(tx, []string{hintedGroup}); err != nil {
+					return err
+				}
+				lockedExistingGroup = hintedGroup
+			}
+			var current Token
+			if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
 				return err
 			}
-		}
-		var current Token
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", tokenID, userID).First(&current).Error; err != nil {
-			return err
-		}
-		if err := projectTokenQuota(&current); err != nil {
-			return err
-		}
-		before := current
-		key = current.Key
-
-		nextName := spec.Name
-		nextExpired := spec.ExpiredTime
-		nextUnlimited := spec.UnlimitedQuota
-		nextModelLimitsEnabled := spec.ModelLimitsEnabled
-		nextModelLimits := spec.ModelLimits
-		nextAllowIps := spec.AllowIps
-		nextAllowUserQuotaQuery := current.AllowUserQuotaQuery
-		if spec.AllowUserQuotaQuery != nil {
-			nextAllowUserQuotaQuery = *spec.AllowUserQuotaQuery
-		}
-
-		writeRemainQuota := spec.RemainQuotaSet && spec.RemainQuota != spec.PreviousRemainQuota
-		nextRemainQuota := current.RemainQuota
-		if writeRemainQuota {
-			nextRemainQuota = spec.RemainQuota
-		}
-
-		isExpired := nextExpired != -1 && nextExpired <= common.GetTimestamp()
-		isExhausted := !nextUnlimited && nextRemainQuota <= 0
-		if spec.RequestedStatus == common.TokenStatusEnabled && current.Status != common.TokenStatusDisabled {
-			if isExpired {
-				return common.NewMessage("Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
+			if err := projectTokenQuota(&current); err != nil {
+				return err
 			}
-			if isExhausted {
-				return common.NewMessage("Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
-			}
-		}
+			before := current
+			key = current.Key
 
-		// Never resurrect a concurrently disabled key during a metadata edit;
-		// only auto-re-enable keys whose previous status was expired or exhausted.
-		nextStatus := current.Status
-		statusChanged := false
-		if (current.Status == common.TokenStatusExpired || current.Status == common.TokenStatusExhausted) && !isExpired && !isExhausted {
-			nextStatus = common.TokenStatusEnabled
-			statusChanged = true
-		}
-
-		targetGroup := strings.TrimSpace(spec.Group)
-		if !spec.GroupSet {
-			targetGroup = current.Group
-		}
-		if nextStatus != common.TokenStatusDisabled || targetGroup != current.Group {
-			siteID := 0
-			if spec.ResolveSiteID != nil {
-				siteID = spec.ResolveSiteID(&current)
+			nextName := spec.Name
+			nextExpired := spec.ExpiredTime
+			nextUnlimited := spec.UnlimitedQuota
+			nextModelLimitsEnabled := spec.ModelLimitsEnabled
+			nextModelLimits := spec.ModelLimits
+			nextAllowIps := spec.AllowIps
+			nextAllowUserQuotaQuery := current.AllowUserQuotaQuery
+			if spec.AllowUserQuotaQuery != nil {
+				nextAllowUserQuotaQuery = *spec.AllowUserQuotaQuery
 			}
-			if spec.ValidateEnabledGroup != nil {
-				if err := spec.ValidateEnabledGroup(siteID, targetGroup); err != nil {
+
+			writeRemainQuota := spec.RemainQuotaSet && spec.RemainQuota != spec.PreviousRemainQuota
+			nextRemainQuota := current.RemainQuota
+			if writeRemainQuota {
+				nextRemainQuota = spec.RemainQuota
+			}
+
+			isExpired := nextExpired != -1 && nextExpired <= common.GetTimestamp()
+			isExhausted := !nextUnlimited && nextRemainQuota <= 0
+			if spec.RequestedStatus == common.TokenStatusEnabled && current.Status != common.TokenStatusDisabled {
+				if isExpired {
+					return common.NewMessage("Token has expired and cannot be enabled. Please modify the expiration time or set it to never expire")
+				}
+				if isExhausted {
+					return common.NewMessage("Token quota is exhausted and cannot be enabled. Please modify the remaining quota or set it to unlimited")
+				}
+			}
+
+			// Never resurrect a concurrently disabled key during a metadata edit;
+			// only auto-re-enable keys whose previous status was expired or exhausted.
+			nextStatus := current.Status
+			statusChanged := false
+			if (current.Status == common.TokenStatusExpired || current.Status == common.TokenStatusExhausted) && !isExpired && !isExhausted {
+				nextStatus = common.TokenStatusEnabled
+				statusChanged = true
+			}
+
+			targetGroup := strings.TrimSpace(spec.Group)
+			if !spec.GroupSet {
+				targetGroup = strings.TrimSpace(current.Group)
+				if nextStatus != common.TokenStatusDisabled && targetGroup != "" && lockedExistingGroup != targetGroup {
+					hintedGroup = targetGroup
+					preLockExistingGroup = true
+					return errRetryTokenStatusGroupLock
+				}
+			}
+			if nextStatus != common.TokenStatusDisabled || targetGroup != current.Group {
+				siteID := 0
+				if spec.ResolveSiteID != nil {
+					siteID = spec.ResolveSiteID(&current)
+				}
+				if spec.ValidateEnabledGroup != nil {
+					if err := spec.ValidateEnabledGroup(siteID, targetGroup); err != nil {
+						return err
+					}
+				}
+			}
+			if nextStatus == common.TokenStatusEnabled {
+				candidate := current
+				candidate.Status = nextStatus
+				candidate.Group = targetGroup
+				if err := ValidateAdtyTeamTokenTx(tx, &candidate); err != nil {
 					return err
 				}
 			}
-		}
-		if nextStatus == common.TokenStatusEnabled {
-			candidate := current
-			candidate.Status = nextStatus
-			candidate.Group = targetGroup
-			if err := ValidateAdtyTeamTokenTx(tx, &candidate); err != nil {
+			if err := invalidateTokenCacheForMutation(key); err != nil {
 				return err
 			}
-		}
-		if err := invalidateTokenCacheForMutation(key); err != nil {
-			return err
-		}
 
-		updates := map[string]any{
-			"name":                   nextName,
-			"expired_time":           nextExpired,
-			"unlimited_quota":        nextUnlimited,
-			"model_limits_enabled":   nextModelLimitsEnabled,
-			"model_limits":           nextModelLimits,
-			"allow_ips":              nextAllowIps,
-			"group":                  targetGroup,
-			"allow_user_quota_query": nextAllowUserQuotaQuery,
-		}
-		if statusChanged {
-			updates["status"] = nextStatus
-		}
-		if writeRemainQuota {
-			_, used, err := tokenQuotaBalance(&current)
-			if err != nil {
-				return err
+			updates := map[string]any{
+				"name":                   nextName,
+				"expired_time":           nextExpired,
+				"unlimited_quota":        nextUnlimited,
+				"model_limits_enabled":   nextModelLimitsEnabled,
+				"model_limits":           nextModelLimits,
+				"allow_ips":              nextAllowIps,
+				"group":                  targetGroup,
+				"allow_user_quota_query": nextAllowUserQuotaQuery,
 			}
-			updates["remain_quota"] = nextRemainQuota
-			updates["used_quota"] = used
-			updates["quota_pending"] = 0
-		}
-		if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Updates(updates).Error; err != nil {
-			return err
-		}
-		current.Name = nextName
-		current.ExpiredTime = nextExpired
-		current.RemainQuota = nextRemainQuota
-		current.UnlimitedQuota = nextUnlimited
-		current.ModelLimitsEnabled = nextModelLimitsEnabled
-		current.ModelLimits = nextModelLimits
-		current.AllowIps = nextAllowIps
-		current.AllowUserQuotaQuery = nextAllowUserQuotaQuery
-		current.Group = targetGroup
-		current.Status = nextStatus
-		result = current
-
-		for _, event := range audits {
-			if event.Other.Op != nil {
-				params := event.Other.Op.Params
-				params["name"] = current.Name
-				fields := []string{}
-				for _, field := range []struct {
-					name    string
-					changed bool
-				}{
-					{"name", before.Name != current.Name},
-					{"expired_time", before.ExpiredTime != current.ExpiredTime},
-					{"remain_quota", writeRemainQuota},
-					{"unlimited_quota", before.UnlimitedQuota != current.UnlimitedQuota},
-					{"model_limits_enabled", before.ModelLimitsEnabled != current.ModelLimitsEnabled},
-					{"model_limits", before.ModelLimits != current.ModelLimits},
-					{"allow_ips", (before.AllowIps == nil) != (current.AllowIps == nil) || (before.AllowIps != nil && current.AllowIps != nil && *before.AllowIps != *current.AllowIps)},
-					{"allow_user_quota_query", before.AllowUserQuotaQuery != current.AllowUserQuotaQuery},
-					{"group", before.Group != current.Group},
-				} {
-					if field.changed {
-						fields = append(fields, field.name)
-					}
+			if statusChanged {
+				updates["status"] = nextStatus
+			}
+			if writeRemainQuota {
+				_, used, err := tokenQuotaBalance(&current)
+				if err != nil {
+					return err
 				}
-				params["changed_fields"] = fields
+				updates["remain_quota"] = nextRemainQuota
+				updates["used_quota"] = used
+				updates["quota_pending"] = 0
 			}
-			if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+			if err := tx.Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).Updates(updates).Error; err != nil {
 				return err
 			}
+			current.Name = nextName
+			current.ExpiredTime = nextExpired
+			current.RemainQuota = nextRemainQuota
+			current.UnlimitedQuota = nextUnlimited
+			current.ModelLimitsEnabled = nextModelLimitsEnabled
+			current.ModelLimits = nextModelLimits
+			current.AllowIps = nextAllowIps
+			current.AllowUserQuotaQuery = nextAllowUserQuotaQuery
+			current.Group = targetGroup
+			current.Status = nextStatus
+			result = current
+
+			for _, event := range audits {
+				if event.Other.Op != nil {
+					params := event.Other.Op.Params
+					params["name"] = current.Name
+					fields := []string{}
+					for _, field := range []struct {
+						name    string
+						changed bool
+					}{
+						{"name", before.Name != current.Name},
+						{"expired_time", before.ExpiredTime != current.ExpiredTime},
+						{"remain_quota", writeRemainQuota},
+						{"unlimited_quota", before.UnlimitedQuota != current.UnlimitedQuota},
+						{"model_limits_enabled", before.ModelLimitsEnabled != current.ModelLimitsEnabled},
+						{"model_limits", before.ModelLimits != current.ModelLimits},
+						{"allow_ips", (before.AllowIps == nil) != (current.AllowIps == nil) || (before.AllowIps != nil && current.AllowIps != nil && *before.AllowIps != *current.AllowIps)},
+						{"allow_user_quota_query", before.AllowUserQuotaQuery != current.AllowUserQuotaQuery},
+						{"group", before.Group != current.Group},
+					} {
+						if field.changed {
+							fields = append(fields, field.name)
+						}
+					}
+					params["changed_fields"] = fields
+				}
+				if err := appendTokenMutationAuditTx(tx, event, &before, &current); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if errors.Is(err, errRetryTokenStatusGroupLock) {
+			continue
 		}
-		return nil
-	})
+		break
+	}
 	if err != nil {
 		return nil, err
 	}

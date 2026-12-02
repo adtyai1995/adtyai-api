@@ -418,6 +418,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 		_ = RefreshChannelCache()
 	}
 	InvalidatePricingCache()
+	publishOptionsReload()
 	return moved, nil
 }
 
@@ -616,6 +617,7 @@ func DeleteAdtyGroup(id string) error {
 		_ = RefreshChannelCache()
 	}
 	InvalidatePricingCache()
+	publishOptionsReload()
 	if AdtyOnSiteGroupConfigChanged != nil {
 		AdtyOnSiteGroupConfigChanged()
 	}

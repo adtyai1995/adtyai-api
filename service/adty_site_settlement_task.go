@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strconv"
@@ -154,10 +155,17 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 	}
 	preHoldPositive := preSite.Status == model.AdtySiteStatusPending || strings.TrimSpace(preHoldReason) != "" || preUnresolved > 0
 	reconcileMismatch := false
-	reconcileReason := ""
 	if !preHoldPositive {
 		var recErr error
-		reconcileMismatch, reconcileReason, recErr = adtyUsageReconcileMismatch(model.DB, preSite.Id, cutoff)
+		if model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres" {
+			recErr = model.DB.Transaction(func(snapTx *gorm.DB) error {
+				var err error
+				reconcileMismatch, _, err = adtyUsageReconcileMismatch(snapTx, preSite.Id, cutoff)
+				return err
+			}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		} else {
+			reconcileMismatch, _, recErr = adtyUsageReconcileMismatch(model.DB, preSite.Id, cutoff)
+		}
 		if recErr != nil {
 			return false, recErr
 		}
@@ -183,10 +191,18 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 		}
 		holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolved > 0
 		if !holdPositive && reconcileMismatch {
-			if err := tx.Model(&site).Update("settle_hold_reason", reconcileReason).Error; err != nil {
-				return err
+			// Re-verify under the AdtySite FOR UPDATE lock so a concurrent hourly
+			// settlement commit during the unlocked pre-check never causes a false hold.
+			confirmedMismatch, confirmedReason, confErr := adtyUsageReconcileMismatch(tx, site.Id, cutoff)
+			if confErr != nil {
+				return confErr
 			}
-			holdPositive = true
+			if confirmedMismatch {
+				if err := tx.Model(&site).Update("settle_hold_reason", confirmedReason).Error; err != nil {
+					return err
+				}
+				holdPositive = true
+			}
 		}
 		// R7-004: Pre-lock earnings wallet BEFORE AdtySiteEarningDaily so lock order
 		// matches ApplyBillingSettlement / upsertAdtySiteEarningTx.
@@ -635,21 +651,20 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 				return ErrAdtySiteSettlementHeld
 			}
 		}
-		// Require open/reviewing operating_shortfall anomaly dispositions to be reconciled
-		// and resolved before resuming settlement (R5-P1-08).
-		if site.SettleHoldReason == AdtyAnomalyOperatingShortfall {
-			if hasAnom, aErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); aErr != nil {
-				return aErr
-			} else if hasAnom {
-				var openShortfalls int64
-				if err := tx.Model(&model.AdtyAnomalyDisposition{}).
-					Where("site_id = ? AND kind = ? AND status IN ?", site.Id, AdtyAnomalyOperatingShortfall, []string{"open", "reviewing"}).
-					Count(&openShortfalls).Error; err != nil {
-					return err
-				}
-				if openShortfalls > 0 {
-					return ErrAdtySiteCloseBlocked
-				}
+		// Always require open/reviewing operating_shortfall anomaly dispositions to be
+		// reconciled and resolved before resuming settlement, even if settle_hold_reason
+		// previously held a different string (R5-P1-08 / R6-P1-02).
+		if hasAnom, aErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); aErr != nil {
+			return aErr
+		} else if hasAnom {
+			var openShortfalls int64
+			if err := tx.Model(&model.AdtyAnomalyDisposition{}).
+				Where("site_id = ? AND kind = ? AND status IN ?", site.Id, AdtyAnomalyOperatingShortfall, []string{"open", "reviewing"}).
+				Count(&openShortfalls).Error; err != nil {
+				return err
+			}
+			if openShortfalls > 0 {
+				return ErrAdtySiteCloseBlocked
 			}
 		}
 		old := site.SettleHoldReason

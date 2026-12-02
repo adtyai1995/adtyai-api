@@ -768,5 +768,6 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, taskAliasSnapshot, map[stri
 		}
 	}
 	RefreshPricing()
+	publishOptionsReload()
 	return nil
 }

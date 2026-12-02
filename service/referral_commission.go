@@ -893,15 +893,15 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if existingCount > 0 {
 				return markSettled()
 			}
-			// GAP-P1-10: Cumulative-base exact rounding (scale=6) within the same
-			// (hour_slot, affiliate, invitee, rate) group so split batches match a
-			// single combined batch with zero rounding drift.
-			rateRounded := rate.Round(4)
+			// GAP-P1-10 / R6-P2-05: Normalize rate to column precision (decimal(10,6))
+			// consistently for grouping, gross calculation, and storage so split batches
+			// match a single combined batch with zero rounding or rate drift.
+			rateNormalized := rate.Round(6)
 			var priorRows []decimal.Decimal
 			tradePrefix := fmt.Sprintf("consume:%s:u%d:", hourSlot, inviteeUserID)
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND rate = ? AND status NOT IN ? AND (hour_slot = ? OR source_trade_no LIKE ?)",
-					model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID, rateRounded,
+					model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID, rateNormalized,
 					[]string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack},
 					hourSlot, tradePrefix+"%").
 				Pluck("settlement_base_amount", &priorRows).Error; err != nil {
@@ -911,20 +911,35 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			for _, b := range priorRows {
 				priorBase = priorBase.Add(b)
 			}
-			priorGross := priorBase.Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
-			cumGross := priorBase.Add(netUSD).Mul(rate).Div(decimal.NewFromInt(100)).Round(6)
+			priorGross := priorBase.Mul(rateNormalized).Div(decimal.NewFromInt(100)).Round(6)
+			cumGross := priorBase.Add(netUSD).Mul(rateNormalized).Div(decimal.NewFromInt(100)).Round(6)
 			rawComm := cumGross.Sub(priorGross)
-			if usedHistoricalRate && rawComm.IsNegative() && rawComm.Abs().GreaterThan(priorSettledCap) {
-				rawComm = priorSettledCap.Neg().Round(6)
-			}
 			// Lock AdtyAccount BEFORE AdtyCommissionOffset so canonical lock order
 			// AdtyAccount -> AdtyCommissionOffset holds across settlement, risk release, and withdrawal.
 			account, err := lockReferralAccountTx(tx, affiliate.Id)
 			if err != nil {
 				return err
 			}
+			if usedHistoricalRate && rawComm.IsNegative() {
+				existingNeg, negErr := getAdtyCommissionOffsetPendingNegativeTx(
+					tx,
+					model.AdtyCommissionOffsetScopeMainReferral,
+					fmt.Sprintf("mref:%d:%d", affiliate.Id, inviteeUserID),
+				)
+				if negErr != nil {
+					return negErr
+				}
+				remainingCap := priorSettledCap.Sub(existingNeg)
+				if !remainingCap.IsPositive() {
+					rawComm = decimal.Zero
+				} else if rawComm.Abs().GreaterThan(remainingCap) {
+					rawComm = remainingCap.Neg().Round(6)
+				}
+			}
 			var effective decimal.Decimal
-			if rawComm.IsPositive() && !affiliate.SettlementEnabled {
+			if rawComm.IsZero() {
+				effective = decimal.Zero
+			} else if rawComm.IsPositive() && !affiliate.SettlementEnabled {
 				// Risk-frozen affiliates must NOT consume cross-bucket PendingNegativeUSD before
 				// admin review; otherwise voiding a fraudulent commission would permanently erase debt.
 				effective = normalizeReferralMoney(rawComm)
@@ -955,7 +970,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				SettlementCurrency:   "USD",
 				SettlementFxRate:     decimal.NewFromInt(1),
 				SettlementBaseAmount: netUSD.Round(8),
-				Rate:                 rateRounded,
+				Rate:                 rateNormalized,
 				CommissionAmount:     effective,
 			}
 			if affiliate.SettlementEnabled {
