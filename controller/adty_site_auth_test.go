@@ -557,6 +557,11 @@ func TestSendPasswordResetEmailAmbiguousUsernameGuide(t *testing.T) {
 		Status: common.UserStatusEnabled, SiteId: 7,
 	}).Error)
 
+	for i := 1; i <= 205; i++ {
+		require.NoError(t, db.Create(&model.User{Id: 1000 + i, Username: fmt.Sprintf("inherited_%03d", i), Email: sharedEmail,
+			Role: common.RoleCommonUser, Status: common.UserStatusEnabled, InheritedFromSiteId: 1000 + i}).Error)
+	}
+
 	t.Run("ambiguous email sends bilingual username guide for eligible current-site accounts only", func(t *testing.T) {
 		sent = nil
 		rec := httptest.NewRecorder()
@@ -573,6 +578,9 @@ func TestSendPasswordResetEmailAmbiguousUsernameGuide(t *testing.T) {
 		assert.Contains(t, sent[0].subject, "Password reset account guide")
 		assert.Contains(t, sent[0].content, "alice_main")
 		assert.Contains(t, sent[0].content, "alice_inherited")
+		for i := 1; i <= 205; i++ {
+			require.Contains(t, sent[0].content, fmt.Sprintf("inherited_%03d", i))
+		}
 		for _, excluded := range []string{
 			"alice_disabled", "alice_deleted", "alice_admin",
 			"alice_staff", "alice_active_owner", "alice_closing_owner", "alice_other_site",

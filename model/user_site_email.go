@@ -355,3 +355,31 @@ func siteEmailUniqueIndexIsCurrent(db *gorm.DB) (bool, error) {
 	normalized := strings.ToLower(definition)
 	return strings.Contains(normalized, "inherited_from_site_id") && strings.Contains(normalized, "lower(email)"), nil
 }
+
+// ListPasswordResetUsernames returns only accounts eligible on the requesting site.
+func ListPasswordResetUsernames(email string, siteID int) ([]string, error) {
+	tx := DB
+	hasSites, err := AdtyTableExists(tx, &AdtySite{})
+	if err != nil {
+		return nil, err
+	}
+	query := tx.Model(&User{}).Select("id", "username").Where("site_id = ? AND LOWER(email) = ? AND status = ? AND role < ? AND staff_site_id = 0",
+		siteID, NormalizeEmail(email), common.UserStatusEnabled, common.RoleAdminUser)
+	if hasSites {
+		activeOwners := tx.Model(&AdtySite{}).Select("1").Where("owner_user_id = users.id AND status IN ?", []string{
+			AdtySiteStatusPending, AdtySiteStatusActive, AdtySiteStatusClosing, AdtySiteStatusDeleting,
+		})
+		query = query.Where("NOT EXISTS (?)", activeOwners)
+	}
+	var names []string
+	var page []User
+	err = query.FindInBatches(&page, 200, func(_ *gorm.DB, _ int) error {
+		for _, u := range page {
+			if name := strings.TrimSpace(u.Username); name != "" {
+				names = append(names, name)
+			}
+		}
+		return nil
+	}).Error
+	return names, err
+}

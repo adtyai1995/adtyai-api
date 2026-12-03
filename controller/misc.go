@@ -470,54 +470,10 @@ func sendAmbiguousPasswordResetUsernameGuide(c *gin.Context, email string, siteI
 	if !allowAmbiguousPasswordResetGuideEmail(siteID, email) {
 		return
 	}
-	var candidates []model.User
-	if err := model.DB.Select("id", "username", "role", "status", "staff_site_id").
-		Where("LOWER(email) = ? AND site_id = ? AND status = ? AND role < ? AND staff_site_id = 0",
-			email, siteID, common.UserStatusEnabled, common.RoleAdminUser).
-		Order("id ASC").
-		Limit(50).
-		Find(&candidates).Error; err != nil {
-		logger.LogWarn(c.Request.Context(), common.LogText("list password reset candidates for %s: %s", email, err.Error()))
+	usernames, err := model.ListPasswordResetUsernames(email, siteID)
+	if err != nil {
+		logger.LogWarn(c.Request.Context(), common.LogText("list password reset candidates: %s", err.Error()))
 		return
-	}
-	if len(candidates) == 0 {
-		return
-	}
-	candidateIDs := make([]int, 0, len(candidates))
-	for i := range candidates {
-		candidateIDs = append(candidateIDs, candidates[i].Id)
-	}
-	activeOwnerIDs := map[int]struct{}{}
-	hasSiteTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{})
-	if tblErr != nil {
-		logger.LogWarn(c.Request.Context(), common.LogText("check site table for password reset candidates %s: %s", email, tblErr.Error()))
-		return
-	}
-	if hasSiteTable {
-		var ownerIDs []int
-		if err := model.DB.Model(&model.AdtySite{}).
-			Where("owner_user_id IN ? AND status IN ?", candidateIDs, []string{
-				model.AdtySiteStatusPending,
-				model.AdtySiteStatusActive,
-				model.AdtySiteStatusClosing,
-				model.AdtySiteStatusDeleting,
-			}).
-			Pluck("owner_user_id", &ownerIDs).Error; err != nil {
-			logger.LogWarn(c.Request.Context(), common.LogText("lookup active site owners for password reset %s: %s", email, err.Error()))
-			return
-		}
-		for _, oid := range ownerIDs {
-			activeOwnerIDs[oid] = struct{}{}
-		}
-	}
-	usernames := make([]string, 0, len(candidates))
-	for i := range candidates {
-		if _, isOwner := activeOwnerIDs[candidates[i].Id]; isOwner {
-			continue
-		}
-		if name := strings.TrimSpace(candidates[i].Username); name != "" {
-			usernames = append(usernames, name)
-		}
 	}
 	if len(usernames) == 0 {
 		return
