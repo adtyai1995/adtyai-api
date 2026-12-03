@@ -180,23 +180,6 @@ func resolveTaskArtifactBaseURL(siteID int) (string, error) {
 	return "", errors.New("dedicated API base URL is not configured for task artifacts")
 }
 
-func taskOwnerSiteID(taskID string) int {
-	if model.DB == nil || strings.TrimSpace(taskID) == "" {
-		return 0
-	}
-	hasTasks, err := model.AdtyTableExists(model.DB, &model.Task{})
-	if err != nil || !hasTasks {
-		return 0
-	}
-	var taskRow struct {
-		UserId int
-	}
-	if err := model.DB.Model(&model.Task{}).Select("user_id").Where("task_id = ?", taskID).Limit(1).Scan(&taskRow).Error; err != nil || taskRow.UserId <= 0 {
-		return 0
-	}
-	return userSiteIDForArtifact(taskRow.UserId)
-}
-
 func lookupUserSiteIDForArtifact(userID int) (int, bool) {
 	if model.DB == nil || userID <= 0 {
 		return 0, false
@@ -219,22 +202,31 @@ func lookupUserSiteIDForArtifact(userID int) (int, bool) {
 	return 0, true
 }
 
-func userSiteIDForArtifact(userID int) int {
-	siteID, _ := lookupUserSiteIDForArtifact(userID)
-	return siteID
-}
-
 // BuildTaskArtifactContentURL returns an absolute, long-lived capability URL
 // anchored to the task owner site's dedicated API domain (no ServerAddress or
 // request Host fallback).
 func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
-	return BuildTaskArtifactContentURLForSite(taskID, artifactKey, taskOwnerSiteID(taskID))
+	if _, _, ok := validTaskArtifactBinding(taskID, artifactKey); !ok {
+		return "", ErrTaskArtifactAccessInvalid
+	}
+	if model.DB == nil {
+		return "", errors.New("task owner lookup unavailable")
+	}
+	var task model.Task
+	if err := model.DB.Select("user_id").Where("task_id = ?", taskID).First(&task).Error; err != nil {
+		return "", err
+	}
+	return BuildTaskArtifactContentURLForUser(taskID, artifactKey, task.UserId)
 }
 
 // BuildTaskArtifactContentURLForUser resolves the owner's site and builds the
 // capability URL on that site's dedicated API domain.
 func BuildTaskArtifactContentURLForUser(taskID, artifactKey string, userID int) (string, error) {
-	return BuildTaskArtifactContentURLForSite(taskID, artifactKey, userSiteIDForArtifact(userID))
+	siteID, ok := lookupUserSiteIDForArtifact(userID)
+	if !ok {
+		return "", errors.New("task owner site lookup unavailable")
+	}
+	return BuildTaskArtifactContentURLForSite(taskID, artifactKey, siteID)
 }
 
 // BuildTaskArtifactContentURLForSite returns an absolute, long-lived capability
