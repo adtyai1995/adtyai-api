@@ -116,7 +116,12 @@ func completeAdtyRecoveredTopUpWithOrphans(ext *model.PaymentOrder, facts model.
 		}
 		orphanIDs := make([]int64, 0, len(lockedOrphans))
 		for _, row := range lockedOrphans {
-			orphanIDs = append(orphanIDs, row.ID)
+			if model.PaymentOrphanAutoClosesOnVerifiedCredit(row) {
+				orphanIDs = append(orphanIDs, row.ID)
+			}
+		}
+		if len(orphanIDs) == 0 {
+			return nil
 		}
 		now := common.GetTimestamp()
 		return tx.Model(&model.PaymentOrphanEvent{}).
