@@ -32,6 +32,8 @@ type AdtyHourlySettlementSummary struct {
 
 // AdtySiteHourEstimate reports unsettled current-hour revenue, supply cost, and site spread.
 type AdtySiteHourEstimate struct {
+	allPendingEarningUSD decimal.Decimal
+
 	PendingRevenueUSD  decimal.Decimal `json:"revenue_usd"`
 	PendingPlatformUSD decimal.Decimal `json:"platform_usd"`
 	PendingEarningUSD  decimal.Decimal `json:"earning_usd"`

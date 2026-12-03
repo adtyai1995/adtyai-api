@@ -14,10 +14,10 @@ import (
 
 // GetAdtySiteCurrentHourEstimate returns the real-time unsettled revenue, supply cost, and site earning spread.
 func GetAdtySiteCurrentHourEstimate(siteID int) (AdtySiteHourEstimate, error) {
-	return getAdtySiteCurrentHourEstimateScoped(siteID, 0)
+	return getAdtySiteCurrentHourEstimateScoped(siteID, 0, time.Now())
 }
 
-func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEstimate, error) {
+func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int, now time.Time) (AdtySiteHourEstimate, error) {
 	var est AdtySiteHourEstimate
 	if siteID <= 0 || model.DB == nil {
 		return est, nil
@@ -26,6 +26,7 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEsti
 	if err != nil || !hasTable {
 		return est, err
 	}
+	hourStart := now.Truncate(time.Hour).Unix()
 	const batchSize = 500
 	lastOpKey := ""
 	for {
@@ -57,6 +58,12 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEsti
 			if err != nil {
 				return est, err
 			}
+			if ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+				est.allPendingEarningUSD = est.allPendingEarningUSD.Add(earning)
+			}
+			if ev.CreatedAt < hourStart || ev.CreatedAt >= hourStart+3600 {
+				continue
+			}
 			est.PendingRevenueUSD = est.PendingRevenueUSD.Add(revenue)
 			est.PendingPlatformUSD = est.PendingPlatformUSD.Add(platform)
 			if ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
@@ -67,6 +74,7 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int) (AdtySiteHourEsti
 			break
 		}
 	}
+	est.allPendingEarningUSD = est.allPendingEarningUSD.Round(8)
 	est.PendingRevenueUSD = est.PendingRevenueUSD.Round(8)
 	est.PendingPlatformUSD = est.PendingPlatformUSD.Round(8)
 	est.PendingEarningUSD = est.PendingEarningUSD.Round(8)
