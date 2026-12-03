@@ -15,9 +15,13 @@ func TestPaymentOrphanAutoClosesOnVerifiedCredit(t *testing.T) {
 		EventType: "payment_query",
 		Error:     "temporary gateway timeout",
 	}))
-	require.False(t, PaymentOrphanAutoClosesOnVerifiedCredit(PaymentOrphanEvent{
+	require.True(t, PaymentOrphanAutoClosesOnVerifiedCredit(PaymentOrphanEvent{
 		EventType: "channel_deleted_unknown",
 		Error:     "temporary",
+	}))
+	require.False(t, PaymentOrphanAutoClosesOnVerifiedCredit(PaymentOrphanEvent{
+		EventType: "channel_deleted_unknown",
+		Error:     ErrPaymentAmountMismatch.Error(),
 	}))
 	require.False(t, PaymentOrphanAutoClosesOnVerifiedCredit(PaymentOrphanEvent{
 		EventType: "cross_channel_callback",
