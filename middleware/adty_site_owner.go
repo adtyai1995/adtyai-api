@@ -113,13 +113,6 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 		rawPath == "/api/notice" {
 		return true
 	}
-	// Inbox, badges, and workspace stay readable. Mark-read, hide, todo,
-	// badge-seen, and notification-setting writes are outside the five-item list.
-	if method == http.MethodGet && (matchPrefix("/api/adty/notifications") ||
-		matchPrefix("/api/adty/badges") ||
-		matchPrefix("/api/adty/workspace")) {
-		return true
-	}
 	// Item 1: Read-only archived site accounting, wallets, ledgers, earnings, orders, settlement sheets.
 	if method == http.MethodGet {
 		if matchPrefix("/api/adty/site/archived-sites") ||
@@ -127,12 +120,9 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 			rawPath == "/api/adty/site/wallet-ledgers" ||
 			matchPrefix("/api/adty/site/earnings") ||
 			rawPath == "/api/adty/site/settlement-sheets" ||
-			rawPath == "/api/adty/site/stats" ||
 			matchPrefix("/api/adty/site/orders") ||
 			matchPrefix("/api/adty/site/withdrawals") ||
-			matchPrefix("/api/adty/site/margin-refunds") ||
-			rawPath == "/api/adty/site/export" ||
-			rawPath == "/api/adty/site/self" {
+			matchPrefix("/api/adty/site/margin-refunds") {
 			return true
 		}
 	}
