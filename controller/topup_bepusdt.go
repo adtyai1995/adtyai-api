@@ -271,7 +271,7 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 	}
 	if errPaid != nil || errFiat != nil {
 		err = model.ErrPaymentAmountMismatch
-	} else {
+	} else if err = service.VerifyBEpusdtCallbackMethod(c.Request.Context(), tradeNo, &facts); err == nil {
 		_, err = model.CompleteAdtyTopUp(tradeNo, facts, adtyCallerIP(c))
 	}
 	if err == nil || errors.Is(err, model.ErrAdtyDuplicatePayment) {

@@ -78,6 +78,16 @@ func TestBEpusdtProviderQueryConfirmingEVMCaseAndOverpayment(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, facts)
 		assert.True(t, facts.PaidAmount.Equal(decimal.RequireFromString("10.0099")))
+		db := setupB2ServiceTestDB(t, &model.PaymentOrder{})
+		require.NoError(t, db.Create(evmOrder).Error)
+		voucher := *facts
+		voucher.Method, voucher.TxHash = "", "original-hash"
+		require.NoError(t, VerifyBEpusdtCallbackMethod(context.Background(), evmOrder.TradeNo, &voucher))
+		assert.Equal(t, evmOrder.Method, voucher.Method)
+		assert.Equal(t, "original-hash", voucher.TxHash)
+		voucher.Method = ""
+		payload["trade_type"] = AdtyMethodUSDTERC20
+		require.ErrorIs(t, VerifyBEpusdtCallbackMethod(context.Background(), evmOrder.TradeNo, &voucher), model.ErrPaymentMethodMismatch)
 	})
 
 	t.Run("underpayment is strictly rejected", func(t *testing.T) {

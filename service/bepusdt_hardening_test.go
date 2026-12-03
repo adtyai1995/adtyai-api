@@ -42,8 +42,17 @@ func TestCreateBEpusdtOrderContextVerifyOrderAndTimeoutBounds(t *testing.T) {
 	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
 	var lastTimeout float64
 	var respData map[string]any
+	infoMethod := AdtyMethodUSDTTRC20
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/pay/info" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": map[string]any{
+				"trade_id": "TR1001", "order_id": "EPU20261126001", "status": 1,
+				"trade_type": infoMethod, "fiat": "USD", "money": "10",
+				"actual_amount": "10.0001", "token": "TReceiverAddr1",
+			}})
+			return
+		}
 		require.Equal(t, "/api/v1/order/create-transaction", r.URL.Path)
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -94,6 +103,10 @@ func TestCreateBEpusdtOrderContextVerifyOrderAndTimeoutBounds(t *testing.T) {
 		assert.Equal(t, "TReceiverAddr1", order.Address)
 		assert.True(t, order.ActualAmount.Equal(decimal.RequireFromString("10.0001")))
 		assert.Equal(t, float64(600), lastTimeout)
+		infoMethod = AdtyMethodUSDTBEP20
+		_, err = CreateBEpusdtOrderContext(context.Background(), baseReq)
+		require.Error(t, err)
+		infoMethod = AdtyMethodUSDTTRC20
 	})
 
 	t.Run("VerifyOrder rejects mismatched non-empty trade_type or fiat", func(t *testing.T) {

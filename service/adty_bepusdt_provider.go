@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/shopspring/decimal"
@@ -122,6 +123,50 @@ func (adtyBEpusdtProvider) Cancel(ext *model.PaymentOrder) error {
 		return ErrAdtyBEpusdtGatewayMismatch
 	}
 	return CancelBEpusdtOrderContext(adtyBackgroundContext(), ext.GatewayTradeId)
+}
+
+// VerifyBEpusdtCallbackMethod fills the network omitted by official signed callbacks.
+func VerifyBEpusdtCallbackMethod(ctx context.Context, tradeNo string, facts *model.AdtyPaymentFacts) error {
+	if facts.TxHash == "" || facts.GatewayTradeId == "" || facts.PayAddress == "" {
+		return model.ErrPaymentMethodMismatch
+	}
+	ext, err := model.LookupPaymentOrderByTradeNo(tradeNo)
+	if err != nil {
+		return err
+	}
+	if ext.Provider != model.PaymentProviderAdtyBEpusdt {
+		return model.ErrPaymentMethodMismatch
+	}
+	if facts.Method != "" {
+		if facts.Method != ext.Method {
+			return model.ErrPaymentMethodMismatch
+		}
+		return nil
+	}
+	if ext.Status == common.TopUpStatusSuccess {
+		// Settlement compares stored amount, address, gateway ID and hash on replay.
+		facts.Method = ext.Method
+		return nil
+	}
+	if model.PaymentOrderIsExpired(ext, common.GetTimestamp()) || ext.Status == common.TopUpStatusExpired {
+		return model.ErrTopUpStatusInvalid
+	}
+	if ext.GatewayTradeId == "" || ext.PayAddress == "" {
+		return errors.New("bepusdt checkout details are not available yet")
+	}
+	verified, err := (adtyBEpusdtProvider{}).Query(ctx, ext)
+	if err != nil {
+		return err
+	}
+	if verified == nil || verified.GatewayTradeId != facts.GatewayTradeId ||
+		!bepusdtTokenMatches(verified.Method, verified.PayAddress, facts.PayAddress) {
+		return model.ErrPaymentMethodMismatch
+	}
+	if !verified.PaidAmount.Equal(facts.PaidAmount) || !verified.FiatAmount.Equal(facts.FiatAmount) {
+		return model.ErrPaymentAmountMismatch
+	}
+	facts.Method = verified.Method
+	return nil
 }
 
 // Query uses BEpusdt's public checkout Info contract. Its response has no

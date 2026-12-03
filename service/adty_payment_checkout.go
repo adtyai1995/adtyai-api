@@ -279,7 +279,7 @@ func AdtyCheckoutIsUncertainError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	if errors.Is(err, errBEpusdtCreateInfoUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
@@ -375,6 +375,9 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 		VerifyOrder: input.VerifyOrder,
 	})
 	if err != nil {
+		if errors.Is(err, errBEpusdtCreateInfoUnavailable) {
+			return nil, fmt.Errorf("%w: %w", ErrAdtyPaymentGatewayUnavailable, errBEpusdtCreateInfoUnavailable)
+		}
 		secret := setting.GetBEpusdtSetting().Secret
 		var bepErr BEpusdtGatewayError
 		if errors.As(err, &bepErr) {
@@ -392,7 +395,7 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 		effectiveExpire = deadline
 	}
 	money, _ := order.ActualAmount.Float64()
-	gatewayBase := strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")
+	gatewayBase := order.GatewayBase
 	if order.Status == 2 || order.Status == 5 {
 		detectedFields := map[string]any{}
 		if strings.TrimSpace(order.Address) != "" {

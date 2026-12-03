@@ -28,6 +28,8 @@ import (
 
 const bepusdtTimeoutSeconds = 900
 
+var errBEpusdtCreateInfoUnavailable = errors.New("bepusdt checkout verification unavailable")
+
 // BEpusdtCreateRequest 是下单参数。
 type BEpusdtCreateRequest struct {
 	VerifyOrder bool
@@ -47,6 +49,7 @@ type BEpusdtOrder struct {
 	ActualAmount decimal.Decimal
 	ExpireAt     int64 // 收到响应的时间 + expiration_time
 	PaymentURL   string
+	GatewayBase  string
 	Status       int // 1=待支付 2=已支付 3=已过期 4=已取消 5=链上确认中 6=确认失败（幂等复用时返回）
 }
 
@@ -258,8 +261,7 @@ type bepusdtResponse struct {
 	Data       common.RawMessage `json:"data"`
 }
 
-func bepusdtPostWithConfig(ctx context.Context, path string, body map[string]any, requireEnabled bool) (common.RawMessage, error) {
-	cfg := setting.GetBEpusdtSetting()
+func bepusdtPostWithConfig(ctx context.Context, path string, body map[string]any, requireEnabled bool, cfg *setting.BEpusdtSetting) (common.RawMessage, error) {
 	if requireEnabled && !cfg.Enabled {
 		return nil, errBEpusdtNotConfigured
 	}
@@ -353,7 +355,8 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
-	data, err := bepusdtPostWithConfig(ctx, "/api/v1/order/create-transaction", body, true)
+	cfg := setting.GetBEpusdtSetting()
+	data, err := bepusdtPostWithConfig(ctx, "/api/v1/order/create-transaction", body, true, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -387,6 +390,25 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 	if actual.LessThan(req.AmountUSD) || actual.GreaterThan(req.AmountUSD.Add(decimal.NewFromInt(10))) {
 		return nil, fmt.Errorf("bepusdt returned out-of-range actual_amount %s for order amount %s USD", actual.String(), req.AmountUSD.String())
 	}
+	if req.VerifyOrder && (parsed.TradeType == "" || parsed.Fiat == "") {
+		endpoint, err := url.Parse(strings.TrimSpace(cfg.BaseURL))
+		if err != nil {
+			return nil, err
+		}
+		info, err := fetchBEpusdtPayInfo(ctx, endpoint, parsed.TradeId)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errBEpusdtCreateInfoUnavailable, err)
+		}
+		fiat, fiatErr := decimalFromJSON(info.Money)
+		paid, paidErr := decimalFromJSON(info.ActualAmount)
+		if info.OrderID != req.OrderID || info.TradeID != parsed.TradeId ||
+			info.TradeType != req.TradeType || info.Fiat != "USD" ||
+			!bepusdtTokenMatches(req.TradeType, info.Token, parsed.Token) ||
+			fiatErr != nil || !fiat.Equal(req.AmountUSD) || paidErr != nil || !paid.Equal(actual) {
+			return nil, fmt.Errorf("%w: conflicting checkout details", errBEpusdtCreateInfoUnavailable)
+		}
+		parsed.Status = *info.Status
+	}
 	expires := parseBEpusdtExpirationSeconds(parsed.ExpirationTime)
 	expireAt := int64(0)
 	if parsed.Status == 0 || parsed.Status == 1 {
@@ -400,7 +422,8 @@ func CreateBEpusdtOrderContext(ctx context.Context, req BEpusdtCreateRequest) (*
 		Address:      parsed.Token,
 		ActualAmount: actual,
 		ExpireAt:     expireAt,
-		PaymentURL:   normalizeBEpusdtPaymentURL(parsed.PaymentURL, setting.GetBEpusdtSetting().BaseURL),
+		PaymentURL:   normalizeBEpusdtPaymentURL(parsed.PaymentURL, cfg.BaseURL),
+		GatewayBase:  strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		Status:       parsed.Status,
 	}, nil
 }
@@ -448,7 +471,7 @@ func CancelBEpusdtOrderContext(parentCtx context.Context, tradeId string) error 
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
-	_, err := bepusdtPostWithConfig(ctx, "/api/v1/order/cancel-transaction", map[string]any{"trade_id": tradeId}, false)
+	_, err := bepusdtPostWithConfig(ctx, "/api/v1/order/cancel-transaction", map[string]any{"trade_id": tradeId}, false, setting.GetBEpusdtSetting())
 	if err == nil {
 		return nil
 	}

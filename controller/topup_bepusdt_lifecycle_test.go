@@ -101,7 +101,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 	assert.Equal(t, int64(1), orphans)
 
 	// Valid callback with block_transaction_id credits cleanly.
-	w2 := sendNotify(map[string]any{
+	voucher := map[string]any{
 		"trade_id":             "BEP_TRADE_1",
 		"order_id":             "EPU_CB_TEST",
 		"amount":               10.0,
@@ -109,12 +109,21 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 		"token":                "TValidAddr",
 		"block_transaction_id": "0xabc999",
 		"status":               2,
-	})
+	}
+	wRetry := sendNotify(voucher)
+	assert.Equal(t, http.StatusInternalServerError, wRetry.Code)
+	delete(voucher, "signature")
+	voucher["trade_type"] = "usdt.trc20"
+	w2 := sendNotify(voucher)
 	assert.Equal(t, http.StatusOK, w2.Code)
 	assert.Equal(t, "ok", w2.Body.String())
 
 	require.NoError(t, db.Where("trade_no = ?", "EPU_CB_TEST").First(&top).Error)
 	assert.Equal(t, common.TopUpStatusSuccess, top.Status)
+	assert.Equal(t, "0xabc999", top.PaidTxHash)
+	delete(voucher, "signature")
+	delete(voucher, "trade_type")
+	assert.Equal(t, "ok", sendNotify(voucher).Body.String())
 
 	// C-P2-03: Official BEpusdt statuses 4(canceled), 5(confirming), 6(failed) record events and reply 200 ok without crediting.
 	seedPendingTopup(t, db, 71, "EPU_CB_STATES", model.PaymentProviderAdtyBEpusdt, "usdt.trc20", "wallet_topup",
@@ -158,6 +167,7 @@ func TestBEpusdtNotifyRequiresBlockTxHashAndCreditsValidCallback(t *testing.T) {
 		"actual_amount":        0.01,
 		"token":                "TValidAddr",
 		"block_transaction_id": "0xfloor999",
+		"trade_type":           "usdt.trc20",
 		"status":               2,
 	})
 	assert.Equal(t, http.StatusOK, wFloor.Code)
