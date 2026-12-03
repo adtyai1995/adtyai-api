@@ -23,6 +23,7 @@ func TestArchivedOwnerAllowlistKeepsFiveCapabilities(t *testing.T) {
 	}
 
 	denied := []struct{ method, path string }{
+		{http.MethodGet, "/api/user/self/groups"},
 		{http.MethodPut, "/api/user/setting"},
 		{http.MethodGet, "/api/adty/notifications"},
 		{http.MethodGet, "/api/adty/badges"},

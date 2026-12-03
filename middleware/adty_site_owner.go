@@ -101,7 +101,9 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 			fullPath == prefix || strings.HasPrefix(fullPath, prefix+"/")
 	}
 	// Item 2: Account security, auth, step-up verification, and self-deletion.
-	if matchPrefix("/api/user/self") ||
+	if rawPath == "/api/user/self" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete) ||
+		rawPath == "/api/user/self/deletion-code" && method == http.MethodPost ||
+		rawPath == "/api/user/self/delete-precheck" && method == http.MethodGet ||
 		matchPrefix("/api/user/2fa") ||
 		matchPrefix("/api/user/sessions") ||
 		matchPrefix("/api/user/auth") ||
