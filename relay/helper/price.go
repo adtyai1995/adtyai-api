@@ -182,7 +182,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	if err != nil {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s billing expr run failed: %w", billingModelName, err)
 	}
-	modelPriceDec := trace.CostDec.Div(decimal.NewFromInt(1_000_000))
+	modelPriceDec := trace.CostDec.Shift(-6)
 	if modelPriceDec.IsNegative() {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s billing expr produced a negative price", billingModelName)
 	}
@@ -331,7 +331,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	}
 
 	// Expression coefficients are $/1M tokens prices; convert to quota the same way per-call billing does.
-	quotaBeforeGroupDec := trace.CostDec.Div(decimal.NewFromInt(1_000_000)).Mul(common.QuotaPerUnitDecimal())
+	quotaBeforeGroupDec := trace.CostDec.Shift(-6).Mul(common.QuotaPerUnitDecimal())
 	// Scale the reservation, preserving the expression's context-length tier
 	// and leaving actual settlement and fixed request prices unchanged.
 	if trace.BillingUnit != billingexpr.BillingUnitRequest {

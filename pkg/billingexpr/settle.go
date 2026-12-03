@@ -48,7 +48,7 @@ func quotaConversionDecimal(exprOutput decimal.Decimal, snap *BillingSnapshot) d
 	if snap != nil && snap.TaskUsageBilling {
 		return exprOutput.Mul(unit)
 	}
-	return exprOutput.Mul(unit).Div(decimal.NewFromInt(1_000_000))
+	return exprOutput.Mul(unit).Shift(-6)
 }
 
 // ComputeTieredQuota runs the Expr from a frozen BillingSnapshot against

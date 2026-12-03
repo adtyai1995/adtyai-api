@@ -50,7 +50,7 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		if snap.QuotaPerUnit != 0 && snap.QuotaPerUnit != float64(common.FixedQuotaPerUnit) {
 			common.SysError(common.LogText("ignoring non-standard image billing snapshot quota_per_unit=%v; enforcing fixed %d", snap.QuotaPerUnit, common.FixedQuotaPerUnit))
 		}
-		beforeGroupDec := trace.CostDec.Div(decimal.NewFromInt(1_000_000)).Mul(unitDec)
+		beforeGroupDec := trace.CostDec.Shift(-6).Mul(unitDec)
 		if trace.BillingUnit != billingexpr.BillingUnitRequest && snap.PreConsumeMultiplier != 0 {
 			multDec, ok := safeDecimalFromFiniteFloat(snap.PreConsumeMultiplier)
 			if !ok || !multDec.IsPositive() {
