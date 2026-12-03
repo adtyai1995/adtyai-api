@@ -140,6 +140,7 @@ func RunAdtySiteSettlementOnce(now time.Time) (int, error) {
 // settlePendingAdtySiteEarningDailies settles any legacy/converted pending rows in
 // adty_site_earning_dailies (kind usage/refund) for siteID (or all sites when siteID == 0),
 // ensuring converted-skipped or fallback daily rows are never stranded or block archived margin refunds.
+// Callers must already hold acquireAdtyHourlySettlementLock().
 func settlePendingAdtySiteEarningDailies(siteID int, now time.Time) error {
 	if model.DB == nil {
 		return nil
@@ -167,7 +168,7 @@ func settlePendingAdtySiteEarningDailies(siteID int, now time.Time) error {
 	var firstErr error
 	nowUnix := now.Unix()
 	for _, sid := range siteIDs {
-		if _, sErr := settleAdtySite(sid, cutoff, nowUnix); sErr != nil {
+		if _, sErr := settleAdtySiteLocked(sid, cutoff, nowUnix); sErr != nil {
 			common.SysError(common.LogText("settle pending daily earnings failed site=%d: %s", sid, sErr.Error()))
 			if firstErr == nil {
 				firstErr = sErr
@@ -180,6 +181,14 @@ func settlePendingAdtySiteEarningDailies(siteID int, now time.Time) error {
 // settleAdtySite 结算一个站：先在锁外完成对账预检（避免持有 adty_sites 行锁期间扫描日志/事件），
 // 再锁站点和收益账户，汇总到期的行。
 func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
+	return settleAdtySiteWithLock(siteId, cutoff, now, false)
+}
+
+func settleAdtySiteLocked(siteId int, cutoff string, now int64) (bool, error) {
+	return settleAdtySiteWithLock(siteId, cutoff, now, true)
+}
+
+func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlementLock bool) (bool, error) {
 	// Unlocked pre-check: reconcile usage earnings without holding FOR UPDATE lock on adty_sites.
 	var preSite model.AdtySite
 	if err := model.DB.Select("id", "status", "settle_hold_reason").Where("id = ?", siteId).First(&preSite).Error; err != nil {
@@ -368,7 +377,13 @@ func settleAdtySite(siteId int, cutoff string, now int64) (bool, error) {
 		return nil
 	})
 	if err == nil && clearedReviewHold {
-		if _, recErr := reconcileDeferredPartnerHoursForReferrer(siteId, now); recErr != nil {
+		var recErr error
+		if holdingSettlementLock {
+			_, recErr = reconcileDeferredPartnerHoursForReferrerLocked(siteId, now)
+		} else {
+			_, recErr = reconcileDeferredPartnerHoursForReferrer(siteId, now)
+		}
+		if recErr != nil {
 			common.SysError(common.LogText("daily site settlement deferred partner reconciliation failed site=%d: %s", siteId, recErr.Error()))
 		}
 	}
