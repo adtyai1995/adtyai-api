@@ -571,10 +571,10 @@ func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission,
 		days = 0
 	}
 	nowUnix := now.Unix()
+	// Observation starts when coverage completes, not when the row was created.
+	// days == 0 is immediately withdrawable; days > 0 stays covered until the
+	// hourly release job reaches available_at.
 	targetAvailableAt := nowUnix + days*86400
-	if row.CreatedAt > 0 {
-		targetAvailableAt = max(row.CreatedAt+days*86400, nowUnix)
-	}
 	row.Status = model.AdtySiteCommissionCovered
 	row.ObservationDays = days
 	row.CoveredAt = nowUnix
