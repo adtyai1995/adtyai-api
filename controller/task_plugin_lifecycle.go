@@ -199,12 +199,21 @@ func SetTaskPluginStatus(c *gin.Context) {
 		id     int
 		status int
 	}
+	type unboundChannelRollback struct {
+		id             int
+		restorePrimary bool
+		restoreExtend  bool
+	}
 	var rolledBackDisabled []disabledChannelRollback
+	var rolledBackUnbound []unboundChannelRollback
 	restoreCascadedChannels := func() {
 		for _, item := range rolledBackDisabled {
 			_, _ = model.UpdateChannelStatusWithError(item.id, "", item.status, "rollback failed task plugin status change")
 		}
-		if len(rolledBackDisabled) > 0 {
+		for _, item := range rolledBackUnbound {
+			_ = model.RestoreTaskPluginBinding(item.id, key, item.restorePrimary, item.restoreExtend)
+		}
+		if len(rolledBackDisabled) > 0 || len(rolledBackUnbound) > 0 {
 			_ = model.RefreshChannelCache()
 			model.InvalidatePricingCache()
 		}
@@ -231,7 +240,7 @@ func SetTaskPluginStatus(c *gin.Context) {
 				if channel.Type == constant.ChannelTypeNewAPI {
 					// A gateway channel also carries ordinary traffic, so the
 					// cascade only drops this plugin from its bindings.
-					unbound, unbindErr := model.UnbindTaskPlugin(channel.Id, key)
+					removedPrimary, removedExtend, unbound, unbindErr := model.UnbindTaskPluginWithRollback(channel.Id, key)
 					if unbindErr != nil {
 						restoreCascadedChannels()
 						common.ApiError(c, unbindErr)
@@ -239,6 +248,11 @@ func SetTaskPluginStatus(c *gin.Context) {
 					}
 					if unbound {
 						unboundChannels++
+						rolledBackUnbound = append(rolledBackUnbound, unboundChannelRollback{
+							id:             channel.Id,
+							restorePrimary: removedPrimary,
+							restoreExtend:  removedExtend,
+						})
 					}
 					continue
 				}

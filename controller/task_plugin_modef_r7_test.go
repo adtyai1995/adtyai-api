@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/service"
@@ -204,4 +206,117 @@ func TestModeF_R7_P2_03_FactoryReEnableAndDeleteFallbackPreflightConflict(t *tes
 	stillThere, err := model.GetTaskPluginVersion("kling-r7", "2.0.0")
 	require.NoError(t, err)
 	assert.NotNil(t, stillThere, "override must not be deleted when fallback preflight fails")
+}
+
+func TestModeF_R8_P2_02_CascadeRollbackRestoresUnboundGatewayChannel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(
+		&model.Option{},
+		&model.User{},
+		&model.TwoFA{},
+		&model.UserSession{},
+		&model.AuthFlow{},
+		&model.TaskPlugin{},
+		&model.Channel{},
+		&model.Task{},
+	))
+
+	prevDB := model.DB
+	prevRedis := common.RedisEnabled
+	prevOptMap := common.OptionMap
+	prevSecret := common.SessionSecret
+	prevRegistry := jsplugin.DefaultRegistry
+	prevDisabled := setting.GetTaskPluginDisabledFactoryKeys()
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{}
+	common.OptionMapRWMutex.Unlock()
+	common.RedisEnabled = false
+	if common.SessionSecret == "" {
+		common.SessionSecret = "test-session-secret-r8-cascade"
+	}
+	model.DB = db
+
+	reg := jsplugin.NewRegistry()
+	jsplugin.DefaultRegistry = reg
+	t.Cleanup(func() {
+		jsplugin.DefaultRegistry = prevRegistry
+		_ = setting.SetTaskPluginDisabledFactoryKeysOption(prevDisabled)
+		model.DB = prevDB
+		common.RedisEnabled = prevRedis
+		common.SessionSecret = prevSecret
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = prevOptMap
+		common.OptionMapRWMutex.Unlock()
+		if sqlDB, e := db.DB(); e == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	require.NoError(t, db.Create(&model.TaskPlugin{
+		Key:     "kling-r7",
+		Version: "1.0.0",
+		Source:  model.LongText(modeFR7FactoryKlingPluginJS),
+		Active:  true,
+		Enabled: true,
+	}).Error)
+
+	gwCh := &model.Channel{
+		Name:   "Gateway-R8",
+		Type:   constant.ChannelTypeNewAPI,
+		Status: common.ChannelStatusEnabled,
+		Key:    "sk-gw",
+	}
+	gwCh.SetSetting(dto.ChannelSettings{
+		TaskPluginKey:        "kling-r7",
+		TaskExtendPluginKeys: []string{"other-plugin", "kling-r7"},
+	})
+	require.NoError(t, db.Create(gwCh).Error)
+
+	// Verify UnbindTaskPluginWithRollback + RestoreTaskPluginBinding round-trip preserves unrelated keys.
+	removedPrimary, removedExtend, changed, err := model.UnbindTaskPluginWithRollback(gwCh.Id, "kling-r7")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.True(t, removedPrimary)
+	assert.True(t, removedExtend)
+
+	var afterUnbind model.Channel
+	require.NoError(t, db.First(&afterUnbind, gwCh.Id).Error)
+	assert.False(t, afterUnbind.GetSetting().BindsTaskPlugin("kling-r7"))
+	assert.Contains(t, afterUnbind.GetSetting().TaskExtendPluginKeys, "other-plugin")
+
+	require.NoError(t, model.RestoreTaskPluginBinding(gwCh.Id, "kling-r7", removedPrimary, removedExtend))
+	var afterRestore model.Channel
+	require.NoError(t, db.First(&afterRestore, gwCh.Id).Error)
+	assert.Equal(t, "kling-r7", afterRestore.GetSetting().TaskPluginKey)
+	assert.Contains(t, afterRestore.GetSetting().TaskExtendPluginKeys, "kling-r7")
+	assert.Contains(t, afterRestore.GetSetting().TaskExtendPluginKeys, "other-plugin")
+
+	// End-to-end SetTaskPluginStatus failure (missing TaskPlugin row causes SetTaskPluginEnabled
+	// to fail after the cascade loop already unbound gwCh) must roll back the unbound NewAPI
+	// gateway channel binding.
+	require.NoError(t, db.Where("key = ?", "kling-r7").Delete(&model.TaskPlugin{}).Error)
+	rootAuth := seedEpayAdminRootAuth(t, db)
+	proof := rootAuth.issueProof(t, service.TaskPluginWriteOperation("status", "kling-r7"))
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "key", Value: "kling-r7"}}
+	req := httptest.NewRequest(http.MethodPut, "/api/task_plugins/kling-r7/status?cascade=true", bytes.NewBufferString(`{"enabled":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+	rootAuth.apply(c, proof)
+
+	SetTaskPluginStatus(c)
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, false, resp["success"], "expected SetTaskPluginEnabled failure to trigger cascade rollback: %s", w.Body.String())
+
+	var rolledBack model.Channel
+	require.NoError(t, db.First(&rolledBack, gwCh.Id).Error)
+	assert.Equal(t, "kling-r7", rolledBack.GetSetting().TaskPluginKey, "gateway channel primary plugin binding must be restored on rollback")
+	assert.Contains(t, rolledBack.GetSetting().TaskExtendPluginKeys, "kling-r7", "gateway channel extend plugin binding must be restored on rollback")
+	assert.Contains(t, rolledBack.GetSetting().TaskExtendPluginKeys, "other-plugin")
 }

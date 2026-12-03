@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -52,7 +54,16 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 		if _, reserved := reservedBillableToolNames[functionName]; reserved || operation_setting.IsBuiltInToolPriceKey(functionName) {
 			return
 		}
-		if operation_setting.GetToolPriceForModel(functionName, info.GetBillingModelName()) <= 0 {
+		if info.FrozenToolPrices != nil {
+			raw, ok := info.FrozenToolPrices[functionName]
+			if !ok {
+				return
+			}
+			v, parseErr := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+			if parseErr != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+				return
+			}
+		} else if operation_setting.GetToolPriceForModel(functionName, info.GetBillingModelName()) <= 0 {
 			return
 		}
 		info.incrementBillableToolCall(functionName)

@@ -114,13 +114,17 @@ func AdtyFreezeRequestPriceSnapshot(c *gin.Context, info *relaycommon.RelayInfo)
 	if _, exists := c.Get(adtyFrozenPriceDataContextKey); !exists {
 		c.Set(adtyFrozenPriceDataContextKey, clonePriceData(info.PriceData))
 	}
-	if AdtyFrozenPriceSnapshot(c) != nil {
+	if existing := AdtyFrozenPriceSnapshot(c); existing != nil {
+		if info.FrozenToolPrices == nil && existing.ToolPrices != nil {
+			info.FrozenToolPrices = existing.ToolPrices
+		}
 		return
 	}
 	snap := buildRequestPriceSnapshot(c, info)
 	if snap == nil || !snap.HasOfficialFields() {
 		return
 	}
+	info.FrozenToolPrices = snap.ToolPrices
 	c.Set(AdtyPriceSnapshotContextKey, snap)
 }
 
@@ -147,7 +151,11 @@ func AdtyRefreshFrozenPriceSnapshotForGroup(c *gin.Context, info *relaycommon.Re
 		if prev.BusinessTimezone != "" && snap.BusinessTimezone == "" {
 			snap.BusinessTimezone = prev.BusinessTimezone
 		}
+		if prev.ToolPrices != nil {
+			snap.ToolPrices = prev.ToolPrices
+		}
 	}
+	info.FrozenToolPrices = snap.ToolPrices
 	c.Set(AdtyPriceSnapshotContextKey, snap)
 }
 

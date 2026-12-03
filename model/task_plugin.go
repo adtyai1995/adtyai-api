@@ -104,20 +104,58 @@ func ListActiveTaskPluginHasIcon(keys []string) (map[string]bool, error) {
 // whether the channel changed. A New API gateway channel keeps serving its other
 // plugins and its ordinary traffic.
 func UnbindTaskPlugin(channelID int, key string) (bool, error) {
+	_, _, changed, err := UnbindTaskPluginWithRollback(channelID, key)
+	return changed, err
+}
+
+// UnbindTaskPluginWithRollback removes one plugin from a channel's bindings and
+// returns whether the primary key and/or extend list contained key so callers
+// can restore the exact removed bindings on mid-operation rollback.
+func UnbindTaskPluginWithRollback(channelID int, key string) (removedPrimary, removedExtend, changed bool, err error) {
 	channel, err := GetChannelById(channelID, false)
 	if err != nil {
-		return false, err
+		return false, false, false, err
 	}
 	setting := channel.GetSetting()
 	if !setting.BindsTaskPlugin(key) {
-		return false, nil
+		return false, false, false, nil
 	}
 	if setting.TaskPluginKey == key {
 		setting.TaskPluginKey = ""
+		removedPrimary = true
 	}
+	beforeExtend := len(setting.TaskExtendPluginKeys)
 	setting.TaskExtendPluginKeys = slices.DeleteFunc(setting.TaskExtendPluginKeys, func(bound string) bool { return bound == key })
+	removedExtend = len(setting.TaskExtendPluginKeys) != beforeExtend
 	channel.SetSetting(setting)
-	return true, DB.Model(&Channel{}).Where("id = ?", channelID).Update("setting", channel.Setting).Error
+	return removedPrimary, removedExtend, true, DB.Model(&Channel{}).Where("id = ?", channelID).Update("setting", channel.Setting).Error
+}
+
+// RestoreTaskPluginBinding re-attaches a previously unbound plugin key onto a
+// channel's primary and/or extend task plugin bindings during rollback.
+func RestoreTaskPluginBinding(channelID int, key string, restorePrimary, restoreExtend bool) error {
+	if !restorePrimary && !restoreExtend {
+		return nil
+	}
+	channel, err := GetChannelById(channelID, false)
+	if err != nil {
+		return err
+	}
+	setting := channel.GetSetting()
+	changed := false
+	if restorePrimary && setting.TaskPluginKey == "" {
+		setting.TaskPluginKey = key
+		changed = true
+	}
+	if restoreExtend && !slices.Contains(setting.TaskExtendPluginKeys, key) {
+		setting.TaskExtendPluginKeys = append(setting.TaskExtendPluginKeys, key)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	channel.SetSetting(setting)
+	return DB.Model(&Channel{}).Where("id = ?", channelID).Update("setting", channel.Setting).Error
 }
 
 // LongText is a string column sized for plugin payloads on PostgreSQL and SQLite (tests).

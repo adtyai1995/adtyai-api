@@ -122,8 +122,6 @@ func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int,
 			if parsed, parseErr := decimal.NewFromString(strings.TrimSpace(raw)); parseErr == nil && !parsed.IsNegative() {
 				price = parsed.InexactFloat64()
 			}
-		} else {
-			price = operation_setting.GetToolPriceForModel(name, modelName)
 		}
 	} else {
 		price = operation_setting.GetToolPriceForModel(name, modelName)

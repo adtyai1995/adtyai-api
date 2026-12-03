@@ -182,6 +182,10 @@ type RelayInfo struct {
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
 	BillingImageCount     *int
+	// FrozenToolPrices holds the admission-time tool price snapshot frozen by
+	// AdtyFreezeRequestPriceSnapshot so mid-request tool price edits never alter
+	// in-flight tool counting or settlement.
+	FrozenToolPrices map[string]string
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
