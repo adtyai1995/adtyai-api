@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -25,8 +26,37 @@ func TestUnfinishedTaskQueriesAtFullProgress(t *testing.T) {
 		assert.NoError(t, db.Migrator().DropTable(&Task{}))
 		assert.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&Task{}))
+	require.NoError(t, db.AutoMigrate(&Task{}, &Option{}))
 	assert.False(t, HasUnfinishedSyncTasks())
+
+	next := func(limit int) []*Task {
+		t.Helper()
+		rows, err := NextUnfinishedTaskPollPage(context.Background(), limit)
+		require.NoError(t, err)
+		return rows
+	}
+
+	t.Run("rotates past running rows and wraps despite new arrivals", func(t *testing.T) {
+		for _, id := range []int64{10, 20, 30} {
+			require.NoError(t, db.Create(&Task{ID: id, TaskID: "rotating", Status: TaskStatusInProgress}).Error)
+		}
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("task_id = ?", "rotating").Delete(&Task{}).Error)
+			require.NoError(t, db.Where("key = ?", AdtyStoreOptionPrefix+"task_poll.cursor").Delete(&Option{}).Error)
+		})
+		first := next(1)
+		require.Len(t, first, 1)
+		require.Equal(t, int64(10), first[0].ID)
+		require.NoError(t, db.Create(&Task{ID: 40, TaskID: "rotating", Status: TaskStatusQueued}).Error)
+		second := next(2)
+		require.Len(t, second, 2)
+		require.Equal(t, int64(20), second[0].ID)
+		require.Equal(t, int64(30), second[1].ID)
+		wrapped := next(4)
+		require.Len(t, wrapped, 4)
+		require.Equal(t, int64(10), wrapped[0].ID)
+		require.Equal(t, int64(40), wrapped[3].ID)
+	})
 
 	const cutoff int64 = 1_800_000_000
 	for _, status := range []TaskStatus{TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusSuccess, TaskStatusFailure} {

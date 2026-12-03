@@ -121,3 +121,27 @@ func TestModeF_R6_P1_03_InitTaskPersistsKeyAndMultiKeyPolling(t *testing.T) {
 	assert.Equal(t, []string{"batch-key-1", "batch-key-2"}, stub.seenKeys)
 	assert.Equal(t, [][]string{{"bt-1"}, {"bt-2"}}, stub.seenIDs)
 }
+
+func TestMissingPinnedPluginDoesNotCallCurrentVersion(t *testing.T) {
+	oldPlatform, oldPinned := GetTaskAdaptorFunc, GetTaskAdaptorForTaskFunc
+	t.Cleanup(func() { GetTaskAdaptorFunc, GetTaskAdaptorForTaskFunc = oldPlatform, oldPinned })
+	current := &stubBatchPollAdaptor{}
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return current }
+	GetTaskAdaptorForTaskFunc = func(*model.Task, constant.TaskPlatform) TaskPollingAdaptor { return nil }
+
+	task := &model.Task{TaskID: "missing-pin", ID: 11, ChannelId: 7, Status: model.TaskStatusQueued,
+		PrivateData: model.TaskPrivateData{Execution: &model.TaskExecutionSnapshot{
+			TaskPlugin: &model.TaskPluginSnapshot{Key: "plugin", Version: "1"},
+		}},
+	}
+	require.Nil(t, ResolveTaskPollingAdaptor(task, task.Platform))
+	require.Same(t, current, ResolveTaskPollingAdaptor(&model.Task{}, task.Platform))
+
+	ctx := context.Background()
+	tasks := map[string]*model.Task{"11": task}
+	ch := &model.Channel{Id: 7, Type: constant.ChannelTypeTaskPlugin, Key: "test"}
+	require.ErrorContains(t, updateVideoSingleTask(ctx, current, ch, "11", tasks), "pinned task plugin")
+	DispatchPlatformUpdate(ctx, task.Platform, map[int][]string{7: {"11"}}, tasks)
+	require.Empty(t, current.seenIDs)
+	require.Equal(t, model.TaskStatus(model.TaskStatusQueued), task.Status)
+}

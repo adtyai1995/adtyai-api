@@ -149,10 +149,7 @@ func resolveTaskPluginForTaskRetrieve(task *model.Task) (*pluginruntime.LoadedPl
 		return nil, nil, false
 	}
 	generation := pluginruntime.DefaultRegistry.Generation()
-	if plugin, ok := relay.ResolveTaskPluginForTask(task, task.Platform); ok && plugin != nil {
-		return plugin, generation, true
-	}
-	plugin, ok := relay.ResolveTaskPluginForPlatform(generation, task.Platform)
+	plugin, ok := relay.ResolveTaskPluginForTask(task, task.Platform)
 	return plugin, generation, ok
 }
 

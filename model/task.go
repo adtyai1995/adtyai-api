@@ -187,6 +187,13 @@ type TaskPluginSnapshot struct {
 	Generation uint64                    `json:"generation"`
 }
 
+func (t *Task) TaskPluginSnapshot() *TaskPluginSnapshot {
+	if t == nil || t.PrivateData.Execution == nil {
+		return nil
+	}
+	return t.PrivateData.Execution.TaskPlugin
+}
+
 type TaskPluginAuthorSnapshot struct {
 	Name string `json:"name"`
 	URL  string `json:"url,omitempty"`
@@ -385,28 +392,71 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return out
 }
 
-func GetAllUnFinishSyncTasks(limit int) []*Task {
-	var tasks []*Task
-	var err error
-	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = taskWithoutBillingReviewScope(DB).
+func unfinishedPollTasks(db *gorm.DB) *gorm.DB {
+	return taskWithoutBillingReviewScope(db.Model(&Task{})).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
 		Where("billing_initial_pending = ? AND billing_pending = ?", false, false).
-		Where("status != ?", TaskStatusFailure).
-		Where("status != ?", TaskStatusSuccess).
-		Limit(limit).
-		Order("id").
-		Find(&tasks).Error
-	if err != nil {
+		Where("status NOT IN ?", []TaskStatus{TaskStatusFailure, TaskStatusSuccess})
+}
+
+func GetAllUnFinishSyncTasks(limit int) []*Task {
+	var tasks []*Task
+	if err := unfinishedPollTasks(DB).Order("id").Limit(limit).Find(&tasks).Error; err != nil {
 		return nil
 	}
-	out := tasks[:0]
-	for _, t := range tasks {
-		if t != nil && strings.TrimSpace(t.PrivateData.BillingReviewReason) == "" {
-			out = append(out, t)
+	filtered := tasks[:0]
+	for _, task := range tasks {
+		if task != nil && strings.TrimSpace(task.PrivateData.BillingReviewReason) == "" {
+			filtered = append(filtered, task)
 		}
 	}
-	return out
+	return filtered
+}
+
+// NextUnfinishedTaskPollPage rotates through a bounded snapshot of IDs. A
+// persisted cursor survives restarts and hands off between scheduler nodes.
+// A new task joins the next sweep, so continuous arrivals cannot delay a wrap.
+func NextUnfinishedTaskPollPage(ctx context.Context, limit int) ([]*Task, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	const key = AdtyStoreOptionPrefix + "task_poll.cursor"
+	type cursor struct {
+		After   int64 `json:"after"`
+		Through int64 `json:"through"`
+	}
+	var tasks []*Task
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var page cursor
+		if _, err := ReadOptionStoreJSONForUpdate(tx, key, &page); err != nil {
+			return err
+		}
+		if page.Through == 0 {
+			if err := tx.Model(&Task{}).Select("COALESCE(MAX(id), 0)").Scan(&page.Through).Error; err != nil {
+				return err
+			}
+		}
+		if err := unfinishedPollTasks(tx).Where("id > ? AND id <= ?", page.After, page.Through).
+			Order("id").Limit(limit).Find(&tasks).Error; err != nil {
+			return err
+		}
+		if len(tasks) == limit && tasks[len(tasks)-1].ID < page.Through {
+			page.After = tasks[len(tasks)-1].ID
+		} else {
+			page = cursor{}
+		}
+		return WriteOptionStoreJSON(tx, key, page)
+	})
+	if err != nil {
+		return nil, err
+	}
+	filtered := tasks[:0]
+	for _, task := range tasks {
+		if task != nil && strings.TrimSpace(task.PrivateData.BillingReviewReason) == "" {
+			filtered = append(filtered, task)
+		}
+	}
+	return filtered, nil
 }
 
 // HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is

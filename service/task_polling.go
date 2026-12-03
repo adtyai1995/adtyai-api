@@ -98,9 +98,14 @@ var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
 var GetTaskAdaptorForTaskFunc func(task *model.Task, platform constant.TaskPlatform) TaskPollingAdaptor
 
 func ResolveTaskPollingAdaptor(task *model.Task, platform constant.TaskPlatform) TaskPollingAdaptor {
-	if task != nil && task.PrivateData.Execution != nil && task.PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
-		if pinned := GetTaskAdaptorForTaskFunc(task, platform); pinned != nil {
-			return pinned
+	if snapshot := task.TaskPluginSnapshot(); snapshot != nil {
+		if GetTaskAdaptorForTaskFunc != nil {
+			if adaptor := GetTaskAdaptorForTaskFunc(task, platform); adaptor != nil {
+				return adaptor
+			}
+		}
+		if snapshot.Version != "" {
+			return nil
 		}
 	}
 	if GetTaskAdaptorFunc != nil {
@@ -232,7 +237,11 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 
 	common.SysLog(common.LogText("task progress polling started"))
 	sweepTimedOutTasks(ctx)
-	allTasks := model.GetAllUnFinishSyncTasks(constant.TaskQueryLimit)
+	allTasks, err := model.NextUnfinishedTaskPollPage(ctx, constant.TaskQueryLimit)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("failed to select async task polling page: %s", err.Error()))
+		return summary
+	}
 	summary.UnfinishedTasks = len(allTasks)
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
 	for _, t := range allTasks {
@@ -305,14 +314,14 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 	for channelID, taskIds := range taskChannelM {
 		for _, id := range taskIds {
 			isBatch := defaultIsBatch
-			if t := taskM[id]; t != nil && t.PrivateData.Execution != nil && t.PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
-				if pinned := GetTaskAdaptorForTaskFunc(t, t.Platform); pinned != nil {
-					if pb, ok := pinned.(BatchTaskPollingAdaptor); ok && pb.FetchMode() == "batch" {
-						isBatch = true
-					} else {
-						isBatch = false
-					}
+			if task := taskM[id]; task.TaskPluginSnapshot() != nil {
+				pinned := ResolveTaskPollingAdaptor(task, task.Platform)
+				if pinned == nil {
+					logger.LogWarn(ctx, common.LogText("task %s is waiting for its pinned plugin version", task.TaskID))
+					continue
 				}
+				batch, ok := pinned.(BatchTaskPollingAdaptor)
+				isBatch = ok && batch.FetchMode() == "batch"
 			}
 			if isBatch {
 				batchTaskChannelM[channelID] = append(batchTaskChannelM[channelID], id)
@@ -486,31 +495,20 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	if len(tasks) == 0 {
 		return nil
 	}
-	// The channel type tells plugin adaptors whether the upstream is another
-	// New API gateway, the same signal submission derives from the request.
-	initialKey, _ := ResolveTaskChannelPollKey(ch, "")
-	info := &relaycommon.RelayInfo{}
-	info.ChannelMeta = &relaycommon.ChannelMeta{
-		ChannelType:     ch.Type,
-		ChannelId:       ch.Id,
-		ChannelBaseUrl:  baseURL,
-		ChannelSetting:  ch.GetSetting(),
-		HeadersOverride: ch.GetHeaderOverride(),
-	}
-	info.ApiKey = initialKey
-	if len(tasks) > 0 && tasks[0] != nil && tasks[0].PrivateData.Execution != nil && tasks[0].PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
-		if pinned := GetTaskAdaptorForTaskFunc(tasks[0], tasks[0].Platform); pinned != nil {
-			if pinnedBatch, ok := pinned.(BatchTaskPollingAdaptor); ok && pinnedBatch.FetchMode() == "batch" {
-				adaptor = pinnedBatch
-			} else {
-				pinned.Init(info)
-				for _, taskID := range taskIds {
-					if err := updateVideoSingleTask(ctx, pinned, ch, taskID, taskM); err != nil {
-						logger.LogError(ctx, common.LogText("Failed to update pinned task %s: %s", taskID, err.Error()))
-					}
+	if task := tasks[0]; task.TaskPluginSnapshot() != nil {
+		pinned := ResolveTaskPollingAdaptor(task, task.Platform)
+		if pinned == nil {
+			return fmt.Errorf("pinned task plugin version unavailable for task %s", task.TaskID)
+		}
+		if pinnedBatch, ok := pinned.(BatchTaskPollingAdaptor); ok && pinnedBatch.FetchMode() == "batch" {
+			adaptor = pinnedBatch
+		} else {
+			for _, taskID := range taskIds {
+				if err := updateVideoSingleTask(ctx, pinned, ch, taskID, taskM); err != nil {
+					logger.LogError(ctx, common.LogText("Failed to update pinned task %s: %s", taskID, err.Error()))
 				}
-				return nil
 			}
+			return nil
 		}
 	}
 	if adaptor == nil {
@@ -825,21 +823,19 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return nil
 	}
 	key, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
-	if task.PrivateData.Execution != nil && task.PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
-		if pinned := GetTaskAdaptorForTaskFunc(task, task.Platform); pinned != nil {
-			info := &relaycommon.RelayInfo{
-				ChannelMeta: &relaycommon.ChannelMeta{
-					ChannelType:     ch.Type,
-					ChannelId:       ch.Id,
-					ChannelBaseUrl:  baseURL,
-					ChannelSetting:  ch.GetSetting(),
-					HeadersOverride: ch.GetHeaderOverride(),
-				},
-			}
-			info.ApiKey = key
-			pinned.Init(info)
-			adaptor = pinned
+	if task.TaskPluginSnapshot() != nil {
+		adaptor = ResolveTaskPollingAdaptor(task, task.Platform)
+		if adaptor == nil {
+			return fmt.Errorf("pinned task plugin version unavailable for task %s", task.TaskID)
 		}
+		adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:     ch.Type,
+			ChannelId:       ch.Id,
+			ChannelBaseUrl:  baseURL,
+			ChannelSetting:  ch.GetSetting(),
+			HeadersOverride: ch.GetHeaderOverride(),
+			ApiKey:          key,
+		}})
 	}
 	if adaptor == nil {
 		return fmt.Errorf("video adaptor not found")

@@ -164,10 +164,9 @@ func ResolveTaskPluginVersion(key, version string) (*pluginruntime.LoadedPlugin,
 }
 
 func ResolveTaskPluginForTask(task *model.Task, fallbackPlatform constant.TaskPlatform) (*pluginruntime.LoadedPlugin, bool) {
-	if task != nil && task.PrivateData.Execution != nil && task.PrivateData.Execution.TaskPlugin != nil {
-		tp := task.PrivateData.Execution.TaskPlugin
-		if plugin, ok := ResolveTaskPluginVersion(tp.Key, tp.Version); ok && plugin != nil {
-			return plugin, true
+	if tp := task.TaskPluginSnapshot(); tp != nil {
+		if tp.Version != "" {
+			return ResolveTaskPluginVersion(tp.Key, tp.Version)
 		}
 		if tp.Key != "" {
 			if plugin, ok := pluginruntime.DefaultRegistry.Generation().Get(tp.Key); ok && plugin != nil {
