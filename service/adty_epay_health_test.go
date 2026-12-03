@@ -249,31 +249,29 @@ func TestEpayFollowUpCanceledFailedRecoveryOrphanClosingAndTeamHTTP(t *testing.T
 	assert.Equal(t, 2, queryCounts["EPY_TEAM_HTTPS"], "retryable team-query orphan should continue retrying")
 }
 
-func TestUserCancelDoesNotIncrementEpayUnpaidStreak(t *testing.T) {
+func TestConfirmedCancellationCountsOnceAndRollsBackWithChannel(t *testing.T) {
 	db := setupEpayHealthTestDB(t)
-
-	// User-initiated cancellations have no unpaid-streak hook (prevents single-user channel DoS);
-	// only expired orders advance unpaid_streak via countAdtyEpayUnpaid.
-
-	ch := &model.AdtyEpayChannel{
-		Name: "StreakCh", GatewayURL: "https://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
-		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI,
-		Status: model.AdtyEpayStatusEnabled, UnpaidThreshold: 2,
-	}
+	ch := &model.AdtyEpayChannel{Name: "streak", Status: model.AdtyEpayStatusEnabled, UnpaidThreshold: 2}
 	require.NoError(t, db.Create(ch).Error)
-
-	require.NoError(t, db.Create(&model.PaymentOrder{
-		TradeNo: "EPY_EXP_1", UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
-		ChannelId: ch.Id, Status: common.TopUpStatusExpired,
-	}).Error)
-
-	// Expired orders still increment unpaid_streak via AdtyExpiredHook.
-	AdtyExpiredHook([]model.ExpiredAdtyTopUp{{TradeNo: "EPY_EXP_1", Provider: model.PaymentProviderAdtyEpay}})
-
-	updated, err := model.GetAdtyEpayChannel(ch.Id)
+	ord := &model.PaymentOrder{TradeNo: "confirmed-cancel", UserId: 1, Provider: model.PaymentProviderAdtyEpay,
+		ChannelId: ch.Id, ChannelConfigVersion: ch.ConfigVersion, Status: common.TopUpStatusPending}
+	require.NoError(t, db.Create(ord).Error)
+	confirm := func(*model.PaymentOrder) error { return nil }
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_streak BEFORE UPDATE OF unpaid_streak ON adty_epay_channels BEGIN SELECT RAISE(ABORT, 'test error'); END").Error)
+	_, err := model.CancelAdtyTopUpAfterLock(ord.TradeNo, 1, confirm)
+	require.Error(t, err)
+	require.NoError(t, db.First(ord, ord.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, ord.Status)
+	require.False(t, ord.UnpaidCounted)
+	require.NoError(t, db.Exec("DROP TRIGGER fail_streak").Error)
+	_, err = model.CancelAdtyTopUpAfterLock(ord.TradeNo, 1, confirm)
 	require.NoError(t, err)
-	assert.Equal(t, 1, updated.UnpaidStreak)
-	assert.Equal(t, model.AdtyEpayStatusEnabled, updated.Status)
+	_, err = model.CancelAdtyTopUpAfterLock(ord.TradeNo, 1, confirm)
+	require.Error(t, err)
+	require.NoError(t, db.First(ch, ch.Id).Error)
+	require.NoError(t, db.First(ord, ord.Id).Error)
+	require.True(t, ord.UnpaidCounted)
+	require.Equal(t, 1, ch.UnpaidStreak)
 }
 
 func TestRunAdtyEpayProbesDoesNotReviveBrokenChannelAndRestoresAfterThreeOK(t *testing.T) {
