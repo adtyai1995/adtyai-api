@@ -114,7 +114,27 @@ func PrepareTaskPluginRoute() gin.HandlerFunc {
 			return
 		}
 		if pinned.Route.Type == pluginruntime.RouteTypeQuery {
-			taskID := requestContext.Params[pinned.Route.TaskIDParam]
+			var taskID string
+			if pinned.Route.TaskIDInQuery() {
+				values := requestContext.Query[pinned.Route.TaskIDParam]
+				if len(values) > 1 {
+					abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, fmt.Sprintf("query parameter %q must have a single value", pinned.Route.TaskIDParam))
+					return
+				}
+				if len(values) == 1 {
+					taskID = strings.TrimSpace(values[0])
+				}
+				if taskID == "" {
+					abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, fmt.Sprintf("query parameter %q is required", pinned.Route.TaskIDParam))
+					return
+				}
+			} else {
+				taskID = strings.TrimSpace(requestContext.Params[pinned.Route.TaskIDParam])
+				if taskID == "" {
+					abortTaskPluginRouteErrorDetail(c, http.StatusBadRequest, fmt.Sprintf("path parameter %q is required", pinned.Route.TaskIDParam))
+					return
+				}
+			}
 			logger.LogDebug(
 				c,
 				"task_plugin subsystem=route event=resolved generation=%d plugin=%q kind=query renderer=%q task_count=1 distribute=false",

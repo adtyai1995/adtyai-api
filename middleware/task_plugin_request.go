@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -32,8 +33,17 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 		Query:  make(map[string][]string),
 		Body:   map[string]any{"kind": string(pluginruntime.BodyNone)},
 	}
-	for _, param := range c.Params {
-		requestContext.Params[param.Key] = param.Value
+	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute); exists {
+		if pinned, ok := pinnedValue.(pluginruntime.PinnedRoute); ok {
+			for key, value := range pluginruntime.RouteParams(c.Params, pinned.Route) {
+				requestContext.Params[key] = value
+			}
+		}
+	}
+	if len(requestContext.Params) == 0 {
+		for _, param := range c.Params {
+			requestContext.Params[param.Key] = param.Value
+		}
 	}
 	for key, values := range c.Request.URL.Query() {
 		requestContext.Query[key] = append([]string(nil), values...)
@@ -463,6 +473,7 @@ func renderTaskPluginQuery(
 		tasksByID[task.TaskID] = task
 	}
 	views := make([]dto.TaskView, 0, len(taskIDs))
+	orderedTasks := make([]*model.Task, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
 		if task == nil || !task.ResultRetrievable() {
@@ -483,6 +494,7 @@ func renderTaskPluginQuery(
 			return
 		}
 		views = append(views, view)
+		orderedTasks = append(orderedTasks, task)
 	}
 
 	var rendererInput any = views
@@ -494,8 +506,12 @@ func renderTaskPluginQuery(
 		abortTaskPluginRouteError(c, http.StatusInternalServerError)
 		return
 	}
+	rendererContext := requestContext.JSValue()
+	if !multiple && len(orderedTasks) == 1 {
+		attachTaskPluginQueryArtifacts(c, pinned.Plugin, orderedTasks[0], rendererContext)
+	}
 	renderStarted := time.Now()
-	result, err := pinned.Plugin.Engine.CallPath(c.Request.Context(), "native", []string{renderer}, requestContext.JSValue(), pluginruntime.RawJSON(encoded))
+	result, err := pinned.Plugin.Engine.CallPath(c.Request.Context(), "native", []string{renderer}, rendererContext, pluginruntime.RawJSON(encoded))
 	if err != nil {
 		logger.LogDebug(
 			c,
@@ -519,6 +535,43 @@ func renderTaskPluginQuery(
 	)
 	c.Abort()
 	c.JSON(http.StatusOK, result)
+}
+
+func attachTaskPluginQueryArtifacts(c *gin.Context, plugin *pluginruntime.LoadedPlugin, task *model.Task, rendererContext map[string]any) {
+	if plugin == nil || task == nil || task.Status != model.TaskStatusSuccess {
+		return
+	}
+	artifacts, err := taskjsplugin.New(plugin).ListArtifacts(task)
+	if err != nil {
+		logger.LogDebug(c, "task_plugin subsystem=query event=artifact_list_failed plugin=%q task_id=%q err=%q", plugin.Meta.Key, task.TaskID, err.Error())
+		return
+	}
+	if len(artifacts) == 0 {
+		return
+	}
+	siteID := service.TaskArtifactSiteID(task)
+	rendererArtifacts := make(map[string]any, len(artifacts))
+	for _, artifact := range artifacts {
+		if len(artifact.MimeType) > 255 || strings.ContainsAny(artifact.MimeType, "\r\n") {
+			logger.LogDebug(c, "task_plugin subsystem=query event=artifact_invalid_mime plugin=%q task_id=%q key=%q", plugin.Meta.Key, task.TaskID, artifact.Key)
+			return
+		}
+		contentURL, buildErr := service.BuildTaskArtifactContentURLForSite(task.TaskID, artifact.Key, siteID)
+		if buildErr != nil {
+			logger.LogDebug(c, "task_plugin subsystem=query event=artifact_url_failed plugin=%q task_id=%q key=%q err=%q", plugin.Meta.Key, task.TaskID, artifact.Key, buildErr.Error())
+			return
+		}
+		item := map[string]any{
+			"key":  artifact.Key,
+			"type": artifact.Type,
+			"url":  contentURL,
+		}
+		if artifact.MimeType != "" {
+			item["mimeType"] = artifact.MimeType
+		}
+		rendererArtifacts[artifact.Key] = item
+	}
+	rendererContext["artifacts"] = rendererArtifacts
 }
 
 // RespondTaskPluginError gives a pinned plugin a sanitized error DTO and writes

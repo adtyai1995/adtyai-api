@@ -41,13 +41,13 @@ func (s *pluginDispatchState) markHit() {
 	s.writer.activate()
 }
 
-type pluginRouteHandlers func(*jsplugin.RoutingGeneration, jsplugin.RouteBinding) []gin.HandlerFunc
+type pluginRouteHandlers func(*jsplugin.RoutingGeneration, jsplugin.RouteGroup) []gin.HandlerFunc
 
 type pluginGenerationBuilder struct {
 	staticRoutes   []gin.RouteInfo
 	trustedProxies []string
 	routeHandlers  pluginRouteHandlers
-	registerRoute  func(*gin.Engine, jsplugin.RouteBinding, []gin.HandlerFunc)
+	registerRoute  func(*gin.Engine, jsplugin.RouteGroup, []gin.HandlerFunc)
 	configure      func(*gin.Engine) error
 }
 
@@ -75,8 +75,8 @@ func newPluginGenerationBuilder(staticRoutes []gin.RouteInfo, trustedProxies []s
 		trustedProxies: append([]string(nil), trustedProxies...),
 		routeHandlers:  handlers,
 	}
-	builder.registerRoute = func(engine *gin.Engine, binding jsplugin.RouteBinding, routeHandlers []gin.HandlerFunc) {
-		engine.Handle(binding.Route.Method, binding.Route.Path, routeHandlers...)
+	builder.registerRoute = func(engine *gin.Engine, group jsplugin.RouteGroup, routeHandlers []gin.HandlerFunc) {
+		engine.Handle(group.Method, group.GinPath, routeHandlers...)
 	}
 	builder.configure = func(engine *gin.Engine) error {
 		return common.ConfigureTrustedProxies(engine, builder.trustedProxies)
@@ -84,7 +84,8 @@ func newPluginGenerationBuilder(staticRoutes []gin.RouteInfo, trustedProxies []s
 	return builder
 }
 
-func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, binding jsplugin.RouteBinding) []gin.HandlerFunc {
+func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
+	binding := group.Bindings[0]
 	pinRoute := func(c *gin.Context) {
 		if !service.AdtyHostAllowsRelay(c.Request.Host) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
@@ -108,6 +109,7 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 			Generation: pinnedGeneration,
 			Plugin:     binding.Plugin,
 			Route:      binding.Route,
+			Candidates: group.Bindings,
 		})
 		logger.LogDebug(
 			c,
@@ -143,12 +145,13 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, bindi
 func (b *pluginGenerationBuilder) prepare(candidate, current *jsplugin.RoutingGeneration) (jsplugin.PreparedRoutingGeneration, error) {
 	blocked := make(map[*jsplugin.LoadedPlugin]string)
 	for {
-		accepted, routingErrors := b.admitPlugins(candidate, current, blocked)
+		accepted, skipped, routingErrors := b.admitPlugins(candidate, current, blocked)
 		plugins := sortedPlugins(accepted)
 		filtered, err := candidate.RebuildWithPlugins(plugins)
 		if err != nil {
 			return jsplugin.PreparedRoutingGeneration{}, err
 		}
+		filtered = filtered.WithSkippedRoutes(skipped)
 		engine, offender, buildErr := b.buildInnerEngine(filtered)
 		if buildErr == nil {
 			return jsplugin.PreparedRoutingGeneration{
@@ -171,12 +174,16 @@ func (b *pluginGenerationBuilder) prepare(candidate, current *jsplugin.RoutingGe
 func (b *pluginGenerationBuilder) admitPlugins(
 	candidate, current *jsplugin.RoutingGeneration,
 	blocked map[*jsplugin.LoadedPlugin]string,
-) (map[string]*jsplugin.LoadedPlugin, map[string]string) {
+) (map[string]*jsplugin.LoadedPlugin, []jsplugin.SkippedRoute, map[string]string) {
 	accepted := make(map[string]*jsplugin.LoadedPlugin)
+	acceptedActive := make(map[string][]jsplugin.RouteBinding)
+	skipped := make([]jsplugin.SkippedRoute, 0)
 	currentByKey := make(map[string]*jsplugin.LoadedPlugin)
+	knownKeys := make(map[string]struct{})
 	if current != nil && current.RuntimeHandler() != nil {
 		for _, plugin := range current.Plugins() {
 			currentByKey[plugin.Meta.Key] = plugin
+			knownKeys[plugin.Meta.Key] = struct{}{}
 		}
 	}
 
@@ -184,6 +191,7 @@ func (b *pluginGenerationBuilder) admitPlugins(
 	changedKeys := make([]string, 0)
 	newKeys := make([]string, 0)
 	for _, plugin := range candidate.Plugins() {
+		knownKeys[plugin.Meta.Key] = struct{}{}
 		incumbent, existed := currentByKey[plugin.Meta.Key]
 		switch {
 		case existed && incumbent == plugin:
@@ -206,10 +214,12 @@ func (b *pluginGenerationBuilder) admitPlugins(
 		plugin, _ := candidate.Get(key)
 		if blockedError := blocked[plugin]; blockedError != "" {
 			routingErrors[key] = blockedError
-		} else if err := b.validatePlugin(plugin, accepted); err != nil {
+		} else if activeBindings, pluginSkipped, err := b.admitPluginRoutes(plugin, candidate, knownKeys, acceptedActive); err != nil {
 			routingErrors[key] = fmt.Sprintf("plugin %s rejected from public routes: %v", key, err)
 		} else {
 			accepted[key] = plugin
+			acceptedActive[key] = activeBindings
+			skipped = append(skipped, pluginSkipped...)
 			continue
 		}
 		rejectedKeys = append(rejectedKeys, key)
@@ -225,50 +235,112 @@ func (b *pluginGenerationBuilder) admitPlugins(
 			routingErrors[key] = blockedError
 			continue
 		}
-		if err := b.validatePlugin(incumbent, accepted); err == nil {
+		if activeBindings, pluginSkipped, err := b.admitPluginRoutes(incumbent, candidate, knownKeys, acceptedActive); err == nil {
 			accepted[key] = incumbent
+			acceptedActive[key] = activeBindings
+			skipped = append(skipped, pluginSkipped...)
 		}
 	}
-	return accepted, routingErrors
+	return accepted, skipped, routingErrors
 }
 
-func (b *pluginGenerationBuilder) validatePlugin(plugin *jsplugin.LoadedPlugin, accepted map[string]*jsplugin.LoadedPlugin) error {
-	for _, route := range plugin.Meta.Routes {
-		for _, staticRoute := range b.staticRoutes {
-			if routeIntersectsStaticRoute(route.Path, staticRoute.Path) {
-				return fmt.Errorf("route %s %s intersects static route %s %s", route.Method, route.Path, staticRoute.Method, staticRoute.Path)
-			}
-		}
-	}
-	for index, left := range plugin.Meta.Routes {
-		for _, right := range plugin.Meta.Routes[index+1:] {
-			if left.Method != right.Method {
+func (b *pluginGenerationBuilder) admitPluginRoutes(
+	plugin *jsplugin.LoadedPlugin,
+	candidate *jsplugin.RoutingGeneration,
+	knownKeys map[string]struct{},
+	acceptedActive map[string][]jsplugin.RouteBinding,
+) ([]jsplugin.RouteBinding, []jsplugin.SkippedRoute, error) {
+	bindings := jsplugin.PluginRouteBindings(plugin)
+	active := make([]jsplugin.RouteBinding, 0, len(bindings))
+	pluginSkipped := make([]jsplugin.SkippedRoute, 0)
+	for _, binding := range bindings {
+		canSkip := !binding.Pinned && !binding.OwnPrefix
+		firstSegment := routeFirstSegment(binding.Route.Path)
+		if firstSegment == "api" {
+			if canSkip {
+				pluginSkipped = append(pluginSkipped, jsplugin.SkippedRoute{
+					PluginKey: plugin.Meta.Key,
+					Route:     binding.Route,
+					Reason:    "host_namespace",
+				})
 				continue
 			}
-			if routePatternsIntersect(left.Path, right.Path) {
-				return fmt.Errorf("routes %s %s and %s overlap", left.Method, left.Path, right.Path)
+			return nil, nil, fmt.Errorf("route %s %s enters reserved host namespace /api", binding.Route.Method, binding.Route.Path)
+		}
+		if staticRoute, conflicted := b.findStaticRouteConflict(binding.Route); conflicted {
+			if canSkip {
+				pluginSkipped = append(pluginSkipped, jsplugin.SkippedRoute{
+					PluginKey: plugin.Meta.Key,
+					Route:     binding.Route,
+					Reason:    "host_route",
+				})
+				continue
 			}
-			if !routesGinCompatible(left.Path, right.Path) {
-				return fmt.Errorf("routes %s %s and %s use incompatible wildcard names", left.Method, left.Path, right.Path)
+			return nil, nil, fmt.Errorf("route %s %s intersects static route %s %s", binding.Route.Method, binding.Route.Path, staticRoute.Method, staticRoute.Path)
+		}
+		if canSkip && firstSegment != "" && firstSegment != plugin.Meta.Key {
+			_, isKnownKey := knownKeys[firstSegment]
+			if isKnownKey || (candidate != nil && candidate.FactoryKey(firstSegment)) {
+				pluginSkipped = append(pluginSkipped, jsplugin.SkippedRoute{
+					PluginKey: plugin.Meta.Key,
+					Route:     binding.Route,
+					Reason:    "key_namespace",
+				})
+				continue
+			}
+		}
+		active = append(active, binding)
+	}
+
+	for index, left := range active {
+		for _, right := range active[index+1:] {
+			if left.Route.Method != right.Route.Method {
+				continue
+			}
+			if routePatternsIntersect(left.Route.Path, right.Route.Path) {
+				return nil, nil, fmt.Errorf("routes %s %s and %s overlap", left.Route.Method, left.Route.Path, right.Route.Path)
+			}
+			if !routesGinShapeCompatible(left.Route.Path, right.Route.Path) {
+				return nil, nil, fmt.Errorf("routes %s %s and %s use incompatible wildcard shapes", left.Route.Method, left.Route.Path, right.Route.Path)
 			}
 		}
 	}
-	for _, other := range accepted {
-		if other.Meta.Key == plugin.Meta.Key {
+
+	otherKeys := make([]string, 0, len(acceptedActive))
+	for otherKey := range acceptedActive {
+		if otherKey != plugin.Meta.Key {
+			otherKeys = append(otherKeys, otherKey)
+		}
+	}
+	sort.Strings(otherKeys)
+	for _, otherKey := range otherKeys {
+		for _, binding := range active {
+			for _, otherBinding := range acceptedActive[otherKey] {
+				if binding.Route.Method != otherBinding.Route.Method {
+					continue
+				}
+				if routePatternsIntersect(binding.Route.Path, otherBinding.Route.Path) {
+					return nil, nil, fmt.Errorf("route %s %s overlaps plugin %s route %s %s", binding.Route.Method, binding.Route.Path, otherKey, otherBinding.Route.Method, otherBinding.Route.Path)
+				}
+				if !routesGinShapeCompatible(binding.Route.Path, otherBinding.Route.Path) {
+					return nil, nil, fmt.Errorf("route %s %s is structurally incompatible with plugin %s route %s", binding.Route.Method, binding.Route.Path, otherKey, otherBinding.Route.Path)
+				}
+			}
+		}
+	}
+	return active, pluginSkipped, nil
+}
+
+func (b *pluginGenerationBuilder) findStaticRouteConflict(route jsplugin.Route) (gin.RouteInfo, bool) {
+	for _, staticRoute := range b.staticRoutes {
+		if !strings.EqualFold(route.Method, staticRoute.Method) {
 			continue
 		}
-		for _, route := range plugin.Meta.Routes {
-			for _, otherRoute := range other.Meta.Routes {
-				if routePatternsIntersect(route.Path, otherRoute.Path) {
-					return fmt.Errorf("route %s %s overlaps plugin %s route %s %s", route.Method, route.Path, other.Meta.Key, otherRoute.Method, otherRoute.Path)
-				}
-				if route.Method == otherRoute.Method && !routesGinCompatible(route.Path, otherRoute.Path) {
-					return fmt.Errorf("route %s %s is structurally incompatible with plugin %s route %s", route.Method, route.Path, other.Meta.Key, otherRoute.Path)
-				}
-			}
+		if staticRouteConflictsWithPluginPath(route.Path, staticRoute.Path) {
+			return staticRoute, true
 		}
 	}
-	return nil
+	return gin.RouteInfo{}, false
 }
 
 func (b *pluginGenerationBuilder) buildInnerEngine(generation *jsplugin.RoutingGeneration) (engine *gin.Engine, offender string, err error) {
@@ -314,9 +386,12 @@ func (b *pluginGenerationBuilder) buildInnerEngine(generation *jsplugin.RoutingG
 		c.AbortWithStatus(http.StatusMethodNotAllowed)
 	})
 
-	for _, binding := range generation.Routes() {
-		currentPlugin = binding.Plugin.Meta.Key
-		b.registerRoute(engine, binding, b.routeHandlers(generation, binding))
+	for _, group := range generation.RouteGroups() {
+		if len(group.Bindings) == 0 {
+			continue
+		}
+		currentPlugin = group.Bindings[0].Plugin.Meta.Key
+		b.registerRoute(engine, group, b.routeHandlers(generation, group))
 	}
 	currentPlugin = ""
 	return engine, "", nil
@@ -571,13 +646,21 @@ func routePatternsIntersect(leftPath, rightPath string) bool {
 	}
 }
 
-func routesGinCompatible(leftPath, rightPath string) bool {
+func routeFirstSegment(routePath string) string {
+	first, _, _ := strings.Cut(strings.TrimPrefix(routePath, "/"), "/")
+	return first
+}
+
+func routesGinShapeCompatible(leftPath, rightPath string) bool {
 	left := parseRoutePattern(leftPath)
 	right := parseRoutePattern(rightPath)
 	limit := min(len(right), len(left))
 	for index := range limit {
 		leftSegment := left[index]
 		rightSegment := right[index]
+		if leftSegment.catchAll || rightSegment.catchAll {
+			return leftSegment.catchAll && rightSegment.catchAll
+		}
 		if !leftSegment.dynamic && !rightSegment.dynamic {
 			if leftSegment.value != rightSegment.value {
 				return true
@@ -585,14 +668,61 @@ func routesGinCompatible(leftPath, rightPath string) bool {
 			continue
 		}
 		if leftSegment.dynamic && rightSegment.dynamic {
-			if leftSegment.value != rightSegment.value {
-				return false
-			}
 			continue
 		}
 		return true
 	}
 	return true
+}
+
+// routePatternCovers reports whether every concrete path matched by targetPath
+// is also matched by coverPath.
+func routePatternCovers(coverPath, targetPath string) bool {
+	cover := parseRoutePattern(coverPath)
+	target := parseRoutePattern(targetPath)
+	for index := 0; ; index++ {
+		coverDone := index >= len(cover)
+		targetDone := index >= len(target)
+		if coverDone || targetDone {
+			return coverDone && targetDone
+		}
+		if cover[index].catchAll {
+			return true
+		}
+		if target[index].catchAll {
+			return false
+		}
+		if cover[index].dynamic {
+			if !target[index].dynamic && target[index].value == "" {
+				return false
+			}
+			continue
+		}
+		if target[index].dynamic || cover[index].value != target[index].value {
+			return false
+		}
+	}
+}
+
+func staticRouteConflictsWithPluginPath(pluginPath, staticPath string) bool {
+	if strings.Contains(pluginPath, "/*") && routeIntersectsStaticRoute(pluginPath, staticPath) {
+		return true
+	}
+	if routePatternCovers(staticPath, pluginPath) {
+		return true
+	}
+	if catchAllIndex := strings.LastIndex(staticPath, "/*"); catchAllIndex >= 0 && catchAllIndex+2 < len(staticPath) {
+		prefix := staticPath[:catchAllIndex]
+		return routePatternCovers(prefix, pluginPath) || routePatternCovers(prefix+"/", pluginPath)
+	}
+	if staticPath == "/" {
+		return false
+	}
+	alternate := strings.TrimSuffix(staticPath, "/")
+	if alternate == staticPath {
+		alternate += "/"
+	}
+	return routePatternCovers(alternate, pluginPath)
 }
 
 func routeIntersectsStaticRoute(pluginPath, staticPath string) bool {
