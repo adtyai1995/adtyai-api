@@ -52,7 +52,7 @@ func GetTask(c *gin.Context) {
 		createdAt = task.SubmitTime
 	}
 	failReason := task.FailReason
-	if task.Status == model.TaskStatusSuccess && taskFailReasonIsLegacyResultURL(task.FailReason) {
+	if task.Status == model.TaskStatusSuccess {
 		failReason = ""
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -508,9 +508,7 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {
 			item.ResultURL = ""
-			if taskFailReasonIsLegacyResultURL(task.FailReason) {
-				item.FailReason = ""
-			}
+			item.FailReason = ""
 		}
 		// 二开：渠道 ID 和上游模型名只给管理员（任务 7.1）
 		if viewerRole >= common.RoleAdminUser {
@@ -563,11 +561,4 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 		result[i] = item
 	}
 	return result
-}
-
-func taskFailReasonIsLegacyResultURL(value string) bool {
-	value = strings.TrimSpace(value)
-	return len(value) >= len("https://") && strings.EqualFold(value[:len("https://")], "https://") ||
-		len(value) >= len("http://") && strings.EqualFold(value[:len("http://")], "http://") ||
-		len(value) >= len("data:") && strings.EqualFold(value[:len("data:")], "data:")
 }

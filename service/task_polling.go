@@ -663,7 +663,10 @@ func pollBatchTaskBucket(
 			task.PrivateData.PluginState = responseItem.TaskInfo.PluginState
 		}
 		task.Status = lo.If(parsedStatus != "", parsedStatus).Else(task.Status)
-		task.FailReason = lo.If(responseItem.TaskInfo.Reason != "", responseItem.TaskInfo.Reason).Else(task.FailReason)
+		task.FailReason = ""
+		if parsedStatus == model.TaskStatusFailure {
+			task.FailReason = responseItem.TaskInfo.Reason
+		}
 		task.SubmitTime = lo.If(responseItem.SubmitTime != 0, responseItem.SubmitTime).Else(task.SubmitTime)
 		task.StartTime = lo.If(responseItem.StartTime != 0, responseItem.StartTime).Else(task.StartTime)
 		task.FinishTime = lo.If(responseItem.FinishTime != 0, responseItem.FinishTime).Else(task.FinishTime)
