@@ -57,7 +57,7 @@ func RequestAdtyEpayPay(c *gin.Context) {
 	}
 	req.Device = service.AdtyNormalizeCheckoutDevice(req.Device)
 	userID := c.GetInt("id")
-	quote, err := service.AdtyQuoteForPayment(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Method)
+	quote, err := service.AdtyCheckoutQuote(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Method)
 	if err != nil {
 		common.ApiError(c, err)
 		return
