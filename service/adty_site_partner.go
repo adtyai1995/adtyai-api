@@ -981,7 +981,7 @@ func ApproveAdtyPartnerLeadWithAudit(leadID int64, operatorID int, input AdtyPar
 					"Please sign in to the management console using the password you set during application, and enable two-factor authentication (2FA) immediately after signing in.",
 				},
 				ActionLabel: "登录分站控制台 / Sign in to Site Console",
-				ActionURL:   strings.TrimRight(siteURL, "/") + "/login",
+				ActionURL:   strings.TrimRight(siteURL, "/") + "/sign-in",
 				Footnote:    "出于安全考虑，本邮件不包含您的密码。如非本人申请请联系平台管理员。/ For your security, this email does not contain your password. Contact the platform administrator if you did not submit this application.",
 			}
 			AdtySendSiteEmailAsync(nil, subject, ownerEmail, AdtyRenderMail(nil, msg))

@@ -447,13 +447,26 @@ func adtyFailTimedOutAutomatedCustomDomain(ctx context.Context, row *model.AdtyS
 		hostnameID = foundID
 		createAttempted = createAttempted || lookupAttempted
 	}
-	if hostnameID != "" {
-		if err := AdtyCloudflare.deleteCustomHostname(ctx, zone, hostnameID); err != nil {
+	if hostnameID == "" && createAttempted {
+		candidate, err := AdtyCloudflare.findCustomHostname(ctx, zone, row.Hostname)
+		if err != nil {
+			return false, err
+		}
+		if candidate != nil {
+			if adtyMatchOrphanCustomHostname(candidate, row, createAttempted) {
+				hostnameID = candidate.Id
+			} else {
+				return false, common.NewMessage("Unrecorded Cloudflare creation requires reconciliation before cleanup")
+			}
+		}
+	}
+	if row.TurnstileWidget != "" || (hostnameID != "" && cfg.TurnstileConfigured()) {
+		if err := adtyTurnstileRemoveDomain(ctx, row.TurnstileWidget, row.Hostname); err != nil {
 			return false, err
 		}
 	}
-	if row.TurnstileWidget != "" {
-		if err := adtyTurnstileRemoveDomain(ctx, row.TurnstileWidget, row.Hostname); err != nil {
+	if hostnameID != "" {
+		if err := AdtyCloudflare.deleteCustomHostname(ctx, zone, hostnameID); err != nil {
 			return false, err
 		}
 	}
