@@ -224,7 +224,36 @@ if attempts >= maxAttempts then
   redis.call('DEL', KEYS[1])
   return 'locked'
 end
-if stored == ARGV[1] then
+local function codes_match(left, right)
+  if type(left) ~= 'string' or type(right) ~= 'string' then
+    return false
+  end
+  local leftLen = #left
+  local rightLen = #right
+  local diff = 0
+  if leftLen ~= rightLen then
+    diff = 1
+  end
+  local limit = leftLen
+  if rightLen > limit then
+    limit = rightLen
+  end
+  for i = 1, limit do
+    local leftByte = 0
+    local rightByte = 0
+    if i <= leftLen then
+      leftByte = string.byte(left, i)
+    end
+    if i <= rightLen then
+      rightByte = string.byte(right, i)
+    end
+    if leftByte ~= rightByte then
+      diff = 1
+    end
+  end
+  return diff == 0
+end
+if codes_match(stored, ARGV[1]) then
   if ARGV[3] == '1' then
     redis.call('DEL', KEYS[1])
   end
