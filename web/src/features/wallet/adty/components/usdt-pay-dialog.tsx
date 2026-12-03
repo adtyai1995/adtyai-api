@@ -153,6 +153,13 @@ export function UsdtPayDialog(props: UsdtPayDialogProps) {
           />
         </div>
       )}
+      {lifecycle.order?.confirming && (
+        <Alert>
+          <AlertDescription>
+            {t('Transfer detected. Waiting for confirmation.')}
+          </AlertDescription>
+        </Alert>
+      )}
       {notice && (
         <Alert>
           <AlertDescription>{notice}</AlertDescription>

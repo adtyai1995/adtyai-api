@@ -160,6 +160,8 @@ func (order *PaymentOrder) ValidOwnerMarginCredit() bool {
 
 // PaymentOrderView 是用户和后台看到的单笔支付订单 JSON 视图（100% 兼容原顶层 + ext 结构）。
 type PaymentOrderView struct {
+	Confirming bool `json:"confirming,omitempty"`
+
 	Id              int64           `json:"id"`
 	UserId          int             `json:"user_id"`
 	Amount          int64           `json:"amount"`
@@ -211,6 +213,19 @@ func (order *PaymentOrder) PopulateSubmitForm() {
 	}
 }
 
+// IsConfirmingTransfer keeps a detected chain transfer out of the payable UI until settlement.
+func (order *PaymentOrder) IsConfirmingTransfer() bool {
+	if order == nil || order.Provider != PaymentProviderAdtyBEpusdt || order.Status != common.TopUpStatusPending {
+		return false
+	}
+	for _, event := range order.PaymentEvents {
+		if event.Outcome == "confirming" && (event.Source == AdtyPaymentSourceCallback || event.Source == AdtyPaymentSourceQuery) {
+			return true
+		}
+	}
+	return false
+}
+
 // View projects a single payment_orders row into the API response shape without joins.
 func (order *PaymentOrder) View() PaymentOrderView {
 	if order == nil {
@@ -229,7 +244,14 @@ func (order *PaymentOrder) View() PaymentOrderView {
 	if moneyExact.IsZero() && copied.FaceUSD.IsPositive() {
 		moneyExact = copied.FaceUSD
 	}
+	confirming := order.IsConfirmingTransfer()
+	if confirming {
+		copied.PayURL = ""
+		copied.PayAddress = ""
+		copied.QRCode = ""
+	}
 	return PaymentOrderView{
+		Confirming:      confirming,
 		Id:              copied.Id,
 		UserId:          copied.UserId,
 		Amount:          copied.FaceUSD.IntPart(),

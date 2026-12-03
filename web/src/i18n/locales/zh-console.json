@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Transfer detected. Waiting for confirmation.": "已检测到转账，正在等待链上确认。",
     "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"": "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"",
     "(ID: {{id}})": "（ID：{{id}}）",
     "(Leave empty to dissolve tag)": "（留空以删除标签）",

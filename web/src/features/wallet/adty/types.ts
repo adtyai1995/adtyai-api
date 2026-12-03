@@ -92,6 +92,7 @@ export type AdtyOrderExt = {
 }
 
 export type AdtyOrder = {
+  confirming?: boolean
   id: number
   user_id: number
   trade_no: string
