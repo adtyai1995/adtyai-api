@@ -28,9 +28,22 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ResetPasswordConfirm } from '../index'
+
+vi.mock('@/hooks/use-status', () => ({
+  useStatus: vi.fn(() => ({ status: {} })),
+}))
+
+vi.mock('@/components/turnstile', () => ({
+  Turnstile: ({ onVerify }: { onVerify: (token: string) => void }) => (
+    <button type='button' onClick={() => onVerify('verified-token')}>
+      Verify
+    </button>
+  ),
+}))
 
 const { apiPostMock, navigateMock, toastSuccessMock, toastErrorMock } =
   vi.hoisted(() => ({
@@ -103,7 +116,41 @@ describe('ResetPasswordConfirm (R8-P2-03)', () => {
 
   afterEach(() => {
     cleanup()
+    vi.mocked(useStatus).mockReset()
     useAuthStore.getState().auth.reset('complete')
+  })
+
+  it('requires a fresh challenge token for each protected submission', async () => {
+    vi.mocked(useStatus).mockReturnValue({
+      status: { turnstile_check: true, turnstile_site_key: 'site-key' },
+    } as ReturnType<typeof useStatus>)
+    apiPostMock.mockResolvedValue({
+      data: { success: false, message: 'retry' },
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ResetPasswordConfirm email='alice@example.com' token='reset-link' />
+      </QueryClientProvider>
+    )
+    fireEvent.change(screen.getByLabelText('New password'), {
+      target: { value: 'NewStrongPass123!' },
+    })
+    const submit = screen.getByRole('button', {
+      name: 'auth.resetPasswordConfirm.confirm',
+    })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }))
+    fireEvent.click(submit)
+    await waitFor(() =>
+      expect(apiPostMock).toHaveBeenCalledWith(
+        '/api/user/reset',
+        expect.objectContaining({ token: 'reset-link' }),
+        expect.objectContaining({ params: { turnstile: 'verified-token' } })
+      )
+    )
+    await waitFor(() =>
+      expect((submit as HTMLButtonElement).disabled).toBe(true)
+    )
   })
 
   it('clears matching client auth state, query cache, and refresh cookie on reset success', async () => {
