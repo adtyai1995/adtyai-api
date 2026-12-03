@@ -189,12 +189,13 @@ func bepusdtPermanentError(err error) bool {
 func BEpusdtTopUpNotify(c *gin.Context) {
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 64<<10))
 	if err != nil {
+		adtyLogThrottledPaymentWebhookReject("bepusdt:bad_body", common.LogText("bepusdt notify rejected: body read failed"))
 		c.String(http.StatusBadRequest, "fail")
 		return
 	}
 	values := map[string]any{}
 	if err := common.Unmarshal(raw, &values); err != nil || !service.VerifyBEpusdtSignature(values) {
-		common.SysLog(common.LogText("bepusdt notify rejected: bad signature or body"))
+		adtyLogThrottledPaymentWebhookReject("bepusdt:bad_sig", common.LogText("bepusdt notify rejected: bad signature or body"))
 		c.String(http.StatusBadRequest, "fail")
 		return
 	}

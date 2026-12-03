@@ -206,6 +206,44 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
     expect(screen.queryByText(/recharge codes/i)).toBeNull()
   })
 
+  it('renders resolved anomaly dispositions as terminal without review/close action buttons', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...useAuthStore.getState().auth,
+        user: { id: 1, username: 'root', role: 100 } as never,
+      },
+    })
+    getAdminSiteWalletsMock.mockResolvedValueOnce([])
+    getAdminFundAnomaliesMock.mockResolvedValueOnce([])
+    getAdminSiteWalletLedgerMock.mockResolvedValueOnce({
+      total: 0,
+      items: [],
+      page: 1,
+      page_size: 20,
+    })
+    getAdminAnomalyDispositionsMock.mockResolvedValueOnce({
+      total: 1,
+      items: [
+        {
+          id: 99,
+          kind: 'balance_ledger_gap',
+          ref: 'site:5:close-negative',
+          status: 'resolved',
+          note: 'Auto-resolved once debt cleared',
+          operator_id: 0,
+        },
+      ],
+    })
+
+    renderWithQuery(<SiteFundPanel siteId={5} />)
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Resolved').length).toBeGreaterThanOrEqual(2)
+    })
+    expect(screen.queryByRole('button', { name: 'Mark reviewing' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+  })
+
   it('uses redemption codes wording for the voucher purchase link hint in SiteBasicBrandForm', () => {
     const site: AdminSite = {
       id: 5,

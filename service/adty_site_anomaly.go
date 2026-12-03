@@ -35,7 +35,7 @@ func CollectAdtyFundAnomalies(siteID int) ([]string, error) {
 }
 
 func PageAdtyAnomalyDispositions(siteID int, status, order, kind string, offset, limit int) ([]model.AdtyAnomalyDisposition, int64, error) {
-	if siteID < 0 || offset < 0 || limit < 1 || (status != "" && status != "open" && status != "reviewing" && status != "closed") {
+	if siteID < 0 || offset < 0 || limit < 1 || (status != "" && status != "open" && status != "reviewing" && status != "closed" && status != "resolved") {
 		return nil, 0, common.NewMessage("Invalid parameters")
 	}
 	q := model.DB.Model(&model.AdtyAnomalyDisposition{})
@@ -58,7 +58,7 @@ func PageAdtyAnomalyDispositions(siteID int, status, order, kind string, offset,
 		return nil, 0, err
 	}
 	var rows []model.AdtyAnomalyDisposition
-	err := q.Order("CASE status WHEN 'open' THEN 0 WHEN 'reviewing' THEN 1 ELSE 2 END, CASE WHEN status = 'closed' THEN -id ELSE id END").Offset(offset).Limit(min(limit, 100)).Find(&rows).Error
+	err := q.Order("CASE status WHEN 'open' THEN 0 WHEN 'reviewing' THEN 1 ELSE 2 END, CASE WHEN status IN ('closed', 'resolved') THEN -id ELSE id END").Offset(offset).Limit(min(limit, 100)).Find(&rows).Error
 	return rows, total, err
 }
 

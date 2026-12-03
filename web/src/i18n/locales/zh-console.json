@@ -5133,6 +5133,7 @@
     "Resetting model pricing requires a fresh verification.": "重置模型定价需要完成安全验证。",
     "Resolve open shortfall holds before deleting this account": "请先处理未结清的差额冻结，再注销这个账号",
     "Resolve report": "处理举报",
+    "Resolved": "已解决",
     "Resolved payment event {{id}} as {{status}}": "已将支付事件 {{id}} 处理为 {{status}}",
     "Resolved site report": "处理并结案了分站举报",
     "Resolving a closure notification record requires a fresh verification.": "处理关站通知投递记录需要重新验证身份。",

@@ -255,22 +255,24 @@ func isAdtyEpayTestCallback(tradeNo string) bool {
 func AdtyEpayNotify(c *gin.Context) {
 	channelID, err := strconv.Atoi(c.Param("channelId"))
 	if err != nil {
+		adtyLogThrottledPaymentWebhookReject("epay:invalid_channel_id", common.LogText("epay notify rejected: invalid channel id"))
 		c.String(http.StatusOK, "fail")
 		return
 	}
 	channel, err := model.GetAdtyEpayChannel(channelID)
 	if err != nil {
+		adtyLogThrottledPaymentWebhookReject("epay:missing_channel", common.LogText("epay notify rejected channel=%d: channel missing or unavailable", channelID))
 		c.String(http.StatusOK, "fail")
 		return
 	}
 	params, ok := adtyEpayCallbackParams(c)
 	if !ok {
-		common.SysLog(common.LogText("epay notify rejected channel=%d: duplicate parameter key", channelID))
+		adtyLogThrottledPaymentWebhookReject(fmt.Sprintf("epay:%d:dup_key", channelID), common.LogText("epay notify rejected channel=%d: duplicate parameter key", channelID))
 		c.String(http.StatusOK, "fail")
 		return
 	}
 	if !service.EpayVerifyCallback(channel, params) {
-		common.SysLog(common.LogText("epay notify rejected channel=%d: bad signature or pid", channelID))
+		adtyLogThrottledPaymentWebhookReject(fmt.Sprintf("epay:%d:bad_sig", channelID), common.LogText("epay notify rejected channel=%d: bad signature or pid", channelID))
 		c.String(http.StatusOK, "fail")
 		return
 	}

@@ -115,6 +115,8 @@ function dispositionStatusLabel(
       return t('Reviewing')
     case 'closed':
       return t('Closed')
+    case 'resolved':
+      return t('Resolved')
     default:
       return status
   }
@@ -615,6 +617,9 @@ export function FundReviewPanel(props: { siteId: number }) {
             <NativeSelectOption value='closed'>
               {t('Closed')}
             </NativeSelectOption>
+            <NativeSelectOption value='resolved'>
+              {t('Resolved')}
+            </NativeSelectOption>
           </NativeSelect>
           <Input
             id='disposition-order'
@@ -698,7 +703,7 @@ export function FundReviewPanel(props: { siteId: number }) {
                     </span>
                   ) : null}
                 </div>
-                {row.status !== 'closed' && (
+                {(row.status === 'open' || row.status === 'reviewing') && (
                   <div className='flex shrink-0 flex-wrap gap-1.5'>
                     <Button
                       type='button'
