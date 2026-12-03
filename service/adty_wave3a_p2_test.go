@@ -1,6 +1,8 @@
 package service
 
 import (
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 	"strconv"
 	"testing"
 	"time"
@@ -193,4 +195,35 @@ func TestWave3A_P2_TelegramGateBadgesRetentionAndBrand(t *testing.T) {
 	require.NoError(t, db.Where("audience = ? AND target_site_name = ? AND business = ?", "user", "user:"+strconv.Itoa(leader.Id), "team_site_close_pricing_reset").Find(&leaderNotices).Error)
 	require.Len(t, leaderNotices, 1)
 	assert.Contains(t, leaderNotices[0].Content, "1.0x")
+}
+
+func TestInheritedTeamDiscountAuditWithSeparateLogDB(t *testing.T) {
+	db := setupAdtyServiceTestDB(t, &model.AdtyTeam{}, &model.AdtyTeamInvite{})
+	logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	conn, err := logDB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
+	model.LOG_DB = logDB
+	team := model.AdtyTeam{SiteId: 9, Name: "Migrated team", Status: model.AdtyTeamStatusActive, Discount: decimal.New(15, -1)}
+	require.NoError(t, db.Create(&team).Error)
+	closeTeam := func(tx *gorm.DB) error {
+		_, err := inheritAdtyTeamsBeforeUsersOnCloseTx(tx, 9)
+		return err
+	}
+	require.Error(t, db.Transaction(closeTeam))
+	var before model.AdtyTeam
+	require.NoError(t, db.First(&before, team.Id).Error)
+	require.Equal(t, 9, before.SiteId)
+	require.True(t, team.Discount.Equal(before.Discount))
+	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}))
+	require.NoError(t, db.Transaction(closeTeam))
+	var intent model.AuditIntent
+	require.NoError(t, db.First(&intent).Error)
+	require.NoError(t, model.DeliverAuditIntent(t.Context(), intent.EventID))
+	var entry model.AuditLog
+	require.NoError(t, logDB.Where("event_id = ?", intent.EventID).First(&entry).Error)
+	require.JSONEq(t, `{"site_id":9,"discount":"1.5"}`, entry.BeforeValue)
+	require.JSONEq(t, `{"site_id":0,"source_site_id":9,"discount":"1"}`, entry.AfterValue)
 }
