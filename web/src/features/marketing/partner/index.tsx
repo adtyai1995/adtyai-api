@@ -151,16 +151,28 @@ export function PartnerProgram() {
   const [contactValue, setContactValue] = useState('')
   const [estimatedVolume, setEstimatedVolume] = useState('')
   const [note, setNote] = useState('')
-  const [referralCode, setReferralCode] = useState(routeRef)
-  const [clickCookieRecorded, setClickCookieRecorded] = useState(false)
   const [turnstileToken, setTurnstileToken] = useState('')
   const [turnstileWidgetKey, setTurnstileWidgetKey] = useState(0)
   const [submittedLead, setSubmittedLead] = useState<PartnerLeadResult | null>(
     null
   )
   const [submittedEmail, setSubmittedEmail] = useState('')
-  const lastRecordedRef = useRef('')
-  const prevRouteRef = useRef(routeRef)
+  const [linkedCode, setLinkedCode] = useState<string>()
+  const linkClick = useRef<{ code: string; request: Promise<void> } | null>(
+    null
+  )
+
+  // Serialize clicks when switching invitations so an older response cannot
+  // overwrite the latest signed cookie. Submission awaits the same request.
+  const confirmLink = useCallback((code: string) => {
+    if (linkClick.current?.code === code) return linkClick.current.request
+    const previous = linkClick.current?.request ?? Promise.resolve()
+    const request = previous
+      .catch(() => {})
+      .then(() => recordPartnerClick(code))
+    linkClick.current = { code, request }
+    return request
+  }, [])
 
   const {
     secondsLeft,
@@ -173,35 +185,31 @@ export function PartnerProgram() {
     queryKey: partnerQueryKeys.publicConfig,
     queryFn: getPartnerPublicConfig,
     enabled: !isSubsite,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
     meta: { errorToast: false },
   })
 
   useEffect(() => {
     if (isSubsite || !routeRef) return
-    const previousRouteRef = prevRouteRef.current
-    prevRouteRef.current = routeRef
-    if (routeRef !== previousRouteRef) {
-      setReferralCode((current) =>
-        current.trim() === '' || current === previousRouteRef
-          ? routeRef
-          : current
-      )
+    let current = true
+    void confirmLink(routeRef).then(
+      () => {
+        if (current) setLinkedCode(routeRef)
+      },
+      () => {
+        if (current) linkClick.current = null
+      }
+    )
+    return () => {
+      current = false
     }
-    if (lastRecordedRef.current === routeRef) return
-    lastRecordedRef.current = routeRef
-    void recordPartnerClick(routeRef)
-      .then(() => {
-        if (lastRecordedRef.current === routeRef) {
-          setClickCookieRecorded(true)
-        }
-      })
-      .catch(() => {
-        // Ignore silent attribution click errors; manual code entry remains available.
-      })
-  }, [routeRef, isSubsite])
+  }, [confirmLink, routeRef, isSubsite])
 
   const data = publicConfig.data
+  const signedCode = linkedCode ?? data?.referral_code ?? ''
+  const referralCode = routeRef || signedCode
+  const invitationLinked =
+    signedCode !== '' && signedCode.toUpperCase() === referralCode.toUpperCase()
   const emailVerificationEnabled = Boolean(data?.email_verification_enabled)
   const turnstileRequired = Boolean(
     data?.turnstile_check && data?.turnstile_site_key
@@ -233,7 +241,8 @@ export function PartnerProgram() {
   })
 
   const submitMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      if (routeRef) await confirmLink(routeRef)
       const deviceHash = readOrCreatePartnerDeviceHash()
       return submitPartnerLead(
         {
@@ -263,7 +272,8 @@ export function PartnerProgram() {
       setOwnerPassword('')
       setConfirmPassword('')
       setVerificationCode('')
-      setClickCookieRecorded(false)
+      linkClick.current = null
+      setLinkedCode('')
       resetCodeCooldown()
       resetTurnstileWidget()
       toast.success(t('Partner application submitted'))
@@ -272,6 +282,7 @@ export function PartnerProgram() {
       })
     },
     onError: (error) => {
+      linkClick.current = null
       handleServerError(error, t('Failed to submit partner application'))
       resetTurnstileWidget()
     },
@@ -284,10 +295,6 @@ export function PartnerProgram() {
   const ratePercent =
     data !== undefined ? formatRatePercent(data.default_rate_percent) : null
   const freezeDays = data?.freeze_days ?? 0
-  const hasReferralLinked = Boolean(
-    data?.has_ref_cookie || clickCookieRecorded || referralCode.trim()
-  )
-
   const channelOptions: { value: PartnerContactChannel; label: string }[] = [
     { value: 'telegram', label: t('Telegram') },
     { value: 'wechat', label: t('WeChat') },
@@ -414,8 +421,6 @@ export function PartnerProgram() {
     setContactValue('')
     setEstimatedVolume('')
     setNote('')
-    setReferralCode('')
-    setClickCookieRecorded(false)
     resetCodeCooldown()
     resetTurnstileWidget()
   }
@@ -511,10 +516,7 @@ export function PartnerProgram() {
         {!publicConfig.isPending &&
           !publicConfig.isError &&
           (data?.tiers?.length ?? 0) > 0 && (
-            <PartnerTiersCard
-              tiers={data?.tiers ?? []}
-              freezeDays={freezeDays}
-            />
+            <PartnerTiersCard tiers={data?.tiers ?? []} />
           )}
 
         <section className='mx-auto max-w-2xl'>
@@ -941,30 +943,28 @@ export function PartnerProgram() {
                         />
                       </div>
 
-                      <div className='space-y-2'>
-                        <Label htmlFor='partner-referral-code'>
-                          {t('Referral Code')}
-                        </Label>
-                        <Input
-                          id='partner-referral-code'
-                          maxLength={24}
-                          placeholder={t('Optional partner referral code')}
-                          value={referralCode}
-                          onChange={(event) =>
-                            setReferralCode(event.target.value)
-                          }
-                          className='h-10'
-                        />
-                        {hasReferralLinked && (
-                          <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
-                            <CheckCircle2
-                              className='text-success size-3.5 shrink-0'
-                              aria-hidden='true'
-                            />
-                            {t('Partner referral invitation linked')}
-                          </p>
-                        )}
-                      </div>
+                      {referralCode && (
+                        <div className='space-y-2'>
+                          <Label htmlFor='partner-referral-code'>
+                            {t('Referral Code')}
+                          </Label>
+                          <Input
+                            id='partner-referral-code'
+                            readOnly
+                            value={referralCode}
+                            className='h-10'
+                          />
+                          {invitationLinked && (
+                            <p className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                              <CheckCircle2
+                                className='text-success size-3.5 shrink-0'
+                                aria-hidden='true'
+                              />
+                              {t('Partner referral invitation linked')}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </fieldset>
 
                     {turnstileRequired && (

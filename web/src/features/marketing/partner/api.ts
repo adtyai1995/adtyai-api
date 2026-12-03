@@ -47,6 +47,7 @@ export interface PartnerPublicConfig {
   turnstile_check: boolean
   turnstile_site_key: string
   has_ref_cookie: boolean
+  referral_code?: string
   tiers: PartnerPublicTier[]
 }
 

@@ -74,10 +74,10 @@ func GetAdtyPartnerPublic(c *gin.Context) {
 	emailVerificationEnabled := common.EmailVerificationEnabled
 	common.OptionMapRWMutex.RUnlock()
 
-	hasRefCookie := false
+	linkedCode := ""
 	if code := service.ReadAdtyPartnerCookieCode(c); code != "" {
 		if site, err := service.ValidateActivePartnerCode(code); err == nil && site != nil {
-			hasRefCookie = true
+			linkedCode = code
 		}
 	}
 	rootDomain := ""
@@ -113,6 +113,7 @@ func GetAdtyPartnerPublic(c *gin.Context) {
 			}
 		}
 	}
+	c.Header("Cache-Control", "private, no-store")
 	common.ApiSuccess(c, gin.H{
 		"enabled":                    cfg.Ready(),
 		"default_rate_percent":       defaultRateFloat,
@@ -121,7 +122,8 @@ func GetAdtyPartnerPublic(c *gin.Context) {
 		"email_verification_enabled": emailVerificationEnabled,
 		"turnstile_check":            turnstileCheck,
 		"turnstile_site_key":         turnstileSiteKey,
-		"has_ref_cookie":             hasRefCookie,
+		"has_ref_cookie":             linkedCode != "",
+		"referral_code":              linkedCode,
 		"tiers":                      publicTiers,
 	})
 }

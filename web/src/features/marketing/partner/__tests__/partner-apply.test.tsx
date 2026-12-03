@@ -191,13 +191,13 @@ describe('PartnerProgram application flow', () => {
     vi.clearAllMocks()
   })
 
-  it('renders starter badge for zero-threshold tiers and principal, margin, and referral rate for paid tiers', async () => {
+  it('shows tier requirements and supply discounts without commission policy', async () => {
     vi.mocked(getPartnerPublicConfig).mockResolvedValue(makePublicConfig())
 
     renderPartnerProgram()
 
     const tiersTable = await screen.findByRole('table', {
-      name: 'Site Tiers & Partner Commission Policy',
+      name: 'Site levels',
     })
     const rows = within(tiersTable).getAllByRole('row')
     expect(rows).toHaveLength(3)
@@ -209,14 +209,13 @@ describe('PartnerProgram application flow', () => {
     ).toBeTruthy()
     expect(diamondRow.getByText('$0.00')).toBeTruthy()
     expect(diamondRow.getByText('0.95')).toBeTruthy()
-    expect(diamondRow.getByText('5%')).toBeTruthy()
+    expect(within(tiersTable).getAllByRole('columnheader')).toHaveLength(4)
 
     const blackGoldRow = within(rows[2])
     expect(blackGoldRow.getByText('Black Gold')).toBeTruthy()
     expect(blackGoldRow.getByText('$5,000.00')).toBeTruthy()
     expect(blackGoldRow.getByText('$500.00')).toBeTruthy()
     expect(blackGoldRow.getByText('0.88')).toBeTruthy()
-    expect(blackGoldRow.getByText('8%')).toBeTruthy()
   })
 
   it('hides email verification when disabled, submits valid form, and displays the application reference card', async () => {
@@ -228,6 +227,7 @@ describe('PartnerProgram application flow', () => {
 
     await screen.findByText('Apply to Become a Partner')
 
+    expect(screen.queryByLabelText(/Referral Code/)).toBeNull()
     expect(screen.queryByLabelText(/Email Verification Code/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
 
@@ -381,7 +381,12 @@ describe('PartnerProgram application flow', () => {
     expect(
       (screen.getByLabelText(/Referral Code/) as HTMLInputElement).value
     ).toBe('PTN_INIT')
-    expect(screen.getByText('Partner referral invitation linked')).toBeTruthy()
+    expect(
+      (screen.getByLabelText(/Referral Code/) as HTMLInputElement).readOnly
+    ).toBe(true)
+    expect(
+      await screen.findByText('Partner referral invitation linked')
+    ).toBeTruthy()
 
     window.history.replaceState({}, '', '/partner?ref=PTN_NEXT')
     fireEvent(window, new PopStateEvent('popstate'))
@@ -392,6 +397,16 @@ describe('PartnerProgram application flow', () => {
     expect(
       (screen.getByLabelText(/Referral Code/) as HTMLInputElement).value
     ).toBe('PTN_NEXT')
+    fillValidBaseForm()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Submit Partner Application' })
+    )
+    await waitFor(() =>
+      expect(submitPartnerLead).toHaveBeenCalledWith(
+        expect.objectContaining({ referral_code: 'PTN_NEXT' }),
+        undefined
+      )
+    )
   })
 
   it('enforces 50-char owner email limit and 20-char owner display name limit', async () => {

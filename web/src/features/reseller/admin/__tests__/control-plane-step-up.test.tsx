@@ -26,6 +26,7 @@ import {
   waitFor,
 } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ROLE } from '@/lib/roles'
@@ -49,6 +50,7 @@ const {
   setSiteStatusMock,
   deleteSiteMock,
   reviewSiteMock,
+  resumeSiteSettlementMock,
   saveSiteTierMock,
   setSiteTierAssignmentMock,
   adjustAdminSiteTierPrincipalMock,
@@ -73,6 +75,7 @@ const {
   setSiteStatusMock: vi.fn(),
   deleteSiteMock: vi.fn(),
   reviewSiteMock: vi.fn(),
+  resumeSiteSettlementMock: vi.fn(),
   saveSiteTierMock: vi.fn(),
   setSiteTierAssignmentMock: vi.fn(),
   adjustAdminSiteTierPrincipalMock: vi.fn(),
@@ -130,6 +133,7 @@ vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
     ...actual,
+    resumeSiteSettlement: resumeSiteSettlementMock,
     createSite: (...args: unknown[]) => createSiteMock(...args),
     setSiteStatus: (...args: unknown[]) => setSiteStatusMock(...args),
     deleteSite: (...args: unknown[]) => deleteSiteMock(...args),
@@ -813,6 +817,37 @@ describe('Root reseller control-plane step-up verifications', () => {
       )
     })
   })
+
+  it.each([
+    '',
+    'usage earnings 1.20 do not match durable events 1.23 (through 2026-12-03, difference 0.03 USD)',
+  ])(
+    'reports the final settlement hold returned by the server (%s)',
+    async (reason) => {
+      renderWithQuery(
+        <SiteBasicBrandForm
+          site={{ ...baseSite, settle_hold_reason: 'previous mismatch' }}
+        />
+      )
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'resume-proof',
+      })
+      resumeSiteSettlementMock.mockResolvedValueOnce({
+        ...baseSite,
+        settle_hold_reason: reason,
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Resume settlement' }))
+      await waitFor(() => {
+        if (reason) {
+          expect(toast.error).toHaveBeenCalledWith(
+            'Settlement is on hold through 2026-12-03. Daily total: 1.20 USD. Event total: 1.23 USD. Difference: 0.03 USD.'
+          )
+        } else {
+          expect(toast.success).toHaveBeenCalledWith('Settlement resumed')
+        }
+      })
+    }
+  )
 
   it('requires adty.admin.site.lifecycle review in SiteBasicBrandForm and aborts on cancel', async () => {
     renderWithQuery(

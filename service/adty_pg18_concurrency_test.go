@@ -120,6 +120,75 @@ func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {
 	return pgDB
 }
 
+func TestAdtyPG18SettlementAcrossTierChanges(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.AdtySiteEarningEvent{}))
+	owner := model.User{Username: "tier_owner", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	site := model.AdtySite{Subdomain: "tier-settle", OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, ensureAdtySiteWalletsTx(db, site.Id))
+	now := time.Date(2026, 12, 3, 14, 0, 0, 0, adtyFixedBusinessLocation())
+	day := adtySettleCutoffDay(now)
+	high, low := decimal.RequireFromString("0.7"), decimal.RequireFromString("0.9")
+	require.NoError(t, db.Create(&[]model.AdtySiteTier{
+		{Code: "high", CostFactor: &high, Enabled: true}, {Code: "low", CostFactor: &low, Enabled: true},
+	}).Error)
+	// Earlier history activates the incremental reconciliation window.
+	for i, fact := range []struct {
+		day, tier, billed string
+		quota             int
+	}{
+		{"2026-12-02", "high", "1.4", 700000}, {day, "high", "1.4", 700000},
+		{day, "low", "1.8", 900000}, {day, "high", "1.4", 700000},
+	} {
+		updated, err := SetAdtySiteTier(site.Id, fact.tier, AdtySiteTierModeManual, now.Unix()-60+int64(i))
+		require.NoError(t, err)
+		factor, ok := AdtySiteCostFactor(updated)
+		require.True(t, ok)
+		key := fmt.Sprintf("request:tier-change-%d", i)
+		price, err := model.EncodeRequestPriceSnapshot(&model.RequestPriceSnapshot{
+			GroupRatio: "1", SiteCostFactor: factor.String(), BilledGroupRatio: fact.billed, SiteMarkupRatio: "1",
+			ModelBasePrice: "1", FinalPrice: fact.billed, Currency: "USD", BillingUnit: model.BillingUnitPerCall,
+			RuleVersion: model.RequestPriceSnapshotVersion, AcceptedAt: now.Unix() - 60,
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.BillingOperation{
+			OperationKey: key, Kind: "request", SiteId: site.Id, UserId: 101, PriceSnapshot: price,
+		}).Error)
+		require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+			OperationKey: key, SiteId: site.Id, SiteOwnerUserId: owner.Id, UserId: 101,
+			Day: fact.day, Quota: fact.quota, Markup: 2, CostFactor: factor.InexactFloat64(), CreatedAt: now.Unix() - 60,
+		}).Error)
+	}
+	_, err := settleAdtySiteHourStep1(site.Id, "2026-12-03T13", now.Unix(), now.Unix())
+	require.NoError(t, err)
+	// Simulate an existing hold and retry through the normal recovery entry point.
+	require.NoError(t, db.Model(&site).Update("settle_hold_reason", "previous mismatch").Error)
+	resumed, err := ResumeAdtySiteSettlement(site.Id, owner.Id, now)
+	require.NoError(t, err)
+	require.Empty(t, resumed.SettleHoldReason)
+	_, err = settleAdtySite(site.Id, day, now.Unix())
+	require.NoError(t, err)
+	var wallet model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&wallet).Error)
+	assert.Equal(t, "3", wallet.Balance.String())
+	rows, err := adtySiteEarningRows([]int{site.Id}, day, day)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "2.3", rows[0].Earning.String())
+
+	require.NoError(t, db.Model(&rows[0]).Update("earning", decimal.RequireFromString("2.29")).Error)
+	_, err = settleAdtySite(site.Id, day, now.Unix())
+	require.NoError(t, err)
+	require.NoError(t, db.First(&site, site.Id).Error)
+	assert.Contains(t, site.SettleHoldReason, "2.99000000")
+	assert.Contains(t, site.SettleHoldReason, "3.00000000")
+	retried, err := ResumeAdtySiteSettlement(site.Id, owner.Id, now)
+	require.NoError(t, err)
+	assert.Equal(t, site.SettleHoldReason, retried.SettleHoldReason)
+}
+
 func TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw(t *testing.T) {
 	db := openIsolatedServicePG18DB(t)
 

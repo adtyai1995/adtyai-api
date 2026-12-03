@@ -31,7 +31,7 @@
 - 后台接口一律用 `handlePermissionRoute(adminGroup, 方法, 路径, authz.AdtyXxx, 处理函数)` 注册，`adminGroup` 挂 `middleware.AdminAuth()`。只有超级管理员能做的（系统设置、易支付通道新增/编辑/更换/撤销/删除、管理员任免、分组管理）使用 `middleware.RootAuth()`（`middleware/auth.go` 中的 `RootAuth`），访问令牌规则登记为 `option:read` 或 `option:write`。
 - 存进 options 的密钥，键名必须以 `secret`、`Secret`、`Key`、`Token` 或 `api_key` 结尾，`GET /api/option/` 才会过滤掉（`controller/option.go` 中的 `GetOptions` 与密钥过滤逻辑）。易支付通道的商户密钥存在通道表的 `merchant_key` 列，字段带 `json:"-"`。
 - 任何密钥、私钥、生产 `.env` 均禁止提交进仓库（`.gitignore` 已忽略 `.env` 与 `.env.*`）。
-- AGPL：严禁删除 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.md` 和源文件版权头（`bun run copyright:check` 会校验）；依据 AGPLv3 §7(b) 与 `NOTICE`，主站与分站界面醒目的法律、关于、页脚或署名位置须合规保留 `"Frontend design and development by New API contributors."` 与原项目链接 `https://github.com/QuantumNous/new-api`（不将旧创作者名单或旧发行身份冒充为 ADTY AI 创作者，页脚亦不放客服邮箱）。
+- 保留 `LICENSE`、`NOTICE`、`THIRD-PARTY-LICENSES.md` 和源文件版权头（`bun run copyright:check` 会校验）。商业授权版本的界面署名约定见 [PRODUCT.md](../../PRODUCT.md)。
 
 **约定 E：文案和语言**
 - 正式语言只有简体中文 `zh-CN` 和英文 `en`。用户端、后台、站长和员工工作区、团队页、订单、资金说明、表单、错误、文档和站内通知均需双语齐备。内置事务邮件同步支持中英双语（普通事务邮件维护 `zh-CN` 与 `en` 两套模板按收件人语言偏好择一发送；正式关站迁移通知同封包含中英双语）。语言不改变美元记账、支付币种、站点或价格。

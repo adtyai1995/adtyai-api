@@ -314,6 +314,7 @@ describe('SiteTierProgressCard', () => {
 
 describe('SitePartnerPanel', () => {
   beforeEach(() => {
+    vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(makeTierProgress())
     vi.mocked(getOwnerPartnerSites).mockResolvedValue({
       items: [],
       total: 0,
@@ -333,16 +334,25 @@ describe('SitePartnerPanel', () => {
     vi.clearAllMocks()
   })
 
-  it('displays freeze period policy along with Frozen commission and Pending applications stat cards', async () => {
+  it('shows rates for every referred site level alongside the freeze period and commission stats', async () => {
     vi.mocked(getOwnerPartnerOverview).mockResolvedValue(makePartnerOverview())
+    const { tiers } = makeTierProgress()
+    vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(
+      makeTierProgress({
+        tiers: [
+          { ...tiers[0], partner_referral_rate: '0' },
+          tiers[1],
+          { ...tiers[2], partner_referral_rate: '3.123456' },
+        ],
+      })
+    )
 
     renderWithQuery(<SitePartnerPanel closing={false} />)
 
     expect(
-      await screen.findByText(
-        "Commission rate is determined by each referred subsite's level (default 10%), calculated on their net platform supply cost (personal + team consumption), settled hourly and released to your Earnings Wallet after a 7-day freeze period."
-      )
+      await screen.findByText(/Diamond 0%.*Silver 5%.*Gold 3\.123456%/)
     ).toBeTruthy()
+    expect(screen.queryByText(/10%/)).toBeNull()
     expect(
       screen.getByText(
         'Calculated hourly on the hour and released to your Earnings Wallet after a 7-day freeze period.'
@@ -359,6 +369,34 @@ describe('SitePartnerPanel', () => {
       screen.getByText('https://main.example.com/partner?ref=PARTNER88')
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy()
+  })
+
+  it('shows the platform rate when there are no enabled levels and explains immediate hourly credit with no freeze', async () => {
+    vi.mocked(getOwnerPartnerOverview).mockResolvedValue(
+      makePartnerOverview({ freeze_days: 0 })
+    )
+    vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(
+      makeTierProgress({ tiers: [] })
+    )
+
+    renderWithQuery(<SitePartnerPanel closing={false} />)
+
+    expect(await screen.findByText(/platform rate of 10%/i)).toBeTruthy()
+    expect(
+      screen.getByText(/credited directly to your Earnings Wallet each hour/i)
+    ).toBeTruthy()
+  })
+
+  it('keeps the share link visible without quoting a fallback rate when levels cannot be loaded', async () => {
+    vi.mocked(getOwnerPartnerOverview).mockResolvedValue(makePartnerOverview())
+    vi.mocked(getOwnerSiteTierProgress).mockRejectedValue(new Error('offline'))
+
+    renderWithQuery(<SitePartnerPanel closing={false} />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Copy link' })
+    ).toBeTruthy()
+    expect(screen.queryByText(/10%/)).toBeNull()
   })
 
   it('shows unconfigured main site notice without rendering an invalid share link when share_url_configured is false', async () => {

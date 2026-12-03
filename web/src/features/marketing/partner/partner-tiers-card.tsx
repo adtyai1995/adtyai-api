@@ -20,58 +20,33 @@ import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { Badge } from '@/components/ui/badge'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUsd, isZeroAmount } from '@/lib/money-bigint'
 
 import type { PartnerPublicTier } from './api'
-import { formatCostFactor, formatRatePercent } from './partner-utils'
+import { formatCostFactor } from './partner-utils'
 
-/** Public overview table of reseller site tiers and partner referral commission policy. */
-export function PartnerTiersCard(props: {
-  tiers: PartnerPublicTier[]
-  freezeDays: number
-}) {
+export function PartnerTiersCard({ tiers }: { tiers: PartnerPublicTier[] }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
-  if (props.tiers.length === 0) {
+  if (tiers.length === 0) {
     return null
   }
 
-  const settlementPolicy =
-    props.freezeDays > 0
-      ? t(
-          'Partner referral commissions settle hourly on the hour with a {{days}}-day freeze period before crediting to your Earnings Wallet.',
-          { days: props.freezeDays }
-        )
-      : t(
-          'Partner referral commissions settle hourly on the hour directly into your Earnings Wallet with no freeze.'
-        )
-
   return (
     <Card>
-      <CardHeader className='space-y-1.5'>
-        <CardTitle className='text-lg'>
-          {t('Site Tiers & Partner Commission Policy')}
-        </CardTitle>
-        <CardDescription className='leading-relaxed'>
-          {settlementPolicy}
-        </CardDescription>
+      <CardHeader>
+        <CardTitle className='text-lg'>{t('Site levels')}</CardTitle>
       </CardHeader>
       <CardContent>
         <StaticDataTable
-          tableClassName='min-w-[680px]'
+          tableClassName='min-w-[520px]'
           tableProps={{
-            'aria-label': t('Site Tiers & Partner Commission Policy'),
+            'aria-label': t('Site levels'),
           }}
-          data={props.tiers}
+          data={tiers}
           getRowKey={(row) => row.code}
           columns={[
             {
@@ -118,12 +93,6 @@ export function PartnerTiersCard(props: {
               header: t('Supply discount'),
               cellClassName: 'tabular-nums font-medium',
               cell: (row) => formatCostFactor(row.cost_factor),
-            },
-            {
-              id: 'referral-rate',
-              header: t('Partner referral rate'),
-              cellClassName: 'tabular-nums font-medium',
-              cell: (row) => `${formatRatePercent(row.partner_referral_rate)}%`,
             },
           ]}
         />

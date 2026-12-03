@@ -40,6 +40,7 @@ import {
   formatNumber,
   formatTimestamp,
   formatTimestampToDate,
+  getCachedNumberFormat,
 } from '@/lib/format'
 import { formatUsd } from '@/lib/money-bigint'
 import { cn } from '@/lib/utils'
@@ -48,6 +49,7 @@ import {
   getOwnerPartnerEarnings,
   getOwnerPartnerOverview,
   getOwnerPartnerSites,
+  getOwnerSiteTierProgress,
   OWNER_PAGE_SIZE,
   siteOwnerKeys,
 } from '../api'
@@ -118,6 +120,10 @@ export function SitePartnerPanel(props: { closing: boolean }) {
     queryKey: siteOwnerKeys.list('partner-overview', {}),
     queryFn: getOwnerPartnerOverview,
   })
+  const tierQuery = useAuthQuery({
+    queryKey: siteOwnerKeys.list('tier-progress', {}),
+    queryFn: getOwnerSiteTierProgress,
+  })
   const sitesQuery = useAuthQuery({
     queryKey: siteOwnerKeys.list('partner-sites', { page: sitesPage }),
     queryFn: () => getOwnerPartnerSites(sitesPage, OWNER_PAGE_SIZE),
@@ -158,20 +164,37 @@ export function SitePartnerPanel(props: { closing: boolean }) {
   const referredSites = sitesQuery.data?.items ?? []
   const earningRows = earningsQuery.data?.items ?? []
 
-  const overviewDescription =
+  const tiers = tierQuery.data?.tiers
+  const rateFormat = getCachedNumberFormat(locale, {
+    style: 'percent',
+    maximumFractionDigits: 6,
+  })
+  let rateDescription = t(
+    'See Referred subsites for the rate that applies to each site.'
+  )
+  if (tiers?.length) {
+    const rates = tiers.map(
+      (tier) =>
+        `${tier.name} ${rateFormat.format(Number(tier.partner_referral_rate) / 100)}`
+    )
+    rateDescription = t(
+      "Your commission depends on the referred subsite's current level ({{rates}}). A site-specific rate takes precedence.",
+      { rates: new Intl.ListFormat(locale, { type: 'unit' }).format(rates) }
+    )
+  } else if (tiers) {
+    rateDescription = t(
+      'The platform rate of {{rate}} applies unless a subsite has its own rate.',
+      { rate: rateFormat.format(overview.default_rate_percent / 100) }
+    )
+  }
+  const settlementDescription =
     freezeDays > 0
       ? t(
-          "Commission rate is determined by each referred subsite's level (default {{rate}}%), calculated on their net platform supply cost (personal + team consumption), settled hourly and released to your Earnings Wallet after a {{days}}-day freeze period.",
-          {
-            rate: overview.default_rate_percent,
-            days: freezeDays,
-          }
+          'Commission on net platform supply cost for personal and team usage is settled hourly and released to your Earnings Wallet after {{days}} days.',
+          { days: freezeDays }
         )
       : t(
-          "Commission rate is determined by each referred subsite's level (default {{rate}}%), calculated on their net platform supply cost (personal + team consumption) and credited hourly on the hour to your Earnings Wallet.",
-          {
-            rate: overview.default_rate_percent,
-          }
+          'Commission on net platform supply cost for personal and team usage is credited directly to your Earnings Wallet each hour.'
         )
 
   const recordsDescription =
@@ -199,7 +222,10 @@ export function SitePartnerPanel(props: { closing: boolean }) {
           <CardTitle className='text-base font-semibold'>
             {t('Partner referral link')}
           </CardTitle>
-          <CardDescription>{overviewDescription}</CardDescription>
+          <CardDescription>
+            <p>{rateDescription}</p>
+            <p>{settlementDescription}</p>
+          </CardDescription>
         </CardHeader>
         <CardContent className='grid gap-4 sm:grid-cols-2'>
           <div className='flex flex-col gap-1.5'>

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -64,7 +64,7 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-describe('public Footer AGPLv3 §7(b) attribution', () => {
+describe('public Footer', () => {
   afterEach(() => {
     cleanup()
     mockStatusRef.current = {
@@ -80,47 +80,36 @@ describe('public Footer AGPLv3 §7(b) attribution', () => {
     }
   })
 
-  it('preserves required NOTICE attribution and upstream link on main site', () => {
+  it.each(['main site', 'white-label subsite'])(
+    'shows only the configured site links on the %s',
+    (site) => {
+      if (site === 'white-label subsite') {
+        mockStatusRef.current.adty_site = { id: 9, name: 'Nova AI' }
+        mockSystemConfigRef.current.systemName = 'Nova AI'
+      }
+      render(<Footer />)
+      const footer = within(screen.getByRole('contentinfo'))
+      expect(footer.queryByRole('navigation', { name: 'Legal' })).toBeNull()
+      expect(footer.queryByText(/contributors/i)).toBeNull()
+      expect(footer.queryByRole('button')).toBeNull()
+      expect(
+        footer.getAllByRole('link').map((link) => link.getAttribute('href'))
+      ).toEqual(
+        site === 'main site'
+          ? ['/', '/partner', 'https://github.com/adtyai1995/adtyai-api']
+          : ['/']
+      )
+    }
+  )
+
+  it('links to the site policies when enabled', () => {
+    mockStatusRef.current.user_agreement_enabled = true
+    mockStatusRef.current.privacy_policy_enabled = true
     render(<Footer />)
 
+    const legal = within(screen.getByRole('navigation', { name: 'Legal' }))
     expect(
-      screen.getByText(
-        /Frontend design and development by New API contributors\./
-      )
-    ).toBeTruthy()
-    const link = screen.getByRole('link', {
-      name: 'https://github.com/QuantumNous/new-api',
-    })
-    expect(link.getAttribute('href')).toBe(
-      'https://github.com/QuantumNous/new-api'
-    )
-  })
-
-  it('preserves required NOTICE attribution on white-label subsites without leaking ADTY AI', () => {
-    mockStatusRef.current = {
-      adty_site: { id: 9, name: 'Nova AI' },
-      user_agreement_enabled: false,
-      privacy_policy_enabled: false,
-    }
-    mockSystemConfigRef.current = {
-      systemName: 'Nova AI',
-      logo: '',
-      footerHtml: '',
-      demoSiteEnabled: false,
-    }
-
-    render(<Footer />)
-
-    expect(
-      screen.getByText(
-        /Frontend design and development by New API contributors\./
-      )
-    ).toBeTruthy()
-    expect(
-      screen.getByRole('link', {
-        name: 'https://github.com/QuantumNous/new-api',
-      })
-    ).toBeTruthy()
-    expect(screen.queryByText(/ADTY AI/)).toBeNull()
+      legal.getAllByRole('link').map((link) => link.getAttribute('href'))
+    ).toEqual(['/user-agreement', '/privacy-policy'])
   })
 })

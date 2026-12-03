@@ -47,7 +47,7 @@ ADTY AI 是一个 AI API 中转平台：把多家上游模型服务放在同一�
 
 - 产品名 **ADTY AI**；创作者只写 adtyai1995；仓库 `github.com/adtyai1995/adtyai-api`。
 - Logo：蓝色渐变的三角形标志加深灰色 "ADTY" 字样（`web/public/adty-logo*.png`、`adty-mark.png`、`adty-og.png`）。Logo 保留。
-- 公开页脚和关于页不将旧项目发行身份或贡献者名单冒充为 ADTY AI 创作者；同时严格遵守 AGPLv3 §7(b) 与 `NOTICE`，在醒目的法律、关于、页脚或署名位置合规保留 `"Frontend design and development by New API contributors."` 与原项目链接 `https://github.com/QuantumNous/new-api`。
+- 本商业授权版本的主站、分站、管理后台和 API 响应不展示上游前端署名和上游仓库链接。
 
 ## Evidence on Hand
 

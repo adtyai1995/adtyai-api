@@ -177,17 +177,19 @@ func TestR49PartnerLeadLateBindRateAndStopLifecycle(t *testing.T) {
 	assert.Equal(t, model.AdtyPartnerLeadStatusPending, lead.Status)
 	assert.Equal(t, "", tg) // options map has empty override until saved
 
-	// Invalid explicit referral code is rejected.
-	_, _, err = SubmitAdtyPartnerLead(AdtyPartnerLeadInput{
-		ContactName:    "Invalid",
-		ContactChannel: "email",
-		ContactValue:   "bad@example.com",
-		ReferralCode:   "NOPE9999",
-		OwnerUsername:  "invalid_owner",
-		OwnerPassword:  "InvalidPass123!@#",
-		OwnerEmail:     "invalid_owner@example.com",
-	}, "198.51.100.8", "")
-	assert.ErrorIs(t, err, ErrAdtyPartnerCodeInvalid)
+	// A different active referrer or a body-only code cannot override link attribution.
+	for _, cookie := range []string{codeA, ""} {
+		_, _, err = SubmitAdtyPartnerLead(AdtyPartnerLeadInput{
+			ContactName:    "Invalid",
+			ContactChannel: "email",
+			ContactValue:   "bad@example.com",
+			ReferralCode:   codeB,
+			OwnerUsername:  "invalid_owner",
+			OwnerPassword:  "InvalidPass123!@#",
+			OwnerEmail:     "invalid_owner@example.com",
+		}, "198.51.100.8", cookie)
+		require.ErrorIs(t, err, ErrAdtyPartnerCodeInvalid)
+	}
 
 	// Reject lead works once and blocks re-processing.
 	rejected, err := RejectAdtyPartnerLead(lead.Id, root.Id, "duplicate inquiry")

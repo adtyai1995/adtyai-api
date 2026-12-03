@@ -216,7 +216,7 @@ Keep these build and license identifiers. They are not creator credits and they 
 - Go module path and import paths (`github.com/QuantumNous/new-api/...`)
 - Third-party dependency URLs, including the plugin package host and BEpusdt's own source URL
 
-In accordance with AGPLv3 Section 7(b) and `NOTICE`, prominent about, legal, footer, or attribution locations in the main-site and subsite UI MUST preserve the required upstream attribution `"Frontend design and development by New API contributors."` and the visible upstream project link `https://github.com/QuantumNous/new-api` (while never presenting old creator lists or old upstream release identity as ADTY AI's own; legacy `about/` and `home/` override shells remain removed).
+For this commercially licensed project, omit the upstream frontend credit and upstream repository link from main-site and subsite pages, admin screens, and API responses.
 
 **Issues & Pull requests:**
 

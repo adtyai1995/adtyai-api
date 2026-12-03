@@ -559,7 +559,7 @@ Root 和获授用户读取权限的管理员在统一用户列表、搜索及详
 **限制**：
 
 - 主站后台 Logo 仍作为标签图标的兼容回退。分站可以独立设置 Favicon；延迟完成的 Logo 预加载不覆盖它，移除独立图标后回退 Logo，两者均空时使用 `/favicon.ico`。
-- 公开页脚没有产品、客服、源码列（客服邮箱不写在页脚；错误页反馈按钮仍读 `adty_site_setting.support_email`），同时依据 AGPLv3 §7(b) 与 `NOTICE`，醒目的法律、关于、页脚或署名位置须合规保留 `"Frontend design and development by New API contributors."` 与原项目链接 `https://github.com/QuantumNous/new-api`。
+- 公开页脚按站点配置显示用户协议与隐私政策，没有产品、客服或源码列。错误页反馈按钮读取 `adty_site_setting.support_email`。
 - 系统事务邮件采用统一的 React Email 版式并支持中英双语（普通事务邮件维护 `zh-CN` 与 `en` 两套模板按收件人语言偏好择一发送；正式关站迁移通知同封包含中英双语），站名和业务数据保留原文。模板源在 `scripts/mail/export.tsx`，修改后在该目录运行 `bun install --frozen-lockfile` 和 `bun run generate`；导出的 HTML 随 Go 程序嵌入，线上发信不需要 Node 或 Bun。分站使用本站已上传的有效 Logo，缺图仍显示站名。
 
 任务 8.1、8.2、8.9；新 Logo 2026-11-01（提交 b87c3bff8）。公开页脚和首页接入说明 2026-11-02。

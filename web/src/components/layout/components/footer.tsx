@@ -256,17 +256,6 @@ export function Footer(props: FooterProps) {
             &copy; {currentYear} {displayName}.{' '}
             {props.copyright ?? t('footer.defaultCopyright')}
           </p>
-          <p>
-            Frontend design and development by New API contributors.{' '}
-            <a
-              href='https://github.com/QuantumNous/new-api'
-              target='_blank'
-              rel='noopener noreferrer'
-              className='hover:text-foreground underline underline-offset-4 transition-colors duration-200'
-            >
-              https://github.com/QuantumNous/new-api
-            </a>
-          </p>
           {isMainSite && (
             <p>
               {t('Licensed under GNU AGPLv3. Source code:')}{' '}

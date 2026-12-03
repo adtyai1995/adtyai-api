@@ -436,6 +436,10 @@ func adtySiteEarningsByOwnerTx(tx *gorm.DB, siteID int, rows []model.AdtySiteEar
 // full history on every tick), batch-loads billing_operations, and only scans
 // legacy non-durable logs when pending legacy non-+op daily rows exist (S05-P1-08).
 func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, string, error) {
+	nextDay, err := adtyEarningDayEndExclusive(cutoff)
+	if err != nil {
+		return false, "", err
+	}
 	const reconcileBatchSize = 500
 	earningKinds := []string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund, model.AdtySiteEarningSkipped}
 	activeStatuses := []string{model.AdtySiteEarningPending, model.AdtySiteEarningAvailable}
@@ -447,7 +451,7 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 	}
 	if err := tx.Model(&model.AdtySiteEarningDaily{}).
 		Select("COALESCE(MIN(CASE WHEN status = ? THEN day END), '') AS min_pending_day, COALESCE(MAX(day), '') AS max_day", model.AdtySiteEarningPending).
-		Where("site_id = ? AND day LIKE ? AND day <= ? AND kind IN ? AND status IN ?", siteId, "%+op%", cutoff+"+~", earningKinds, activeStatuses).
+		Where("site_id = ? AND day LIKE ? AND day < ? AND kind IN ? AND status IN ?", siteId, "%+op%", nextDay, earningKinds, activeStatuses).
 		Scan(&opRange).Error; err != nil {
 		return false, "", err
 	}
@@ -505,13 +509,13 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 		if hasEvents {
 			var recorded struct{ Total decimal.Decimal }
 			if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
-				Where("site_id = ? AND day LIKE ? AND day >= ? AND day <= ? AND kind IN ? AND status IN ?",
-					siteId, "%+op%", windowStart, cutoff+"+~", earningKinds, activeStatuses).
+				Where("site_id = ? AND day LIKE ? AND day >= ? AND day < ? AND kind IN ? AND status IN ?",
+					siteId, "%+op%", windowStart, nextDay, earningKinds, activeStatuses).
 				Scan(&recorded).Error; err != nil {
 				return false, "", err
 			}
 			if !expected.Round(8).Equal(recorded.Total.Round(8)) {
-				return true, fmt.Sprintf("usage earnings %s do not match durable events %s", recorded.Total.StringFixed(8), expected.StringFixed(8)), nil
+				return true, fmt.Sprintf("usage earnings %s do not match durable events %s (through %s, difference %s USD)", recorded.Total.StringFixed(8), expected.StringFixed(8), cutoff, expected.Sub(recorded.Total).Abs().StringFixed(8)), nil
 			}
 		}
 	}
@@ -526,8 +530,8 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 	}
 	if err := tx.Model(&model.AdtySiteEarningDaily{}).
 		Select("COALESCE(MIN(day), '') AS min_day").
-		Where("site_id = ? AND kind IN ? AND status = ? AND day <= ? AND day NOT LIKE '%+op%'",
-			siteId, earningKinds, model.AdtySiteEarningPending, cutoff+"+~").
+		Where("site_id = ? AND kind IN ? AND status = ? AND day < ? AND day NOT LIKE '%+op%'",
+			siteId, earningKinds, model.AdtySiteEarningPending, nextDay).
 		Scan(&legacyRange).Error; err != nil {
 		return false, "", err
 	}
@@ -592,8 +596,8 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 	}
 	var recorded struct{ Total decimal.Decimal }
 	if err := tx.Model(&model.AdtySiteEarningDaily{}).Select("COALESCE(SUM(earning),0) AS total").
-		Where("site_id = ? AND kind IN ? AND status IN ? AND day >= ? AND day <= ? AND day NOT LIKE '%+op%'",
-			siteId, earningKinds, activeStatuses, legacyStartDay, cutoff+"+~").
+		Where("site_id = ? AND kind IN ? AND status IN ? AND day >= ? AND day < ? AND day NOT LIKE '%+op%'",
+			siteId, earningKinds, activeStatuses, legacyStartDay, nextDay).
 		Scan(&recorded).Error; err != nil {
 		return false, "", err
 	}
@@ -691,9 +695,14 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 	if actorRole > 0 && actorRole != common.RoleRootUser {
 		return nil, "", model.ErrUserQuotaPermission
 	}
+	loc, _, err := loadAdtyBusinessLocation()
+	if err != nil {
+		return nil, "", err
+	}
+	cutoff := adtySettleCutoffDay(now.In(loc))
 	var site model.AdtySite
 	var auditEvent *model.AuditLog
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
 			return err
 		}
@@ -737,14 +746,19 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 				return ErrAdtySiteCloseBlocked
 			}
 		}
-		old := site.SettleHoldReason
-		if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
+		// Keep the hold visible to hourly payouts until reconciliation succeeds.
+		_, reason, err := adtyUsageReconcileMismatch(tx, site.Id, cutoff)
+		if err != nil {
 			return err
 		}
-		site.SettleHoldReason = ""
+		old := site.SettleHoldReason
+		if err := tx.Model(&site).Update("settle_hold_reason", reason).Error; err != nil {
+			return err
+		}
+		site.SettleHoldReason = reason
 		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "settlement_resume", operatorId,
-			map[string]any{"settle_hold_reason": old}, map[string]any{"settle_hold_reason": ""}, "")
+			map[string]any{"settle_hold_reason": old}, map[string]any{"settle_hold_reason": site.SettleHoldReason}, "")
 		return auditErr
 	})
 	if err != nil {
@@ -755,11 +769,7 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
-	loc, _, locErr := loadAdtyBusinessLocation()
-	if locErr != nil {
-		return nil, eventID, locErr
-	}
-	if _, err := settleAdtySite(siteId, adtySettleCutoffDay(now.In(loc)), now.Unix()); err != nil {
+	if _, err := settleAdtySite(siteId, cutoff, now.Unix()); err != nil {
 		return nil, eventID, err
 	}
 	if _, err := RunAdtyHourlySettlement(now); err != nil {

@@ -204,6 +204,25 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   const dirty = hasChanges || reason !== ''
   useDraftNavigation(dirty)
 
+  function settlementHoldMessage(reason: string) {
+    // Older persisted holds contain only the two totals.
+    const mismatch =
+      /^usage earnings ([-\d.]+) do not match durable events ([-\d.]+)(?: \(through ([\d-]+), difference ([\d.]+) USD\))?$/.exec(
+        reason
+      )
+    if (!mismatch) return t('Settlement is on hold: {{reason}}', { reason })
+    const [, recorded, expected, day, difference] = mismatch
+    return day
+      ? t(
+          'Settlement is on hold through {{day}}. Daily total: {{recorded}} USD. Event total: {{expected}} USD. Difference: {{difference}} USD.',
+          { day, recorded, expected, difference }
+        )
+      : t(
+          'Settlement is on hold. Daily total: {{recorded}} USD. Event total: {{expected}} USD.',
+          { recorded, expected }
+        )
+  }
+
   const refresh = () => {
     toast.success(t('Saved successfully'))
     setReason('')
@@ -332,7 +351,17 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
     },
     onSuccess: (updated) => {
       if (!updated) return
-      refresh()
+      setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
+        queryClient,
+        siteAdminKeys.site(site.id),
+        (cached) => (cached ? { ...cached, site: updated } : cached)
+      )
+      if (updated.settle_hold_reason) {
+        toast.error(settlementHoldMessage(updated.settle_hold_reason))
+      } else {
+        toast.success(t('Settlement resumed'))
+      }
+      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (err) => handleServerError(err),
   })
@@ -396,9 +425,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           <Alert className='border-warning/40 bg-warning/5'>
             <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-sm'>
               <span>
-                {t('Settlement is on hold: {{reason}}', {
-                  reason: site.settle_hold_reason,
-                })}
+                {settlementHoldMessage(site.settle_hold_reason ?? '')}
               </span>
               {isRoot &&
                 !isClosedOrDeleting &&

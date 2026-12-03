@@ -88,14 +88,28 @@ func adtyDayUnix(day string, endOfDay bool, loc *time.Location) int64 {
 	return parsed.Unix()
 }
 
-// adtySiteEarningSums 按日期汇总收益行：siteIds 为空表示全部分站。
+// Daily rows may have a +op or numbered suffix. Compare against the next
+// calendar day because punctuation sorts differently across PostgreSQL locales.
+func adtyEarningDayEndExclusive(day string) (string, error) {
+	end, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return "", err
+	}
+	return end.AddDate(0, 0, 1).Format(time.DateOnly), nil
+}
+
+// adtySiteEarningRows 按日期汇总收益行：siteIds 为空表示全部分站。
 func adtySiteEarningRows(siteIds []int, from, to string, scopes ...func(*gorm.DB) *gorm.DB) ([]model.AdtySiteEarningDaily, error) {
-	query := model.DB.Where("kind <> ? AND day >= ? AND day <= ? AND status <> ?", model.AdtySiteEarningKindLine, from, to+"+~", model.AdtySiteEarningVoid)
+	nextDay, err := adtyEarningDayEndExclusive(to)
+	if err != nil {
+		return nil, err
+	}
+	query := model.DB.Where("kind <> ? AND day >= ? AND day < ? AND status <> ?", model.AdtySiteEarningKindLine, from, nextDay, model.AdtySiteEarningVoid)
 	if len(siteIds) > 0 {
 		query = query.Where("site_id IN ?", siteIds)
 	}
 	var rows []model.AdtySiteEarningDaily
-	err := query.Scopes(scopes...).Find(&rows).Error
+	err = query.Scopes(scopes...).Find(&rows).Error
 	return rows, err
 }
 
@@ -377,10 +391,14 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 		Platform decimal.Decimal
 		Earning  decimal.Decimal
 	}
+	nextDay, err := adtyEarningDayEndExclusive(to)
+	if err != nil {
+		return nil, err
+	}
 	var kindSums []earningKindSum
 	if err := model.DB.Model(&model.AdtySiteEarningDaily{}).
 		Select("kind, COALESCE(SUM(revenue), 0) AS revenue, COALESCE(SUM(platform), 0) AS platform, COALESCE(SUM(earning), 0) AS earning").
-		Where("kind <> ? AND day >= ? AND day <= ? AND status <> ?", model.AdtySiteEarningKindLine, from, to+"+~", model.AdtySiteEarningVoid).
+		Where("kind <> ? AND day >= ? AND day < ? AND status <> ?", model.AdtySiteEarningKindLine, from, nextDay, model.AdtySiteEarningVoid).
 		Group("kind").
 		Scan(&kindSums).Error; err != nil {
 		return nil, err

@@ -303,30 +303,21 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 
 	var referrerSite *model.AdtySite
 	resolvedCode := ""
-	explicitCode := strings.ToUpper(strings.TrimSpace(input.ReferralCode))
-	if explicitCode != "" {
-		site, err := ValidateActivePartnerCode(explicitCode)
-		if err != nil {
-			if errors.Is(err, ErrAdtyPartnerCodeInvalid) {
-				return nil, "", ErrAdtyPartnerCodeInvalid
-			}
+	// The click endpoint validates the invitation and signs its cookie. The
+	// submitted code only confirms which invitation the applicant saw.
+	linkCode := strings.ToUpper(strings.TrimSpace(cookieCode))
+	expectedCode := strings.ToUpper(strings.TrimSpace(input.ReferralCode))
+	if expectedCode != "" && expectedCode != linkCode {
+		return nil, "", ErrAdtyPartnerCodeInvalid
+	}
+	if linkCode != "" {
+		site, err := ValidateActivePartnerCode(linkCode)
+		if err != nil && (expectedCode != "" || !errors.Is(err, ErrAdtyPartnerCodeInvalid)) {
 			return nil, "", err
 		}
-		referrerSite = site
-		resolvedCode = explicitCode
-		if site.PartnerCode != nil && strings.TrimSpace(*site.PartnerCode) != "" {
-			resolvedCode = strings.TrimSpace(*site.PartnerCode)
-		}
-	} else if trimmedCookie := strings.ToUpper(strings.TrimSpace(cookieCode)); trimmedCookie != "" {
-		site, err := ValidateActivePartnerCode(trimmedCookie)
-		if err == nil && site != nil {
+		if site != nil {
 			referrerSite = site
-			resolvedCode = trimmedCookie
-			if site.PartnerCode != nil && strings.TrimSpace(*site.PartnerCode) != "" {
-				resolvedCode = strings.TrimSpace(*site.PartnerCode)
-			}
-		} else if err != nil && !errors.Is(err, ErrAdtyPartnerCodeInvalid) {
-			return nil, "", err
+			resolvedCode = strings.TrimSpace(*site.PartnerCode)
 		}
 	}
 
