@@ -491,7 +491,35 @@ func (r *Registry) PreflightCandidate(candidate *LoadedPlugin) error {
 	if msg := prepared.Errors[candidate.Meta.Key]; msg != "" {
 		return fmt.Errorf("%s", msg)
 	}
+	if current != nil {
+		for _, existing := range current.Plugins() {
+			if existing == nil || existing.Meta.Key == candidate.Meta.Key {
+				continue
+			}
+			if msg := prepared.Errors[existing.Meta.Key]; msg != "" {
+				return fmt.Errorf("conflicts with active plugin %q: %s", existing.Meta.Key, msg)
+			}
+		}
+	}
 	return nil
+}
+
+// FactoryPlugin returns the registered built-in factory plugin for key, if any.
+func (r *Registry) FactoryPlugin(key string) (*LoadedPlugin, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	plugin, ok := r.factory[strings.TrimSpace(key)]
+	return plugin, ok && plugin != nil
+}
+
+// PreflightFactoryKey checks whether re-enabling (or falling back to) the
+// registered factory plugin for key would conflict with the live generation.
+func (r *Registry) PreflightFactoryKey(key string) error {
+	plugin, ok := r.FactoryPlugin(key)
+	if !ok {
+		return nil
+	}
+	return r.PreflightCandidate(plugin)
 }
 
 func (r *Registry) OverridePlugins() map[string]*LoadedPlugin {

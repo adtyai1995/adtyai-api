@@ -209,7 +209,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	LogTaskPluginChannelDecision(c, channel, modelName, "channel_selected", "")
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()
-	if mergedParam, applied := ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {
+	if mergedParam, applied := ApplyChannelAffinityOverrideTemplate(c, paramOverride, modelName); applied {
 		paramOverride = mergedParam
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelParamOverride, paramOverride)

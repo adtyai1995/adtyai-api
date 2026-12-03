@@ -47,6 +47,39 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Plugin is still in use"), gin.H{"data": gin.H{"channels": channels, "in_flight_count": inFlight}})
 		return
 	}
+	if plugin.Active && c.Query("force") != "true" {
+		versions, listErr := model.ListTaskPluginVersions(key)
+		if listErr != nil {
+			common.SysError(common.LogText("failed to list task plugin versions for delete preflight %s: %s", key, listErr.Error()))
+			common.ApiErrorT(c, "Operation failed")
+			return
+		}
+		var promoted *model.TaskPlugin
+		for i := range versions {
+			if versions[i].Version != version {
+				promoted = &versions[i]
+				break
+			}
+		}
+		if promoted != nil {
+			if promoted.Enabled {
+				compiled, compileErr := jsplugin.NewRegistry().Register(string(promoted.Source), jsplugin.Options{Key: promoted.Key, Version: promoted.Version})
+				if compileErr != nil {
+					taskPluginCompileError(c, compileErr)
+					return
+				}
+				if preflightErr := jsplugin.DefaultRegistry.PreflightCandidate(compiled); preflightErr != nil {
+					common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
+					return
+				}
+			}
+		} else if taskPluginHasFactory(key) {
+			if preflightErr := jsplugin.DefaultRegistry.PreflightFactoryKey(key); preflightErr != nil {
+				common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
+				return
+			}
+		}
+	}
 	_, err := model.DeleteTaskPluginVersion(key, version)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -67,6 +100,12 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 	if compileError != "" {
 		common.ApiErrorT(c, "Plugin compilation failed: {{error}}", map[string]any{"error": compileError})
 		return
+	}
+	if c.Query("force") != "true" {
+		if routingErr := jsplugin.DefaultRegistry.RoutingErrors()[key]; routingErr != "" {
+			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": routingErr})
+			return
+		}
 	}
 	var data any
 	if plugin.Active {
@@ -223,17 +262,25 @@ func SetTaskPluginStatus(c *gin.Context) {
 		common.ApiError(c, lookupErr)
 		return
 	}
-	if *request.Enabled && hasActiveOverride && c.Query("force") != "true" {
-		compiled, compileErr := jsplugin.NewRegistry().Register(string(activeOverride.Source), jsplugin.Options{Key: activeOverride.Key, Version: activeOverride.Version})
-		if compileErr != nil {
-			restoreCascadedChannels()
-			taskPluginCompileError(c, compileErr)
-			return
-		}
-		if preflightErr := jsplugin.DefaultRegistry.PreflightCandidate(compiled); preflightErr != nil {
-			restoreCascadedChannels()
-			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
-			return
+	if *request.Enabled && c.Query("force") != "true" {
+		if hasActiveOverride {
+			compiled, compileErr := jsplugin.NewRegistry().Register(string(activeOverride.Source), jsplugin.Options{Key: activeOverride.Key, Version: activeOverride.Version})
+			if compileErr != nil {
+				restoreCascadedChannels()
+				taskPluginCompileError(c, compileErr)
+				return
+			}
+			if preflightErr := jsplugin.DefaultRegistry.PreflightCandidate(compiled); preflightErr != nil {
+				restoreCascadedChannels()
+				common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
+				return
+			}
+		} else if taskPluginFactoryRegistered(key) {
+			if preflightErr := jsplugin.DefaultRegistry.PreflightFactoryKey(key); preflightErr != nil {
+				restoreCascadedChannels()
+				common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
+				return
+			}
 		}
 	}
 	response := gin.H{"plugin_enabled": *request.Enabled, "disabled_channels": disabledChannels, "unbound_channels": unboundChannels}
@@ -293,6 +340,20 @@ func SetTaskPluginStatus(c *gin.Context) {
 			jsplugin.DefaultRegistry.SetDisabledFactoryKeys(restored)
 		}
 		if !hasActiveOverride {
+			if *request.Enabled && c.Query("force") != "true" {
+				if rebuildErr := jsplugin.DefaultRegistry.LastRebuildError(); rebuildErr != "" {
+					restoreFactoryOption()
+					restoreCascadedChannels()
+					common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": rebuildErr})
+					return
+				}
+				if routingErr := jsplugin.DefaultRegistry.RoutingErrors()[key]; routingErr != "" {
+					restoreFactoryOption()
+					restoreCascadedChannels()
+					common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": routingErr})
+					return
+				}
+			}
 			invalidateTaskPluginOptionsCache()
 			if *request.Enabled {
 				response["pricing_issues"] = taskPluginPricingIssues(key)

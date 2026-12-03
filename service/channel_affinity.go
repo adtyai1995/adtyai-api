@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -723,17 +724,69 @@ func appendChannelAffinityTemplateAdminInfo(c *gin.Context, meta channelAffinity
 	})
 }
 
+// matchChannelAffinityParamTemplate resolves CLI passthrough header templates
+// (ParamOverrideTemplate) independently of affinity key extraction, ValueRegex,
+// channel pinning, and the global channel_affinity_setting.enabled toggle.
+func matchChannelAffinityParamTemplate(c *gin.Context, modelName string) (channelAffinityMeta, bool) {
+	if c == nil {
+		return channelAffinityMeta{}, false
+	}
+	setting := operation_setting.GetChannelAffinitySetting()
+	if setting == nil || len(setting.Rules) == 0 {
+		return channelAffinityMeta{}, false
+	}
+	modelName = strings.TrimSpace(modelName)
+	if modelName == "" {
+		modelName = strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	}
+	path := ""
+	if c.Request != nil && c.Request.URL != nil {
+		path = c.Request.URL.Path
+	}
+	userAgent := ""
+	if c.Request != nil {
+		userAgent = c.Request.UserAgent()
+	}
+	regexSnap := getChannelAffinityRegexSnapshot(setting.Rules)
+	for _, rule := range setting.Rules {
+		if len(rule.ParamOverrideTemplate) == 0 {
+			continue
+		}
+		if !matchAnyRegexSnapshot(regexSnap, rule.ModelRegex, modelName) {
+			continue
+		}
+		if len(rule.PathRegex) > 0 && !matchAnyRegexSnapshot(regexSnap, rule.PathRegex, path) {
+			continue
+		}
+		if len(rule.UserAgentInclude) > 0 && !matchAnyIncludeFold(rule.UserAgentInclude, userAgent) {
+			continue
+		}
+		return channelAffinityMeta{
+			RuleName:      rule.Name,
+			ParamTemplate: cloneStringAnyMap(rule.ParamOverrideTemplate),
+			ModelName:     modelName,
+			RequestPath:   path,
+		}, true
+	}
+	return channelAffinityMeta{}, false
+}
+
 // ApplyChannelAffinityOverrideTemplate merges per-rule channel override templates onto the selected channel override config.
-func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]any) (map[string]any, bool) {
+func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[string]any, modelNames ...string) (map[string]any, bool) {
 	if c == nil {
 		return paramOverride, false
 	}
 	meta, ok := getChannelAffinityMeta(c)
-	if !ok {
-		return paramOverride, false
-	}
-	if len(meta.ParamTemplate) == 0 {
-		return paramOverride, false
+	if !ok || len(meta.ParamTemplate) == 0 {
+		modelName := ""
+		if len(modelNames) > 0 {
+			modelName = modelNames[0]
+		}
+		matched, found := matchChannelAffinityParamTemplate(c, modelName)
+		if !found || len(matched.ParamTemplate) == 0 {
+			return paramOverride, false
+		}
+		meta = matched
 	}
 
 	mergedParam := mergeChannelOverride(paramOverride, meta.ParamTemplate)
