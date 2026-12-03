@@ -132,7 +132,9 @@ export function ResetPasswordConfirm({
         '/api/user/reset',
         { email, token, password, username },
         {
-          params: isTurnstileEnabled ? { turnstile: turnstileToken } : undefined,
+          params: isTurnstileEnabled
+            ? { turnstile: turnstileToken }
+            : undefined,
           skipBusinessError: true,
         } as Record<string, unknown>
       )
