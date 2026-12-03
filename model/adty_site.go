@@ -575,8 +575,18 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 		}
 		if fromSite > 0 && hasFundBatchTable {
 			var customerBatches []AdtyFundBatch
-			if err := lockForUpdate(tx).
-				Where("user_id IN ? AND site_id = ?", ids, fromSite).
+			siteMatch := tx.Where("site_id = ?", fromSite)
+			hasOrders, err := AdtyTableExists(tx, &PaymentOrder{})
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			if hasOrders {
+				order := personalWalletTopupOrders(tx.Model(&PaymentOrder{})).Select("1").
+					Where("trade_no = adty_fund_batches.source AND user_id = adty_fund_batches.user_id AND site_id = ?", fromSite)
+				siteMatch = siteMatch.Or("site_id IS NULL AND kind = ? AND source <> ? AND owner_type = ? AND (owner_id = 0 OR owner_id = user_id) AND EXISTS (?)",
+					AdtyFundBatchKindPrincipal, adtyLegacyBatchSource, AdtyBalanceOwnerUser, order)
+			}
+			if err := lockForUpdate(tx).Where("user_id IN ?", ids).Where(siteMatch).
 				Order("id ASC").
 				Find(&customerBatches).Error; err != nil {
 				return nil, 0, nil, err

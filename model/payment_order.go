@@ -550,6 +550,13 @@ func escapeAdtySQLLike(raw string) string {
 	return escapeAdtySQLLikeRaw(strings.ToLower(strings.TrimSpace(raw)))
 }
 
+func personalWalletTopupOrders(query *gorm.DB) *gorm.DB {
+	return query.Where(
+		"COALESCE(team_id, 0) = 0 AND COALESCE(business, '') IN ('', ?) AND NOT (COALESCE(provider, '') = ? AND COALESCE(method, '') = ?)",
+		AdtyBusinessWalletTopup, AdtyVoucherProvider, AdtyVoucherPurposeSiteMargin,
+	)
+}
+
 // ListUserPaymentOrdersFiltered returns paginated user payment orders with all
 // business, status, method, scene, trade_no, keyword, and timestamp filters applied in SQL.
 func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) ([]PaymentOrderView, int64, error) {
@@ -577,10 +584,7 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 	if !strings.EqualFold(business, "all") && business != "" {
 		switch business {
 		case AdtyBusinessWalletTopup:
-			base = base.Where(
-				"COALESCE(team_id, 0) = 0 AND COALESCE(business, '') IN ('', ?) AND NOT (COALESCE(provider, '') = ? AND COALESCE(method, '') = ?)",
-				AdtyBusinessWalletTopup, AdtyVoucherProvider, AdtyVoucherPurposeSiteMargin,
-			)
+			base = personalWalletTopupOrders(base)
 		case AdtyBusinessOwnerMarginTopup:
 			base = base.Where(
 				"(business = ? OR (provider = ? AND method = ?))",
