@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -291,6 +292,36 @@ var (
 	adtyFinishTranslationUsage = finishAdtyTranslationCall
 )
 
+const translationLeasesKey = "adty:translation:inflight:leases"
+
+// Each member expires at its own deadline. Redis time keeps all replicas on
+// the same clock, and the key TTL also removes abandoned leases when idle.
+var acquireTranslationLease = redis.NewScript(`
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local ttl = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then return 1 end
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], now + ttl, ARGV[1])
+if redis.call('PTTL', KEYS[1]) < ttl then redis.call('PEXPIRE', KEYS[1], ttl) end
+return 1`)
+
+func acquireAdtyTranslationSlot(client *redis.Client, limit int, ttl time.Duration) (release func(), err error) {
+	token := common.GetUUID()
+	ctx, cancel := common.RedisOpContext()
+	defer cancel()
+	ok, err := acquireTranslationLease.Run(ctx, client, []string{translationLeasesKey}, token, limit, ttl.Milliseconds()).Int()
+	if err != nil || ok == 0 {
+		return nil, err
+	}
+	return func() {
+		ctx, cancel := common.RedisOpContext()
+		defer cancel()
+		_ = client.ZRem(ctx, translationLeasesKey, token).Err()
+	}, nil
+}
+
 func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, siteID int) (string, error) {
 	// S05-P2-01 / GAP-P2-12: Read concurrency and daily quota outside the in-flight mutex,
 	// and aggregate in-flight concurrency via Redis across replicas when Redis is enabled.
@@ -304,34 +335,18 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 			timeoutSec = cfg.TimeoutSec
 		}
 	}
-	usedRedisInflight := false
-	const redisInflightKey = "adty:translation:inflight"
-	redisDecr := func(k string) {
-		ctx, cancel := common.RedisOpContext()
-		_, _ = common.RDB.Decr(ctx, k).Result()
-		cancel()
-	}
 	if cfgConcurrency > 0 && common.RedisEnabled && common.RDB != nil {
-		ctx, cancel := common.RedisOpContext()
-		n, rErr := common.RDB.Incr(ctx, redisInflightKey).Result()
-		if rErr == nil {
-			_ = common.RDB.Expire(ctx, redisInflightKey, time.Duration(timeoutSec+30)*time.Second).Err()
-		}
-		cancel()
-		if rErr == nil {
-			if int(n) > cfgConcurrency {
-				redisDecr(redisInflightKey)
+		release, err := acquireAdtyTranslationSlot(common.RDB, cfgConcurrency, adtyTranslationTimeout(timeoutSec)+30*time.Second)
+		if err == nil {
+			if release == nil {
 				return "", ErrAdtyTranslationInvalid
 			}
-			usedRedisInflight = true
+			defer release()
 		}
 	}
 	adtyTranslationFlight.Lock()
 	if cfgConcurrency > 0 && adtyTranslationInflight >= cfgConcurrency {
 		adtyTranslationFlight.Unlock()
-		if usedRedisInflight {
-			redisDecr(redisInflightKey)
-		}
 		return "", ErrAdtyTranslationInvalid
 	}
 	adtyTranslationInflight++
@@ -340,9 +355,6 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 		adtyTranslationFlight.Lock()
 		adtyTranslationInflight--
 		adtyTranslationFlight.Unlock()
-		if usedRedisInflight {
-			redisDecr(redisInflightKey)
-		}
 	}()
 
 	day := model.AdtyTranslationDay(time.Now())
