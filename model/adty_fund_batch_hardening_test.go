@@ -51,7 +51,7 @@ func TestSumAdtyFundBatchRemainingExcludesExpiredOverdueAndInFlightHolds(t *test
 	loc := AdtyBusinessLocation(db)
 	now := time.Now().In(loc)
 	todayUnix := AdtyGiftExpiryMidnightUnix(now.Unix(), loc)
-	overdueExp := todayUnix + 3600 // today's calendar day -> midnight cutoff <= now (overdue unswept!)
+	overdueExp := now.Unix() - 1 // overdue, not yet swept
 	futureExp1 := time.Unix(todayUnix, 0).In(loc).AddDate(0, 0, 3).Unix()
 	futureExp2 := time.Unix(todayUnix, 0).In(loc).AddDate(0, 0, 7).Unix()
 
@@ -112,7 +112,7 @@ func TestExpireAdtyGiftBatchesFiltersUserOwnerTypeAndCompletesWithoutLooping(t *
 	db := setupFundBatchFixTestDB(t)
 	loc := AdtyBusinessLocation(db)
 	now := time.Now().In(loc)
-	expiredAt := AdtyGiftExpiryMidnightUnix(now.Unix(), loc) - 3600
+	expiredAt := AdtyGiftExpiryMidnightUnix(now.Unix(), loc) + 12*3600 + 17
 
 	require.NoError(t, db.Create(&User{
 		Id:       601,
@@ -148,7 +148,17 @@ func TestExpireAdtyGiftBatchesFiltersUserOwnerTypeAndCompletesWithoutLooping(t *
 		Status:       AdtyFundBatchStatusActive,
 	}).Error)
 
-	items, err := ExpireAdtyGiftBatches(now)
+	before := time.Unix(expiredAt-1, 0).In(loc)
+	items, err := ExpireAdtyGiftBatches(before)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	cleared, err := ExpireOverdueAdtyGiftBatchesForUserTx(db, 601, before)
+	require.NoError(t, err)
+	require.Zero(t, cleared)
+	unavailable, err := overdueUnsweptExpiringGiftQuotaTx(db, 601, before)
+	require.NoError(t, err)
+	require.Zero(t, unavailable)
+	items, err = ExpireAdtyGiftBatches(time.Unix(expiredAt, 0).In(loc))
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "user-exp-1", items[0].Source)

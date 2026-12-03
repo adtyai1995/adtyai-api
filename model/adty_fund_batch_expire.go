@@ -46,14 +46,7 @@ func ExpireAdtyGiftBatches(now time.Time) ([]AdtyGiftExpirationItem, error) {
 	if err := AdtyFundAllocationTableReady(DB); err != nil {
 		return nil, err
 	}
-	loc := now.Location()
-	if loc == nil || loc == time.Local || loc == time.UTC {
-		loc = AdtyBusinessLocation(DB)
-		now = now.In(loc)
-	}
 	nowUnix := now.Unix()
-	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
-	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	const batchLimit = 1000
 	items := make([]AdtyGiftExpirationItem, 0)
 	seenUsers := map[int]struct{}{}
@@ -64,7 +57,7 @@ func ExpireAdtyGiftBatches(now time.Time) ([]AdtyGiftExpirationItem, error) {
 	for {
 		var candidates []AdtyFundBatch
 		q := DB.Select("id", "user_id").
-			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, nextDay)
+			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ? AND remaining > 0", AdtyBalanceOwnerUser, nowUnix)
 		if hasCursor {
 			q = q.Where("(user_id > ? OR (user_id = ? AND id > ?))", lastUserID, lastUserID, lastID)
 		}
@@ -80,7 +73,7 @@ func ExpireAdtyGiftBatches(now time.Time) ([]AdtyGiftExpirationItem, error) {
 			var item *AdtyGiftExpirationItem
 			txErr := DB.Transaction(func(tx *gorm.DB) error {
 				var err error
-				item, err = expireSingleAdtyGiftBatchTx(tx, cand.Id, now, loc)
+				item, err = expireSingleAdtyGiftBatchTx(tx, cand.Id, now)
 				return err
 			})
 			if txErr != nil {
@@ -110,10 +103,10 @@ func ExpireAdtyGiftBatches(now time.Time) ([]AdtyGiftExpirationItem, error) {
 // ExpireAdtyGiftBatchesAt runs ExpireAdtyGiftBatches at the given Unix timestamp
 // in the configured business timezone (R1-077).
 func ExpireAdtyGiftBatchesAt(nowUnix int64) ([]AdtyGiftExpirationItem, error) {
-	return ExpireAdtyGiftBatches(time.Unix(nowUnix, 0).In(AdtyBusinessLocation(DB)))
+	return ExpireAdtyGiftBatches(time.Unix(nowUnix, 0))
 }
 
-func expireSingleAdtyGiftBatchTx(tx *gorm.DB, batchID int64, now time.Time, loc *time.Location) (*AdtyGiftExpirationItem, error) {
+func expireSingleAdtyGiftBatchTx(tx *gorm.DB, batchID int64, now time.Time) (*AdtyGiftExpirationItem, error) {
 	nowUnix := now.Unix()
 	var stub AdtyFundBatch
 	if err := tx.Select("id", "user_id").First(&stub, batchID).Error; err != nil {
@@ -136,8 +129,7 @@ func expireSingleAdtyGiftBatchTx(tx *gorm.DB, batchID int64, now time.Time, loc 
 	if !batch.IsExpiringGift() || batch.ExpiresAt == nil || *batch.ExpiresAt <= 0 || batch.Remaining <= 0 {
 		return nil, nil
 	}
-	midnightCutoff := AdtyGiftExpiryMidnightUnix(*batch.ExpiresAt, loc)
-	if nowUnix < midnightCutoff {
+	if nowUnix < *batch.ExpiresAt {
 		return nil, nil
 	}
 	heldByBatch, err := outstandingAdtyFundAllocationByBatchTx(tx, batch.UserId)
@@ -219,14 +211,7 @@ func ExpireAdtyGiftBatchesTx(tx *gorm.DB, now time.Time) ([]AdtyGiftExpirationIt
 	if err := AdtyFundAllocationTableReady(tx); err != nil {
 		return nil, err
 	}
-	loc := now.Location()
-	if loc == nil || loc == time.Local || loc == time.UTC {
-		loc = AdtyBusinessLocation(tx)
-		now = now.In(loc)
-	}
 	nowUnix := now.Unix()
-	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
-	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	const batchLimit = 1000
 	items := make([]AdtyGiftExpirationItem, 0)
 	var lastUserID int
@@ -235,7 +220,7 @@ func ExpireAdtyGiftBatchesTx(tx *gorm.DB, now time.Time) ([]AdtyGiftExpirationIt
 	for {
 		var candidates []AdtyFundBatch
 		q := tx.Select("id", "user_id").
-			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, nextDay)
+			Where("owner_type = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ? AND remaining > 0", AdtyBalanceOwnerUser, nowUnix)
 		if hasCursor {
 			q = q.Where("(user_id > ? OR (user_id = ? AND id > ?))", lastUserID, lastUserID, lastID)
 		}
@@ -248,7 +233,7 @@ func ExpireAdtyGiftBatchesTx(tx *gorm.DB, now time.Time) ([]AdtyGiftExpirationIt
 		last := candidates[len(candidates)-1]
 		lastUserID, lastID, hasCursor = last.UserId, last.Id, true
 		for i := range candidates {
-			item, err := expireSingleAdtyGiftBatchTx(tx, candidates[i].Id, now, loc)
+			item, err := expireSingleAdtyGiftBatchTx(tx, candidates[i].Id, now)
 			if err != nil {
 				return nil, err
 			}
@@ -264,8 +249,8 @@ func ExpireAdtyGiftBatchesTx(tx *gorm.DB, now time.Time) ([]AdtyGiftExpirationIt
 }
 
 // isAdtyFundBatchExpiredAt reports whether batch is an expiring gift lot whose
-// business-midnight cutoff has already passed at nowUnix (R12-027).
-func isAdtyFundBatchExpiredAt(batch *AdtyFundBatch, nowUnix int64, loc *time.Location) bool {
+// recorded expiry has been reached at nowUnix (R12-027).
+func isAdtyFundBatchExpiredAt(batch *AdtyFundBatch, nowUnix int64) bool {
 	if batch == nil {
 		return false
 	}
@@ -275,7 +260,7 @@ func isAdtyFundBatchExpiredAt(batch *AdtyFundBatch, nowUnix int64, loc *time.Loc
 	if !batch.IsExpiringGift() || batch.ExpiresAt == nil || *batch.ExpiresAt <= 0 {
 		return false
 	}
-	return nowUnix >= AdtyGiftExpiryMidnightUnix(*batch.ExpiresAt, loc)
+	return nowUnix >= *batch.ExpiresAt
 }
 
 // ExpireOverdueAdtyGiftBatchesForUserTx synchronously expires any overdue
@@ -301,20 +286,10 @@ func ExpireOverdueAdtyGiftBatchesForUserTx(tx *gorm.DB, userID int, now time.Tim
 	if !hasBatchTable || !hasAllocTable || !hasLedgerTable {
 		return 0, nil
 	}
-	loc := now.Location()
-	if loc == nil || loc == time.Local || loc == time.UTC {
-		loc, err = AdtyBusinessLocationStrict(tx)
-		if err != nil {
-			return 0, err
-		}
-		now = now.In(loc)
-	}
 	nowUnix := now.Unix()
-	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
-	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	var candidates []AdtyFundBatch
 	if err := tx.Select("id").
-		Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nextDay).
+		Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nowUnix).
 		Order("id ASC").
 		Find(&candidates).Error; err != nil {
 		return 0, err
@@ -327,7 +302,7 @@ func ExpireOverdueAdtyGiftBatchesForUserTx(tx *gorm.DB, userID int, now time.Tim
 		var item *AdtyGiftExpirationItem
 		spErr := tx.Transaction(func(sp *gorm.DB) error {
 			var err error
-			item, err = expireSingleAdtyGiftBatchTx(sp, cand.Id, now, loc)
+			item, err = expireSingleAdtyGiftBatchTx(sp, cand.Id, now)
 			return err
 		})
 		if spErr != nil {
@@ -344,7 +319,7 @@ func ExpireOverdueAdtyGiftBatchesForUserTx(tx *gorm.DB, userID int, now time.Tim
 }
 
 // overdueUnsweptExpiringGiftQuotaTx sums remaining unheld quota on expiring
-// gift batches whose midnight cutoff has already passed (e.g., if a reviewing
+// gift batches whose recorded expiration has passed (e.g., if a reviewing
 // restriction prevented sweeping them), so spendable balance never includes them.
 func overdueUnsweptExpiringGiftQuotaTx(tx *gorm.DB, userID int, now time.Time) (int64, error) {
 	if tx == nil || userID <= 0 {
@@ -357,16 +332,9 @@ func overdueUnsweptExpiringGiftQuotaTx(tx *gorm.DB, userID int, now time.Time) (
 	if !hasBatchTable {
 		return 0, nil
 	}
-	loc, err := AdtyBusinessLocationStrict(tx)
-	if err != nil {
-		return 0, err
-	}
-	now = now.In(loc)
 	nowUnix := now.Unix()
-	dayStart := AdtyGiftExpiryMidnightUnix(nowUnix, loc)
-	nextDay := time.Unix(dayStart, 0).In(loc).AddDate(0, 0, 1).Unix()
 	var batches []AdtyFundBatch
-	if err := tx.Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at < ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nextDay).
+	if err := tx.Where("owner_type = ? AND user_id = ? AND expires_at IS NOT NULL AND expires_at > 0 AND expires_at <= ? AND remaining > 0", AdtyBalanceOwnerUser, userID, nowUnix).
 		Order("id ASC").
 		Find(&batches).Error; err != nil {
 		return 0, err
@@ -387,7 +355,7 @@ func overdueUnsweptExpiringGiftQuotaTx(tx *gorm.DB, userID int, now time.Time) (
 	}
 	var overdue int64
 	for i := range batches {
-		if !isAdtyFundBatchExpiredAt(&batches[i], nowUnix, loc) {
+		if !isAdtyFundBatchExpiredAt(&batches[i], nowUnix) {
 			continue
 		}
 		unheld := batches[i].Remaining - heldByBatch[batches[i].Id]

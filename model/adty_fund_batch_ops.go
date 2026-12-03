@@ -241,7 +241,7 @@ func RestoreAdtyFundBatchesInReverseOrderTx(tx *gorm.DB, userID int, amount int6
 // gift quota and pending owner-refund holds that have not yet decremented
 // users.quota). Scoped billing callers already run ownerScopedWallet and attach
 // ownerLotScopeKey/ownerWalletPreAdjustedKey, so they are never double-subtracted (R14-024).
-func adtyEffectiveLegacyBalanceTx(tx *gorm.DB, userID int, balanceBefore int64, rows []AdtyFundBatch, heldByBatch map[int64]int64, loc *time.Location, nowUnix int64) (int64, error) {
+func adtyEffectiveLegacyBalanceTx(tx *gorm.DB, userID int, balanceBefore int64, rows []AdtyFundBatch, heldByBatch map[int64]int64, nowUnix int64) (int64, error) {
 	if balanceBefore <= 0 || tx == nil {
 		return max(0, balanceBefore), nil
 	}
@@ -258,19 +258,9 @@ func adtyEffectiveLegacyBalanceTx(tx *gorm.DB, userID int, balanceBefore int64, 
 		if rows[i].Status == AdtyFundBatchStatusExpired || rows[i].Remaining <= 0 {
 			continue
 		}
-		if rows[i].IsExpiringGift() && rows[i].ExpiresAt != nil && *rows[i].ExpiresAt > 0 {
-			if loc == nil {
-				var locErr error
-				loc, locErr = AdtyBusinessLocationStrict(tx)
-				if locErr != nil {
-					return 0, locErr
-				}
-				nowUnix = time.Now().In(loc).Unix()
-			}
-			if isAdtyFundBatchExpiredAt(&rows[i], nowUnix, loc) {
-				if unheld := rows[i].Remaining - heldByBatch[rows[i].Id]; unheld > 0 {
-					overdueUnheld += unheld
-				}
+		if isAdtyFundBatchExpiredAt(&rows[i], nowUnix) {
+			if unheld := rows[i].Remaining - heldByBatch[rows[i].Id]; unheld > 0 {
+				overdueUnheld += unheld
 			}
 		}
 	}
@@ -292,8 +282,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 	if err != nil {
 		return 0, err
 	}
-	loc := AdtyBusinessLocation(tx)
-	nowUnix := time.Now().In(loc).Unix()
+	nowUnix := time.Now().Unix()
 	// 批次总量与「这次业务之前」的余额之间的差，是**没有批次背书的额度**：
 	// 升级前的余额从来没有对应的行，退款（IncreaseUserQuota）也不会补行。
 	// 这部分要落到那条唯一的 legacy 批次上，否则扣费一定失败。
@@ -305,7 +294,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 	// 里有一部分是刚凭空写进去的，不能算进「批次背书了多少」。
 	realRemaining := make(map[int64]int64, len(rows))
 	for i := range rows {
-		if rows[i].Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&rows[i], nowUnix, loc) {
+		if rows[i].Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&rows[i], nowUnix) {
 			continue
 		}
 		avail := rows[i].Remaining - heldByBatch[rows[i].Id]
@@ -315,7 +304,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 		lotTotal += avail
 		realRemaining[rows[i].Id] = avail
 	}
-	effectiveBalanceBefore, err := adtyEffectiveLegacyBalanceTx(tx, userID, balanceBefore, rows, heldByBatch, loc, nowUnix)
+	effectiveBalanceBefore, err := adtyEffectiveLegacyBalanceTx(tx, userID, balanceBefore, rows, heldByBatch, nowUnix)
 	if err != nil {
 		return 0, err
 	}
@@ -348,7 +337,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 		if amount == 0 {
 			break
 		}
-		if rows[i].Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&rows[i], nowUnix, loc) {
+		if rows[i].Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&rows[i], nowUnix) {
 			continue
 		}
 		avail := rows[i].Remaining - heldByBatch[rows[i].Id]
@@ -452,7 +441,7 @@ func ReduceAdtyAdjustmentBatchTx(tx *gorm.DB, userID, siteID int, source, kind s
 	}
 	nowUnix := common.GetTimestamp()
 	if batch.Status == AdtyFundBatchStatusExpired || batch.ExpiredAt > 0 ||
-		(batch.ExpiresAt != nil && *batch.ExpiresAt > 0 && nowUnix >= AdtyGiftExpiryMidnightUnix(*batch.ExpiresAt, AdtyBusinessLocation(tx))) {
+		(batch.ExpiresAt != nil && *batch.ExpiresAt > 0 && nowUnix >= *batch.ExpiresAt) {
 		return ErrAdtyFundBatchShortfall
 	}
 	held, err := outstandingAdtyFundAllocationByBatchTx(tx, userID)
