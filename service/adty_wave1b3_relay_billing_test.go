@@ -192,6 +192,11 @@ func TestWave1B3RealtimeRevalidationAndViolationNoPrincipalOrEarning(t *testing.
 	}
 	require.NoError(t, RevalidateRealtimeTurnAccess(c, info))
 
+	// A connection opened on personal funds cannot authorize new turns against a newly bound team.
+	require.NoError(t, db.Model(tok).Updates(map[string]any{"team_id": 47, "team_key_status": model.AdtyTeamMemberActive}).Error)
+	require.ErrorContains(t, RevalidateRealtimeTurnAccess(c, info), "payer changed")
+	require.NoError(t, db.Model(tok).Update("team_id", 0).Error)
+
 	// Expired token blocked.
 	require.NoError(t, db.Model(tok).Update("expired_time", time.Now().Add(-time.Minute).Unix()).Error)
 	require.Error(t, RevalidateRealtimeTurnAccess(c, info))
