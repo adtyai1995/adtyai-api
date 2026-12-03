@@ -165,7 +165,7 @@ func AdtyPendingOrderMatchesReuse(ext *model.PaymentOrder, spec AdtyPendingReuse
 		ext.CreditQuota != spec.Quote.CreditQuota || ext.PayCurrency != spec.Quote.PayCurrency {
 		return false
 	}
-	if AdtyTopupOrderExpired(ext, spec.Now+AdtyReusablePendingMinRemaining) {
+	if ext.PaymentDeadline() < spec.Now+AdtyReusablePendingMinRemaining {
 		return false
 	}
 	if !AdtyOrderCheckoutReady(ext) {

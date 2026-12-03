@@ -371,8 +371,14 @@ var AdtyBeforeExpireReleaseTx func(tx *gorm.DB, order *PaymentOrder, now int64) 
 // PaymentOrderIsExpired reports whether order has passed its payment deadline at now,
 // falling back to provider timeout from CreatedAt for legacy rows whose ExpireAt is 0.
 func PaymentOrderIsExpired(order *PaymentOrder, now int64) bool {
+	deadline := order.PaymentDeadline()
+	return deadline > 0 && deadline <= now
+}
+
+// PaymentDeadline includes the provider timeout for older orders with no stored expiry.
+func (order *PaymentOrder) PaymentDeadline() int64 {
 	if order == nil {
-		return false
+		return 0
 	}
 	deadline := order.ExpireAt
 	if deadline == 0 && order.CreatedAt > 0 {
@@ -392,7 +398,7 @@ func PaymentOrderIsExpired(order *PaymentOrder, now int64) bool {
 			deadline = order.CreatedAt + seconds
 		}
 	}
-	return deadline > 0 && deadline <= now
+	return deadline
 }
 
 // AdtyPrepareTopUpGiftOnCreditTx runs inside the credit transaction with the
