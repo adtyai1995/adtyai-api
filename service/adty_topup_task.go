@@ -111,7 +111,7 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 	if ctx.Err() != nil {
 		return
 	}
-	if _, err := ResumePendingAdtyGiftFulfillments(0); err != nil {
+	if err := retryScheduledGiftFulfillments(ctx, 0); err != nil {
 		common.SysError(common.LogText("resume main-site pending gift fulfillments: %s", err.Error()))
 	}
 	if ctx.Err() != nil {
@@ -134,7 +134,7 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 					if ctx.Err() != nil {
 						return
 					}
-					if _, err := ResumePendingAdtyGiftFulfillments(siteID); err != nil {
+					if err := retryScheduledGiftFulfillments(ctx, siteID); err != nil {
 						common.SysError(common.LogText("resume subsite pending gift fulfillments site=%d: %s", siteID, err.Error()))
 					}
 				}

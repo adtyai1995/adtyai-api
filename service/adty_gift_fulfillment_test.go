@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -74,9 +76,37 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestScheduledGiftRetryReachesSecondPage(t *testing.T) {
+	db := setupGiftFulfillmentFixTestDB(t)
+	// Pending rows without a matching order cannot progress.
+	for i := 0; i < adtyGiftFulfillmentResumeLimit; i++ {
+		require.NoError(t, db.Create(&model.AdtyGiftFulfillment{TradeNo: fmt.Sprintf("blocked-%d", i), Status: model.AdtyGiftFulfillmentPending}).Error)
+	}
+	// The last row belongs to a deleted customer and can be closed independently.
+	last := model.AdtyGiftFulfillment{TradeNo: "resolvable", UserId: 41, Status: model.AdtyGiftFulfillmentPending}
+	require.NoError(t, db.Create(&last).Error)
+	require.NoError(t, db.Create(&model.PaymentOrder{TradeNo: last.TradeNo, UserId: last.UserId}).Error)
+	require.NoError(t, retryScheduledGiftFulfillments(context.Background(), 0))
+	require.NoError(t, db.First(&last, last.Id).Error)
+	assert.Equal(t, model.AdtyGiftFulfillmentCanceled, last.Status)
+}
+
 func TestConfirmTopUpUnpaidBeforeExpire_BEpusdtAndEpayFixes(t *testing.T) {
 	db := setupGiftFulfillmentFixTestDB(t)
 	expireAt := int64(1_700_000_000)
+
+	t.Run("ordinary payment dispute holds reserve until reviewed", func(t *testing.T) {
+		require.NoError(t, model.ApplyOptionValues(map[string]string{setting.BEpusdtOptionKeyBaseURL: "https://bep.example.com"}))
+		order := &model.PaymentOrder{TradeNo: "gift-dispute", Provider: model.PaymentProviderAdtyBEpusdt,
+			GatewayTradeId: "gift-id", PayAddress: "address", CheckoutGateway: "https://bep.example.com",
+			GiftReserveEarning: decimal.NewFromInt(2), ExpireAt: expireAt}
+		dispute := model.PaymentOrphanEvent{ReferenceID: order.TradeNo, Provider: order.Provider,
+			EventID: "callback-dispute", EventType: "payment_callback", Status: model.PaymentOrphanStatusPendingReview}
+		require.NoError(t, db.Create(&dispute).Error)
+		canRelease, err := confirmTopUpUnpaidBeforeExpireTx(db, order, expireAt+120)
+		require.NoError(t, err)
+		assert.False(t, canRelease)
+	})
 
 	t.Run("BEpusdt host mismatch or cleared BaseURL queues unconfirmable orphan until Root resolves", func(t *testing.T) {
 		ext := &model.PaymentOrder{

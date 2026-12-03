@@ -126,6 +126,20 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 	if now < ext.ExpireAt+adtyExpireReleaseBufferSeconds {
 		return false, nil
 	}
+	hasOrphanTable, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
+	if err != nil {
+		return false, err
+	}
+	if hasOrphanTable {
+		var pending int64
+		err := tx.Model(&model.PaymentOrphanEvent{}).
+			Where("reference_id = ? AND provider = ? AND event_type IN ? AND status = ? AND event_id NOT LIKE ?",
+				ext.TradeNo, ext.Provider, []string{"payment_callback", "payment_query"}, model.PaymentOrphanStatusPendingReview, "reversal:%").
+			Count(&pending).Error
+		if err != nil || pending > 0 {
+			return false, err
+		}
+	}
 	requiresRemote, err := adtyOrderRequiresRemoteUnpaidConfirmAt(tx, ext, now)
 	if err != nil {
 		return false, err
@@ -147,10 +161,6 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 	// manual reconciliation. However, open channel_deleted_unknown review orphans
 	// mean remote verification is still unresolved and MUST block auto-expiry until
 	// Root marks them dismissed/never_credited (R3-P1-13).
-	hasOrphanTable, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
-	if err != nil {
-		return false, err
-	}
 	if hasOrphanTable {
 		var openUnknownCount int64
 		if err := tx.Model(&model.PaymentOrphanEvent{}).

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -465,13 +466,47 @@ func ResumePendingAdtyGiftFulfillments(siteID int) (int, error) {
 	if siteID < 0 || model.DB == nil {
 		return 0, nil
 	}
+	count, _, err := retryGiftPage(context.Background(), siteID, 0, 0)
+	return count, err
+}
+
+// Background maintenance scans the queue present at startup. Synchronous wallet
+// operations still retry just one page to bound the latency of a top-up.
+func retryScheduledGiftFulfillments(ctx context.Context, siteID int) error {
+	if model.DB == nil {
+		return nil
+	}
+	var lastID int64
+	if err := model.DB.WithContext(ctx).Model(&model.AdtyGiftFulfillment{}).
+		Where("site_id = ? AND status = ?", siteID, model.AdtyGiftFulfillmentPending).
+		Select("COALESCE(MAX(id), 0)").Scan(&lastID).Error; err != nil {
+		return err
+	}
+	for after := int64(0); after < lastID; {
+		_, next, err := retryGiftPage(ctx, siteID, after, lastID)
+		if err != nil || next == 0 {
+			return err
+		}
+		after = next
+	}
+	return nil
+}
+
+func retryGiftPage(ctx context.Context, siteID int, after, lastID int64) (int, int64, error) {
 	var rows []model.AdtyGiftFulfillment
-	if err := model.DB.Where("site_id = ? AND status = ?", siteID, model.AdtyGiftFulfillmentPending).
-		Order("id asc").Limit(adtyGiftFulfillmentResumeLimit).Find(&rows).Error; err != nil {
-		return 0, err
+	q := model.DB.WithContext(ctx).Select("id", "trade_no").
+		Where("site_id = ? AND status = ? AND id > ?", siteID, model.AdtyGiftFulfillmentPending, after)
+	if lastID > 0 {
+		q = q.Where("id <= ?", lastID)
+	}
+	if err := q.Order("id").Limit(adtyGiftFulfillmentResumeLimit).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return 0, 0, err
 	}
 	fulfilled := 0
 	for i := range rows {
+		if err := ctx.Err(); err != nil {
+			return fulfilled, 0, err
+		}
 		done, err := fulfillPendingAdtyGiftFulfillment(rows[i].TradeNo)
 		if err != nil {
 			if !errors.Is(err, errGiftGuaranteeShort) && !errors.Is(err, ErrAdtySiteWalletInsufficient) {
@@ -483,7 +518,7 @@ func ResumePendingAdtyGiftFulfillments(siteID int) (int, error) {
 			fulfilled++
 		}
 	}
-	return fulfilled, nil
+	return fulfilled, rows[len(rows)-1].Id, nil
 }
 
 // fulfillPendingAdtyGiftFulfillment 兑现一笔待履约赠金。返回 true 表示这一笔
