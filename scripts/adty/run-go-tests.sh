@@ -65,6 +65,7 @@ if [ -z "${expected_pkgs//[[:space:]]/}" ]; then
 fi
 
 py_verifier="$(cat <<'PY'
+from collections import defaultdict, deque
 import json
 import sys
 
@@ -77,7 +78,8 @@ for line in sys.argv[1].splitlines():
 pkg_passed = set()
 pkg_failed = set()
 pkg_skipped = set()
-failed_outputs = {}
+package_tail = defaultdict(lambda: deque(maxlen=80))
+test_tail = defaultdict(lambda: deque(maxlen=80))
 
 for raw in sys.stdin:
     line = raw.strip()
@@ -92,7 +94,14 @@ for raw in sys.stdin:
     action = ev.get("Action") or ""
     out = ev.get("Output") or ""
     if out and pkg:
-        failed_outputs.setdefault(pkg, []).append(out)
+        package_tail[pkg].append(out)
+        if test:
+            test_tail[pkg, test].append(out)
+    if test and action in ("pass", "skip", "fail"):
+        output = test_tail.pop((pkg, test), ())
+        if action == "fail":
+            sys.stderr.write(f"=== FAIL {pkg}/{test} ===\n")
+            sys.stderr.writelines(output)
     if not test and pkg:
         if action == "pass":
             pkg_passed.add(pkg)
@@ -105,8 +114,7 @@ failed = sorted(pkg_failed)
 if failed:
     for pkg in failed:
         sys.stderr.write(f"=== FAIL {pkg} ===\n")
-        for chunk in failed_outputs.get(pkg, [])[-80:]:
-            sys.stderr.write(chunk)
+        sys.stderr.writelines(package_tail[pkg])
     sys.exit(1)
 
 missing = []
