@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 
@@ -102,139 +103,29 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		}
 		requestUrl := fmt.Sprintf("%s/mj/task/list-by-condition", baseURL)
 
-		body, err := common.Marshal(map[string]any{
-			"ids": taskIds,
-		})
-		if err != nil {
-			logger.LogError(ctx, common.LogText("Get Task marshal body error: %v", err))
-			continue
-		}
-		timeout := time.Second * 15
-		requestCtx, cancel := context.WithTimeout(ctx, timeout)
-		req, err := http.NewRequestWithContext(requestCtx, "POST", requestUrl, bytes.NewBuffer(body))
-		if err != nil {
-			cancel()
-			logger.LogError(ctx, common.LogText("Get Task error: %v", service.SanitizeOutboundError(err)))
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("mj-api-secret", midjourneyChannel.Key)
-		chSettings := midjourneyChannel.GetSetting()
-		httpClient, clientErr := service.GetHttpClientWithProxySettings(chSettings.Proxy, chSettings)
-		if clientErr != nil {
-			logger.LogError(ctx, common.LogText("Get Task http client error: %v", service.SanitizeOutboundError(clientErr)))
-			cancel()
-			continue
-		}
-		noRedirectClient := *httpClient
-		noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-		resp, err := noRedirectClient.Do(req)
-		if err != nil {
-			logger.LogError(ctx, common.LogText("Get Task Do req error: %v", service.SanitizeOutboundError(err)))
-			cancel()
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			logger.LogError(ctx, common.LogText("Get Task status code: %d", resp.StatusCode))
-			resp.Body.Close()
-			cancel()
-			continue
-		}
-		responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		if err != nil {
-			logger.LogError(ctx, common.LogText("Get Mjp Task parse body error: %v", err))
-			resp.Body.Close()
-			cancel()
-			continue
-		}
-		var responseItems []dto.MidjourneyDto
-		err = common.Unmarshal(responseBody, &responseItems)
-		if err != nil {
-			preview := string(responseBody)
-			if len(preview) > 512 {
-				preview = preview[:512] + "..."
+		keyOrder := make([]string, 0, 1)
+		idsByKey := make(map[string][]string, 1)
+		for _, mjID := range taskIds {
+			taskKey := ""
+			if task := taskM[mjID]; task != nil {
+				taskKey = task.ChannelKey
 			}
-			logger.LogError(ctx, common.LogText("Get Mjp Task parse body error2: %v, body: %s", err, preview))
-			resp.Body.Close()
-			cancel()
-			continue
-		}
-		resp.Body.Close()
-		req.Body.Close()
-		cancel()
-
-		for _, responseItem := range responseItems {
-			task := taskM[responseItem.MjId]
-			if task == nil {
-				logger.LogWarn(ctx, common.LogText("Midjourney task response ignored: unknown mj_id=%s", responseItem.MjId))
+			pollKey, keyErr := service.ResolveTaskChannelPollKey(midjourneyChannel, taskKey)
+			if keyErr != nil {
+				logger.LogError(ctx, common.LogText("Midjourney poll key resolution failed for channel #%d task %s: %v", channelId, mjID, keyErr))
 				continue
 			}
+			if _, exists := idsByKey[pollKey]; !exists {
+				keyOrder = append(keyOrder, pollKey)
+			}
+			idsByKey[pollKey] = append(idsByKey[pollKey], mjID)
+		}
 
-			useTime := (time.Now().UnixNano() / int64(time.Millisecond)) - task.SubmitTime
-			// 如果时间超过一小时，且响应结果仍未完成，则认为任务失败（R10-016）
-			if task.SubmitTime > 0 && useTime > 3600000 && responseItem.Progress != "100%" && responseItem.Status != "SUCCESS" {
-				responseItem.FailReason = "Upstream task timed out (over 1 hour)"
-				responseItem.Status = "FAILURE"
+		for _, pollKey := range keyOrder {
+			if ctx != nil && ctx.Err() != nil {
+				break
 			}
-			if !checkMjTaskNeedUpdate(task, responseItem) {
-				continue
-			}
-			preStatus := task.Status
-			task.Code = 1
-			task.Progress = responseItem.Progress
-			task.PromptEn = responseItem.PromptEn
-			task.State = responseItem.State
-			if responseItem.SubmitTime > 0 {
-				task.SubmitTime = responseItem.SubmitTime
-			}
-			task.StartTime = responseItem.StartTime
-			task.FinishTime = responseItem.FinishTime
-			task.ImageUrl = responseItem.ImageUrl
-			task.Status = responseItem.Status
-			task.FailReason = responseItem.FailReason
-			if responseItem.Properties != nil {
-				propertiesStr, _ := common.Marshal(responseItem.Properties)
-				task.Properties = string(propertiesStr)
-			}
-			if responseItem.Buttons != nil {
-				buttonStr, _ := common.Marshal(responseItem.Buttons)
-				task.Buttons = string(buttonStr)
-			}
-			// 映射 VideoUrl
-			task.VideoUrl = responseItem.VideoUrl
-
-			// 映射 VideoUrls - 将数组序列化为 JSON 字符串
-			if responseItem.VideoUrls != nil && len(responseItem.VideoUrls) > 0 {
-				videoUrlsStr, err := common.Marshal(responseItem.VideoUrls)
-				if err != nil {
-					logger.LogError(ctx, common.LogText("failed to serialize VideoUrls: %v", err))
-					task.VideoUrls = "[]" // 失败时设置为空数组
-				} else {
-					task.VideoUrls = string(videoUrlsStr)
-				}
-			} else {
-				task.VideoUrls = "" // 空值时清空字段
-			}
-
-			shouldReturnQuota := false
-			if task.Status == "SUCCESS" {
-				task.Progress = "100%"
-			} else if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
-				logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
-				task.Status = "FAILURE"
-				task.Progress = "100%"
-				if task.Quota != 0 {
-					shouldReturnQuota = true
-				}
-			}
-			won, err := task.UpdateWithStatus(preStatus)
-			if err != nil {
-				logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
-			} else if won && shouldReturnQuota {
-				service.RefundMidjourneyQuota(ctx, task, "Composition failed")
-			}
+			pollMidjourneyTaskBucket(ctx, midjourneyChannel, requestUrl, pollKey, idsByKey[pollKey], taskM)
 		}
 	}
 	sweepTimedOutMidjourneyTasks(ctx, tasks)
@@ -242,6 +133,156 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		report(totalChannels, totalChannels)
 	}
 	return summary
+}
+
+func pollMidjourneyTaskBucket(
+	ctx context.Context,
+	midjourneyChannel *model.Channel,
+	requestUrl, pollKey string,
+	taskIds []string,
+	taskM map[string]*model.Midjourney,
+) {
+	if len(taskIds) == 0 {
+		return
+	}
+	body, err := common.Marshal(map[string]any{
+		"ids": taskIds,
+	})
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Get Task marshal body error: %v", err))
+		return
+	}
+	timeout := time.Second * 15
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestCtx, "POST", requestUrl, bytes.NewBuffer(body))
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Get Task error: %v", service.SanitizeOutboundError(err)))
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if pollKey != "" {
+		req.Header.Set("mj-api-secret", strings.TrimPrefix(pollKey, "Bearer "))
+	}
+	if headersOverride := midjourneyChannel.GetHeaderOverride(); len(headersOverride) > 0 {
+		overrideInfo := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiKey:          pollKey,
+				HeadersOverride: headersOverride,
+			},
+		}
+		if err := relaycommon.ApplyHeaderOverride(overrideInfo, nil, req); err != nil {
+			logger.LogError(ctx, common.LogText("Get Task header override error: %v", service.SanitizeOutboundError(err)))
+			return
+		}
+	}
+	chSettings := midjourneyChannel.GetSetting()
+	httpClient, clientErr := service.GetHttpClientWithProxySettings(chSettings.Proxy, chSettings)
+	if clientErr != nil {
+		logger.LogError(ctx, common.LogText("Get Task http client error: %v", service.SanitizeOutboundError(clientErr)))
+		return
+	}
+	noRedirectClient := *httpClient
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Get Task Do req error: %v", service.SanitizeOutboundError(err)))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		logger.LogError(ctx, common.LogText("Get Task status code: %d", resp.StatusCode))
+		return
+	}
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Get Mjp Task parse body error: %v", err))
+		return
+	}
+	var responseItems []dto.MidjourneyDto
+	err = common.Unmarshal(responseBody, &responseItems)
+	if err != nil {
+		preview := string(responseBody)
+		if len(preview) > 512 {
+			preview = preview[:512] + "..."
+		}
+		logger.LogError(ctx, common.LogText("Get Mjp Task parse body error2: %v, body: %s", err, preview))
+		return
+	}
+
+	for _, responseItem := range responseItems {
+		task := taskM[responseItem.MjId]
+		if task == nil {
+			logger.LogWarn(ctx, common.LogText("Midjourney task response ignored: unknown mj_id=%s", responseItem.MjId))
+			continue
+		}
+
+		useTime := (time.Now().UnixNano() / int64(time.Millisecond)) - task.SubmitTime
+		// 如果时间超过一小时，且响应结果仍未完成，则认为任务失败（R10-016）
+		if task.SubmitTime > 0 && useTime > 3600000 && responseItem.Progress != "100%" && responseItem.Status != "SUCCESS" {
+			responseItem.FailReason = "Upstream task timed out (over 1 hour)"
+			responseItem.Status = "FAILURE"
+		}
+		if !checkMjTaskNeedUpdate(task, responseItem) {
+			continue
+		}
+		preStatus := task.Status
+		task.Code = 1
+		task.Progress = responseItem.Progress
+		task.PromptEn = responseItem.PromptEn
+		task.State = responseItem.State
+		if responseItem.SubmitTime > 0 {
+			task.SubmitTime = responseItem.SubmitTime
+		}
+		task.StartTime = responseItem.StartTime
+		task.FinishTime = responseItem.FinishTime
+		task.ImageUrl = responseItem.ImageUrl
+		task.Status = responseItem.Status
+		task.FailReason = responseItem.FailReason
+		if responseItem.Properties != nil {
+			propertiesStr, _ := common.Marshal(responseItem.Properties)
+			task.Properties = string(propertiesStr)
+		}
+		if responseItem.Buttons != nil {
+			buttonStr, _ := common.Marshal(responseItem.Buttons)
+			task.Buttons = string(buttonStr)
+		}
+		// 映射 VideoUrl
+		task.VideoUrl = responseItem.VideoUrl
+
+		// 映射 VideoUrls - 将数组序列化为 JSON 字符串
+		if responseItem.VideoUrls != nil && len(responseItem.VideoUrls) > 0 {
+			videoUrlsStr, err := common.Marshal(responseItem.VideoUrls)
+			if err != nil {
+				logger.LogError(ctx, common.LogText("failed to serialize VideoUrls: %v", err))
+				task.VideoUrls = "[]" // 失败时设置为空数组
+			} else {
+				task.VideoUrls = string(videoUrlsStr)
+			}
+		} else {
+			task.VideoUrls = "" // 空值时清空字段
+		}
+
+		shouldReturnQuota := false
+		if task.Status == "SUCCESS" {
+			task.Progress = "100%"
+		} else if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
+			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
+			task.Status = "FAILURE"
+			task.Progress = "100%"
+			if task.Quota != 0 {
+				shouldReturnQuota = true
+			}
+		}
+		won, err := task.UpdateWithStatus(preStatus)
+		if err != nil {
+			logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
+		} else if won && shouldReturnQuota {
+			service.RefundMidjourneyQuota(ctx, task, "Composition failed")
+		}
+	}
 }
 
 // sweepTimedOutMidjourneyTasks CAS-fails unfinished Midjourney LRO tasks whose

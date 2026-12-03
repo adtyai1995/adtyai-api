@@ -329,9 +329,10 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 			info.ChannelMeta.ChannelBaseUrl = baseURL
 			info.ChannelMeta.ChannelSetting = ch.GetSetting()
 			info.ChannelMeta.HeadersOverride = ch.GetHeaderOverride()
-			info.ApiKey = ch.Key
-		}
-		if task.PrivateData.Key != "" {
+			if resolvedKey, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key); keyErr == nil {
+				info.ApiKey = resolvedKey
+			}
+		} else if task.PrivateData.Key != "" {
 			info.ApiKey = task.PrivateData.Key
 		}
 		adaptor.Init(info)

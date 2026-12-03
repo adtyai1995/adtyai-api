@@ -34,6 +34,7 @@ type Midjourney struct {
 	Buttons     string `json:"buttons"`
 	Properties  string `json:"properties"`
 
+	ChannelKey             string  `json:"-"`
 	TokenId                int     `json:"-"`
 	BillingChannelId       int     `json:"-"`
 	BillingSiteId          int     `json:"-"`
@@ -80,6 +81,7 @@ func midjourneyToTask(mj *Midjourney) Task {
 		BillingPending:        mj.BillingPending,
 		BillingInitialPending: mj.BillingChargePending,
 		PrivateData: TaskPrivateData{
+			Key:                 mj.ChannelKey,
 			TokenId:             mj.TokenId,
 			BillingOperationKey: mj.BillingOperationKey,
 			MidjourneyBilling: &MidjourneyBillingPrivateData{
@@ -142,6 +144,7 @@ func taskToMidjourney(t Task) *Midjourney {
 		Properties:           data.Properties,
 		BillingPending:       t.BillingPending,
 		BillingChargePending: t.BillingInitialPending,
+		ChannelKey:           t.PrivateData.Key,
 		TokenId:              t.PrivateData.TokenId,
 		BillingOperationKey:  t.PrivateData.BillingOperationKey,
 	}

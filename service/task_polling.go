@@ -401,6 +401,48 @@ func ResolvePollingChannel(channelId int) (*model.Channel, bool, error) {
 	return nil, false, dbErr
 }
 
+// ResolveTaskChannelPollKey resolves a single concrete upstream API key for
+// background task polling, artifact proxying, and billing recovery. It prefers
+// the task's recorded submission key (PrivateData.Key) and falls back to an
+// enabled single key from ch (never returning a raw newline-joined multi-key string).
+func ResolveTaskChannelPollKey(ch *model.Channel, taskKey string) (string, error) {
+	if trimmed := strings.TrimSpace(taskKey); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
+		return trimmed, nil
+	}
+	if ch == nil {
+		return "", nil
+	}
+	if !ch.ChannelInfo.IsMultiKey && !strings.ContainsAny(ch.Key, "\r\n") {
+		return ch.Key, nil
+	}
+	if nextKey, _, err := ch.GetNextEnabledKey(); err == nil && strings.TrimSpace(nextKey) != "" {
+		return strings.TrimSpace(nextKey), nil
+	} else if ch.ChannelInfo.IsMultiKey {
+		keys := ch.GetKeys()
+		for idx, k := range keys {
+			status := common.ChannelStatusEnabled
+			if ch.ChannelInfo.MultiKeyStatusList != nil {
+				if s, ok := ch.ChannelInfo.MultiKeyStatusList[idx]; ok {
+					status = s
+				}
+			}
+			if status == common.ChannelStatusEnabled && strings.TrimSpace(k) != "" {
+				return strings.TrimSpace(k), nil
+			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("no enabled key available for channel %d: %s", ch.Id, err.Error())
+		}
+		return "", fmt.Errorf("no enabled key available for channel %d", ch.Id)
+	}
+	for _, k := range ch.GetKeys() {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			return trimmed, nil
+		}
+	}
+	return "", fmt.Errorf("no enabled key available for channel %d", ch.Id)
+}
+
 func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, channelId int, taskIds []string, taskM map[string]*model.Task) error {
 	logger.LogInfo(ctx, common.LogText("channel #%d has %d unfinished tasks", channelId, len(taskIds)))
 	if ctx.Err() != nil {
@@ -446,6 +488,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	}
 	// The channel type tells plugin adaptors whether the upstream is another
 	// New API gateway, the same signal submission derives from the request.
+	initialKey, _ := ResolveTaskChannelPollKey(ch, "")
 	info := &relaycommon.RelayInfo{}
 	info.ChannelMeta = &relaycommon.ChannelMeta{
 		ChannelType:     ch.Type,
@@ -454,7 +497,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		ChannelSetting:  ch.GetSetting(),
 		HeadersOverride: ch.GetHeaderOverride(),
 	}
-	info.ApiKey = ch.Key
+	info.ApiKey = initialKey
 	if len(tasks) > 0 && tasks[0] != nil && tasks[0].PrivateData.Execution != nil && tasks[0].PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
 		if pinned := GetTaskAdaptorForTaskFunc(tasks[0], tasks[0].Platform); pinned != nil {
 			if pinnedBatch, ok := pinned.(BatchTaskPollingAdaptor); ok && pinnedBatch.FetchMode() == "batch" {
@@ -473,10 +516,61 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	if adaptor == nil {
 		return fmt.Errorf("batch task adaptor not found for channel %d", channelId)
 	}
-	adaptor.Init(info)
+	keyOrder := make([]string, 0, 1)
+	tasksByKey := make(map[string][]*model.Task, 1)
+	for _, task := range tasks {
+		pollKey, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
+		if keyErr != nil {
+			if err := recordPollFailure(ctx, adaptor, task, task.Status, pollClassAuth, 0, keyErr.Error()); err != nil {
+				logger.LogError(ctx, common.LogText("Failed to record key resolution error for task %s: %s", task.TaskID, err.Error()))
+			}
+			continue
+		}
+		if _, exists := tasksByKey[pollKey]; !exists {
+			keyOrder = append(keyOrder, pollKey)
+		}
+		tasksByKey[pollKey] = append(tasksByKey[pollKey], task)
+	}
+	var firstErr error
+	for _, pollKey := range keyOrder {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		bucketTasks := tasksByKey[pollKey]
+		bucketInfo := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:     ch.Type,
+				ChannelId:       ch.Id,
+				ChannelBaseUrl:  baseURL,
+				ApiKey:          pollKey,
+				ChannelSetting:  ch.GetSetting(),
+				HeadersOverride: ch.GetHeaderOverride(),
+			},
+		}
+		adaptor.Init(bucketInfo)
+		if err := pollBatchTaskBucket(ctx, adaptor, channelId, baseURL, pollKey, proxy, bucketTasks, channelTasks); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func pollBatchTaskBucket(
+	ctx context.Context,
+	adaptor BatchTaskPollingAdaptor,
+	channelId int,
+	baseURL, pollKey, proxy string,
+	tasks []*model.Task,
+	channelTasks map[string]*model.Task,
+) error {
 	pollCtx, cancel := TaskPollContext(ctx)
 	defer cancel()
-	resp, err := adaptor.FetchBatchTasks(pollCtx, baseURL, ch.Key, tasks, proxy)
+	resp, err := adaptor.FetchBatchTasks(pollCtx, baseURL, pollKey, tasks, proxy)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -678,6 +772,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		if chBaseURL == "" {
 			chBaseURL = constant.GetChannelBaseURL(cacheGetChannel.Type)
 		}
+		initialKey, _ := ResolveTaskChannelPollKey(cacheGetChannel, "")
 		info := &relaycommon.RelayInfo{}
 		info.ChannelMeta = &relaycommon.ChannelMeta{
 			ChannelType:     cacheGetChannel.Type,
@@ -686,7 +781,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 			ChannelSetting:  cacheGetChannel.GetSetting(),
 			HeadersOverride: cacheGetChannel.GetHeaderOverride(),
 		}
-		info.ApiKey = cacheGetChannel.Key
+		info.ApiKey = initialKey
 		adaptor.Init(info)
 	}
 	disablePollingSleep := cacheGetChannel.GetOtherSettings().DisableTaskPollingSleep
@@ -729,6 +824,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" {
 		return nil
 	}
+	key, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
 	if task.PrivateData.Execution != nil && task.PrivateData.Execution.TaskPlugin != nil && GetTaskAdaptorForTaskFunc != nil {
 		if pinned := GetTaskAdaptorForTaskFunc(task, task.Platform); pinned != nil {
 			info := &relaycommon.RelayInfo{
@@ -740,7 +836,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 					HeadersOverride: ch.GetHeaderOverride(),
 				},
 			}
-			info.ApiKey = ch.Key
+			info.ApiKey = key
 			pinned.Init(info)
 			adaptor = pinned
 		}
@@ -748,13 +844,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if adaptor == nil {
 		return fmt.Errorf("video adaptor not found")
 	}
-	key := ch.Key
-
-	privateData := task.PrivateData
-	if privateData.Key != "" {
-		key = privateData.Key
-	}
 	snap := task.Snapshot()
+	if keyErr != nil {
+		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassAuth, 0, keyErr.Error())
+	}
 	pollCtx, cancel := TaskPollContext(ctx)
 	defer cancel()
 	resp, err := adaptor.FetchTask(pollCtx, baseURL, key, task, proxy)

@@ -295,14 +295,13 @@ type TaskInitParams struct {
 func InitTask(params TaskInitParams) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
+	if params.ApiKey != "" {
+		// Persist the concrete submission key for all task channels (including
+		// multi_to_single multi-key channels) so background polling, artifact
+		// proxying, and billing recovery reuse the exact upstream identity.
+		privateData.Key = params.ApiKey
+	}
 	if params.ChannelType != 0 {
-		// A New API channel may rotate between several gateway tokens, so the
-		// task keeps the key that submitted it and polls with the same identity.
-		if params.ChannelType == constant.ChannelTypeGemini ||
-			params.ChannelType == constant.ChannelTypeVertexAi ||
-			params.ChannelType == constant.ChannelTypeNewAPI {
-			privateData.Key = params.ApiKey
-		}
 		if params.UpstreamModelName != "" {
 			properties.UpstreamModelName = params.UpstreamModelName
 		}

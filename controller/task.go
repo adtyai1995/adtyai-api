@@ -247,9 +247,9 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if adaptor == nil {
 		return nil, errTaskArtifactPluginUnavailable
 	}
-	pluginKey := task.PrivateData.Key
-	if pluginKey == "" {
-		pluginKey = channelModel.Key
+	pluginKey, keyErr := service.ResolveTaskChannelPollKey(channelModel, task.PrivateData.Key)
+	if keyErr != nil {
+		return nil, fmt.Errorf("%w: %v", errTaskArtifactPluginUnavailable, keyErr)
 	}
 	baseURL := channelModel.GetBaseURL()
 	if baseURL == "" {

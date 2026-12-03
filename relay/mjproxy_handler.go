@@ -500,6 +500,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		Progress:   "0%",
 		FailReason: "",
 		ChannelId:  c.GetInt("channel_id"),
+		ChannelKey: common.GetContextKeyString(c, constant.ContextKeyChannelKey),
 	}
 	billingPrepared, billingErr := service.PrepareMidjourneyTaskBilling(
 		info,
@@ -620,7 +621,7 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 	if channel.Status != common.ChannelStatusEnabled {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, i18n.T(c, i18n.MsgRelayTaskChannelDisabled))
 	}
-	key, _, keyErr := channel.GetNextEnabledKey()
+	key, keyErr := service.ResolveTaskChannelPollKey(channel, originTask.ChannelKey)
 	if keyErr != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, keyErr.Error())
 	}
@@ -845,7 +846,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 					return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_channel_forbidden")
 				}
 			}
-			key, _, keyErr := channel.GetNextEnabledKey()
+			key, keyErr := service.ResolveTaskChannelPollKey(channel, originTask.ChannelKey)
 			if keyErr != nil {
 				return service.MidjourneyErrorWrapper(constant.MjRequestError, keyErr.Error())
 			}
@@ -920,6 +921,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		Progress:   "0%",
 		FailReason: "",
 		ChannelId:  c.GetInt("channel_id"),
+		ChannelKey: common.GetContextKeyString(c, constant.ContextKeyChannelKey),
 	}
 	billingPrepared, billingErr := service.PrepareMidjourneyTaskBilling(relayInfo, midjourneyTask, priceData.Quota, consumeQuota, c)
 	if billingErr != nil {
