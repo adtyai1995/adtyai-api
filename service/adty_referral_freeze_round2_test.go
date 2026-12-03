@@ -778,7 +778,7 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 		AcquisitionEnabled: true, SettlementEnabled: false, WithdrawalEnabled: true,
 	}).Error)
 
-	// Unexpired subsite risk_held (created 2 days ago, 7-day observation -> 5 days remaining).
+	// Risk release is coverage. The 7-day clock starts now, not at row creation.
 	createdUnexpired := now - 2*86400
 	subUnexpired := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId: site.Id, InviterId: 55011, InviteeId: 55012, TradeNo: fmt.Sprintf("r2p2-s-unexp-%d", now),
@@ -792,9 +792,9 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 	require.NoError(t, db.First(&afterSubUnexp, subUnexpired.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionCovered, afterSubUnexp.Status, "unexpired subsite risk_held release must stay covered")
 	assert.Equal(t, int64(7), afterSubUnexp.ObservationDays, "must preserve observation_days=7")
-	assert.Equal(t, createdUnexpired+7*86400, afterSubUnexp.AvailableAt, "available_at must equal CreatedAt + 7d")
+	assert.Equal(t, now+7*86400, afterSubUnexp.AvailableAt, "observation starts when the hold is released")
 
-	// Matured subsite risk_held (created 8 days ago, 7-day observation -> already matured).
+	// A row created 8 days ago still waits 7 days after the hold is released.
 	createdMatured := now - 8*86400
 	subMatured := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId: site.Id, InviterId: 55011, InviteeId: 55012, TradeNo: fmt.Sprintf("r2p2-s-mat-%d", now),
@@ -806,7 +806,8 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 
 	var afterSubMat model.ReferralCommission
 	require.NoError(t, db.First(&afterSubMat, subMatured.Id).Error)
-	assert.Equal(t, model.AdtySiteCommissionAvailable, afterSubMat.Status, "matured subsite risk_held release must immediately become available")
+	assert.Equal(t, model.AdtySiteCommissionCovered, afterSubMat.Status, "late risk release must stay covered until the new observation clock ends")
+	assert.Equal(t, now+7*86400, afterSubMat.AvailableAt)
 	assert.Equal(t, int64(7), afterSubMat.ObservationDays)
 }
 
