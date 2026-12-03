@@ -37,7 +37,10 @@ import type {
   StaffPermission,
   StaffRole,
 } from '@/features/reseller/staff/api'
-import { staffRolePermissions } from '@/features/reseller/staff/lib/permissions'
+import {
+  staffEditablePermissions,
+  staffRolePermissions,
+} from '@/features/reseller/staff/lib/permissions'
 
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import { useOwnerVerification } from './owner-verification-context'
@@ -136,7 +139,9 @@ export function StaffDialog(props: {
       const input = {
         display_name: values.display_name,
         role: values.role,
-        permissions: values.permissions,
+        permissions: values.permissions.filter((permission) =>
+          staffEditablePermissions(values.role).includes(permission)
+        ),
         status: props.staff?.status ?? 'enabled',
         expected_version: props.staff?.version,
       }
@@ -151,6 +156,7 @@ export function StaffDialog(props: {
     },
     onSuccess: props.onClose,
   })
+  const editablePermissions = staffEditablePermissions(form.watch('role'))
   const permissionOptions: { value: StaffPermission; label: string }[] = [
     { value: 'tickets.manage', label: t('Manage site tickets') },
     { value: 'customers.read', label: t('View customer list') },
@@ -158,7 +164,7 @@ export function StaffDialog(props: {
     { value: 'customers.topups', label: t('View customer recharges') },
     { value: 'customers.usage', label: t('View customer usage') },
     { value: 'customers.disable', label: t('Disable customer') },
-  ]
+  ].filter((option) => editablePermissions.includes(option.value))
   let title = t('Edit staff account')
   if (props.mode === 'create') title = t('Create staff account')
   if (props.mode === 'password') title = t('Reset staff password')

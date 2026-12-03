@@ -28,7 +28,10 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { staffRolePermissions } from '@/features/reseller/staff/lib/permissions'
+import {
+  staffEditablePermissions,
+  staffRolePermissions,
+} from '@/features/reseller/staff/lib/permissions'
 import { api } from '@/lib/api'
 
 import { BonusPanel } from '../components/bonus-panel'
@@ -103,6 +106,11 @@ describe('subsite staff presets and BonusPanel high-bonus confirmation', () => {
       'customers.topups',
       'customers.usage',
     ])
+    expect(staffEditablePermissions('finance')).not.toContain('tickets.manage')
+    expect(staffEditablePermissions('support')).not.toContain(
+      'customers.balance'
+    )
+    expect(staffEditablePermissions('finance')).toContain('customers.disable')
 
     renderWithQuery(
       <StaffDialog siteId={7} staff={null} mode='create' onClose={vi.fn()} />

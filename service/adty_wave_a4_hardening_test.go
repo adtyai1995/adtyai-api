@@ -858,6 +858,19 @@ func TestAdtySiteStaffPresetsAndManagerRoleRejected(t *testing.T) {
 
 	_, err = adtyStaffGrants("manager", nil)
 	require.ErrorIs(t, err, ErrAdtyStaffInput, "deprecated manager role must be rejected on creation/update")
+
+	financeTickets := []string{"customers.read", "customers.balance", "customers.topups", "customers.usage", AdtyStaffTicketManage}
+	_, err = adtyStaffGrants("finance", &financeTickets)
+	require.ErrorIs(t, err, ErrAdtyStaffInput, "finance cannot take ticket management")
+
+	supportBalance := []string{"customers.read", "customers.balance"}
+	_, err = adtyStaffGrants("support", &supportBalance)
+	require.ErrorIs(t, err, ErrAdtyStaffInput, "support cannot take balance visibility")
+
+	financeDisable := []string{"customers.read", "customers.disable"}
+	got, err := adtyStaffGrants("finance", &financeDisable)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"customers.disable", "customers.read"}, got)
 }
 
 func TestResetAdtySiteCustomerPasswordBlocks2FAAndTeamLeader(t *testing.T) {
