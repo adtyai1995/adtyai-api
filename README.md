@@ -37,7 +37,7 @@ ADTY AI 将多家上游大模型服务聚合为统一 API 网关，并在同一�
 | 创作者 | [adtyai1995](https://github.com/adtyai1995) |
 | 问题与安全通告 | 本仓库 Issues 与 Security Advisories |
 
-容器镜像由 [`.github/workflows/adty-ghcr.yml`](./.github/workflows/adty-ghcr.yml) 自动测试并构建双架构镜像（`linux/amd64`、`linux/arm64`），推送到 `ghcr.io/adtyai1995/adtyai-api`。生产部署仅使用提交摘要标签（如 `ghcr.io/adtyai1995/adtyai-api:sha-1a2b3c4`），不把浮动标签当作生产版本。前后端共用构建期注入的 `VERSION`（`main-<短 SHA>`、标签名、`<分支名>-<短 SHA>` 或 `pr-<编号>-<短 SHA>`）。
+容器镜像由 [`.github/workflows/adty-ghcr.yml`](./.github/workflows/adty-ghcr.yml) 自动测试并构建双架构镜像（`linux/amd64`、`linux/arm64`），推送到 `ghcr.io/adtyai1995/adtyai-api`。生产部署仅使用提交摘要标签（如 `ghcr.io/adtyai1995/adtyai-api:sha-1a2b3c4`），不把浮动标签当作生产版本。前后端共用构建期注入的 `VERSION`（`main-<短 SHA>`、标签名、`<分支名>-<短 SHA>` 或 `pr-<编号>-<短 SHA>`），短 SHA 取构建提交的前 7 位。
 
 ---
 

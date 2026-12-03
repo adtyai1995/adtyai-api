@@ -37,7 +37,7 @@ ADTY AI unifies multiple upstream AI model providers behind a single API gateway
 | Creator | [adtyai1995](https://github.com/adtyai1995) |
 | Issues & Security | Repository Issues and Security Advisories |
 
-Container images are tested and built for `linux/amd64` and `linux/arm64` by [`.github/workflows/adty-ghcr.yml`](./.github/workflows/adty-ghcr.yml) and published to `ghcr.io/adtyai1995/adtyai-api`. Production deployments must pin an immutable commit tag (for example `ghcr.io/adtyai1995/adtyai-api:sha-1a2b3c4`) rather than a floating tag. Backend and frontend share the build-time `VERSION` (`main-<short SHA>`, release tag, `<branch>-<short SHA>`, or `pr-<number>-<short SHA>`).
+Container images are tested and built for `linux/amd64` and `linux/arm64` by [`.github/workflows/adty-ghcr.yml`](./.github/workflows/adty-ghcr.yml) and published to `ghcr.io/adtyai1995/adtyai-api`. Production deployments must pin an immutable commit tag (for example `ghcr.io/adtyai1995/adtyai-api:sha-1a2b3c4`) rather than a floating tag. Backend and frontend share the build-time `VERSION` (`main-<short SHA>`, release tag, `<branch>-<short SHA>`, or `pr-<number>-<short SHA>`). The short SHA is the first seven characters of the build commit.
 
 ---
 

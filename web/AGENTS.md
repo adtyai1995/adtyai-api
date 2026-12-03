@@ -219,7 +219,7 @@
 - 使用 Rsbuild，配置见 `rsbuild.config.ts`；脚本以 `package.json` 为准（如 `bun run dev`、`bun run build`、`bun run typecheck`、`bun run lint`、`bun run format`），包管理见 [3.15 依赖管理](#315-依赖管理)。
 - 代码分割与懒加载策略见 [3.4 性能](#34-性能)；资源使用合适格式与压缩，环境变量用 `.env` 且以 `VITE_` 前缀，不在代码中硬编码；例外是 `rsbuild.config.ts` 还读无前缀的 `PUBLIC_CDN_URL`（静态资源前缀）。
 - **发布前**：执行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run lint`（0 errors / 0 warnings）、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun run build`（含 `prerender-home`）及 `bun --bun vitest run`，并检查产物体积与环境变量配置；这些检查均与 `../.github/workflows/reusable-checks.yml` 保持一致。
-- **版本号**：由 `../.github/workflows/adty-ghcr.yml` 在构建时写入根目录 `VERSION`，前后端使用同一值；`main` 使用 `main-<短 SHA>`，标签构建使用标签名，其他分支使用 `<分支名>-<短 SHA>`，拉取请求使用 `pr-<编号>-<短 SHA>`。仓库里的 `VERSION` 保持为空。`package.json` 的包版本不代表镜像发布版本。
+- **版本号**：由 `../.github/workflows/adty-ghcr.yml` 在构建时写入根目录 `VERSION`，前后端使用同一值；`main` 使用 `main-<短 SHA>`，标签构建使用标签名，其他分支使用 `<分支名>-<短 SHA>`。拉取请求由 `../.github/workflows/ci.yml` 写入 `pr-<编号>-<短 SHA>`。短 SHA 取构建提交的前 7 位。仓库里的 `VERSION` 保持为空。`package.json` 的包版本不代表镜像发布版本。
 
 ---
 
