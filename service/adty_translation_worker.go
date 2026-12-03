@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -325,18 +326,15 @@ func acquireAdtyTranslationSlot(client *redis.Client, limit int, ttl time.Durati
 func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, siteID int) (string, error) {
 	// S05-P2-01 / GAP-P2-12: Read concurrency and daily quota outside the in-flight mutex,
 	// and aggregate in-flight concurrency via Redis across replicas when Redis is enabled.
-	cfgConcurrency := 0
-	dailyQuota := 0
-	timeoutSec := int(adtyTranslationDefaultTimeout / time.Second)
-	if cfg, found, err := model.GetAdtyTranslationConfigRow(model.DB); err == nil && found && cfg != nil {
-		cfgConcurrency = cfg.Concurrency
-		dailyQuota = cfg.DailyQuota
-		if cfg.TimeoutSec > 0 {
-			timeoutSec = cfg.TimeoutSec
-		}
+	cfg, err := loadAdtyTranslationConfig()
+	if err != nil {
+		return "", err
 	}
-	if cfgConcurrency > 0 && common.RedisEnabled && common.RDB != nil {
-		release, err := acquireAdtyTranslationSlot(common.RDB, cfgConcurrency, adtyTranslationTimeout(timeoutSec)+30*time.Second)
+	if cfg.Concurrency < 1 || cfg.DailyQuota < 1 {
+		return "", ErrAdtyTranslationInvalid
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		release, err := acquireAdtyTranslationSlot(common.RDB, cfg.Concurrency, adtyTranslationTimeout(cfg.TimeoutSec)+30*time.Second)
 		if err == nil {
 			if release == nil {
 				return "", ErrAdtyTranslationInvalid
@@ -345,7 +343,7 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 		}
 	}
 	adtyTranslationFlight.Lock()
-	if cfgConcurrency > 0 && adtyTranslationInflight >= cfgConcurrency {
+	if adtyTranslationInflight >= cfg.Concurrency {
 		adtyTranslationFlight.Unlock()
 		return "", ErrAdtyTranslationInvalid
 	}
@@ -358,7 +356,7 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 	}()
 
 	day := model.AdtyTranslationDay(time.Now())
-	if err := reserveAdtyTranslationCallForSite(day, dailyQuota, siteID); err != nil {
+	if err := reserveAdtyTranslationCallForSite(day, cfg.DailyQuota, siteID); err != nil {
 		return "", err
 	}
 
@@ -723,10 +721,29 @@ func adtyTranslationKeepsFactsWithDB(db *gorm.DB, source, english string) bool {
 		return false
 	}
 
-	if adtyNegationSource.MatchString(sourceCheck) && !adtyNegationTarget.MatchString(englishCheck) {
+	sourcePolarity := adtyTranslationSentencePolarity(cleanSource)
+	targetPolarity := adtyTranslationSentencePolarity(cleanEnglish)
+	if len(sourcePolarity) != len(targetPolarity) {
+		// Adjacent statements with the same polarity may be merged or split in translation.
+		sourcePolarity = slices.Compact(sourcePolarity)
+		targetPolarity = slices.Compact(targetPolarity)
+	}
+	if !slices.Equal(sourcePolarity, targetPolarity) {
 		return false
 	}
 	return adtyTranslationKeepsGlossaryWithDB(db, sourceCheck, englishCheck)
+}
+
+func adtyTranslationSentencePolarity(text string) []bool {
+	// "No." before an order or ticket number is an abbreviation for "number".
+	text = adtyNumberLabel.ReplaceAllString(text, "#")
+	var negated []bool
+	for _, sentence := range adtySentenceBreak.Split(text, -1) {
+		if strings.TrimSpace(sentence) != "" {
+			negated = append(negated, adtyNegationSource.MatchString(sentence) || adtyNegationTarget.MatchString(sentence))
+		}
+	}
+	return negated
 }
 
 func adtyStripProtectedSpans(input string, patterns ...*regexp.Regexp) string {
