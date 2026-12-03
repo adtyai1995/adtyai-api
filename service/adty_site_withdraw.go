@@ -572,7 +572,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 					}
 				}
 			}
-			if requiredFloor.IsPositive() && margin.Balance.Sub(margin.ExcessFrozenUSD).LessThan(requiredFloor) {
+			if requiredFloor.IsPositive() && margin.Balance.LessThan(requiredFloor) {
 				return common.NewMessage("Margin balance is below your current site level requirement; please top up margin first")
 			}
 		}

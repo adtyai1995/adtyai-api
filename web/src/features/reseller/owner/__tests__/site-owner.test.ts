@@ -100,6 +100,48 @@ describe('adty-site-owner/lib/site-owner', () => {
     expect(overMax.valid).toBe(false)
     expect(overMax.exceedsMax).toBe(true)
   })
+
+  it('uses the server funding limits for a batch and preserves eight-decimal splits', () => {
+    const wallets = [
+      {
+        id: 1,
+        kind: 'earnings',
+        balance: '110',
+        frozen_usd: '7',
+        excess_frozen_usd: '3',
+        funding_available_usd: '20.00000001',
+      },
+      {
+        id: 2,
+        kind: 'margin',
+        balance: '185',
+        required_balance: '100',
+        cycle_tier_usd: '150',
+        frozen_usd: '2',
+        excess_frozen_usd: '3',
+        funding_floor_usd: '150',
+        funding_available_usd: '30',
+      },
+    ]
+    const covered = computeOwnerFundingPreview(wallets, '50')
+    expect(covered.sufficient).toBe(true)
+    expect(covered.fromEarnings).toBe(2_000_000_001n)
+    expect(covered.fromMargin).toBe(2_999_999_999n)
+    expect(covered.marginFloor).toBe(15_000_000_000n)
+    const batch = computeOwnerFundingPreview(wallets, '100')
+    expect(batch.sufficient).toBe(false)
+    expect(batch.shortfall).toBe(4_999_999_999n)
+  })
+
+  it('cannot issue against gross balances when funding limits are missing', () => {
+    const wallets = [
+      { id: 1, kind: 'earnings', balance: '100' },
+      { id: 2, kind: 'margin', balance: '100', required_balance: '10' },
+    ]
+    const preview = computeOwnerFundingPreview(wallets, '10')
+    expect(preview.sufficient).toBe(false)
+    expect(preview.shortfall).toBe(1_000_000_000n)
+  })
 })
 
 describe('adty-site-owner/sections (R-33 #1)', () => {

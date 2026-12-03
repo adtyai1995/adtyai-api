@@ -60,6 +60,8 @@ export type SiteWallet = {
   excess_frozen_usd?: string
   frozen_balance?: string
   required_balance?: string
+  funding_available_usd?: string
+  funding_floor_usd?: string
   cycle_tier_usd?: string
   cycle_used_usd?: string
 }
