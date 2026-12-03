@@ -533,6 +533,12 @@ func TestBoundedStringAndHasBuiltinsAndTimezoneCache(t *testing.T) {
 	cachedBad, hitBad := tzLocationCache.Get("No/Such_Zone")
 	require.True(t, hitBad)
 	require.False(t, cachedBad.ok)
+
+	// hour/weekday windows ignore a stored zone and stay on Asia/Shanghai.
+	envNow := &decimalEvalEnv{now: ts}
+	require.Equal(t, 20, envNow.timeInZone("UTC").Hour())
+	require.Equal(t, 20, envNow.timeInZone("America/New_York").Hour())
+	require.Equal(t, 20, envNow.timeInZone("Asia/Shanghai").Hour())
 }
 
 func TestUsesChatQuantities(t *testing.T) {
