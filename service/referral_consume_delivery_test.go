@@ -27,7 +27,11 @@ type referralConsumeFixture struct {
 
 func newReferralConsumeFixture(t *testing.T, site int) referralConsumeFixture {
 	t.Helper()
-	db := openModeFR6TestDB(t)
+	return seedReferralConsumeFixture(t, openModeFR6TestDB(t), site)
+}
+
+func seedReferralConsumeFixture(t *testing.T, db *gorm.DB, site int) referralConsumeFixture {
+	t.Helper()
 	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.BillingOperation{}))
 	for _, id := range []int{11, 12} {
 		require.NoError(t, db.Create(&model.User{Id: id, SiteId: site, Username: fmt.Sprintf("ref%d", id), Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)

@@ -835,6 +835,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			}
 			principalDeltas = append(principalDeltas, AdtyPrincipalBatchDelta{
 				BatchId: batch.Id, SiteId: siteID, Source: batch.Source, Quota: -giveBack,
+				OriginalOperation: shares[i].OperationId,
 			})
 		} else if !expiredExpiringGift && isAdtyBonusBatchKind(shares[i].Kind) && shares[i].Source != "" && batch != nil && !batch.IsExpiringGift() {
 			bonusBySource[shares[i].Source] += giveBack

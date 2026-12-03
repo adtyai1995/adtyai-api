@@ -396,6 +396,8 @@ type AdtyPrincipalBatchDelta struct {
 	SiteId  int
 	Source  string
 	Quota   int64
+	// OriginalOperation is the charge whose settled allocation was returned.
+	OriginalOperation string
 }
 
 // AdtyAfterPrincipalDeltaTx runs inside the billing/refund transaction for all non-legacy principal

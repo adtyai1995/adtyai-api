@@ -925,21 +925,21 @@ func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.
 	require.NoError(t, err)
 	// Rate increases to 10%.
 	require.NoError(t, db.Model(&model.ReferralAffiliate{}).Where("id = ?", 5602).Update("rate_override", decimal.NewFromInt(10)).Error)
-	// U3 refunds -$50 @ 10% = -$5 (hits U3's lifetime cap of $5).
+	// U3 refunds half the original 5% charge, incurring $2.50 debt.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref1", Direction: "refund",
 		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 30,
 	}).Error)
 	_, err = settleMainReferralConsumeHourTx("2026-09-02T02", now, now)
 	require.NoError(t, err)
-	// U4 spends $50 @ 10% = +$5 (wipes U3's $5 debt).
+	// U4 earns $5, clearing U3's first $2.50 of debt.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u4-sp", Direction: "spend",
 		SiteId: 0, UserId: 56013, AmountUSD: decimal.NewFromInt(50), CreatedAt: now - 20,
 	}).Error)
 	_, err = settleMainReferralConsumeHourTx("2026-09-02T03", now, now)
 	require.NoError(t, err)
-	// U3 refunds remaining -$50 @ 10% -> U3 already suffered full $5 clawback, MUST NOT double-claw!
+	// The remaining half reverses the other $2.50 despite the rate increase.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref2", Direction: "refund",
 		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 10,
@@ -948,7 +948,10 @@ func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.
 	require.NoError(t, err)
 	negRev, err := GetAdtyMainReferralPendingNegativeUSD(5602)
 	require.NoError(t, err)
-	assert.True(t, negRev.IsZero(), "NEW-P0-03 reverse bug: U3 must not be double-clawed beyond $5 earned, got debt=%s", negRev)
+	assert.True(t, negRev.Equal(decimal.RequireFromString("2.5")), "second partial refund debt=%s", negRev)
+	var lifetime decimal.Decimal
+	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Where("owner_key = ?", "mref:5602:56012").Pluck("total_negative_usd", &lifetime).Error)
+	assert.True(t, lifetime.Equal(decimal.NewFromInt(5)), "both partial refunds together must reverse the original $5, got %s", lifetime)
 
 	// === Part 2: Subsite Invite infinite-drain exploit (accrual-time + maturity-time) ===
 	site := model.AdtySite{Id: 5601, OwnerUserId: 56021, Subdomain: "p03sinv", Status: model.AdtySiteStatusActive}

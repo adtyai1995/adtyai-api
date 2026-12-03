@@ -518,6 +518,7 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		direction string
 	}
 	agg := make(map[aggKey]int64)
+	refunds := make(map[aggKey]map[string]int64)
 	for _, d := range deltas {
 		if d.Quota == 0 {
 			continue
@@ -543,7 +544,14 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 		if d.Quota < 0 {
 			dir = "refund"
 		}
-		agg[aggKey{siteID: siteID, direction: dir}] += d.Quota
+		key := aggKey{siteID: siteID, direction: dir}
+		agg[key] += d.Quota
+		if d.Quota < 0 && d.OriginalOperation != "" {
+			if refunds[key] == nil {
+				refunds[key] = make(map[string]int64)
+			}
+			refunds[key][d.OriginalOperation] -= d.Quota
+		}
 	}
 	if len(agg) == 0 {
 		return nil
@@ -577,6 +585,13 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 			Quota:        q,
 			AmountUSD:    amountUSD,
 			Settled:      false,
+		}
+		if len(refunds[k]) > 0 {
+			metadata, err := common.Marshal(referralRefundSources{Sources: refunds[k]})
+			if err != nil {
+				return err
+			}
+			row.Metadata = string(metadata)
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "event_type"}, {Name: "operation_key"}, {Name: "direction"}, {Name: "site_id"}},
