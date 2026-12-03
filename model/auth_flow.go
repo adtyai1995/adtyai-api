@@ -281,49 +281,62 @@ func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx
 	if token == "" || match.Purpose == "" {
 		return nil, ErrAuthFlowInvalid
 	}
-	var consumed AuthFlow
+	var consumed *AuthFlow
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// Claim with the first write, rather than upgrading a prior read lock.
-		// SQLite cannot reliably upgrade two concurrent deferred read transactions.
-		now := time.Now()
-		result := applyAuthFlowMatch(tx.Model(&AuthFlow{}), token, match).
-			Where("consumed_at IS NULL AND expires_at > ?", now).
-			Update("consumed_at", now)
-		if result.Error != nil {
-			return result.Error
+		var err error
+		consumed, err = claimAuthFlowTx(tx, token, match)
+		if err == nil && action != nil {
+			err = action(tx, consumed)
 		}
-		query := applyAuthFlowMatch(tx, token, match)
-		if err := query.First(&consumed).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAuthFlowInvalid
-			}
+		if err != nil {
 			return err
 		}
-		if result.RowsAffected != 1 && consumed.ConsumedAt != nil {
-			return ErrAuthFlowConsumed
-		}
-		if !consumed.ExpiresAt.After(time.Now()) {
-			return ErrAuthFlowExpired
-		}
-		if result.RowsAffected != 1 {
-			return ErrAuthFlowInvalid
-		}
-		if action != nil {
-			if err := action(tx, &consumed); err != nil {
-				return err
-			}
-		}
-		if consumed.Payload != "" {
-			if err := tx.Model(&AuthFlow{}).Where("id = ?", consumed.Id).Update("payload", "").Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return clearAuthFlowPayloadTx(tx, consumed)
 	})
 	if err != nil {
 		return nil, err
 	}
+	return consumed, nil
+}
+
+func claimAuthFlowTx(tx *gorm.DB, token string, match AuthFlowMatch) (*AuthFlow, error) {
+	if token == "" || match.Purpose == "" {
+		return nil, ErrAuthFlowInvalid
+	}
+	var consumed AuthFlow
+	// Claim with the first write, rather than upgrading a prior read lock.
+	// SQLite cannot reliably upgrade two concurrent deferred read transactions.
+	now := time.Now()
+	result := applyAuthFlowMatch(tx.Model(&AuthFlow{}), token, match).
+		Where("consumed_at IS NULL AND expires_at > ?", now).
+		Update("consumed_at", now)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	query := applyAuthFlowMatch(tx, token, match)
+	if err := query.First(&consumed).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAuthFlowInvalid
+		}
+		return nil, err
+	}
+	if result.RowsAffected != 1 && consumed.ConsumedAt != nil {
+		return nil, ErrAuthFlowConsumed
+	}
+	if !consumed.ExpiresAt.After(time.Now()) {
+		return nil, ErrAuthFlowExpired
+	}
+	if result.RowsAffected != 1 {
+		return nil, ErrAuthFlowInvalid
+	}
 	return &consumed, nil
+}
+
+func clearAuthFlowPayloadTx(tx *gorm.DB, flow *AuthFlow) error {
+	if flow.Payload == "" {
+		return nil
+	}
+	return tx.Model(&AuthFlow{}).Where("id = ?", flow.Id).Update("payload", "").Error
 }
 
 func DeleteExpiredAuthFlows(now time.Time) error {

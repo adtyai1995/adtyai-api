@@ -162,3 +162,30 @@ func TestTwoFAChangesPreserveCommittedOutcomeWhenCachePublicationFails(t *testin
 	require.ErrorIs(t, err, ErrTwoFANotEnabled)
 	require.NotErrorIs(t, err, ErrTwoFACommittedCacheSync)
 }
+
+func TestVerificationTakesUserBeforeFlow(t *testing.T) {
+	db, identity, enrollment := setupPendingEnrollment(t)
+	login, _, err := CreateAuthFlow(AuthFlowCreate{
+		Purpose: AuthFlowPurposeLoginVerification, UserId: identity.UserID, ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	var order []string
+	trace := func(tx *gorm.DB) {
+		if table := tx.Statement.Table; table == "users" || table == "auth_flows" {
+			order = append(order, table)
+		}
+	}
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:query_order", trace))
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:update_order", trace))
+	require.ErrorIs(t, EnableTwoFAEnrollment(identity, enrollment, "bad"), ErrTwoFACodeInvalid)
+	require.Contains(t, order, "auth_flows")
+	require.Equal(t, "users", order[0])
+	order = nil
+	err = CreateUserSessionFromLoginFlow(login, &UserSession{UserID: identity.UserID, UserAuthVersion: 1},
+		func(*gorm.DB, *AuthFlow, *UserVerificationState) error { return ErrTwoFACodeInvalid })
+	require.ErrorIs(t, err, ErrTwoFACodeInvalid)
+	require.Contains(t, order, "auth_flows")
+	require.Equal(t, "users", order[0])
+	_, err = ConsumeAuthFlow(login, AuthFlowMatch{Purpose: AuthFlowPurposeLoginVerification, UserId: identity.UserID})
+	require.NoError(t, err, "failed verification must roll back the claim")
+}

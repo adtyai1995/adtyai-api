@@ -52,15 +52,19 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		return ErrUserSessionInvalid
 	}
 	cacheDeadline := userSessionCacheDeadline()
-	_, err := ConsumeAuthFlowWithAction(token, AuthFlowMatch{
-		Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
-	}, func(tx *gorm.DB, flow *AuthFlow) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		state, err := getUserVerificationState(tx, session.UserID, true)
 		if err != nil {
 			return err
 		}
 		if state.Status != common.UserStatusEnabled || state.AuthVersion != session.UserAuthVersion {
 			return ErrUserSessionInactive
+		}
+		flow, err := claimAuthFlowTx(tx, token, AuthFlowMatch{
+			Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
+		})
+		if err != nil {
+			return err
 		}
 		if err := validate(tx, flow, state); err != nil {
 			return err
@@ -79,7 +83,10 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		if issuanceCount >= int64(common.UserSessionIssuanceLimit) {
 			return ErrUserSessionIssuanceLimit
 		}
-		return createUserSessionWithTx(tx, session)
+		if err := createUserSessionWithTx(tx, session); err != nil {
+			return err
+		}
+		return clearAuthFlowPayloadTx(tx, flow)
 	})
 	if err != nil {
 		return err
