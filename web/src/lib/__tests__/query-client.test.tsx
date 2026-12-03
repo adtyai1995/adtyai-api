@@ -40,6 +40,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
   return {
     ...actual,
+    getNotice: vi.fn(async () => ({ success: true, data: 'Public notice' })),
     getNotificationInbox: (...args: unknown[]) =>
       getNotificationInboxMock(...args),
   }
@@ -92,6 +93,37 @@ describe('createAppQueryClient HTTP 500 and errorToast policy (P1-20)', () => {
     ).rejects.toBeTruthy()
 
     expect(onInternalServerError).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables the inbox for an archived-only owner', () => {
+    useAuthStore.setState((state) => ({
+      auth: {
+        ...state.auth,
+        user: {
+          id: 42,
+          role: 1,
+          adty_archived_site_owner: true,
+        } as never,
+      },
+    }))
+    const client = createAppQueryClient(vi.fn())
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useNotifications(), { wrapper })
+    expect(result.current.available).toBe(false)
+    expect(getNotificationInboxMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps public notices available to guests', async () => {
+    const client = createAppQueryClient(vi.fn())
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useNotifications(), { wrapper })
+    await waitFor(() => expect(result.current.notice).toBe('Public notice'))
+    expect(result.current.available).toBe(true)
+    expect(getNotificationInboxMock).not.toHaveBeenCalled()
   })
 
   it('suppresses toast and /500 redirect for useNotifications background polling errors', async () => {

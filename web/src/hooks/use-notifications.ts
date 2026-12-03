@@ -34,6 +34,7 @@ import {
   type NotificationInbox,
 } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { isPureSiteOwnerAccount } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 import { useNotificationStore } from '@/stores/notification-store'
@@ -81,7 +82,11 @@ function getAnnouncementKey(item: Record<string, unknown>): string {
  * Provides unread counts and read status management
  */
 export function useNotifications() {
-  const userID = useAuthStore((state) => state.auth.user?.id ?? 0)
+  const user = useAuthStore((state) => state.auth.user)
+  const userID = user?.id ?? 0
+  const available =
+    !isPureSiteOwnerAccount(user) || user?.adty_site_owner === true
+  const inboxEnabled = userID > 0 && available
   const queryClient = useQueryClient()
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<'notice' | 'announcements'>(
@@ -128,7 +133,7 @@ export function useNotifications() {
             tickets: page.next_ticket_before_id || -1,
           }
         : undefined,
-    enabled: userID > 0,
+    enabled: inboxEnabled,
     staleTime: 30_000,
     refetchInterval: 30_000,
     refetchOnWindowFocus: 'always',
@@ -282,7 +287,7 @@ export function useNotifications() {
   )
 
   useEffect(() => {
-    if (popoverOpen && inbox.isSuccess && !inbox.error && userID > 0) {
+    if (popoverOpen && inbox.isSuccess && !inbox.error && inboxEnabled) {
       markAccountTabRead(activeTab)
     }
   }, [
@@ -291,7 +296,7 @@ export function useNotifications() {
     inbox.isSuccess,
     markAccountTabRead,
     popoverOpen,
-    userID,
+    inboxEnabled,
   ])
 
   const markAnnouncementsAsRead = () => {
@@ -339,6 +344,7 @@ export function useNotifications() {
 
   return {
     // Data
+    available,
     notice: noticeContent,
     announcements,
     hasMore: userID > 0 && inbox.hasNextPage,
