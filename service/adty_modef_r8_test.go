@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestModeF_R8_P1_01_MarginCycleBounceCannotBypassTenPercentReset(t *testing.T) {
@@ -170,4 +172,79 @@ func TestModeF_R8_P1_02_UnderCollateralizedTierUpgradeDoesNotUnlockZeroTopupDraw
 		Balance: w.Balance, Frozen: w.FrozenUSD, ExcessFrozen: w.ExcessFrozenUSD,
 		TierUSD: w.CycleTierUSD, Used: w.CycleUsedUSD, CycleOpened: true,
 	}).IsZero(), "under-collateralized tier deposit raise must unlock $0 draw")
+}
+
+func TestModeF_R8_P1_03_ClosedSiteNegativeAnomalyResolvesOnImmediatePartnerSettlementAndSweep(t *testing.T) {
+	db := openModeFR6TestDB(t)
+	require.NoError(t, db.AutoMigrate(append([]any{&model.PaymentOrder{}}, model.AdtySiteTables()...)...))
+	require.NoError(t, model.ApplyOptionValues(map[string]string{
+		"adty_reseller_setting.partner_referral_freeze_days":   "0",
+		"adty_reseller_setting.partner_referral_default_rate":  "10",
+	}))
+
+	ownerA := &model.User{Username: "r8_closed_owner_a", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	ownerB := &model.User{Username: "r8_active_owner_b", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(ownerA).Error)
+	require.NoError(t, db.Create(ownerB).Error)
+
+	now := time.Now().Unix()
+	siteA := &model.AdtySite{
+		OwnerUserId: ownerA.Id,
+		Subdomain:   "r8-closed-a",
+		Status:      model.AdtySiteStatusClosed,
+		ClosedAt:    now - 1800,
+	}
+	require.NoError(t, db.Create(siteA).Error)
+	for _, kind := range []string{model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating} {
+		require.NoError(t, db.Create(&model.AdtySiteWallet{
+			Domain:  model.AdtyAccountDomainSiteOwner,
+			SiteId:  siteA.Id,
+			Kind:    kind,
+			Balance: decimal.Zero,
+		}).Error)
+	}
+
+	siteB := &model.AdtySite{
+		OwnerUserId:    ownerB.Id,
+		Subdomain:      "r8-active-b",
+		Status:         model.AdtySiteStatusActive,
+		ReferrerSiteId: siteA.Id,
+	}
+	require.NoError(t, db.Create(siteB).Error)
+
+	// Seed $10 residual negative offset and open close-negative anomaly on closed site A.
+	require.NoError(t, db.Create(&model.AdtyCommissionOffset{
+		Scope:              model.AdtyCommissionOffsetScopeSiteEarning,
+		OwnerKey:           fmt.Sprintf("site:%d", siteA.Id),
+		PendingNegativeUSD: decimal.NewFromInt(10),
+	}).Error)
+	anomalyRef := fmt.Sprintf("site:%d:close-negative", siteA.Id)
+	require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{
+		Kind:   AdtyAnomalyBalanceLedgerGap,
+		Ref:    anomalyRef,
+		SiteId: siteA.Id,
+		Status: "open",
+	}).Error)
+
+	// 1. Immediate (freezeDays=0) pre-close partner settlement of $100 supply * 10% = $10 clears
+	//    PendingNegativeUSD to 0 and must automatically resolve site:A:close-negative.
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := settleSitePartnerHourTxWithCutoff(tx, siteA, siteB, "2026-12-03T01", decimal.NewFromInt(100), "r8-p1-03-batch", now, true)
+		return err
+	}))
+
+	var offset model.AdtyCommissionOffset
+	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSiteEarning, fmt.Sprintf("site:%d", siteA.Id)).First(&offset).Error)
+	assert.True(t, offset.PendingNegativeUSD.IsZero(), "offset must be cleared to 0, got %s", offset.PendingNegativeUSD)
+
+	var disp model.AdtyAnomalyDisposition
+	require.NoError(t, db.Where("kind = ? AND ref = ?", AdtyAnomalyBalanceLedgerGap, anomalyRef).First(&disp).Error)
+	assert.Equal(t, "resolved", disp.Status, "immediate partner settlement clearing negative debt must resolve close-negative anomaly")
+
+	// 2. Defense-in-depth: if a closed site has a stale open close-negative anomaly with PendingNegativeUSD == 0,
+	//    settleClosedSitesPendingInviteOffsets(0, ...) self-heals and resolves it.
+	require.NoError(t, db.Model(&model.AdtyAnomalyDisposition{}).Where("id = ?", disp.Id).Update("status", "open").Error)
+	require.NoError(t, settleClosedSitesPendingInviteOffsets(0, "r8-self-heal"))
+	require.NoError(t, db.First(&disp, disp.Id).Error)
+	assert.Equal(t, "resolved", disp.Status, "hourly closed-site sweep must self-heal stale open close-negative anomaly when debt is zero")
 }

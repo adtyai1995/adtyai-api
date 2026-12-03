@@ -675,7 +675,7 @@ func GetAdtyOwnerExport(c *gin.Context) {
 			Revenue decimal.Decimal
 			Earning decimal.Decimal
 		}
-		if err := model.DB.Model(&model.AdtySiteEarningDaily{}).Select("user_id, COALESCE(SUM(revenue),0) AS revenue, COALESCE(SUM(earning),0) AS earning").
+		if err := model.DB.Model(&model.AdtySiteEarningDaily{}).Select("user_id, COALESCE(SUM(revenue),0) AS revenue, COALESCE(SUM(CASE WHEN kind <> ? THEN earning ELSE 0 END),0) AS earning", model.AdtySiteEarningSkipped).
 			Scopes(model.AdtyFinancialOwnerScope(site.Id, c.GetInt("id"))).Where("kind <> ? AND status <> ?", model.AdtySiteEarningKindLine, model.AdtySiteEarningVoid).Group("user_id").Scan(&sums).Error; err != nil {
 			common.ApiError(c, err)
 			return

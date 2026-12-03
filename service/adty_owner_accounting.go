@@ -918,6 +918,24 @@ func settleClosedSiteInviteOffsetsTx(tx *gorm.DB, site *model.AdtySite, refSuffi
 // site_invite, site_earning, or site_partner pending_negative_usd offsets
 // (or onlySiteID when > 0) and runs settleClosedSiteInviteOffsetsTx followed by
 // settleAdtySiteCloseResidualNegativeTx in clean per-site transactions.
+// reconcileClosedSiteNegativeAnomalyTx resolves or re-settles a closed site's
+// residual close-negative anomaly after a post-close positive settlement or
+// offset reduction. Callers must already hold AdtySite (and closed-site wallets)
+// locks in canonical order.
+func reconcileClosedSiteNegativeAnomalyTx(tx *gorm.DB, site *model.AdtySite, refSuffix string) error {
+	if tx == nil || site == nil || site.Id <= 0 || site.Status != model.AdtySiteStatusClosed {
+		return nil
+	}
+	remNeg, err := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)
+	if err != nil {
+		return err
+	}
+	if !remNeg.IsPositive() {
+		return resolveSiteCloseNegativeAnomalyTx(tx, site.Id)
+	}
+	return settleAdtySiteCloseResidualNegativeTx(tx, site, refSuffix)
+}
+
 func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) error {
 	if model.DB == nil {
 		return nil
@@ -969,6 +987,31 @@ func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) err
 			if _, ok := seen[sid]; !ok {
 				seen[sid] = struct{}{}
 				siteIDs = append(siteIDs, sid)
+			}
+		}
+		if hasAnomalyTable, aErr := model.AdtyTableExists(model.DB, &model.AdtyAnomalyDisposition{}); aErr != nil {
+			return aErr
+		} else if hasAnomalyTable {
+			var openAnomalies []struct {
+				SiteID int
+			}
+			if err := model.DB.Model(&model.AdtyAnomalyDisposition{}).
+				Select("site_id").
+				Where("kind = ? AND status IN ? AND ref LIKE ? AND site_id > 0",
+					AdtyAnomalyBalanceLedgerGap,
+					[]string{"open", "reviewing"},
+					"site:%:close-negative",
+				).
+				Find(&openAnomalies).Error; err != nil {
+				return err
+			}
+			for _, row := range openAnomalies {
+				if row.SiteID > 0 {
+					if _, ok := seen[row.SiteID]; !ok {
+						seen[row.SiteID] = struct{}{}
+						siteIDs = append(siteIDs, row.SiteID)
+					}
+				}
 			}
 		}
 		sort.Ints(siteIDs)

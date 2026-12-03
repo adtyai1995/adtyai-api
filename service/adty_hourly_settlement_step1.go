@@ -449,7 +449,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 				ownerKey := fmt.Sprintf("site:%d", siteID)
 				idemKey := fmt.Sprintf("site-earning-hourly:%d:%s:%s", siteID, hourSlot, earnBatchHash)
 				if totalSpreadUSD.IsPositive() {
-					effective, _, offErr := applySiteOwnerCrossBucketOffsetTx(tx, siteID, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, totalSpreadUSD)
+					effective, offsetApplied, offErr := applySiteOwnerCrossBucketOffsetTx(tx, siteID, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, totalSpreadUSD)
 					if offErr != nil {
 						return offErr
 					}
@@ -463,6 +463,11 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 							AllowOverdraft: true,
 						}); err != nil {
 							return err
+						}
+					}
+					if site.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || effective.IsPositive()) {
+						if recErr := reconcileClosedSiteNegativeAnomalyTx(tx, site, fmt.Sprintf("hourly-positive-%d-%s", site.Id, hourSlot)); recErr != nil {
+							return recErr
 						}
 					}
 				} else {

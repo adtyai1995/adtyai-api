@@ -321,7 +321,7 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 				batchKey := fmt.Sprintf("site-earnings:%d:%d:%x", site.Id, group.OwnerID, sha256.Sum256([]byte(fmt.Sprint(ids))))
 				ownerKey := fmt.Sprintf("site:%d", site.Id)
 				if walletTotal.IsPositive() {
-					effective, _, offErr := applySiteOwnerCrossBucketOffsetTx(tx, site.Id, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, walletTotal)
+					effective, offsetApplied, offErr := applySiteOwnerCrossBucketOffsetTx(tx, site.Id, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, walletTotal)
 					if offErr != nil {
 						return offErr
 					}
@@ -331,6 +331,11 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 							Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: false,
 						}); err != nil {
 							return err
+						}
+					}
+					if site.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || effective.IsPositive()) {
+						if recErr := reconcileClosedSiteNegativeAnomalyTx(tx, &site, fmt.Sprintf("legacy-positive-%d-%x", site.Id, sha256.Sum256([]byte(batchKey)))); recErr != nil {
+							return recErr
 						}
 					}
 				} else {

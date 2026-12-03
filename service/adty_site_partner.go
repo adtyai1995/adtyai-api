@@ -2204,6 +2204,11 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			}
 			credited = effective
 		}
+		if referrerSite.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || credited.IsPositive()) {
+			if recErr := reconcileClosedSiteNegativeAnomalyTx(tx, referrerSite, fmt.Sprintf("partner-immediate-%d-%s", referredSite.Id, hourSlot)); recErr != nil {
+				return false, recErr
+			}
+		}
 	}
 
 	if res.RowsAffected > 0 {
