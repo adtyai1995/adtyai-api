@@ -1,12 +1,15 @@
 package model
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/pquerna/otp/totp"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -84,4 +87,78 @@ func TestTOTPVerificationEnforcesLockoutResetsOnSuccessAndRejectsReplay(t *testi
 	valid, err = twoFA.ValidateTOTPAndUpdateUsage(code)
 	require.NoError(t, err)
 	assert.False(t, valid)
+}
+
+const enrollmentTestSecret = "JBSWY3DPEHPK3PXP"
+
+func setupPendingEnrollment(t *testing.T) (*gorm.DB, AuthSessionIdentity, string) {
+	t.Helper()
+	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+	db := setupB2ModelTestDB(t, &User{}, &UserSession{}, &TwoFA{}, &AuthFlow{}, &UserAccessToken{})
+	user := User{Username: "enroll", Password: "fixture", Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&user).Error)
+	session := UserSession{
+		SID: "enroll-session", UserID: user.Id, Version: 1, UserAuthVersion: 1,
+		Status: UserSessionStatusActive, LoginMethod: "password", RefreshHash: strings.Repeat("a", 64),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}
+	require.NoError(t, db.Create(&session).Error)
+	identity := AuthSessionIdentity{UserID: user.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1}
+	proof := &AuthFlowAuthorization{AuthSessionIdentity: identity, ProofID: 1}
+	flow, err := CreateTwoFAEnrollment(identity, proof, enrollmentTestSecret, nil, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	return db, identity, flow
+}
+
+func TestTwoFAEnrollmentConsumesChallengeAfterFiveMixedInvalidCodes(t *testing.T) {
+	_, identity, flow := setupPendingEnrollment(t)
+	now := time.Now()
+	var numeric string
+	for i := 0; ; i++ {
+		numeric = fmt.Sprintf("%06d", i)
+		_, current := common.MatchTOTPStep(enrollmentTestSecret, numeric, now)
+		_, next := common.MatchTOTPStep(enrollmentTestSecret, numeric, now.Add(30*time.Second))
+		if !current && !next {
+			break
+		}
+	}
+	for _, code := range []string{"bad", numeric, "bad", numeric} {
+		require.ErrorIs(t, EnableTwoFAEnrollment(identity, flow, code), ErrTwoFACodeInvalid)
+	}
+	require.ErrorIs(t, EnableTwoFAEnrollment(identity, flow, "bad"), ErrTwoFASetupInvalid)
+	valid, err := totp.GenerateCode(enrollmentTestSecret, time.Now())
+	require.NoError(t, err)
+	require.ErrorIs(t, EnableTwoFAEnrollment(identity, flow, valid), ErrTwoFASetupInvalid)
+	pending, err := GetTwoFAByUserId(identity.UserID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.False(t, pending.IsEnabled)
+	require.Equal(t, common.MaxFailAttempts, pending.FailedAttempts)
+}
+
+func TestTwoFAChangesPreserveCommittedOutcomeWhenCachePublicationFails(t *testing.T) {
+	db, identity, flow := setupPendingEnrollment(t)
+	priorClient := common.RDB
+	client := redis.NewClient(&redis.Options{})
+	require.NoError(t, client.Close())
+	common.RDB = client
+	common.RedisEnabled = true
+	t.Cleanup(func() { common.RDB = priorClient })
+
+	valid, err := totp.GenerateCode(enrollmentTestSecret, time.Now())
+	require.NoError(t, err)
+	require.ErrorIs(t, EnableTwoFAEnrollment(identity, flow, valid), ErrTwoFACommittedCacheSync)
+	enabled, err := IsTwoFAEnabled(identity.UserID)
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.ErrorIs(t, DisableTwoFAWithAuthVersionForActor(identity.UserID, common.RoleRootUser, false), ErrTwoFACommittedCacheSync)
+	factor, err := GetTwoFAByUserId(identity.UserID)
+	require.NoError(t, err)
+	require.Nil(t, factor)
+	var updated User
+	require.NoError(t, db.First(&updated, identity.UserID).Error)
+	require.Equal(t, int64(3), updated.AuthVersion)
+	err = DisableTwoFAWithAuthVersionForActor(identity.UserID, common.RoleRootUser, false)
+	require.ErrorIs(t, err, ErrTwoFANotEnabled)
+	require.NotErrorIs(t, err, ErrTwoFACommittedCacheSync)
 }

@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -63,6 +64,11 @@ func GenerateBreakGlassPassword() (string, error) {
 		buf[i] = breakGlassPasswordChars[n.Int64()]
 	}
 	return string(buf), nil
+}
+
+func validBreakGlassPassword(password string) bool {
+	length := utf8.RuneCountInString(password)
+	return utf8.ValidString(password) && length >= 12 && length <= common.MaxAccountPasswordLength
 }
 
 // ParseBreakGlassCLIArgs parses break-glass CLI flags while explicitly
@@ -124,7 +130,7 @@ func ParseBreakGlassCLIArgs(args []string, stdin io.Reader) (BreakGlassOptions, 
 				return BreakGlassOptions{}, fmt.Errorf("failed to read password from stdin: %w", err)
 			}
 			opts.NewPassword = strings.TrimRight(line, "\r\n")
-			if len(opts.NewPassword) < 12 || len(opts.NewPassword) > 128 {
+			if !validBreakGlassPassword(opts.NewPassword) {
 				return BreakGlassOptions{}, errors.New("password read from stdin must be between 12 and 128 characters")
 			}
 		} else {
@@ -167,7 +173,7 @@ func ExecuteBreakGlassAction(opts BreakGlassOptions) (*BreakGlassResult, error) 
 			}
 			generatedPassword = rawPassword
 		}
-		if len(rawPassword) < 12 || len(rawPassword) > 128 {
+		if !validBreakGlassPassword(rawPassword) {
 			return nil, errors.New("break-glass password must be between 12 and 128 characters")
 		}
 		var err error

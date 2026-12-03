@@ -72,10 +72,6 @@ func CreateTwoFAEnrollment(identity AuthSessionIdentity, authorization *AuthFlow
 // EnableTwoFAEnrollment validates and consumes one setup in the same transaction
 // as factor activation and auth_version advancement.
 func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) error {
-	cleanCode, err := common.ValidateNumericCode(code)
-	if err != nil {
-		return ErrTwoFACodeInvalid
-	}
 	if token == "" {
 		return ErrTwoFASetupInvalid
 	}
@@ -84,6 +80,7 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		UserId:    identity.UserID,
 		SessionId: identity.SessionID,
 	}
+	var verificationErr error
 	txErr := DB.Transaction(func(tx *gorm.DB) error {
 		var flow AuthFlow
 		if err := applyAuthFlowMatch(lockForUpdate(tx), token, match).First(&flow).Error; err != nil {
@@ -121,9 +118,19 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		if !hmac.Equal([]byte(payload.SecretHash), []byte(secretHash)) {
 			return ErrTwoFASetupInvalid
 		}
+		cleanCode, formatErr := common.ValidateNumericCode(code)
 		step, ok := common.MatchTOTPStep(plainSecret, cleanCode, now)
-		if !ok {
-			return ErrTwoFACodeInvalid
+		if formatErr != nil || !ok {
+			verificationErr = ErrTwoFACodeInvalid
+			pending.FailedAttempts++
+			if err := tx.Model(&pending).Update("failed_attempts", pending.FailedAttempts).Error; err != nil {
+				return err
+			}
+			if pending.FailedAttempts >= common.MaxFailAttempts {
+				verificationErr = ErrTwoFASetupInvalid
+				return tx.Model(&flow).Updates(map[string]any{"consumed_at": now, "payload": ""}).Error
+			}
+			return nil // Commit the failed attempt before reporting it to the caller.
 		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, identity.UserID); err != nil {
 			return err
@@ -155,5 +162,8 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 	if txErr != nil {
 		return txErr
 	}
-	return PublishUserAuthCache(identity.UserID)
+	if verificationErr != nil {
+		return verificationErr
+	}
+	return publishCommittedTwoFA(identity.UserID)
 }

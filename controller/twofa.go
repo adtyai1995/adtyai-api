@@ -45,13 +45,17 @@ func Enable2FA(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := service.FinishTwoFASetup(identity, req.FlowToken, req.Code); err != nil {
+	err := service.FinishTwoFASetup(identity, req.FlowToken, req.Code)
+	if err != nil && !errors.Is(err, model.ErrTwoFACommittedCacheSync) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	bundle, err := service.AdvanceCurrentSessionToUserVersion(identity, "twofa_enabled")
+	var bundle *service.AuthBundle
+	if err == nil {
+		bundle, err = service.AdvanceCurrentSessionToUserVersion(identity, "twofa_enabled")
+	}
 	if err != nil {
-		common.SysError(common.LogText("failed to advance session after 2FA enable user=%d: %s", identity.UserID, err.Error()))
+		common.SysError(common.LogText("failed to sync security state after 2FA enable user=%d: %s", identity.UserID, err.Error()))
 		_, _ = model.RevokeAllUserSessions(identity.UserID, "twofa_enabled")
 		service.ClearRefreshCookie(c)
 		setAuthNoStore(c)
@@ -84,13 +88,17 @@ func Disable2FA(c *gin.Context) {
 	}
 	identity, _ := middleware.GetStepUpIdentity(c)
 	userId := identity.UserID
-	if err := model.DisableTwoFAForSession(identity); err != nil {
+	err := model.DisableTwoFAForSession(identity)
+	if err != nil && !errors.Is(err, model.ErrTwoFACommittedCacheSync) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	bundle, err := service.AdvanceCurrentSessionToUserVersion(identity, "twofa_disabled")
+	var bundle *service.AuthBundle
+	if err == nil {
+		bundle, err = service.AdvanceCurrentSessionToUserVersion(identity, "twofa_disabled")
+	}
 	if err != nil {
-		common.SysError(common.LogText("failed to advance session after 2FA disable user=%d: %s", userId, err.Error()))
+		common.SysError(common.LogText("failed to sync security state after 2FA disable user=%d: %s", userId, err.Error()))
 		_, _ = model.RevokeAllUserSessions(userId, "twofa_disabled")
 		service.ClearRefreshCookie(c)
 		setAuthNoStore(c)
@@ -250,7 +258,9 @@ func AdminDisable2FA(c *gin.Context) {
 	}
 
 	// 禁用2FA
-	if err := model.DisableTwoFAWithAuthVersionForActor(userId, myRole, isAccessTokenRequest(c)); err != nil {
+	err = model.DisableTwoFAWithAuthVersionForActor(userId, myRole, isAccessTokenRequest(c))
+	cacheSyncFailed := errors.Is(err, model.ErrTwoFACommittedCacheSync)
+	if err != nil && !cacheSyncFailed {
 		if errors.Is(err, model.ErrAdminTargetSessionRequired) {
 			denyAdtyAdminAction(c)
 			return
@@ -266,9 +276,12 @@ func AdminDisable2FA(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	if _, err := model.RevokeAllUserSessions(userId, "admin_twofa_disabled"); err != nil {
-		writeSecurityOperationError(c, err)
-		return
+	if cacheSyncFailed {
+		common.SysError(common.LogText("failed to publish auth cache after admin 2FA reset user=%d: %v", userId, err))
+	}
+	_, revokeErr := model.RevokeAllUserSessions(userId, "admin_twofa_disabled")
+	if revokeErr != nil {
+		common.SysError(common.LogText("failed to revoke sessions after admin 2FA reset user=%d: %v", userId, revokeErr))
 	}
 
 	recordManageAuditFor(c, userId, "user.2fa_disable", map[string]any{
@@ -276,5 +289,11 @@ func AdminDisable2FA(c *gin.Context) {
 		"verification_method": authorization.Method,
 	})
 
+	if cacheSyncFailed || revokeErr != nil {
+		common.ApiSuccessT(c, "Two-factor authentication reset", gin.H{
+			"committed": true, "cache_sync_failed": cacheSyncFailed, "session_revoke_failed": revokeErr != nil,
+		})
+		return
+	}
 	common.ApiSuccessT(c, "Two-factor authentication reset", nil)
 }

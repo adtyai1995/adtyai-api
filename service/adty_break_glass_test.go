@@ -31,6 +31,21 @@ func TestParseBreakGlassCLIArgsRejectsCleartextPasswordFlag(t *testing.T) {
 	assert.Equal(t, "NewStrongPass#2026!", opts.NewPassword)
 }
 
+func TestBreakGlassStdinPasswordLengthCountsUnicodeCharacters(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		valid bool
+	}{{11, false}, {12, true}, {128, true}, {129, false}} {
+		password := strings.Repeat("字", tc.count)
+		_, err := ParseBreakGlassCLIArgs([]string{"--password-stdin", "--reason", "recovery"}, strings.NewReader(password))
+		if tc.valid {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+		}
+	}
+}
+
 func TestExecuteBreakGlassActionRequiresLogDBAndEnforcesRedlines(t *testing.T) {
 	db := setupW1AHardeningTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TwoFA{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditIntent{}, &model.AuditLog{}))

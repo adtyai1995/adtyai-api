@@ -48,6 +48,15 @@ type TwoFABackupCode struct {
 	DeletedAt gorm.DeletedAt `json:"-"`
 }
 
+var ErrTwoFACommittedCacheSync = errors.New("two-factor change committed but auth cache publication failed")
+
+func publishCommittedTwoFA(userID int) error {
+	if err := PublishUserAuthCache(userID); err != nil {
+		return fmt.Errorf("%w: %w", ErrTwoFACommittedCacheSync, err)
+	}
+	return nil
+}
+
 // GetTwoFAByUserId 根据用户ID获取2FA设置
 func GetTwoFAByUserId(userId int) (*TwoFA, error) {
 	if userId == 0 {
@@ -455,7 +464,7 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 	}); err != nil {
 		return err
 	}
-	return PublishUserAuthCache(userId)
+	return publishCommittedTwoFA(userId)
 }
 
 // ErrTOTPReplay 表示这枚验证码对应的时间步已经用过。
