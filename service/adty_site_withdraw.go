@@ -661,158 +661,32 @@ func detectAdtyPartnerPayoutOverlapTx(tx *gorm.DB, wd *model.AdtySiteWithdrawal,
 	if normalizedAccount == "" {
 		return nil
 	}
-	// P1-13: Match idx_adty_withdrawals_site_owner_acct_norm_v2 partial predicate verbatim
-	// and deduplicate per site_id (latest withdrawal per distinct site) so high-frequency
-	// withdrawals from an unrelated site cannot evict partner-tree matches past LIMIT 200.
-	const (
-		maxCandidateSites  = 200
-		maxEvidenceMatches = 20
-		maxRelationHops    = 5
-	)
-	const matchWhere = "domain IN ('site_owner', 'site_owner_margin_refund') AND account_no <> '' AND status NOT IN ('canceled', 'cancelled', 'rejected') AND LOWER(TRIM(account_no)) = ? AND site_id <> ?"
-	var latestBySite []struct {
-		SiteId int   `gorm:"column:site_id"`
-		MaxId  int64 `gorm:"column:max_id"`
-	}
-	if err := tx.Model(&model.AdtyWithdrawal{}).
-		Select("site_id, MAX(id) AS max_id").
-		Where(matchWhere, normalizedAccount, wd.SiteId).
-		Group("site_id").
-		Order("max_id DESC").
-		Limit(maxCandidateSites).
-		Scan(&latestBySite).Error; err != nil {
+	// Select relatives before limiting evidence so unrelated users sharing an
+	// exchange deposit address cannot crowd out a genuine match. UNION also
+	// terminates traversal if old referral data contains a cycle.
+	const relatedWithdrawals = `
+WITH RECURSIVE direct_parent(id) AS (
+    SELECT COALESCE(NULLIF(CAST(? AS bigint), 0), referrer_site_id) FROM adty_sites WHERE id = ?
+), ancestors(id) AS (
+    SELECT id FROM direct_parent WHERE id > 0
+    UNION
+    SELECT s.referrer_site_id FROM adty_sites s JOIN ancestors a ON a.id = s.id WHERE s.referrer_site_id > 0
+), descendants(id) AS (
+    SELECT id FROM adty_sites WHERE referrer_site_id = ?
+    UNION
+    SELECT s.id FROM adty_sites s JOIN descendants d ON s.referrer_site_id = d.id
+), relatives(id) AS (
+    SELECT id FROM ancestors UNION SELECT id FROM descendants UNION
+    SELECT s.id FROM adty_sites s JOIN direct_parent p ON s.referrer_site_id = p.id WHERE p.id > 0
+)
+SELECT site_id, MAX(id) AS id FROM adty_withdrawals
+WHERE domain IN ('site_owner', 'site_owner_margin_refund') AND account_no <> ''
+  AND status NOT IN ('canceled', 'cancelled', 'rejected') AND LOWER(TRIM(account_no)) = ?
+  AND site_id <> ? AND site_id IN (SELECT id FROM relatives)
+GROUP BY site_id ORDER BY MAX(id) DESC LIMIT 20`
+	var matches []model.AdtyWithdrawal
+	if err := tx.Raw(relatedWithdrawals, referrerSiteID, wd.SiteId, wd.SiteId, normalizedAccount, wd.SiteId).Scan(&matches).Error; err != nil {
 		return err
-	}
-	if len(latestBySite) == 0 {
-		return nil
-	}
-	candidateIDs := make([]int64, 0, len(latestBySite))
-	for _, row := range latestBySite {
-		if row.MaxId > 0 {
-			candidateIDs = append(candidateIDs, row.MaxId)
-		}
-	}
-	if len(candidateIDs) == 0 {
-		return nil
-	}
-	var candidates []model.AdtyWithdrawal
-	if err := tx.Select("id", "site_id", "domain", "status", "account_no").
-		Where("id IN ?", candidateIDs).
-		Order("id DESC").
-		Find(&candidates).Error; err != nil {
-		return err
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	parentOf := make(map[int]int, len(candidates)+maxRelationHops+1)
-	frontier := make([]int, 0, len(candidates)+2)
-	queued := make(map[int]struct{}, len(candidates)+2)
-	enqueue := func(id int) {
-		if id <= 0 {
-			return
-		}
-		if _, loaded := parentOf[id]; loaded {
-			return
-		}
-		if _, dup := queued[id]; dup {
-			return
-		}
-		queued[id] = struct{}{}
-		frontier = append(frontier, id)
-	}
-	if referrerSiteID > 0 && referrerSiteID != wd.SiteId {
-		parentOf[wd.SiteId] = referrerSiteID
-		enqueue(referrerSiteID)
-	} else {
-		enqueue(wd.SiteId)
-	}
-	for _, c := range candidates {
-		enqueue(c.SiteId)
-	}
-	for range maxRelationHops {
-		if len(frontier) == 0 {
-			break
-		}
-		batch := frontier
-		frontier = nil
-		var rows []struct {
-			Id             int
-			ReferrerSiteId int
-		}
-		if err := tx.Model(&model.AdtySite{}).
-			Select("id", "referrer_site_id").
-			Where("id IN ?", batch).
-			Find(&rows).Error; err != nil {
-			return err
-		}
-		for _, id := range batch {
-			parentOf[id] = 0
-		}
-		for _, row := range rows {
-			if row.ReferrerSiteId > 0 && row.ReferrerSiteId != row.Id {
-				parentOf[row.Id] = row.ReferrerSiteId
-				enqueue(row.ReferrerSiteId)
-			}
-		}
-	}
-
-	currentAncestors := make(map[int]struct{}, maxRelationHops)
-	seenCurrent := map[int]struct{}{wd.SiteId: {}}
-	cur := wd.SiteId
-	for range maxRelationHops {
-		next := parentOf[cur]
-		if next <= 0 {
-			break
-		}
-		if _, loop := seenCurrent[next]; loop {
-			break
-		}
-		seenCurrent[next] = struct{}{}
-		currentAncestors[next] = struct{}{}
-		cur = next
-	}
-	currentDirectParent := parentOf[wd.SiteId]
-
-	relatedSiteCache := make(map[int]bool, len(candidates))
-	matches := make([]model.AdtyWithdrawal, 0, min(len(candidates), maxEvidenceMatches))
-	for _, c := range candidates {
-		if c.SiteId <= 0 || c.SiteId == wd.SiteId {
-			continue
-		}
-		related, checked := relatedSiteCache[c.SiteId]
-		if !checked {
-			if _, isAnc := currentAncestors[c.SiteId]; isAnc {
-				related = true
-			} else if currentDirectParent > 0 && parentOf[c.SiteId] == currentDirectParent {
-				related = true
-			} else {
-				seenCand := map[int]struct{}{c.SiteId: {}}
-				node := c.SiteId
-				for range maxRelationHops {
-					next := parentOf[node]
-					if next <= 0 {
-						break
-					}
-					if next == wd.SiteId {
-						related = true
-						break
-					}
-					if _, loop := seenCand[next]; loop {
-						break
-					}
-					seenCand[next] = struct{}{}
-					node = next
-				}
-			}
-			relatedSiteCache[c.SiteId] = related
-		}
-		if related {
-			matches = append(matches, c)
-			if len(matches) >= maxEvidenceMatches {
-				break
-			}
-		}
 	}
 	if len(matches) == 0 {
 		return nil
