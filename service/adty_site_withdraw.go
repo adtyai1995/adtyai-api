@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -468,12 +469,10 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	var created *model.AdtySiteWithdrawal
 	var auditEvent *model.AuditLog
 	var replayed bool
-	var referrerSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		created = nil
 		auditEvent = nil
 		replayed = false
-		referrerSiteID = 0
 		// B2-P1-06: Follow canonical global lock order options (key ASC) -> adty_sites
 		// so concurrent SaveOptionsTx never forms an AB-BA deadlock cycle.
 		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
@@ -591,6 +590,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
+		rawRow.OverlapCheckPending = true
 		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
@@ -601,14 +601,13 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			return err
 		}
 		created = row
-		referrerSiteID = site.ReferrerSiteId
 		return nil
 	})
 	if err == nil && auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	if err == nil && !replayed && created != nil {
-		if overlapErr := detectAdtyPartnerPayoutOverlap(created, referrerSiteID); overlapErr != nil {
+		if overlapErr := completeAdtyWithdrawalOverlapCheck(model.DB, created.Id); overlapErr != nil {
 			common.SysLog(common.LogText("partner payout overlap check site %d withdrawal %d: %s", created.SiteId, created.Id, overlapErr.Error()))
 		}
 	}
@@ -616,6 +615,45 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 }
 
 func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID int) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		return detectAdtyPartnerPayoutOverlapTx(tx, wd, referrerSiteID)
+	})
+}
+
+func retryAdtyWithdrawalOverlapChecks(ctx context.Context, _ int64) {
+	db := model.DB.WithContext(ctx)
+	var ids []int64
+	if err := db.Model(&model.AdtyWithdrawal{}).Where("overlap_check_pending = ?", true).
+		Order("id").Limit(200).Pluck("id", &ids).Error; err != nil {
+		common.SysError(common.LogText("load pending withdrawal overlap checks: %s", err))
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := completeAdtyWithdrawalOverlapCheck(db, id); err != nil {
+			common.SysError(common.LogText("withdrawal overlap check %d: %s", id, err))
+		}
+	}
+}
+
+func completeAdtyWithdrawalOverlapCheck(db *gorm.DB, id int64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var row model.AdtyWithdrawal
+		res := model.AdtyLockForUpdate(tx).Where("id = ? AND overlap_check_pending = ?", id, true).Limit(1).Find(&row)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		wd := row.ToAdtySiteWithdrawal()
+		if err := detectAdtyPartnerPayoutOverlapTx(tx, &wd, 0); err != nil {
+			return err
+		}
+		return tx.Model(&row).Update("overlap_check_pending", false).Error
+	})
+}
+
+func detectAdtyPartnerPayoutOverlapTx(tx *gorm.DB, wd *model.AdtySiteWithdrawal, referrerSiteID int) error {
 	if wd == nil || wd.SiteId <= 0 {
 		return nil
 	}
@@ -636,7 +674,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 		SiteId int   `gorm:"column:site_id"`
 		MaxId  int64 `gorm:"column:max_id"`
 	}
-	if err := model.DB.Model(&model.AdtyWithdrawal{}).
+	if err := tx.Model(&model.AdtyWithdrawal{}).
 		Select("site_id, MAX(id) AS max_id").
 		Where(matchWhere, normalizedAccount, wd.SiteId).
 		Group("site_id").
@@ -658,7 +696,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 		return nil
 	}
 	var candidates []model.AdtyWithdrawal
-	if err := model.DB.Select("id", "site_id", "domain", "status", "account_no").
+	if err := tx.Select("id", "site_id", "domain", "status", "account_no").
 		Where("id IN ?", candidateIDs).
 		Order("id DESC").
 		Find(&candidates).Error; err != nil {
@@ -702,7 +740,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 			Id             int
 			ReferrerSiteId int
 		}
-		if err := model.DB.Model(&model.AdtySite{}).
+		if err := tx.Model(&model.AdtySite{}).
 			Select("id", "referrer_site_id").
 			Where("id IN ?", batch).
 			Find(&rows).Error; err != nil {
@@ -779,7 +817,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 	if len(matches) == 0 {
 		return nil
 	}
-	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyAnomalyDisposition{})
+	hasTable, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
 	if err != nil || !hasTable {
 		return err
 	}
@@ -793,7 +831,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 			matchedSiteIDs = append(matchedSiteIDs, m.SiteId)
 		}
 	}
-	return upsertOpenAdtyAnomalyDisposition(adtyFundAnomalyItem{
+	return upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
 		Kind:       "partner_payout_overlap",
 		Ref:        fmt.Sprintf("site:%d:wd:%d", wd.SiteId, wd.Id),
 		OrderRef:   fmt.Sprintf("WD-SITE-%d", wd.Id),
@@ -872,12 +910,10 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	var created *model.AdtySiteWithdrawal
 	var auditEvent *model.AuditLog
 	var replayed bool
-	var referrerSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		created = nil
 		auditEvent = nil
 		replayed = false
-		referrerSiteID = 0
 		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
 		if err != nil {
 			return err
@@ -1047,6 +1083,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
+		rawRow.OverlapCheckPending = true
 		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
@@ -1058,14 +1095,13 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			return err
 		}
 		created = row
-		referrerSiteID = site.ReferrerSiteId
 		return nil
 	})
 	if err == nil && auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	if err == nil && !replayed && created != nil {
-		if overlapErr := detectAdtyPartnerPayoutOverlap(created, referrerSiteID); overlapErr != nil {
+		if overlapErr := completeAdtyWithdrawalOverlapCheck(model.DB, created.Id); overlapErr != nil {
 			common.SysLog(common.LogText("partner payout overlap check site %d margin refund %d: %s", created.SiteId, created.Id, overlapErr.Error()))
 		}
 	}

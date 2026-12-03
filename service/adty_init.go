@@ -58,6 +58,7 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	RegisterAdtyPaymentProvider(adtyEpayProvider{})
 
 	RegisterAdtyMaintenanceHookContext("epay-follow-up-query", runAdtyEpayFollowUpQueriesWithContext)
+	RegisterAdtyMaintenanceHookContext("withdrawal-overlap", retryAdtyWithdrawalOverlapChecks)
 	RegisterAdtyMaintenanceHookContext("epay-probe", runAdtyEpayProbesWithContext)
 	RegisterAdtyMaintenanceHookContext("hosted-payment-recovery", recoverAdtyHostedPaymentsWithContext)
 

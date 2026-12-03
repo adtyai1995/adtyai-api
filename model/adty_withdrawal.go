@@ -44,6 +44,8 @@ type AdtyWithdrawalItemEntry struct {
 // ToAdtySiteWithdrawal maps "canceled" -> "cancelled" for backward-compatible
 // site-owner withdrawal responses.
 type AdtyWithdrawal struct {
+	OverlapCheckPending bool `json:"-" gorm:"not null;default:false"`
+
 	Id               int64                                  `json:"id" gorm:"primaryKey;autoIncrement"`
 	Domain           string                                 `json:"domain" gorm:"type:varchar(24);not null;uniqueIndex:ux_adty_wd_domain_idem,priority:1"`
 	SiteId           int                                    `json:"site_id" gorm:"not null;default:0"`
