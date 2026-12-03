@@ -133,9 +133,6 @@ func main() {
 	})
 	// 二开：分组种子数据和后台任务（只在主节点）
 	service.StartAdty()
-	service.GoAdtySafe("sync_task_plugins", func() {
-		controller.SyncTaskPluginsWithContext(bgCtx)
-	})
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	service.GoAdtySafe("authz_policy_sync", func() {
@@ -243,6 +240,11 @@ func main() {
 	router.SetRouter(server, router.WebAssets{
 		BuildFS:   buildFS,
 		IndexPage: indexPage,
+	})
+	// ModeF-R6-P1-02: Start DB override plugin sync AFTER SetRouter installs the
+	// generation preparer with factory incumbents so overrides never race cold boot.
+	service.GoAdtySafe("sync_task_plugins", func() {
+		controller.SyncTaskPluginsWithContext(bgCtx)
 	})
 	var port = os.Getenv("PORT")
 	if port == "" {

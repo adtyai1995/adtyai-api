@@ -189,7 +189,8 @@ func (b *pluginGenerationBuilder) admitPlugins(
 
 	unchangedKeys := make([]string, 0)
 	changedKeys := make([]string, 0)
-	newKeys := make([]string, 0)
+	newFactoryKeys := make([]string, 0)
+	newOverrideKeys := make([]string, 0)
 	for _, plugin := range candidate.Plugins() {
 		knownKeys[plugin.Meta.Key] = struct{}{}
 		incumbent, existed := currentByKey[plugin.Meta.Key]
@@ -198,17 +199,21 @@ func (b *pluginGenerationBuilder) admitPlugins(
 			unchangedKeys = append(unchangedKeys, plugin.Meta.Key)
 		case existed:
 			changedKeys = append(changedKeys, plugin.Meta.Key)
+		case candidate.FactoryKey(plugin.Meta.Key):
+			newFactoryKeys = append(newFactoryKeys, plugin.Meta.Key)
 		default:
-			newKeys = append(newKeys, plugin.Meta.Key)
+			newOverrideKeys = append(newOverrideKeys, plugin.Meta.Key)
 		}
 	}
 	sort.Strings(unchangedKeys)
 	sort.Strings(changedKeys)
-	sort.Strings(newKeys)
+	sort.Strings(newFactoryKeys)
+	sort.Strings(newOverrideKeys)
 
 	routingErrors := make(map[string]string)
 	orderedKeys := append(unchangedKeys, changedKeys...)
-	orderedKeys = append(orderedKeys, newKeys...)
+	orderedKeys = append(orderedKeys, newFactoryKeys...)
+	orderedKeys = append(orderedKeys, newOverrideKeys...)
 	rejectedKeys := make([]string, 0)
 	for _, key := range orderedKeys {
 		plugin, _ := candidate.Get(key)

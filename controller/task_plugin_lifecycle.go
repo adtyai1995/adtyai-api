@@ -115,6 +115,12 @@ func ActivateTaskPlugin(c *gin.Context) {
 		taskPluginCompileError(c, err)
 		return
 	}
+	if target.Enabled && c.Query("force") != "true" {
+		if err = jsplugin.DefaultRegistry.PreflightCandidate(compiled); err != nil {
+			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if current, ok := jsplugin.DefaultRegistry.Generation().Get(target.Key); ok && current != nil {
 		jsplugin.DefaultRegistry.CacheVersion(current)
 	}
@@ -216,6 +222,19 @@ func SetTaskPluginStatus(c *gin.Context) {
 		restoreCascadedChannels()
 		common.ApiError(c, lookupErr)
 		return
+	}
+	if *request.Enabled && hasActiveOverride && c.Query("force") != "true" {
+		compiled, compileErr := jsplugin.NewRegistry().Register(string(activeOverride.Source), jsplugin.Options{Key: activeOverride.Key, Version: activeOverride.Version})
+		if compileErr != nil {
+			restoreCascadedChannels()
+			taskPluginCompileError(c, compileErr)
+			return
+		}
+		if preflightErr := jsplugin.DefaultRegistry.PreflightCandidate(compiled); preflightErr != nil {
+			restoreCascadedChannels()
+			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": preflightErr.Error()})
+			return
+		}
 	}
 	response := gin.H{"plugin_enabled": *request.Enabled, "disabled_channels": disabledChannels, "unbound_channels": unboundChannels}
 	var restoreFactoryOption func()

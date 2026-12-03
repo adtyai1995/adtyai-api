@@ -99,7 +99,7 @@ func UploadTaskPlugin(c *gin.Context) {
 		enabled = *request.Enabled
 	}
 	if enabled && !request.Force {
-		if err = jsplugin.PreflightRoutingConflict(jsplugin.DefaultRegistry.Generation(), loaded); err != nil {
+		if err = jsplugin.DefaultRegistry.PreflightCandidate(loaded); err != nil {
 			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": err.Error()})
 			return
 		}

@@ -446,6 +446,54 @@ func (r *Registry) Generation() *RoutingGeneration {
 	return r.generation.Load()
 }
 
+// PreflightCandidate validates candidate against the live routing generation
+// (model/channelType/protocol/native-route conflicts) and, when a generation
+// preparer is installed, dry-runs the preparer without publishing so static
+// host route conflicts and Gin radix-tree incompatibilities are caught before
+// saving or enabling a plugin.
+func (r *Registry) PreflightCandidate(candidate *LoadedPlugin) error {
+	if candidate == nil {
+		return fmt.Errorf("cannot preflight a nil plugin")
+	}
+	r.mu.RLock()
+	current := r.generation.Load()
+	preparer := r.preparer
+	factoryKeys := pluginMapKeys(r.factory)
+	r.mu.RUnlock()
+
+	if err := PreflightRoutingConflict(current, candidate); err != nil {
+		return err
+	}
+	if preparer == nil {
+		return nil
+	}
+	effective := make(map[string]*LoadedPlugin)
+	nextNumber := uint64(1)
+	if current != nil {
+		for _, plugin := range current.Plugins() {
+			effective[plugin.Meta.Key] = plugin
+		}
+		nextNumber = current.Number + 1
+	}
+	effective[candidate.Meta.Key] = candidate
+	trial, err := buildRoutingGenerationFromPlugins(effective, nextNumber)
+	if err != nil {
+		return err
+	}
+	trial.factoryKeys = cloneStringSet(factoryKeys)
+	if current != nil {
+		trial.enabled = current.enabled
+	}
+	prepared, err := preparer(trial, current)
+	if err != nil {
+		return err
+	}
+	if msg := prepared.Errors[candidate.Meta.Key]; msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
 func (r *Registry) OverridePlugins() map[string]*LoadedPlugin {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

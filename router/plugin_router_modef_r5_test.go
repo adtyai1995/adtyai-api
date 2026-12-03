@@ -100,3 +100,74 @@ func TestModeF_R5_P0_01_AllBuiltinPluginsAdmittedWithRealOuterRoutes(t *testing.
 	assert.Equal(t, "request_id", capturedRoute.TaskIDParam)
 	assert.Equal(t, map[string]string{"request_id": "req-789"}, capturedParams)
 }
+
+func TestModeF_R6_P1_02_PreflightAndFactoryPrecedence(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	outer := gin.New()
+	SetApiRouter(outer)
+	SetRelayRouter(outer)
+	SetTaskPluginProtocolRouter(outer)
+	SetVideoRouter(outer)
+	SetTaskRouter(outer)
+	SetAdtyWebRoutes(outer)
+
+	conflictingSrc := `export const meta = {
+  apiVersion: 1,
+  key: "aaa-custom",
+  name: "AAA Custom",
+  version: "1.0.0",
+  author: { name: "Test" },
+  models: ["aaa-custom-video"],
+  fetchMode: "per_task",
+  routes: [
+    { method: "POST", path: "/v1/videos/text2video", type: "submit", decode: "dec", render: "ren" },
+  ],
+};
+export const native = {
+  dec(ctx) { return { kind: "submit", model: "aaa-custom-video", requestBody: {} }; },
+  ren(ctx, task) { return { id: task.task_id }; },
+};
+export function buildSubmitRequest() { return { url: "https://example.test/submit", method: "POST", body: {} }; }
+export function parseSubmitResponse() { return { taskId: "t1", taskData: {} }; }
+export function buildQueryRequest() { return { url: "https://example.test/query", method: "GET" }; }
+export function parseTaskResult() { return { status: "SUCCESS", data: {} }; }
+`
+	tempReg := jsplugin.NewRegistry()
+	conflicting, err := tempReg.Register(conflictingSrc, jsplugin.Options{})
+	require.NoError(t, err)
+
+	// 1. Live generation preflight MUST reject native-route conflict naming "kling".
+	liveReg := jsplugin.NewRegistry()
+	for _, key := range []string{"kling", "xai"} {
+		src, srcErr := plugins.Source(key)
+		require.NoError(t, srcErr)
+		_, regErr := liveReg.RegisterFactory(src, jsplugin.Options{Key: key})
+		require.NoError(t, regErr)
+	}
+	builder := newPluginGenerationBuilder(outer.Routes(), nil, productionPluginRouteHandlers)
+	require.NoError(t, liveReg.SetGenerationPreparer(builder.prepare))
+
+	preflightErr := liveReg.PreflightCandidate(conflicting)
+	require.Error(t, preflightErr, "PreflightCandidate must reject native-route conflict with kling")
+	assert.Contains(t, preflightErr.Error(), "kling")
+
+	// 2. Cold bootstrap with alphabetically-earlier conflicting override present BEFORE SetGenerationPreparer:
+	// built-in factory "kling" MUST win and NEVER be evicted by "aaa-custom".
+	coldReg := jsplugin.NewRegistry()
+	klingSrc, err := plugins.Source("kling")
+	require.NoError(t, err)
+	_, err = coldReg.RegisterFactory(klingSrc, jsplugin.Options{Key: "kling"})
+	require.NoError(t, err)
+	_, err = coldReg.Register(conflictingSrc, jsplugin.Options{})
+	require.NoError(t, err)
+
+	require.NoError(t, coldReg.SetGenerationPreparer(builder.prepare))
+	coldGen := coldReg.Generation()
+	require.NotNil(t, coldGen)
+	_, klingActive := coldGen.Get("kling")
+	assert.True(t, klingActive, "factory plugin kling must never be evicted by alphabetically-earlier override")
+	_, customActive := coldGen.Get("aaa-custom")
+	assert.False(t, customActive, "conflicting override aaa-custom must be rejected into routingErrors")
+	assert.Contains(t, coldReg.RoutingErrors()["aaa-custom"], "kling")
+}

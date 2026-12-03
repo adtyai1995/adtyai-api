@@ -603,9 +603,9 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 
 // PreflightRoutingConflict reports whether admitting candidate into the
 // current generation would collide on a channel type, a case-folded model
-// name, or a protocol-model binding. A same-key entry is replaced first so
-// re-uploading a plugin (or overriding a factory built-in) does not
-// self-conflict.
+// name, a protocol-model binding, or a native route. A same-key entry is
+// replaced first so re-uploading a plugin (or overriding a factory built-in)
+// does not self-conflict.
 func PreflightRoutingConflict(current *RoutingGeneration, candidate *LoadedPlugin) error {
 	if candidate == nil {
 		return fmt.Errorf("cannot preflight a nil plugin")
@@ -619,6 +619,160 @@ func PreflightRoutingConflict(current *RoutingGeneration, candidate *LoadedPlugi
 		number = current.Number
 	}
 	effective[candidate.Meta.Key] = candidate
-	_, err := buildRoutingGenerationFromPlugins(effective, number)
-	return err
+	if _, err := buildRoutingGenerationFromPlugins(effective, number); err != nil {
+		return err
+	}
+	return preflightNativeRouteConflicts(current, candidate, effective)
+}
+
+type preflightRouteSegment struct {
+	value    string
+	dynamic  bool
+	catchAll bool
+}
+
+func parsePreflightRoutePattern(routePath string) []preflightRouteSegment {
+	parts := strings.Split(strings.TrimPrefix(routePath, "/"), "/")
+	segments := make([]preflightRouteSegment, 0, len(parts))
+	for _, part := range parts {
+		segments = append(segments, preflightRouteSegment{
+			value:    part,
+			dynamic:  strings.HasPrefix(part, ":") || strings.HasPrefix(part, "*"),
+			catchAll: strings.HasPrefix(part, "*"),
+		})
+	}
+	return segments
+}
+
+func preflightRoutePatternsIntersect(leftPath, rightPath string) bool {
+	left := parsePreflightRoutePattern(leftPath)
+	right := parsePreflightRoutePattern(rightPath)
+	for index := 0; ; index++ {
+		leftDone := index >= len(left)
+		rightDone := index >= len(right)
+		if leftDone || rightDone {
+			return leftDone && rightDone
+		}
+		if left[index].catchAll || right[index].catchAll {
+			return true
+		}
+		if !left[index].dynamic && !right[index].dynamic && left[index].value != right[index].value {
+			return false
+		}
+		if (left[index].dynamic && right[index].value == "") || (right[index].dynamic && left[index].value == "") {
+			return false
+		}
+	}
+}
+
+func preflightRoutesGinShapeCompatible(leftPath, rightPath string) bool {
+	left := parsePreflightRoutePattern(leftPath)
+	right := parsePreflightRoutePattern(rightPath)
+	limit := min(len(right), len(left))
+	for index := range limit {
+		leftSegment := left[index]
+		rightSegment := right[index]
+		if leftSegment.catchAll || rightSegment.catchAll {
+			return leftSegment.catchAll && rightSegment.catchAll
+		}
+		if !leftSegment.dynamic && !rightSegment.dynamic {
+			if leftSegment.value != rightSegment.value {
+				return true
+			}
+			continue
+		}
+		if leftSegment.dynamic && rightSegment.dynamic {
+			continue
+		}
+		return true
+	}
+	return true
+}
+
+func preflightRouteFirstSegment(routePath string) string {
+	first, _, _ := strings.Cut(strings.TrimPrefix(routePath, "/"), "/")
+	return first
+}
+
+func preflightNativeRouteConflicts(current *RoutingGeneration, candidate *LoadedPlugin, effective map[string]*LoadedPlugin) error {
+	skippedSet := make(map[string]struct{})
+	if current != nil {
+		for _, sr := range current.SkippedRoutes() {
+			skippedSet[sr.PluginKey+" "+sr.Route.Method+" "+sr.Route.Path] = struct{}{}
+		}
+	}
+	collectActive := func(plugin *LoadedPlugin, applyCurrentSkipped bool) ([]RouteBinding, error) {
+		bindings := PluginRouteBindings(plugin)
+		active := make([]RouteBinding, 0, len(bindings))
+		for _, binding := range bindings {
+			if applyCurrentSkipped {
+				if _, skip := skippedSet[plugin.Meta.Key+" "+binding.Route.Method+" "+binding.Route.Path]; skip {
+					continue
+				}
+			}
+			canSkip := !binding.Pinned && !binding.OwnPrefix
+			firstSeg := preflightRouteFirstSegment(binding.Route.Path)
+			if firstSeg == "api" {
+				if canSkip {
+					continue
+				}
+				return nil, fmt.Errorf("route %s %s enters reserved host namespace /api", binding.Route.Method, binding.Route.Path)
+			}
+			if canSkip && firstSeg != "" && firstSeg != plugin.Meta.Key {
+				_, isKnown := effective[firstSeg]
+				if isKnown || (current != nil && current.FactoryKey(firstSeg)) {
+					continue
+				}
+			}
+			active = append(active, binding)
+		}
+		return active, nil
+	}
+
+	candActive, err := collectActive(candidate, false)
+	if err != nil {
+		return err
+	}
+	for index, left := range candActive {
+		for _, right := range candActive[index+1:] {
+			if left.Route.Method != right.Route.Method {
+				continue
+			}
+			if preflightRoutePatternsIntersect(left.Route.Path, right.Route.Path) {
+				return fmt.Errorf("routes %s %s and %s overlap", left.Route.Method, left.Route.Path, right.Route.Path)
+			}
+			if !preflightRoutesGinShapeCompatible(left.Route.Path, right.Route.Path) {
+				return fmt.Errorf("routes %s %s and %s use incompatible wildcard shapes", left.Route.Method, left.Route.Path, right.Route.Path)
+			}
+		}
+	}
+
+	otherKeys := make([]string, 0, len(effective))
+	for key := range effective {
+		if key != candidate.Meta.Key {
+			otherKeys = append(otherKeys, key)
+		}
+	}
+	sort.Strings(otherKeys)
+	for _, otherKey := range otherKeys {
+		other := effective[otherKey]
+		otherActive, otherErr := collectActive(other, true)
+		if otherErr != nil {
+			continue
+		}
+		for _, binding := range candActive {
+			for _, otherBinding := range otherActive {
+				if binding.Route.Method != otherBinding.Route.Method {
+					continue
+				}
+				if preflightRoutePatternsIntersect(binding.Route.Path, otherBinding.Route.Path) {
+					return fmt.Errorf("route %s %s overlaps plugin %s route %s %s", binding.Route.Method, binding.Route.Path, otherKey, otherBinding.Route.Method, otherBinding.Route.Path)
+				}
+				if !preflightRoutesGinShapeCompatible(binding.Route.Path, otherBinding.Route.Path) {
+					return fmt.Errorf("route %s %s is structurally incompatible with plugin %s route %s %s", binding.Route.Method, binding.Route.Path, otherKey, otherBinding.Route.Method, otherBinding.Route.Path)
+				}
+			}
+		}
+	}
+	return nil
 }
