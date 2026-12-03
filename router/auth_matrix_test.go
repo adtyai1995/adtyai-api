@@ -281,11 +281,11 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 
 	// Ensure zero passkey, ollama, or physically deleted fake-403 routes remain registered in the Gin route table.
 	deletedFake403 := map[string]bool{
-		"POST /api/adty/site/apply":                 true,
-		"PUT /api/adty/site/customers/:id/pricing":  true,
-		"GET /api/adty/site/orders/summary":         true,
-		"POST /api/adty/teams":                      true,
-		"POST /api/adty/teams/:id/transfer":         true,
+		"POST /api/adty/site/apply":                true,
+		"PUT /api/adty/site/customers/:id/pricing": true,
+		"GET /api/adty/site/orders/summary":        true,
+		"POST /api/adty/teams":                     true,
+		"POST /api/adty/teams/:id/transfer":        true,
 	}
 	for _, ri := range engine.Routes() {
 		lowerPath := strings.ToLower(ri.Path)
@@ -341,6 +341,7 @@ func TestRetiredPasskeyAndOllamaRoutesReturn404AndActiveRoutesKept(t *testing.T)
 		{http.MethodGet, "/mj/task/test-task/fetch"},
 		{http.MethodPost, "/mj/submit/imagine"},
 		{http.MethodGet, "/v1/realtime?model=gpt-4o-realtime-preview"},
+		{http.MethodGet, "/v1beta/models/gemini-example"},
 	}
 
 	for _, rt := range activeRoutes {
