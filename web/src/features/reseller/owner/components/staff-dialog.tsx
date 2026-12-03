@@ -157,14 +157,17 @@ export function StaffDialog(props: {
     onSuccess: props.onClose,
   })
   const editablePermissions = staffEditablePermissions(form.watch('role'))
-  const permissionOptions: { value: StaffPermission; label: string }[] = [
+  const allPermissionOptions: { value: StaffPermission; label: string }[] = [
     { value: 'tickets.manage', label: t('Manage site tickets') },
     { value: 'customers.read', label: t('View customer list') },
     { value: 'customers.balance', label: t('View customer balances') },
     { value: 'customers.topups', label: t('View customer recharges') },
     { value: 'customers.usage', label: t('View customer usage') },
     { value: 'customers.disable', label: t('Disable customer') },
-  ].filter((option) => editablePermissions.includes(option.value))
+  ]
+  const permissionOptions = allPermissionOptions.filter((option) =>
+    editablePermissions.includes(option.value)
+  )
   let title = t('Edit staff account')
   if (props.mode === 'create') title = t('Create staff account')
   if (props.mode === 'password') title = t('Reset staff password')
