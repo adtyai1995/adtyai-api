@@ -271,9 +271,6 @@ func adtyFundBatchLess(a, b AdtyFundBatch) bool {
 	if a.CreatedAt != b.CreatedAt {
 		return a.CreatedAt < b.CreatedAt
 	}
-	if rankA == 0 && a.Source != b.Source {
-		return a.Source < b.Source
-	}
 	return a.Id < b.Id
 }
 
