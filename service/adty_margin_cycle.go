@@ -96,3 +96,20 @@ func AdtyMarginNewDraw(in AdtyMarginDrawInput) decimal.Decimal {
 	}
 	return room
 }
+
+// adtyMarginCycleResetBasis returns the effective tier basis for the >= 0.1*T
+// qualified top-up cycle-reset threshold. When a downgraded cycle still carries
+// CycleUsedUSD or CycleCarryFrozenUSD above 0.9*T, the basis stays anchored to
+// at least carried/0.9 so bouncing through a lower tier can never shrink the
+// 10% reset threshold required to clear higher-tier cycle usage.
+func adtyMarginCycleResetBasis(w model.AdtySiteWallet, targetTier decimal.Decimal) decimal.Decimal {
+	basis := decimal.Max(w.CycleTierUSD, targetTier)
+	carried := decimal.Max(w.CycleUsedUSD, w.CycleCarryFrozenUSD)
+	if carried.IsPositive() {
+		impliedTier := carried.Div(decimal.RequireFromString("0.9")).Round(8)
+		if impliedTier.GreaterThan(basis) {
+			basis = impliedTier
+		}
+	}
+	return basis
+}

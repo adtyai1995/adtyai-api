@@ -128,9 +128,12 @@ func upgradeMarginCycleTierTx(tx *gorm.DB, siteID int, newDeposit decimal.Decima
 		return nil
 	}
 	if (w.CycleTierUSD.IsPositive() || w.CycleNumber > 0) && newDeposit.GreaterThan(w.CycleTierUSD) {
-		return tx.Model(&model.AdtySiteWallet{}).
-			Where("id = ?", w.Id).
-			Update("cycle_tier_usd", newDeposit).Error
+		qualifyingMargin := w.Balance.Sub(w.ExcessFrozenUSD)
+		if qualifyingMargin.GreaterThanOrEqual(newDeposit) {
+			return tx.Model(&model.AdtySiteWallet{}).
+				Where("id = ?", w.Id).
+				Update("cycle_tier_usd", newDeposit).Error
+		}
 	}
 	return nil
 }

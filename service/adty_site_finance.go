@@ -469,11 +469,12 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		}
 		targetTierBeforeAfterUpdate = targetTier
+		resetBasis := adtyMarginCycleResetBasis(wallet, targetTier)
 		if wallet.CycleTierUSD.IsPositive() {
 			// GAP-P1-08: Accumulate qualified margin top-ups within the cycle and only
 			// reset CycleUsedUSD / open a new cycle once cumulative top-ups reach >= 0.1*T.
 			cycleAccum = cycleAccum.Add(delta)
-			threshold := wallet.CycleTierUSD.Mul(decimal.RequireFromString("0.1"))
+			threshold := resetBasis.Mul(decimal.RequireFromString("0.1"))
 			if cycleAccum.GreaterThanOrEqual(threshold) {
 				openedNewCycle = true
 				cycleTier = targetTier
@@ -485,7 +486,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			// once cumulative qualified top-ups reach >= 0.1*T_current OR (for an initial
 			// never-opened cycle) post-topup free net balance reaches >= T_current.
 			cycleAccum = cycleAccum.Add(delta)
-			threshold := targetTier.Mul(decimal.RequireFromString("0.1"))
+			threshold := resetBasis.Mul(decimal.RequireFromString("0.1"))
 			netFreeAfter := after.Sub(frozenAfter).Sub(excessFrozenAfter)
 			if cycleAccum.GreaterThanOrEqual(threshold) || (wallet.CycleNumber == 0 && netFreeAfter.GreaterThanOrEqual(targetTier)) {
 				openedNewCycle = true
@@ -586,23 +587,54 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			// margin cycle against the new deposit tier before snapshotting MarginCycleAfter.
 			if delta.IsPositive() && change.OpenMarginCycle && latest.RequiredBalance.GreaterThan(targetTierBeforeAfterUpdate) {
 				newDeposit := latest.RequiredBalance
+				candidateAccum := cycleAccumBefore.Add(delta)
+				newThreshold := adtyMarginCycleResetBasis(wallet, newDeposit).Mul(decimal.RequireFromString("0.1"))
+				netFreeLatest := latest.Balance.Sub(latest.FrozenUSD).Sub(latest.ExcessFrozenUSD)
+				qualifyingMarginLatest := latest.Balance.Sub(latest.ExcessFrozenUSD)
+				qualifiesOpen := candidateAccum.GreaterThanOrEqual(newThreshold) ||
+					(!wallet.CycleTierUSD.IsPositive() && wallet.CycleNumber == 0 && netFreeLatest.GreaterThanOrEqual(newDeposit))
 				if openedNewCycle {
-					if newDeposit.GreaterThan(latest.CycleTierUSD) {
-						if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).
-							Update("cycle_tier_usd", newDeposit).Error; err != nil {
+					if qualifiesOpen {
+						if newDeposit.GreaterThan(latest.CycleTierUSD) && qualifyingMarginLatest.GreaterThanOrEqual(newDeposit) {
+							if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).
+								Update("cycle_tier_usd", newDeposit).Error; err != nil {
+								return nil, err
+							}
+							latest.CycleTierUSD = newDeposit
+						}
+					} else {
+						// Do not let a lower-tier >= 0.1*T_low top-up open a freshly reset higher-tier
+						// cycle when cumulative top-ups do not satisfy >= 0.1*T_high.
+						revertedTier := wallet.CycleTierUSD
+						if (wallet.CycleTierUSD.IsPositive() || wallet.CycleNumber > 0) &&
+							newDeposit.GreaterThan(revertedTier) &&
+							qualifyingMarginLatest.GreaterThanOrEqual(newDeposit) {
+							revertedTier = newDeposit
+						}
+						revertUpdates := map[string]any{
+							"cycle_tier_usd":                 revertedTier,
+							"cycle_number":                   wallet.CycleNumber,
+							"cycle_started_at":               wallet.CycleStartedAt,
+							"cycle_initial_usd":              wallet.CycleInitialUSD,
+							"cycle_used_usd":                 wallet.CycleUsedUSD,
+							"cycle_carry_frozen_usd":         wallet.CycleCarryFrozenUSD,
+							"cycle_external_topup_accum_usd": candidateAccum,
+						}
+						if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", latest.Id).Updates(revertUpdates).Error; err != nil {
 							return nil, err
 						}
-						latest.CycleTierUSD = newDeposit
+						latest.CycleTierUSD = revertedTier
+						latest.CycleNumber = wallet.CycleNumber
+						latest.CycleStartedAt = wallet.CycleStartedAt
+						latest.CycleInitialUSD = wallet.CycleInitialUSD
+						latest.CycleUsedUSD = wallet.CycleUsedUSD
+						latest.CycleCarryFrozenUSD = wallet.CycleCarryFrozenUSD
+						latest.CycleExternalTopupAccumUSD = candidateAccum
 					}
 				} else {
 					alreadyOpenedInAfterUpdate := wallet.CycleNumber == 0 && !wallet.CycleTierUSD.IsPositive() &&
 						latest.CycleNumber > 0 && latest.CycleTierUSD.GreaterThanOrEqual(newDeposit)
 					if !alreadyOpenedInAfterUpdate {
-						candidateAccum := cycleAccumBefore.Add(delta)
-						threshold := newDeposit.Mul(decimal.RequireFromString("0.1"))
-						netFreeLatest := latest.Balance.Sub(latest.FrozenUSD).Sub(latest.ExcessFrozenUSD)
-						qualifiesOpen := candidateAccum.GreaterThanOrEqual(threshold) ||
-							(!wallet.CycleTierUSD.IsPositive() && wallet.CycleNumber == 0 && netFreeLatest.GreaterThanOrEqual(newDeposit))
 						if qualifiesOpen {
 							nextCycleNum := latest.CycleNumber + 1
 							cycleStartedAt := time.Now().Unix()
@@ -631,7 +663,9 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 								patch["cycle_external_topup_accum_usd"] = candidateAccum
 								latest.CycleExternalTopupAccumUSD = candidateAccum
 							}
-							if (latest.CycleTierUSD.IsPositive() || latest.CycleNumber > 0) && newDeposit.GreaterThan(latest.CycleTierUSD) {
+							if (latest.CycleTierUSD.IsPositive() || latest.CycleNumber > 0) &&
+								newDeposit.GreaterThan(latest.CycleTierUSD) &&
+								qualifyingMarginLatest.GreaterThanOrEqual(newDeposit) {
 								patch["cycle_tier_usd"] = newDeposit
 								latest.CycleTierUSD = newDeposit
 							}
