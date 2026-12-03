@@ -339,4 +339,40 @@ describe('zero-amount filtering and owner self-use collapse helpers', () => {
     const visibleSelfUse = filterVisibleLines(selfUse?.lines ?? [], true)
     expect(visibleSelfUse).toEqual([])
   })
+
+  it('omits stripped top-up amounts and keeps a recorded zero', () => {
+    const stripped = makeSheet()
+    delete stripped.topup_face_usd
+    delete stripped.paid_usd
+    delete stripped.paid_by_currency
+    const strippedSection = buildSettlementSections(
+      mockT,
+      stripped,
+      'en-US'
+    ).find((section) => section.id === 'topup-consumption')
+    const strippedIds = strippedSection?.lines.map((line) => line.id) ?? []
+    expect(strippedIds).not.toContain('topup')
+    expect(strippedIds).not.toContain('paid')
+    expect(strippedIds).not.toContain('paid-CNY')
+    expect(
+      strippedSection?.lines.find((line) => line.id === 'consumption')?.raw
+    ).toBe('180.50')
+
+    const recordedZero = makeSheet({
+      topup_face_usd: '0',
+      paid_usd: '0',
+      paid_by_currency: '',
+    })
+    const zeroSection = buildSettlementSections(
+      mockT,
+      recordedZero,
+      'en-US'
+    ).find((section) => section.id === 'topup-consumption')
+    expect(
+      zeroSection?.lines.find((line) => line.id === 'topup')
+    ).toMatchObject({ raw: '0', hideWhenZero: true })
+    expect(zeroSection?.lines.find((line) => line.id === 'paid')).toMatchObject(
+      { raw: '0', hideWhenZero: true }
+    )
+  })
 })

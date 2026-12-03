@@ -152,10 +152,14 @@ export function buildSettlementSections(
     }
   }
 
-  const topupAndConsumption: SettlementLine[] = [
-    usd('topup', t('Top-up'), sheet.topup_face_usd),
-    usd('paid', t('Paid in USD'), sheet.paid_usd),
-  ]
+  const topupAndConsumption: SettlementLine[] = []
+  // A missing key was stripped for this viewer. It is not a recorded zero.
+  if (sheet.topup_face_usd != null) {
+    topupAndConsumption.push(usd('topup', t('Top-up'), sheet.topup_face_usd))
+  }
+  if (sheet.paid_usd != null) {
+    topupAndConsumption.push(usd('paid', t('Paid in USD'), sheet.paid_usd))
+  }
   for (const [currency, amount] of parsePaidByCurrency(
     sheet.paid_by_currency
   )) {
