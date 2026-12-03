@@ -92,13 +92,13 @@ describe('billing-engine time functions arity and timezone evaluation (R1-P2-26)
     }
   })
 
-  test('evaluates 0-arg time functions using context.businessTimezone when configured', () => {
+  test('keeps 0-arg time functions on Asia/Shanghai when a browser zone is passed', () => {
     const cases: [string, number][] = [
-      ['hour()', 12],
+      ['hour()', 0],
       ['minute()', 30],
-      ['weekday()', 0],
+      ['weekday()', 1],
       ['month()', 3],
-      ['day()', 15],
+      ['day()', 16],
     ]
 
     for (const [expr, expected] of cases) {
@@ -113,9 +113,9 @@ describe('billing-engine time functions arity and timezone evaluation (R1-P2-26)
     }
   })
 
-  test('evaluates 1-arg time functions in the explicit timezone alongside 0-arg calls', () => {
+  test('evaluates a written timezone on the same Asia/Shanghai clock', () => {
     const result = evaluateBillingExpression(
-      '(hour() == 0 && day() == 16 && hour("UTC") == 16 && day("UTC") == 15 && hour("America/New_York") == 12) ? 2 : 1',
+      '(hour() == 0 && day() == 16 && hour("UTC") == 0 && day("UTC") == 16 && hour("America/New_York") == 0) ? 2 : 1',
       { now: FIXED_INSTANT }
     )
     expect(result.status).toBe('success')
@@ -157,11 +157,11 @@ describe('billing-engine time functions arity and timezone evaluation (R1-P2-26)
           FIXED_INSTANT,
           'UTC'
         )
-      ).toBe(false)
+      ).toBe(true)
     }
 
     const oneArgCompiled = compileBillingExpression(
-      'hour("UTC") == 16 && weekday("UTC") == 0'
+      'hour("UTC") == 0 && weekday("UTC") == 1'
     )
     expect(oneArgCompiled.status).toBe('ready')
     if (oneArgCompiled.status === 'ready') {

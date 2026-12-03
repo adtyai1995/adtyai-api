@@ -127,7 +127,7 @@ function shanghaiTimeValues(now: Date): Record<TimeFunction, number> {
 
 function timeInBillingZone(
   now: Date,
-  zone: string
+  _zone: string
 ): Record<TimeFunction, number> {
   if (!Number.isFinite(now.getTime())) {
     throw new BillingExpressionError({
@@ -135,52 +135,9 @@ function timeInBillingZone(
       detail: 'simulation time',
     })
   }
-  const timezone = zone.trim() || DEFAULT_BILLING_TIMEZONE
-  // Go's Local refers to the server's process zone, which the browser cannot know.
-  if (timezone === 'Local') {
-    throw new BillingExpressionError({
-      code: 'unsupported',
-      detail: 'server Local timezone',
-    })
-  }
-  let formatter: Intl.DateTimeFormat
-  try {
-    if (!/^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/.test(timezone)) {
-      throw new RangeError('timezone')
-    }
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      calendar: 'gregory',
-      numberingSystem: 'latn',
-      hourCycle: 'h23',
-      hour: 'numeric',
-      minute: 'numeric',
-      weekday: 'short',
-      month: 'numeric',
-      day: 'numeric',
-    })
-    const resolved = formatter.resolvedOptions().timeZone
-    if (
-      resolved.toLowerCase() === timezone.toLowerCase() &&
-      resolved !== timezone
-    ) {
-      throw new RangeError('timezone')
-    }
-  } catch {
-    return shanghaiTimeValues(now)
-  }
-  const parts = Object.fromEntries(
-    formatter.formatToParts(now).map((part) => [part.type, part.value])
-  )
-  return {
-    hour: Number(parts.hour),
-    minute: Number(parts.minute),
-    weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(
-      parts.weekday
-    ),
-    month: Number(parts.month),
-    day: Number(parts.day),
-  }
+  // Settlement ignores a written zone and always uses Asia/Shanghai.
+  // The preview must show the same hour, weekday, and calendar day.
+  return shanghaiTimeValues(now)
 }
 
 class BillingRuntime {
@@ -199,8 +156,7 @@ class BillingRuntime {
     private readonly context: BillingSimulationContext
   ) {
     this.now = context.now ?? new Date()
-    this.defaultTimezone =
-      context.businessTimezone?.trim() || DEFAULT_BILLING_TIMEZONE
+    this.defaultTimezone = DEFAULT_BILLING_TIMEZONE
     this.requestRules = compiled.requestRules.map((rule) => ({
       cond: rule.cond,
       multiplier: rule.multiplier,
@@ -516,10 +472,11 @@ class BillingRuntime {
         detail: node.name,
       })
     }
-    const zone =
-      args.length === 0
-        ? this.defaultTimezone
-        : this.string(args[0]).trim() || this.defaultTimezone
+    if (args.length > 0) {
+      // Keep the written zone type-checked. It must not move the clock.
+      this.string(args[0])
+    }
+    const zone = this.defaultTimezone
     let values = this.timeValues.get(zone)
     if (!values) {
       values = timeInBillingZone(this.now, zone)

@@ -6427,7 +6427,7 @@
     "Tiered pricing": "阶梯计费",
     "Time Granularity": "时间粒度",
     "Time between scheduled channel checks": "定时渠道检查的执行间隔",
-    "Time functions use the timezone written in the expression.": "时间函数使用表达式中指定的时区。",
+    "Time functions always use Asia/Shanghai. A timezone written in the expression does not move the clock.": "时间函数一律按北京时间计算。表达式里写的时区不会改动时钟。",
     "Time left": "剩余时间",
     "Time range": "时间范围",
     "Time window for rate limiting": "速率限制的时间窗口",

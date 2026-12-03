@@ -7191,7 +7191,7 @@
     "Time": "Time",
     "Time Granularity": "Time Granularity",
     "Time between scheduled channel checks": "Time between scheduled channel checks",
-    "Time functions use the timezone written in the expression.": "Time functions use the timezone written in the expression.",
+    "Time functions always use Asia/Shanghai. A timezone written in the expression does not move the clock.": "Time functions always use Asia/Shanghai. A timezone written in the expression does not move the clock.",
     "Time left": "Time left",
     "Time range": "Time range",
     "Time window for rate limiting": "Time window for rate limiting",

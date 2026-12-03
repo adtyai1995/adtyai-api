@@ -338,7 +338,9 @@ export function RequestSimulation(props: RequestSimulationProps) {
             />
           )}
           <FieldDescription>
-            {t('Time functions use the timezone written in the expression.')}
+            {t(
+              'Time functions always use Asia/Shanghai. A timezone written in the expression does not move the clock.'
+            )}
           </FieldDescription>
         </Field>
         {error && (
