@@ -471,3 +471,26 @@ func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t
 		assert.Equal(t, model.AdtyBusinessOwnerMarginTopup, resp.Data.Ext.Business)
 	})
 }
+
+func TestEpayCallbackRequiresUniqueWellFormedFields(t *testing.T) {
+	for _, tc := range []struct {
+		method, query, body string
+		want                map[string]string
+	}{
+		{"GET", "label=example", "", map[string]string{"label": "example"}},
+		{"POST", "marker=1", "label=example", map[string]string{"label": "example"}},
+		{"POST", "label=example", "", map[string]string{"label": "example"}},
+		{"POST", "label=a", "label=b", nil},
+		{"POST", "marker=a&marker=b", "label=c", nil},
+		{"POST", "marker=1", "label=a&label=b", nil},
+		{"POST", "marker=1", "label=%zz", nil},
+		{"GET", "label=%zz&marker=1", "", nil},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(tc.method, "/?"+tc.query, strings.NewReader(tc.body))
+		c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		got, ok := adtyEpayCallbackParams(c)
+		require.Equal(t, tc.want != nil, ok)
+		require.Equal(t, tc.want, got)
+	}
+}
