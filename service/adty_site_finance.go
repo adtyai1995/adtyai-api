@@ -1096,12 +1096,23 @@ func DebitAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.D
 			OnAudit: func(ev model.AuditLog) {
 				committedAudits = append(committedAudits, ev)
 			},
-			// P0-5: Never lower cycle_tier_usd to an arbitrary BalanceAfter. Instead,
-			// re-evaluate auto-mode tier atomically inside this same transaction so
-			// cycle_tier_usd only tracks actual tier downgrades (manual mode keeps
-			// cycle_tier_usd anchored to required_balance) and ledger.MarginCycleAfter
-			// captures the true post-downgrade wallet snapshot.
+			// A root debit that leaves the balance under the current cycle tier must
+			// converge cycle_tier_usd to that balance in the same transaction.
+			// downgradeMarginCycleTierTx also raises cycle_carry_frozen_usd so the
+			// already-legal occupancy does not become a false margin anomaly.
 			AfterWalletUpdateTx: func(innerTx *gorm.DB) error {
+				var marginAfter model.AdtySiteWallet
+				if err := innerTx.Where(
+					"domain = ? AND site_id = ? AND kind = ?",
+					model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin,
+				).First(&marginAfter).Error; err != nil {
+					return err
+				}
+				if marginAfter.Balance.LessThan(marginAfter.CycleTierUSD) {
+					if err := downgradeMarginCycleTierTx(innerTx, []int{siteID}, marginAfter.Balance); err != nil {
+						return err
+					}
+				}
 				var refreshErr error
 				tierChanged, costFactorChanged, refreshErr = refreshAdtySiteAutoTierTx(innerTx, &site, tiers, now)
 				return refreshErr

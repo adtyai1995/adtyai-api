@@ -138,7 +138,10 @@ func TestRound8P1_04_EpayFrozenAndPreauthHoldCancelExpiryUnpaidStreakAndTeamChec
 			assert.False(t, canExpire, "status=%s hold orphan must block auto-expiry", tc.rawStatus)
 
 			// 5. countAdtyEpayUnpaid must not increment channel unpaid_streak.
-			countAdtyEpayUnpaid([]string{tc.tradeNo})
+			expired := *ord
+			expired.Status = common.TopUpStatusExpired
+			_, err = recordAdtyEpayUnpaidTx(db, &expired, ch)
+			require.NoError(t, err)
 			var afterCh model.AdtyEpayChannel
 			require.NoError(t, db.First(&afterCh, ch.Id).Error)
 			assert.Zero(t, afterCh.UnpaidStreak)

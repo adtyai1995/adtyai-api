@@ -149,7 +149,8 @@ type RelayInfo struct {
 	BillingSource string
 	// BillingPayerKind records whether this request is billed to a personal
 	// wallet ("personal"), team shared balance ("team"), or owner account.
-	BillingPayerKind string
+	BillingPayerKind   string
+	BillingPayerTeamID int64
 	// RequestId is used for idempotent pre-consume/refund
 	RequestId                 string
 	BillingDirectSequence     uint64

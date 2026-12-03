@@ -663,14 +663,17 @@ func pollBatchTaskBucket(
 			task.PrivateData.PluginState = responseItem.TaskInfo.PluginState
 		}
 		task.Status = lo.If(parsedStatus != "", parsedStatus).Else(task.Status)
-		task.FailReason = lo.If(responseItem.TaskInfo.Reason != "", responseItem.TaskInfo.Reason).Else(task.FailReason)
+		task.FailReason = ""
+		if parsedStatus == model.TaskStatusFailure {
+			task.FailReason = responseItem.TaskInfo.Reason
+		}
 		task.SubmitTime = lo.If(responseItem.SubmitTime != 0, responseItem.SubmitTime).Else(task.SubmitTime)
 		task.StartTime = lo.If(responseItem.StartTime != 0, responseItem.StartTime).Else(task.StartTime)
 		task.FinishTime = lo.If(responseItem.FinishTime != 0, responseItem.FinishTime).Else(task.FinishTime)
 		if responseItem.TaskInfo.Progress != "" {
 			task.Progress = responseItem.TaskInfo.Progress
 		}
-		if task.Status == model.TaskStatusFailure || (responseItem.TaskInfo.Reason != "" && task.Status != model.TaskStatusSuccess) {
+		if batchPollMarksFailure(task.Status) {
 			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, task.FailReason))
 			task.Status = model.TaskStatusFailure
 			task.Progress = "100%"
@@ -715,6 +718,13 @@ func pollBatchTaskBucket(
 		}
 	}
 	return nil
+}
+
+// batchPollMarksFailure is true only when the parsed status is already FAILURE.
+// A non-empty progress note on NOT_START, QUEUED, or IN_PROGRESS must not
+// finish the task or refund the pre-charge. SUCCESS stays irreversible.
+func batchPollMarksFailure(status model.TaskStatus) bool {
+	return status == model.TaskStatusFailure
 }
 
 // UpdateVideoTasks 按渠道更新所有视频任务

@@ -130,15 +130,16 @@ func TestRound6P1_03_HistoricalRateRefundCapSubtractsExistingPendingNegative(t *
 	}).Error)
 	require.NoError(t, db.Create(&model.ReferralBinding{SiteId: 0, AffiliateId: 975, InviterUserId: 9711, InviteeUserId: 9712}).Error)
 
-	// Lifetime settled commissions for pair (975, 9712): $1 + $1 + $2 = $4 (latest rate 20%).
+	// Lifetime cap is $1 + $1 + $2 = $4. This pre-lineage fixture has a
+	// single historical rate, so its refund amount is unambiguous.
 	require.NoError(t, db.Create(&model.ReferralCommission{
 		AffiliateId: 975, AffiliateUserId: 9711, InviteeUserId: 9712,
-		SourceType: model.ReferralSourceConsume, SourceTradeNo: "c1", Rate: decimal.NewFromInt(1),
+		SourceType: model.ReferralSourceConsume, SourceTradeNo: "c1", Rate: decimal.NewFromInt(20),
 		CommissionAmount: decimal.NewFromInt(1), Status: model.ReferralCommissionStatusAvailable,
 	}).Error)
 	require.NoError(t, db.Create(&model.ReferralCommission{
 		AffiliateId: 975, AffiliateUserId: 9711, InviteeUserId: 9712,
-		SourceType: model.ReferralSourceConsume, SourceTradeNo: "c2", Rate: decimal.NewFromInt(1),
+		SourceType: model.ReferralSourceConsume, SourceTradeNo: "c2", Rate: decimal.NewFromInt(20),
 		CommissionAmount: decimal.NewFromInt(1), Status: model.ReferralCommissionStatusAvailable,
 	}).Error)
 	require.NoError(t, db.Create(&model.ReferralCommission{

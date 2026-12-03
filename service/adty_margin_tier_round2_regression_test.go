@@ -466,7 +466,7 @@ func TestRound2P1_15_UpgradeMarginCycleSyncAndVoucherFulfillmentOrder(t *testing
 	assert.True(t, invB.MarginHoldUSD.Equal(decimal.NewFromInt(15)), "invite commission must hold $15 from newly opened margin cycle, got %s", invB.MarginHoldUSD)
 }
 
-func TestRound2P1_16_MarginStatsExcludeExcessFrozenAndVoucherCancelRefreshesTier(t *testing.T) {
+func TestRound2P1_16_MarginStatsUsePostedDepositThroughVoucherHolds(t *testing.T) {
 	db := setupRound2MarginTierTestDB(t)
 	now := time.Now().Unix()
 	oneUSD := common.QuotaPerUnitDecimal().IntPart()
@@ -492,9 +492,7 @@ func TestRound2P1_16_MarginStatsExcludeExcessFrozenAndVoucherCancelRefreshesTier
 		Status: common.TopUpStatusSuccess, FaceUSD: decimal.NewFromInt(5500), CreditQuota: 5500 * oneUSD,
 	}).Error)
 
-	// Start with balance=$500, required=$300, cycle_tier=$300, FrozenUSD=$150 (regular 90% cycle hold).
-	// Effective margin = 500 - 0 = 500 (FrozenUSD is NOT deducted!), so site qualifies for king?
-	// Wait: test FrozenUSD preservation first on balance=$300, FrozenUSD=$200, ExcessFrozenUSD=$0 -> stays starlight!
+	// Both kinds of holds affect spending, while the posted deposit determines the tier.
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
 		Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).
 		Updates(map[string]any{
@@ -513,7 +511,7 @@ func TestRound2P1_16_MarginStatsExcludeExcessFrozenAndVoucherCancelRefreshesTier
 	require.NoError(t, err)
 	assert.Equal(t, "starlight", refreshed.TierCode)
 
-	// Clamping guard: ExcessFrozenUSD > Balance clamps MarginBalanceUSD to 0.
+	// Even a historical hold larger than the deposit does not change its posted value.
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
 		Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).
 		Updates(map[string]any{
@@ -522,10 +520,10 @@ func TestRound2P1_16_MarginStatsExcludeExcessFrozenAndVoucherCancelRefreshesTier
 		}).Error)
 	statsClamp, err := ComputeAdtySiteTierStats(site.Id)
 	require.NoError(t, err)
-	assert.True(t, statsClamp.MarginBalanceUSD.IsZero(), "effective margin must clamp at 0 when ExcessFrozenUSD > Balance")
+	assert.True(t, statsClamp.MarginBalanceUSD.Equal(decimal.NewFromInt(100)))
 
 	// Set balance=$500, FrozenUSD=$0, ExcessFrozenUSD=$0 on starlight ($300), then owner issues $200 customer voucher
-	// funded from excess margin (above $300 floor) -> ExcessFrozenUSD becomes $200, effective margin = $500 - $200 = $300 (< $500 king).
+	// funded from excess margin (above $300 floor) -> ExcessFrozenUSD becomes $200, the posted margin remains $500.
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
 		Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).
 		Updates(map[string]any{
@@ -543,19 +541,17 @@ func TestRound2P1_16_MarginStatsExcludeExcessFrozenAndVoucherCancelRefreshesTier
 	require.NoError(t, err)
 	assert.True(t, issued.FrozenMarginUSD.Equal(decimal.NewFromInt(200)))
 
-	// With $200 locked in ExcessFrozenUSD, effective margin is $300 -> must NOT upgrade to king ($500).
+	// Voucher holds limit new spending, while the full posted deposit qualifies.
 	refreshed, err = RefreshAdtySiteAutoTier(site.Id, now)
 	require.NoError(t, err)
-	assert.Equal(t, "starlight", refreshed.TierCode)
+	assert.Equal(t, "king", refreshed.TierCode)
 
-	// Cancelling the voucher releases ExcessFrozenUSD ($200 -> $0) -> effective margin jumps to $500
-	// and synchronously triggers RefreshAdtySiteAutoTier -> immediate upgrade to king ($500)!
 	_, err = CancelAdtySiteVoucherWithAudit(owner.Id, site.Id, issued.Id, "203.0.113.16")
 	require.NoError(t, err)
 
 	var afterCancel model.AdtySite
 	require.NoError(t, db.First(&afterCancel, site.Id).Error)
-	assert.Equal(t, "king", afterCancel.TierCode, "cancelling excess-margin voucher must immediately refresh auto tier to king")
+	assert.Equal(t, "king", afterCancel.TierCode)
 
 	var wAfterCancel model.AdtySiteWallet
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&wAfterCancel).Error)

@@ -103,15 +103,14 @@ func resolveEvalInstant(request RequestInput) time.Time {
 }
 
 func (env *decimalEvalEnv) timeInZone(tz string) time.Time {
+	_ = tz
 	instant := time.Now().UTC()
-	defaultTZ := ""
-	if env != nil {
-		if !env.now.IsZero() {
-			instant = env.now
-		}
-		defaultTZ = env.defaultTimezone
+	if env != nil && !env.now.IsZero() {
+		instant = env.now
 	}
-	return instantInZone(instant, tz, defaultTZ)
+	// Peak and off-peak windows are locked to Asia/Shanghai. A stored or
+	// hand-written zone name must not move the clock.
+	return instantInZone(instant, defaultBillingTimezone, defaultBillingTimezone)
 }
 
 type cachedTimeLocation struct {

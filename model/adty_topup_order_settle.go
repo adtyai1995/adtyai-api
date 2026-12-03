@@ -44,22 +44,9 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 			lockedSiteID = lockedSite.Id
 		}
 	}
-	var lockedChannel AdtyEpayChannel
-	lockedChannelID := 0
-	if facts.Source != AdtyPaymentSourceManual && peekOrder.Provider == PaymentProviderAdtyEpay && peekOrder.ChannelId > 0 {
-		hasChannelTable, tblErr := AdtyTableExists(tx, &AdtyEpayChannel{})
-		if tblErr != nil {
-			return false, 0, nil, tblErr
-		}
-		if hasChannelTable {
-			res := AdtyLockForUpdate(tx).Where("id = ?", peekOrder.ChannelId).Limit(1).Find(&lockedChannel)
-			if res.Error != nil {
-				return false, 0, nil, res.Error
-			}
-			if res.RowsAffected > 0 {
-				lockedChannelID = lockedChannel.Id
-			}
-		}
+	lockedChannel, err := lockTopupChannelTx(tx, peekOrder.Provider, peekOrder.ChannelId)
+	if err != nil {
+		return false, 0, nil, err
 	}
 	order, err = lockPaymentOrderTx(tx, tradeNo)
 	if err != nil {
@@ -154,7 +141,7 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 			return false, 0, nil, err
 		}
 		if order.Provider == PaymentProviderAdtyEpay {
-			if lockedChannelID == 0 || lockedChannelID != order.ChannelId {
+			if lockedChannel == nil || lockedChannel.Id != order.ChannelId {
 				return false, 0, nil, gorm.ErrRecordNotFound
 			}
 			if lockedChannel.Status == AdtyEpayStatusRevoked {
@@ -249,6 +236,11 @@ func CompleteAdtyTopUpTx(tx *gorm.DB, tradeNo string, facts AdtyPaymentFacts) (a
 	}
 	if err := tx.Model(&PaymentOrder{}).Where("id = ?", order.Id).Updates(updates).Error; err != nil {
 		return false, 0, nil, err
+	}
+	if lockedChannel != nil && AdtyEpayOrderMatchesChannelIdentity(order, lockedChannel) && lockedChannel.UnpaidStreak != 0 {
+		if err := tx.Model(lockedChannel).Update("unpaid_streak", 0).Error; err != nil {
+			return false, 0, nil, err
+		}
 	}
 	order.Status = common.TopUpStatusSuccess
 	order.CompleteTime = now
@@ -478,7 +470,12 @@ func CompleteAdtyTopUp(tradeNo string, facts AdtyPaymentFacts, callerIp string) 
 		}
 		orphanIDs := make([]int64, 0, len(lockedOrphans))
 		for _, row := range lockedOrphans {
-			orphanIDs = append(orphanIDs, row.ID)
+			if PaymentOrphanAutoClosesOnVerifiedCredit(row) {
+				orphanIDs = append(orphanIDs, row.ID)
+			}
+		}
+		if len(orphanIDs) == 0 {
+			return nil
 		}
 		now := common.GetTimestamp()
 		return tx.Model(&PaymentOrphanEvent{}).
@@ -557,6 +554,26 @@ func adtyTopUpCreditedMessage(order *PaymentOrder, credited int) *common.Message
 	})
 }
 
+// Order transitions acquire the channel before the payment row, as credit does.
+func lockTopupChannelTx(tx *gorm.DB, provider string, channelID int) (*AdtyEpayChannel, error) {
+	if provider != PaymentProviderAdtyEpay || channelID <= 0 {
+		return nil, nil
+	}
+	hasTable, err := AdtyTableExists(tx, &AdtyEpayChannel{})
+	if err != nil || !hasTable {
+		return nil, err
+	}
+	var channel AdtyEpayChannel
+	res := AdtyLockForUpdate(tx).Where("id = ?", channelID).Limit(1).Find(&channel)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, res.Error
+	}
+	return &channel, nil
+}
+
+// The hook updates channel health inside the transition and returns a post-commit notification.
+var AdtyRecordUnpaidTx func(*gorm.DB, *PaymentOrder, *AdtyEpayChannel) (func(), error)
+
 // CancelAdtyTopUp 取消本人的 pending 订单。
 func CancelAdtyTopUp(tradeNo string, userId int) (*PaymentOrder, error) {
 	return CancelAdtyTopUpAfterLock(tradeNo, userId, nil)
@@ -584,7 +601,12 @@ func transitionPendingAdtyTopUpWithConfirm(tradeNo string, userId int, targetSta
 		}
 		var order *PaymentOrder
 		var retrySnapshot *PaymentOrder
+		var notify func()
 		err := DB.Transaction(func(tx *gorm.DB) error {
+			channel, err := lockTopupChannelTx(tx, snapshot.Provider, snapshot.ChannelId)
+			if err != nil {
+				return err
+			}
 			locked, err := lockPaymentOrderTx(tx, tradeNo)
 			if err != nil {
 				return err
@@ -613,7 +635,10 @@ func transitionPendingAdtyTopUpWithConfirm(tradeNo string, userId int, targetSta
 				return err
 			}
 			order.Status = targetStatus
-			return nil
+			if AdtyRecordUnpaidTx != nil && channel != nil && confirm != nil {
+				notify, err = AdtyRecordUnpaidTx(tx, order, channel)
+			}
+			return err
 		})
 		if err != nil {
 			return nil, err
@@ -621,6 +646,9 @@ func transitionPendingAdtyTopUpWithConfirm(tradeNo string, userId int, targetSta
 		if retrySnapshot != nil {
 			snapshot = *retrySnapshot
 			continue
+		}
+		if notify != nil {
+			notify()
 		}
 		return order, nil
 	}
@@ -678,11 +706,13 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 		limit = 200
 	}
 	var candidates []struct {
-		Id       int64
-		TradeNo  string
-		ExpireAt int64
+		Provider  string
+		ChannelId int
+		Id        int64
+		TradeNo   string
+		ExpireAt  int64
 	}
-	q := DB.Model(&PaymentOrder{}).Select("id, trade_no, expire_at").
+	q := DB.Model(&PaymentOrder{}).Select("id, trade_no, expire_at, provider, channel_id").
 		Where("status = ? AND expire_at > 0 AND expire_at <= ?", common.TopUpStatusPending, now)
 	if cursorExpireAt > 0 || cursorID > 0 {
 		q = q.Where("(expire_at > ? OR (expire_at = ? AND id > ?))", cursorExpireAt, cursorExpireAt, cursorID)
@@ -696,7 +726,12 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 	var firstErr error
 	for _, candidate := range candidates {
 		var expired *ExpiredAdtyTopUp
+		var notify func()
 		txErr := DB.Transaction(func(tx *gorm.DB) error {
+			channel, err := lockTopupChannelTx(tx, candidate.Provider, candidate.ChannelId)
+			if err != nil {
+				return err
+			}
 			locked, err := lockPaymentOrderTx(tx, candidate.TradeNo)
 			if err != nil {
 				return err
@@ -721,6 +756,13 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 			if err := tx.Model(&PaymentOrder{}).Where("id = ?", locked.Id).Update("status", common.TopUpStatusExpired).Error; err != nil {
 				return err
 			}
+			locked.Status = common.TopUpStatusExpired
+			if AdtyRecordUnpaidTx != nil && channel != nil {
+				notify, err = AdtyRecordUnpaidTx(tx, locked, channel)
+				if err != nil {
+					return err
+				}
+			}
 			expired = &ExpiredAdtyTopUp{TradeNo: locked.TradeNo, Provider: locked.Provider, ChannelId: locked.ChannelId}
 			return nil
 		})
@@ -730,6 +772,9 @@ func ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID int64, limit int) ([]Ex
 				firstErr = txErr
 			}
 			continue
+		}
+		if notify != nil {
+			notify()
 		}
 		if expired != nil {
 			out = append(out, *expired)

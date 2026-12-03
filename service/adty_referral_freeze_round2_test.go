@@ -778,7 +778,7 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 		AcquisitionEnabled: true, SettlementEnabled: false, WithdrawalEnabled: true,
 	}).Error)
 
-	// Unexpired subsite risk_held (created 2 days ago, 7-day observation -> 5 days remaining).
+	// Risk release is coverage. The 7-day clock starts now, not at row creation.
 	createdUnexpired := now - 2*86400
 	subUnexpired := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId: site.Id, InviterId: 55011, InviteeId: 55012, TradeNo: fmt.Sprintf("r2p2-s-unexp-%d", now),
@@ -792,9 +792,9 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 	require.NoError(t, db.First(&afterSubUnexp, subUnexpired.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionCovered, afterSubUnexp.Status, "unexpired subsite risk_held release must stay covered")
 	assert.Equal(t, int64(7), afterSubUnexp.ObservationDays, "must preserve observation_days=7")
-	assert.Equal(t, createdUnexpired+7*86400, afterSubUnexp.AvailableAt, "available_at must equal CreatedAt + 7d")
+	assert.Equal(t, now+7*86400, afterSubUnexp.AvailableAt, "observation starts when the hold is released")
 
-	// Matured subsite risk_held (created 8 days ago, 7-day observation -> already matured).
+	// A row created 8 days ago still waits 7 days after the hold is released.
 	createdMatured := now - 8*86400
 	subMatured := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
 		SiteId: site.Id, InviterId: 55011, InviteeId: 55012, TradeNo: fmt.Sprintf("r2p2-s-mat-%d", now),
@@ -806,7 +806,8 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 
 	var afterSubMat model.ReferralCommission
 	require.NoError(t, db.First(&afterSubMat, subMatured.Id).Error)
-	assert.Equal(t, model.AdtySiteCommissionAvailable, afterSubMat.Status, "matured subsite risk_held release must immediately become available")
+	assert.Equal(t, model.AdtySiteCommissionCovered, afterSubMat.Status, "late risk release must stay covered until the new observation clock ends")
+	assert.Equal(t, now+7*86400, afterSubMat.AvailableAt)
 	assert.Equal(t, int64(7), afterSubMat.ObservationDays)
 }
 
@@ -924,21 +925,21 @@ func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.
 	require.NoError(t, err)
 	// Rate increases to 10%.
 	require.NoError(t, db.Model(&model.ReferralAffiliate{}).Where("id = ?", 5602).Update("rate_override", decimal.NewFromInt(10)).Error)
-	// U3 refunds -$50 @ 10% = -$5 (hits U3's lifetime cap of $5).
+	// U3 refunds half the original 5% charge, incurring $2.50 debt.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref1", Direction: "refund",
 		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 30,
 	}).Error)
 	_, err = settleMainReferralConsumeHourTx("2026-09-02T02", now, now)
 	require.NoError(t, err)
-	// U4 spends $50 @ 10% = +$5 (wipes U3's $5 debt).
+	// U4 earns $5, clearing U3's first $2.50 of debt.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u4-sp", Direction: "spend",
 		SiteId: 0, UserId: 56013, AmountUSD: decimal.NewFromInt(50), CreatedAt: now - 20,
 	}).Error)
 	_, err = settleMainReferralConsumeHourTx("2026-09-02T03", now, now)
 	require.NoError(t, err)
-	// U3 refunds remaining -$50 @ 10% -> U3 already suffered full $5 clawback, MUST NOT double-claw!
+	// The remaining half reverses the other $2.50 despite the rate increase.
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "p03r-u3-ref2", Direction: "refund",
 		SiteId: 0, UserId: 56012, AmountUSD: decimal.NewFromInt(-50), CreatedAt: now - 10,
@@ -947,7 +948,10 @@ func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.
 	require.NoError(t, err)
 	negRev, err := GetAdtyMainReferralPendingNegativeUSD(5602)
 	require.NoError(t, err)
-	assert.True(t, negRev.IsZero(), "NEW-P0-03 reverse bug: U3 must not be double-clawed beyond $5 earned, got debt=%s", negRev)
+	assert.True(t, negRev.Equal(decimal.RequireFromString("2.5")), "second partial refund debt=%s", negRev)
+	var lifetime decimal.Decimal
+	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Where("owner_key = ?", "mref:5602:56012").Pluck("total_negative_usd", &lifetime).Error)
+	assert.True(t, lifetime.Equal(decimal.NewFromInt(5)), "both partial refunds together must reverse the original $5, got %s", lifetime)
 
 	// === Part 2: Subsite Invite infinite-drain exploit (accrual-time + maturity-time) ===
 	site := model.AdtySite{Id: 5601, OwnerUserId: 56021, Subdomain: "p03sinv", Status: model.AdtySiteStatusActive}

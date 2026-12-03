@@ -48,17 +48,6 @@ function toUnits(raw: string | undefined): bigint {
   return parseUsdUnitsOrZero(raw)
 }
 
-function totalFrozenUnits(wallet: SiteWallet | undefined): bigint {
-  if (!wallet) return 0n
-  if (wallet.frozen_balance !== undefined && wallet.frozen_balance !== '') {
-    return maxBigInt(0n, toUnits(wallet.frozen_balance))
-  }
-  return (
-    maxBigInt(0n, toUnits(wallet.frozen_usd)) +
-    maxBigInt(0n, toUnits(wallet.excess_frozen_usd))
-  )
-}
-
 export function formatFundingUsd(value: bigint | number | string): string {
   let units: bigint
   if (typeof value === 'bigint') {
@@ -78,9 +67,8 @@ export function formatFundingUsd(value: bigint | number | string): string {
 }
 
 /**
- * Computes the automatic owner funding split for manual customer/team balance
- * credits and site vouchers: available earnings first, then margin strictly
- * above the site level's required deposit floor.
+ * Split against the server's available amounts, which already reserve both
+ * freeze tracks, pending offsets, and the effective margin floor.
  */
 export function computeOwnerFundingPreview(
   wallets: SiteWallet[],
@@ -92,12 +80,12 @@ export function computeOwnerFundingPreview(
 
   const earningsAvailUnits = maxBigInt(
     0n,
-    toUnits(earnings?.balance) - totalFrozenUnits(earnings)
+    toUnits(earnings?.funding_available_usd)
   )
-  const marginFloorUnits = maxBigInt(0n, toUnits(margin?.required_balance))
+  const marginFloorUnits = maxBigInt(0n, toUnits(margin?.funding_floor_usd))
   const marginExcessUnits = maxBigInt(
     0n,
-    toUnits(margin?.balance) - totalFrozenUnits(margin) - marginFloorUnits
+    toUnits(margin?.funding_available_usd)
   )
 
   const maxUnits =

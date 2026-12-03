@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -468,12 +469,10 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	var created *model.AdtySiteWithdrawal
 	var auditEvent *model.AuditLog
 	var replayed bool
-	var referrerSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		created = nil
 		auditEvent = nil
 		replayed = false
-		referrerSiteID = 0
 		// B2-P1-06: Follow canonical global lock order options (key ASC) -> adty_sites
 		// so concurrent SaveOptionsTx never forms an AB-BA deadlock cycle.
 		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
@@ -573,7 +572,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 					}
 				}
 			}
-			if requiredFloor.IsPositive() && margin.Balance.Sub(margin.ExcessFrozenUSD).LessThan(requiredFloor) {
+			if requiredFloor.IsPositive() && margin.Balance.LessThan(requiredFloor) {
 				return common.NewMessage("Margin balance is below your current site level requirement; please top up margin first")
 			}
 		}
@@ -591,6 +590,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
+		rawRow.OverlapCheckPending = true
 		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
@@ -601,14 +601,13 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			return err
 		}
 		created = row
-		referrerSiteID = site.ReferrerSiteId
 		return nil
 	})
 	if err == nil && auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	if err == nil && !replayed && created != nil {
-		if overlapErr := detectAdtyPartnerPayoutOverlap(created, referrerSiteID); overlapErr != nil {
+		if overlapErr := completeAdtyWithdrawalOverlapCheck(model.DB, created.Id); overlapErr != nil {
 			common.SysLog(common.LogText("partner payout overlap check site %d withdrawal %d: %s", created.SiteId, created.Id, overlapErr.Error()))
 		}
 	}
@@ -616,6 +615,45 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 }
 
 func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID int) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		return detectAdtyPartnerPayoutOverlapTx(tx, wd, referrerSiteID)
+	})
+}
+
+func retryAdtyWithdrawalOverlapChecks(ctx context.Context, _ int64) {
+	db := model.DB.WithContext(ctx)
+	var ids []int64
+	if err := db.Model(&model.AdtyWithdrawal{}).Where("overlap_check_pending = ?", true).
+		Order("id").Limit(200).Pluck("id", &ids).Error; err != nil {
+		common.SysError(common.LogText("load pending withdrawal overlap checks: %s", err))
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := completeAdtyWithdrawalOverlapCheck(db, id); err != nil {
+			common.SysError(common.LogText("withdrawal overlap check %d: %s", id, err))
+		}
+	}
+}
+
+func completeAdtyWithdrawalOverlapCheck(db *gorm.DB, id int64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var row model.AdtyWithdrawal
+		res := model.AdtyLockForUpdate(tx).Where("id = ? AND overlap_check_pending = ?", id, true).Limit(1).Find(&row)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		wd := row.ToAdtySiteWithdrawal()
+		if err := detectAdtyPartnerPayoutOverlapTx(tx, &wd, 0); err != nil {
+			return err
+		}
+		return tx.Model(&row).Update("overlap_check_pending", false).Error
+	})
+}
+
+func detectAdtyPartnerPayoutOverlapTx(tx *gorm.DB, wd *model.AdtySiteWithdrawal, referrerSiteID int) error {
 	if wd == nil || wd.SiteId <= 0 {
 		return nil
 	}
@@ -623,163 +661,37 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 	if normalizedAccount == "" {
 		return nil
 	}
-	// P1-13: Match idx_adty_withdrawals_site_owner_acct_norm_v2 partial predicate verbatim
-	// and deduplicate per site_id (latest withdrawal per distinct site) so high-frequency
-	// withdrawals from an unrelated site cannot evict partner-tree matches past LIMIT 200.
-	const (
-		maxCandidateSites  = 200
-		maxEvidenceMatches = 20
-		maxRelationHops    = 5
-	)
-	const matchWhere = "domain IN ('site_owner', 'site_owner_margin_refund') AND account_no <> '' AND status NOT IN ('canceled', 'cancelled', 'rejected') AND LOWER(TRIM(account_no)) = ? AND site_id <> ?"
-	var latestBySite []struct {
-		SiteId int   `gorm:"column:site_id"`
-		MaxId  int64 `gorm:"column:max_id"`
-	}
-	if err := model.DB.Model(&model.AdtyWithdrawal{}).
-		Select("site_id, MAX(id) AS max_id").
-		Where(matchWhere, normalizedAccount, wd.SiteId).
-		Group("site_id").
-		Order("max_id DESC").
-		Limit(maxCandidateSites).
-		Scan(&latestBySite).Error; err != nil {
+	// Select relatives before limiting evidence so unrelated users sharing an
+	// exchange deposit address cannot crowd out a genuine match. UNION also
+	// terminates traversal if old referral data contains a cycle.
+	const relatedWithdrawals = `
+WITH RECURSIVE direct_parent(id) AS (
+    SELECT COALESCE(NULLIF(CAST(? AS bigint), 0), referrer_site_id) FROM adty_sites WHERE id = ?
+), ancestors(id) AS (
+    SELECT id FROM direct_parent WHERE id > 0
+    UNION
+    SELECT s.referrer_site_id FROM adty_sites s JOIN ancestors a ON a.id = s.id WHERE s.referrer_site_id > 0
+), descendants(id) AS (
+    SELECT id FROM adty_sites WHERE referrer_site_id = ?
+    UNION
+    SELECT s.id FROM adty_sites s JOIN descendants d ON s.referrer_site_id = d.id
+), relatives(id) AS (
+    SELECT id FROM ancestors UNION SELECT id FROM descendants UNION
+    SELECT s.id FROM adty_sites s JOIN direct_parent p ON s.referrer_site_id = p.id WHERE p.id > 0
+)
+SELECT site_id, MAX(id) AS id FROM adty_withdrawals
+WHERE domain IN ('site_owner', 'site_owner_margin_refund') AND account_no <> ''
+  AND status NOT IN ('canceled', 'cancelled', 'rejected') AND LOWER(TRIM(account_no)) = ?
+  AND site_id <> ? AND site_id IN (SELECT id FROM relatives)
+GROUP BY site_id ORDER BY MAX(id) DESC LIMIT 20`
+	var matches []model.AdtyWithdrawal
+	if err := tx.Raw(relatedWithdrawals, referrerSiteID, wd.SiteId, wd.SiteId, normalizedAccount, wd.SiteId).Scan(&matches).Error; err != nil {
 		return err
-	}
-	if len(latestBySite) == 0 {
-		return nil
-	}
-	candidateIDs := make([]int64, 0, len(latestBySite))
-	for _, row := range latestBySite {
-		if row.MaxId > 0 {
-			candidateIDs = append(candidateIDs, row.MaxId)
-		}
-	}
-	if len(candidateIDs) == 0 {
-		return nil
-	}
-	var candidates []model.AdtyWithdrawal
-	if err := model.DB.Select("id", "site_id", "domain", "status", "account_no").
-		Where("id IN ?", candidateIDs).
-		Order("id DESC").
-		Find(&candidates).Error; err != nil {
-		return err
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	parentOf := make(map[int]int, len(candidates)+maxRelationHops+1)
-	frontier := make([]int, 0, len(candidates)+2)
-	queued := make(map[int]struct{}, len(candidates)+2)
-	enqueue := func(id int) {
-		if id <= 0 {
-			return
-		}
-		if _, loaded := parentOf[id]; loaded {
-			return
-		}
-		if _, dup := queued[id]; dup {
-			return
-		}
-		queued[id] = struct{}{}
-		frontier = append(frontier, id)
-	}
-	if referrerSiteID > 0 && referrerSiteID != wd.SiteId {
-		parentOf[wd.SiteId] = referrerSiteID
-		enqueue(referrerSiteID)
-	} else {
-		enqueue(wd.SiteId)
-	}
-	for _, c := range candidates {
-		enqueue(c.SiteId)
-	}
-	for range maxRelationHops {
-		if len(frontier) == 0 {
-			break
-		}
-		batch := frontier
-		frontier = nil
-		var rows []struct {
-			Id             int
-			ReferrerSiteId int
-		}
-		if err := model.DB.Model(&model.AdtySite{}).
-			Select("id", "referrer_site_id").
-			Where("id IN ?", batch).
-			Find(&rows).Error; err != nil {
-			return err
-		}
-		for _, id := range batch {
-			parentOf[id] = 0
-		}
-		for _, row := range rows {
-			if row.ReferrerSiteId > 0 && row.ReferrerSiteId != row.Id {
-				parentOf[row.Id] = row.ReferrerSiteId
-				enqueue(row.ReferrerSiteId)
-			}
-		}
-	}
-
-	currentAncestors := make(map[int]struct{}, maxRelationHops)
-	seenCurrent := map[int]struct{}{wd.SiteId: {}}
-	cur := wd.SiteId
-	for range maxRelationHops {
-		next := parentOf[cur]
-		if next <= 0 {
-			break
-		}
-		if _, loop := seenCurrent[next]; loop {
-			break
-		}
-		seenCurrent[next] = struct{}{}
-		currentAncestors[next] = struct{}{}
-		cur = next
-	}
-	currentDirectParent := parentOf[wd.SiteId]
-
-	relatedSiteCache := make(map[int]bool, len(candidates))
-	matches := make([]model.AdtyWithdrawal, 0, min(len(candidates), maxEvidenceMatches))
-	for _, c := range candidates {
-		if c.SiteId <= 0 || c.SiteId == wd.SiteId {
-			continue
-		}
-		related, checked := relatedSiteCache[c.SiteId]
-		if !checked {
-			if _, isAnc := currentAncestors[c.SiteId]; isAnc {
-				related = true
-			} else if currentDirectParent > 0 && parentOf[c.SiteId] == currentDirectParent {
-				related = true
-			} else {
-				seenCand := map[int]struct{}{c.SiteId: {}}
-				node := c.SiteId
-				for range maxRelationHops {
-					next := parentOf[node]
-					if next <= 0 {
-						break
-					}
-					if next == wd.SiteId {
-						related = true
-						break
-					}
-					if _, loop := seenCand[next]; loop {
-						break
-					}
-					seenCand[next] = struct{}{}
-					node = next
-				}
-			}
-			relatedSiteCache[c.SiteId] = related
-		}
-		if related {
-			matches = append(matches, c)
-			if len(matches) >= maxEvidenceMatches {
-				break
-			}
-		}
 	}
 	if len(matches) == 0 {
 		return nil
 	}
-	hasTable, err := model.AdtyTableExists(model.DB, &model.AdtyAnomalyDisposition{})
+	hasTable, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
 	if err != nil || !hasTable {
 		return err
 	}
@@ -793,7 +705,7 @@ func detectAdtyPartnerPayoutOverlap(wd *model.AdtySiteWithdrawal, referrerSiteID
 			matchedSiteIDs = append(matchedSiteIDs, m.SiteId)
 		}
 	}
-	return upsertOpenAdtyAnomalyDisposition(adtyFundAnomalyItem{
+	return upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
 		Kind:       "partner_payout_overlap",
 		Ref:        fmt.Sprintf("site:%d:wd:%d", wd.SiteId, wd.Id),
 		OrderRef:   fmt.Sprintf("WD-SITE-%d", wd.Id),
@@ -872,12 +784,10 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	var created *model.AdtySiteWithdrawal
 	var auditEvent *model.AuditLog
 	var replayed bool
-	var referrerSiteID int
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		created = nil
 		auditEvent = nil
 		replayed = false
-		referrerSiteID = 0
 		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
 		if err != nil {
 			return err
@@ -1047,6 +957,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
+		rawRow.OverlapCheckPending = true
 		if err := tx.Create(&rawRow).Error; err != nil {
 			return err
 		}
@@ -1058,14 +969,13 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			return err
 		}
 		created = row
-		referrerSiteID = site.ReferrerSiteId
 		return nil
 	})
 	if err == nil && auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	if err == nil && !replayed && created != nil {
-		if overlapErr := detectAdtyPartnerPayoutOverlap(created, referrerSiteID); overlapErr != nil {
+		if overlapErr := completeAdtyWithdrawalOverlapCheck(model.DB, created.Id); overlapErr != nil {
 			common.SysLog(common.LogText("partner payout overlap check site %d margin refund %d: %s", created.SiteId, created.Id, overlapErr.Error()))
 		}
 	}

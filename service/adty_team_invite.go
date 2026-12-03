@@ -443,10 +443,6 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 	}
 	teamIDs := make([]int64, 0, len(teams))
 	now := time.Now().Unix()
-	hasAuditLogTable, err := adtyTeamTableReadyForStrict(tx, &model.AuditLog{})
-	if err != nil {
-		return nil, err
-	}
 	hasNoticeTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
 	if err != nil {
 		return nil, err
@@ -496,22 +492,20 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 				return nil, err
 			}
 		}
-		if hasAuditLogTable {
-			zeroSite := 0
-			entry, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
-				UserId: 0, Username: "system", ActorRole: common.RoleRootUser, SiteID: &zeroSite,
-				ObjectType: "team", ObjectID: strconv.FormatInt(team.Id, 10), Action: "adty.team.site_close.inherit",
-				Content: "adty.team.site_close.inherit", Category: model.AuditCategoryOperation,
-				Before: map[string]any{"site_id": team.SiteId, "discount": team.Discount.String()},
-				After:  map[string]any{"site_id": 0, "source_site_id": sourceSiteID, "discount": adtyTeamDefaultPayRatio.String()},
-				Result: model.AuditResultSuccess, Success: true,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if err := model.AppendAuditIntentTx(tx, entry); err != nil {
-				return nil, err
-			}
+		zeroSite := 0
+		entry, err := model.PrepareOfficialAuditLog(nil, model.OfficialAuditWrite{
+			UserId: 0, Username: "system", ActorRole: common.RoleRootUser, SiteID: &zeroSite,
+			ObjectType: "team", ObjectID: strconv.FormatInt(team.Id, 10), Action: "adty.team.site_close.inherit",
+			Content: "adty.team.site_close.inherit", Category: model.AuditCategoryOperation,
+			Before: map[string]any{"site_id": team.SiteId, "discount": team.Discount.String()},
+			After:  map[string]any{"site_id": 0, "source_site_id": sourceSiteID, "discount": adtyTeamDefaultPayRatio.String()},
+			Result: model.AuditResultSuccess, Success: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := model.AppendAuditIntentTx(tx, entry); err != nil {
+			return nil, err
 		}
 		teamIDs = append(teamIDs, team.Id)
 	}

@@ -300,13 +300,9 @@ func classifyAdtyProbeNetworkError(err error) string {
 	}
 }
 
+// effectiveAdtyImageProbeTimeout keeps the console probe timeout. That setting
+// is already limited to 5–60 seconds, so an image probe must not raise it.
 func effectiveAdtyImageProbeTimeout(timeout time.Duration) time.Duration {
-	if timeout < adtyImageProbeMinTimeout {
-		timeout = adtyImageProbeMinTimeout
-	}
-	if timeout > adtyImageProbeMaxTimeout {
-		timeout = adtyImageProbeMaxTimeout
-	}
 	return timeout
 }
 

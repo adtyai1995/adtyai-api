@@ -372,7 +372,7 @@ Important: len is NOT affected by auto-exclusion. Tier conditions should use len
 - header(name) — reads a request header
 - param(path) — reads a request body JSON path (gjson syntax)
 - has(source, substr) — substring check
-- hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — time functions, tz is a timezone like "Asia/Shanghai"
+- hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — time functions. The clock is always Asia/Shanghai. A written timezone does not move it.
 
 ### Price Coefficients
 
@@ -454,7 +454,7 @@ p 和 c 是兜底变量，代表表达式中未单独计价的所有 token。如
 - header(name) — 读取请求头
 - param(path) — 读取请求体 JSON 路径（gjson 语法）
 - has(source, substr) — 子串包含判断
-- hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — 时间函数，tz 为时区名称（如 "Asia/Shanghai"）
+- hour(tz), minute(tz), weekday(tz), month(tz), day(tz) — 时间函数。时钟一律是北京时间，写在表达式里的时区不会改动它。
 
 ### 价格系数
 

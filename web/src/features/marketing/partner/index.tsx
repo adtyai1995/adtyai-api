@@ -70,6 +70,7 @@ import { NotFoundError } from '@/features/errors/not-found-error'
 import { useCountdown } from '@/hooks/use-countdown'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
+import { isValidOwnerUsername } from '@/lib/site-owner-username'
 import { subsiteDocument } from '@/lib/subsite-document'
 
 import {
@@ -89,7 +90,6 @@ import {
   isValidOwnerDisplayName,
   isValidOwnerEmail,
   isValidOwnerPassword,
-  isValidOwnerUsername,
   PARTNER_EMAIL_CODE_COUNTDOWN,
   PARTNER_OWNER_DISPLAY_NAME_MAX_LENGTH,
   PARTNER_OWNER_EMAIL_MAX_LENGTH,
@@ -590,8 +590,6 @@ export function PartnerProgram() {
                           <Input
                             id='partner-owner-username'
                             required
-                            minLength={3}
-                            maxLength={20}
                             autoComplete='username'
                             placeholder={t('3–20 characters, no @')}
                             aria-invalid={usernameInvalid}

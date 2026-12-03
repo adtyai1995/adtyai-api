@@ -42,7 +42,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/pricing", middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
 		apiRouter.GET("/verification", middleware.TurnstileCheck(), controller.SendEmailVerification)
 		apiRouter.GET("/reset_password", middleware.TurnstileCheck(), controller.SendPasswordResetEmail)
-		apiRouter.POST("/user/reset", anonymousRequestBodyLimit, controller.ResetPassword)
+		apiRouter.POST("/user/reset", anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.ResetPassword)
 		// Email binding keeps its historical /api/oauth path; third-party sign-in is gone.
 		apiRouter.POST("/oauth/email/bind/start", middleware.UserAuth(), middleware.DisableCache(), controller.EmailBindStart)
 		apiRouter.POST("/oauth/email/bind/resend", middleware.UserAuth(), middleware.DisableCache(), controller.EmailBindResend)

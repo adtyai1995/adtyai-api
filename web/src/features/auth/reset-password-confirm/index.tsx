@@ -23,10 +23,12 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { PasswordInput } from '@/components/password-input'
+import { Turnstile } from '@/components/turnstile'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { useCountdown } from '@/hooks/use-countdown'
 import { api } from '@/lib/api'
 import { clearAuthenticatedClientState } from '@/lib/auth-session'
@@ -93,6 +95,14 @@ export function ResetPasswordConfirm({
   const [password, setPassword] = useState('')
   const [done, setDone] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [widgetKey, setWidgetKey] = useState(0)
+  const {
+    isTurnstileEnabled,
+    turnstileSiteKey,
+    turnstileToken,
+    setTurnstileToken,
+    validateTurnstile,
+  } = useTurnstile()
   const {
     secondsLeft,
     isActive,
@@ -115,12 +125,16 @@ export function ResetPasswordConfirm({
       toast.error(t('Password must contain between 8 and 128 characters.'))
       return
     }
+    if (!validateTurnstile()) return
     setLoading(true)
     try {
       const res = await api.post(
         '/api/user/reset',
         { email, token, password, username },
         {
+          params: isTurnstileEnabled
+            ? { turnstile: turnstileToken }
+            : undefined,
           skipBusinessError: true,
         } as Record<string, unknown>
       )
@@ -155,6 +169,10 @@ export function ResetPasswordConfirm({
       }
       handleServerError(AuthOperationError.from(error))
     } finally {
+      if (isTurnstileEnabled) {
+        setTurnstileToken('')
+        setWidgetKey((current) => current + 1)
+      }
       setLoading(false)
     }
   }
@@ -224,6 +242,15 @@ export function ResetPasswordConfirm({
             </div>
           )}
 
+          {!done && isValidResetLink && isTurnstileEnabled && (
+            <Turnstile
+              key={widgetKey}
+              siteKey={turnstileSiteKey}
+              onVerify={setTurnstileToken}
+              onExpire={() => setTurnstileToken('')}
+            />
+          )}
+
           <Button
             className='w-full'
             onClick={
@@ -236,6 +263,7 @@ export function ResetPasswordConfirm({
                 ? false
                 : loading ||
                   isActive ||
+                  (isTurnstileEnabled && !turnstileToken) ||
                   !isValidResetLink ||
                   !isPasswordLengthValid
             }

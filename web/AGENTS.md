@@ -137,6 +137,7 @@
 
 - 使用 React Hook Form + Zod：在功能模块的 `lib/` 下定义 schema，并用 `z.infer` 导出表单类型；`useForm` 配合 `@hookform/resolvers/zod` 做校验。
 - 提交逻辑放在 `onSubmit`，展示加载与错误状态；成功后视场景重置表单或关闭弹窗。服务端校验错误映射到对应字段并展示（字段级错误展示方式见 [3.9 错误处理](#39-错误处理)）。
+- 开站申请与 Root 开站表单共用 `isValidOwnerUsername`，按 Unicode 码点计算 3–20 个字符。站长发码预览读取钱包接口的 `funding_available_usd` 和保证金的 `funding_floor_usd`。
 
 ### 3.8 路由
 
@@ -218,7 +219,7 @@
 - 使用 Rsbuild，配置见 `rsbuild.config.ts`；脚本以 `package.json` 为准（如 `bun run dev`、`bun run build`、`bun run typecheck`、`bun run lint`、`bun run format`），包管理见 [3.15 依赖管理](#315-依赖管理)。
 - 代码分割与懒加载策略见 [3.4 性能](#34-性能)；资源使用合适格式与压缩，环境变量用 `.env` 且以 `VITE_` 前缀，不在代码中硬编码；例外是 `rsbuild.config.ts` 还读无前缀的 `PUBLIC_CDN_URL`（静态资源前缀）。
 - **发布前**：执行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run lint`（0 errors / 0 warnings）、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun run build`（含 `prerender-home`）及 `bun --bun vitest run`，并检查产物体积与环境变量配置；这些检查均与 `../.github/workflows/reusable-checks.yml` 保持一致。
-- **版本号**：由 `../.github/workflows/adty-ghcr.yml` 在构建时写入根目录 `VERSION`，前后端使用同一值；`main` 使用 `main-<短 SHA>`，标签构建使用标签名，其他分支使用 `<分支名>-<短 SHA>`，拉取请求使用 `pr-<编号>-<短 SHA>`。仓库里的 `VERSION` 保持为空。`package.json` 的包版本不代表镜像发布版本。
+- **版本号**：由 `../.github/workflows/adty-ghcr.yml` 在构建时写入根目录 `VERSION`，前后端使用同一值；`main` 使用 `main-<短 SHA>`，标签构建使用标签名，其他分支使用 `<分支名>-<短 SHA>`。拉取请求由 `../.github/workflows/ci.yml` 写入 `pr-<编号>-<短 SHA>`。短 SHA 取构建提交的前 7 位。仓库里的 `VERSION` 保持为空。`package.json` 的包版本不代表镜像发布版本。
 
 ---
 
@@ -250,3 +251,4 @@
 - **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；清理死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（具体文件数与用例数以实测门禁输出为准）。
 - **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁（`bun run typecheck`、`bun run lint`、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun --bun vitest run`、`bun run build` 含 `prerender-home`）以各门禁命令实测通过为准。
 - **2026-12-03**：明确公开页使用的接口错误文案随公开中文语言包加载，登录和注册时即可显示中文。
+- **2026-12-04**：同步开站用户名校验和站长发码预览使用的金额字段。

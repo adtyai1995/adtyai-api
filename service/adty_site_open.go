@@ -263,10 +263,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 	var newOwnerUsername, newOwnerPassHash, newOwnerEmail, newOwnerDisplayName string
 	if preset.NewOwner != nil {
 		newOwnerUsername = strings.TrimSpace(preset.NewOwner.Username)
-		if len(newOwnerUsername) < 3 || len(newOwnerUsername) > 20 || strings.Contains(newOwnerUsername, "@") || !model.ValidateUsernameNoControl(newOwnerUsername) {
-			return nil, "", false, common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
-		}
-		if err := common.Validate.StructPartial(&model.User{Username: newOwnerUsername}, "Username"); err != nil {
+		if !validAdtyNewOwnerUsername(newOwnerUsername) {
 			return nil, "", false, common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
 		}
 		if preHashed := strings.TrimSpace(preset.NewOwner.PasswordHash); preHashed != "" {
@@ -718,6 +715,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			}
 			if partnerLead != nil {
 				leadUpdates := map[string]any{
+					"review_mail_pending": preset.ApproveLeadCredentials && strings.TrimSpace(partnerLead.OwnerEmail) != "",
 					"status":              model.AdtyPartnerLeadStatusApproved,
 					"opened_site_id":      site.Id,
 					"reviewed_by":         preset.OperatorId,

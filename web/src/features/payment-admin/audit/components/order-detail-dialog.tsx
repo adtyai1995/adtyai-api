@@ -44,6 +44,7 @@ export function OrderDetailDialog(props: {
   userId: number
   ownerMode?: boolean
   ownerSiteId?: number
+  archivedSiteId?: number
   onClose: () => void
 }) {
   const { t, i18n } = useTranslation()
@@ -57,6 +58,7 @@ export function OrderDetailDialog(props: {
       props.ownerMode === true,
       props.ownerSiteId,
       'detail',
+      props.archivedSiteId,
       props.tradeNo,
       props.orderType,
       props.sourceType,
@@ -70,7 +72,8 @@ export function OrderDetailDialog(props: {
         page,
         props.ownerMode,
         props.orderType,
-        props.sourceType
+        props.sourceType,
+        props.archivedSiteId
       ),
   })
   const detail = query.data

@@ -13,9 +13,9 @@ var ErrTwoFASetupInvalid = errors.New("The two-factor setup has expired or chang
 var ErrTwoFACodeInvalid = errors.New("The authenticator code is incorrect.")
 
 type twoFAEnrollmentPayload struct {
-	TwoFAID        int                    `json:"twofa_id"`
-	SecretHash     string                 `json:"secret_hash"`
-	Authorization  *AuthFlowAuthorization `json:"authorization"`
+	TwoFAID       int                    `json:"twofa_id"`
+	SecretHash    string                 `json:"secret_hash"`
+	Authorization *AuthFlowAuthorization `json:"authorization"`
 }
 
 // CreateTwoFAEnrollment stores the pending credential, recovery codes and
@@ -82,6 +82,9 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 	}
 	var verificationErr error
 	txErr := DB.Transaction(func(tx *gorm.DB) error {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+			return err
+		}
 		var flow AuthFlow
 		if err := applyAuthFlowMatch(lockForUpdate(tx), token, match).First(&flow).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -99,9 +102,6 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		}
 		if payload.Authorization == nil || payload.Authorization.ProofID <= 0 || payload.Authorization.AuthSessionIdentity != identity {
 			return ErrTwoFASetupInvalid
-		}
-		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
-			return err
 		}
 		var pending TwoFA
 		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND is_enabled = ?", payload.TwoFAID, identity.UserID, false).First(&pending).Error; err != nil {

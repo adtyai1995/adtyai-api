@@ -207,6 +207,7 @@ func (s *BillingSession) reserve(targetQuota int) error {
 	s.preConsumedQuota, s.tokenConsumed = row.ReservedQuota, row.TokenReservedQuota
 	if row.PayerKind != "" {
 		s.relayInfo.BillingPayerKind = row.PayerKind
+		s.relayInfo.BillingPayerTeamID = row.PayerTeamId
 	}
 	s.syncRelayInfo()
 	return nil
@@ -230,6 +231,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	s.preConsumedQuota, s.tokenConsumed = row.ReservedQuota, row.TokenReservedQuota
 	if row.PayerKind != "" {
 		s.relayInfo.BillingPayerKind = row.PayerKind
+		s.relayInfo.BillingPayerTeamID = row.PayerTeamId
 	}
 	s.syncRelayInfo()
 	c.Set(adtyDurableBillingContextKey, true)
@@ -369,6 +371,7 @@ func newDurableBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, 
 
 func (s *BillingSession) durableSpec() model.BillingOperation {
 	row := model.BillingOperation{OperationKey: s.operationKey, UserId: s.relayInfo.UserId, TokenId: s.relayInfo.TokenId, TokenUnlimited: s.relayInfo.TokenUnlimited, LeaseOwner: billingProcessLeaseOwner}
+	row.TaskDeliveryRequired = s.relayInfo.TaskRelayInfo != nil
 	if s.relayInfo.IsPlayground {
 		row.TokenId = 0
 	}

@@ -514,10 +514,7 @@ func newAdtyTradeNo(prefix string, userID int) (string, error) {
 	return fmt.Sprintf("%s%d%06d%d", prefix, userID, n.Int64(), time.Now().Unix()), nil
 }
 
-const (
-	maxActivePendingAdtyTopUps  = model.MaxActivePendingAdtyTopUps
-	reusablePendingMinRemaining = service.AdtyReusablePendingMinRemaining
-)
+const maxActivePendingAdtyTopUps = model.MaxActivePendingAdtyTopUps
 
 type adtyPendingReuseFilter struct {
 	paymentScene     string
@@ -602,7 +599,7 @@ func findReusablePendingOrCheckCap(c *gin.Context, filter adtyPendingReuseFilter
 			continue
 		}
 		view := ext.View()
-		if view.Status != common.TopUpStatusPending || view.Ext == nil || view.Ext.ExpireAt <= now+reusablePendingMinRemaining {
+		if view.Status != common.TopUpStatusPending || view.Ext == nil {
 			continue
 		}
 		if view.Ext.Provider == model.PaymentProviderAdtyEpay && view.Ext.ChannelId > 0 {

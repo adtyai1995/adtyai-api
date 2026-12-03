@@ -144,11 +144,6 @@ func adtyQuotaQuoteForSite(site *model.AdtySite, userGroup string, faceUSD decim
 	if err != nil {
 		return nil, err
 	}
-	if site != nil && bonus.IsPositive() {
-		if err := SiteBonusEarningCovers(site.Id, bonus); err != nil {
-			return nil, err
-		}
-	}
 	creditQuota := faceUSD.Add(bonus).Mul(common.QuotaPerUnitDecimal()).Floor()
 	if _, err := common.WalletQuotaFromDecimalStrict(creditQuota); err != nil || !creditQuota.IsPositive() {
 		return nil, common.NewMessage("Top-up quota exceeds the range the system can represent")

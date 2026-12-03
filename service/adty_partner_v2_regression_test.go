@@ -67,17 +67,18 @@ func setupPartnerV2TestDB(t *testing.T) (*gorm.DB, *[]capturedPartnerMail, *sync
 	oldRedis := common.RedisEnabled
 	oldMemCache := common.MemoryCacheEnabled
 	oldEmailVerify := common.EmailVerificationEnabled
-	oldSendMail := AdtySendSiteEmailAsync
+	oldSendMail := enqueuePartnerReviewMail
 
 	oldReseller := adty_setting.GetResellerSetting()
 	oldReferral := adty_setting.GetReferralSetting()
 
 	var mailMu sync.Mutex
 	mails := make([]capturedPartnerMail, 0)
-	AdtySendSiteEmailAsync = func(_ *model.AdtySite, subject, to, content string) {
+	enqueuePartnerReviewMail = func(_ *gorm.DB, req AdtySystemEmailRequest) error {
 		mailMu.Lock()
-		mails = append(mails, capturedPartnerMail{To: to, Subject: subject, Content: content})
+		mails = append(mails, capturedPartnerMail{To: req.Recipient, Subject: req.Subject, Content: req.Content})
 		mailMu.Unlock()
+		return nil
 	}
 
 	common.RedisEnabled = false
@@ -122,7 +123,7 @@ func setupPartnerV2TestDB(t *testing.T) (*gorm.DB, *[]capturedPartnerMail, *sync
 		common.OptionMapRWMutex.Unlock()
 		_ = model.ApplyOptionValues(restoreOpts)
 
-		AdtySendSiteEmailAsync = oldSendMail
+		enqueuePartnerReviewMail = oldSendMail
 		common.EmailVerificationEnabled = oldEmailVerify
 		model.DB = oldDB
 		model.LOG_DB = oldLogDB
@@ -1136,13 +1137,14 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	// Capture outgoing partner emails without hitting external SMTP.
 	var mailMu sync.Mutex
 	var mails []capturedPartnerMail
-	oldSendMail := AdtySendSiteEmailAsync
-	AdtySendSiteEmailAsync = func(_ *model.AdtySite, subject, to, content string) {
+	oldSendMail := enqueuePartnerReviewMail
+	enqueuePartnerReviewMail = func(_ *gorm.DB, req AdtySystemEmailRequest) error {
 		mailMu.Lock()
-		mails = append(mails, capturedPartnerMail{To: to, Subject: subject, Content: content})
+		mails = append(mails, capturedPartnerMail{To: req.Recipient, Subject: req.Subject, Content: req.Content})
 		mailMu.Unlock()
+		return nil
 	}
-	t.Cleanup(func() { AdtySendSiteEmailAsync = oldSendMail })
+	t.Cleanup(func() { enqueuePartnerReviewMail = oldSendMail })
 
 	// Configure reseller & withdrawal settings for PG18 acceptance.
 	setTestPartnerFreezeDays(t, 7)
@@ -1411,7 +1413,7 @@ func TestPartnerV2AuditFixesP0P1Regression(t *testing.T) {
 	require.NoError(t, ensureAdtySiteWalletsTx(db, siteA.Id))
 	require.NoError(t, ensureAdtySiteWalletsTx(db, siteB.Id))
 
-	// 2. [P0-5] Manual-pinned site Root margin debit must NOT lower cycle_tier_usd below tier floor.
+	// 2. A root debit that leaves the balance under the cycle tier converges cycle_tier_usd to that balance and keeps legal occupancy on cycle carry.
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
 		Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletMargin).
 		Updates(map[string]any{
@@ -1425,7 +1427,8 @@ func TestPartnerV2AuditFixesP0P1Regression(t *testing.T) {
 	assert.True(t, debitLedger.BalanceAfter.Equal(decimal.NewFromInt(50)))
 	var marginA model.AdtySiteWallet
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", siteA.Id, model.AdtySiteWalletMargin).First(&marginA).Error)
-	assert.True(t, marginA.CycleTierUSD.Equal(decimal.NewFromInt(300)), "manual-tier cycle_tier_usd must stay anchored at 300, got %s", marginA.CycleTierUSD)
+	assert.True(t, marginA.CycleTierUSD.Equal(decimal.NewFromInt(50)), "root debit below the cycle tier must converge cycle_tier_usd to the remaining balance, got %s", marginA.CycleTierUSD)
+	assert.True(t, marginA.CycleCarryFrozenUSD.GreaterThanOrEqual(decimal.NewFromInt(260)), "legal occupancy must stay on cycle carry, got %s", marginA.CycleCarryFrozenUSD)
 
 	// 3. [P0-1 & P1-15a] Normal covered site_invite commission in freeze period cannot be voided by owner or prematurely released by restore_settlement.
 	require.NoError(t, db.Create(&model.AdtySiteCustomer{SiteId: siteA.Id, UserId: 804}).Error)

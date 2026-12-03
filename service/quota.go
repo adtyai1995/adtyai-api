@@ -361,10 +361,12 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 			return errors.New("realtime turn denied: token group changed")
 		}
 		if tok.TeamId > 0 {
+			if !isTeam || tok.TeamId != relayInfo.BillingPayerTeamID {
+				return errors.New("realtime turn denied: payer changed; reconnect")
+			}
 			if tok.TeamKeyStatus != model.AdtyTeamMemberActive {
 				return errors.New("realtime turn denied: team key is no longer active")
 			}
-			isTeam = true
 			teamID = tok.TeamId
 		} else if isTeam {
 			return errors.New("realtime turn denied: team key unbound")

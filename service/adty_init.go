@@ -58,15 +58,15 @@ func initAdtyPaymentAndMaintenanceHooks() {
 	RegisterAdtyPaymentProvider(adtyEpayProvider{})
 
 	RegisterAdtyMaintenanceHookContext("epay-follow-up-query", runAdtyEpayFollowUpQueriesWithContext)
+	RegisterAdtyMaintenanceHookContext("partner-review-mail", retryPartnerReviewMail)
+	RegisterAdtyMaintenanceHookContext("withdrawal-overlap", retryAdtyWithdrawalOverlapChecks)
 	RegisterAdtyMaintenanceHookContext("epay-probe", runAdtyEpayProbesWithContext)
 	RegisterAdtyMaintenanceHookContext("hosted-payment-recovery", recoverAdtyHostedPaymentsWithContext)
 
-	// Do NOT increment unpaid_streak on user-initiated cancellations
-	// so a single user cannot push healthy channels into maintenance via repeated cancel DoS.
+	model.AdtyRecordUnpaidTx = recordAdtyEpayUnpaidTx
 	// Gift fulfillment resumption for owner margin top-ups runs via initGiftFulfillmentHooks
 	// (notifyPendingGiftFulfillmentAfterCredit); only invite coverage is triggered here.
 	model.AdtyAfterTopUpCompleted = func(ext *model.PaymentOrder) {
-		resetAdtyEpayUnpaid(ext)
 		if ext != nil && ext.SiteId > 0 {
 			if ext.IsOwnerMargin() {
 				// Auto-tier refresh ran atomically inside creditAdtyOwnerMarginTopUpTx.

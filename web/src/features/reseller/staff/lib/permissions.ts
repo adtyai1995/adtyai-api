@@ -30,3 +30,9 @@ export function staffRolePermissions(role: StaffRole): StaffPermission[] {
     'customers.usage',
   ]
 }
+
+// Checkboxes may only narrow this role's preset. customers.disable is optional
+// on every role and is not part of the preset itself.
+export function staffEditablePermissions(role: StaffRole): StaffPermission[] {
+  return [...staffRolePermissions(role), 'customers.disable']
+}

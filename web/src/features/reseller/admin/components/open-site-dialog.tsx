@@ -35,6 +35,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { ROLE } from '@/lib/roles'
 import type { VerificationOperation } from '@/lib/secure-verification-types'
+import { isValidOwnerUsername } from '@/lib/site-owner-username'
 import { parsePositiveIntId } from '@/lib/url-validation'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -61,7 +62,6 @@ import {
 } from './open-site-result-view'
 
 const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{3,20}$/
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function OpenSiteDialog(props: {
@@ -169,18 +169,10 @@ export function OpenSiteDialog(props: {
   const trimmedDisplayName = ownerDisplayName.trim()
   const normalizedSub = subdomain.trim().toLowerCase()
 
-  let usernameError = ''
-  if (trimmedUsername !== '') {
-    if (trimmedUsername.length < 3 || trimmedUsername.length > 20) {
-      usernameError = t('Owner username must be 3 to 20 characters')
-    } else if (trimmedUsername.includes('@')) {
-      usernameError = t('Username cannot contain @')
-    } else if (!USERNAME_PATTERN.test(trimmedUsername)) {
-      usernameError = t(
-        'Owner username may only contain letters, digits, underscores, dots, and hyphens'
-      )
-    }
-  }
+  const usernameError =
+    trimmedUsername !== '' && !isValidOwnerUsername(trimmedUsername)
+      ? t('Owner username must be 3 to 20 characters and cannot contain @')
+      : ''
 
   let passwordError = ''
   if (

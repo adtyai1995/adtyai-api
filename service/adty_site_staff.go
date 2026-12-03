@@ -63,27 +63,31 @@ func AdtyStaffViewOf(staff model.AdtySiteStaff) AdtyStaffView {
 }
 
 // Roles never grant write authority. An explicit empty array grants nothing.
+// A custom list may only narrow that role's preset, plus the optional
+// customers.disable checkbox. It cannot copy another role's permissions.
 func adtyStaffGrants(role string, custom *[]string) ([]string, error) {
-	var grants []string
+	var preset []string
 	switch role {
 	case "support":
-		grants = []string{"customers.read", AdtyStaffTicketManage}
+		preset = []string{"customers.read", AdtyStaffTicketManage}
 	case "finance":
-		grants = slices.Clone(adtyStaffReadPermissions)
+		preset = slices.Clone(adtyStaffReadPermissions)
 	case "operations":
-		grants = []string{"customers.read", "customers.usage", AdtyStaffTicketManage}
+		preset = []string{"customers.read", "customers.usage", AdtyStaffTicketManage}
 	default:
 		return nil, ErrAdtyStaffInput
 	}
+	grants := slices.Clone(preset)
 	if custom != nil {
+		allowed := append(slices.Clone(preset), "customers.disable")
 		grants = slices.Clone(*custom)
-	}
-	if grants == nil {
-		grants = []string{}
-	}
-	for _, grant := range grants {
-		if !slices.Contains(adtyStaffPermissions, grant) {
-			return nil, ErrAdtyStaffInput
+		if grants == nil {
+			grants = []string{}
+		}
+		for _, grant := range grants {
+			if !slices.Contains(allowed, grant) {
+				return nil, ErrAdtyStaffInput
+			}
 		}
 	}
 	slices.Sort(grants)

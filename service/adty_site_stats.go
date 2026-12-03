@@ -514,11 +514,11 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 			result.PendingUSD = result.PendingUSD.Add(sum.Total)
 		}
 	}
-	if est, estErr := getAdtySiteCurrentHourEstimateScoped(site.Id, ownerID); estErr != nil {
+	if est, estErr := getAdtySiteCurrentHourEstimateScoped(site.Id, ownerID, time.Now()); estErr != nil {
 		return nil, estErr
 	} else {
 		result.PendingHourUSD = est.PendingEarningUSD
-		result.PendingUSD = result.PendingUSD.Add(est.PendingEarningUSD)
+		result.PendingUSD = result.PendingUSD.Add(est.allPendingEarningUSD)
 	}
 	if err := withdrawals.Select("COALESCE(SUM(amount_usd),0)").Scan(&result.WithdrawnUSD).Error; err != nil {
 		return nil, err

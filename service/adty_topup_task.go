@@ -21,17 +21,6 @@ var (
 	adtyMaintenanceOnce  sync.Once
 )
 
-// AdtyExpiredHook 在过期任务把订单改成 expired 之后调用（P5 按通道计连续未付）。
-func AdtyExpiredHook(expired []model.ExpiredAdtyTopUp) {
-	tradeNos := make([]string, 0, len(expired))
-	for _, item := range expired {
-		if item.Provider == model.PaymentProviderAdtyEpay {
-			tradeNos = append(tradeNos, item.TradeNo)
-		}
-	}
-	countAdtyEpayUnpaid(tradeNos)
-}
-
 // RegisterAdtyMaintenanceHook 登记每轮维护都要跑的钩子（P5 的补查、连续未付、探活）。
 func RegisterAdtyMaintenanceHook(name string, fn func(now int64)) {
 	adtyMaintenanceMu.Lock()
@@ -99,18 +88,6 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 	if ctx.Err() != nil {
 		return
 	}
-	if _, err := RunReferralSettlementOnce(now, 200); err != nil {
-		common.SysError(common.LogText("referral settlement: %s", err.Error()))
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if err := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); err != nil {
-		common.SysError(common.LogText("release site invite commissions: %s", err.Error()))
-	}
-	if ctx.Err() != nil {
-		return
-	}
 	if err := retryScheduledGiftFulfillments(ctx, 0); err != nil {
 		common.SysError(common.LogText("resume main-site pending gift fulfillments: %s", err.Error()))
 	}
@@ -154,10 +131,7 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		expired, scanned, nextExpireAt, nextID, err := model.ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID, 200)
-		if len(expired) > 0 {
-			AdtyExpiredHook(expired)
-		}
+		_, scanned, nextExpireAt, nextID, err := model.ExpireAdtyTopUpsAfter(now, cursorExpireAt, cursorID, 200)
 		if err != nil {
 			common.SysError(common.LogText("expire adty topups: %s", err.Error()))
 			if scanned == 0 {

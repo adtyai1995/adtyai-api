@@ -104,7 +104,7 @@ export function BillingTimeProbeFields(props: {
             aria-invalid={props.invalidTimezone || undefined}
             options={zones}
             value={props.timezone}
-            allowCustomValue
+            allowCustomValue={false}
             onValueChange={(timezone) =>
               timezone !== null && props.onChange(props.probe, timezone)
             }

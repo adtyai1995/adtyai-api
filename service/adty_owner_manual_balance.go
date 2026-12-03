@@ -85,33 +85,9 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 			return AdtyOwnerFundingSplit{}, err
 		}
 	}
-	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, true)
+	earnAvail, marginExcess, _, err := adtyOwnerFundingAvailableTx(tx, siteID, &earnWallet, &marginWallet, true)
 	if err != nil {
 		return AdtyOwnerFundingSplit{}, err
-	}
-	earnRawFree := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
-	if earnRawFree.IsNegative() {
-		earnRawFree = decimal.Zero
-	}
-	earnAvail := earnRawFree.Sub(pendingNeg)
-	uncoveredNeg := decimal.Zero
-	if earnAvail.IsNegative() {
-		uncoveredNeg = earnAvail.Neg()
-		earnAvail = decimal.Zero
-	}
-	floor, err := adtyMarginExcessFloorTx(tx, siteID, &marginWallet)
-	if err != nil {
-		return AdtyOwnerFundingSplit{}, err
-	}
-	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor).Sub(uncoveredNeg)
-	if pooledErr := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(pooledErr, ErrAdtyOwnerWalletReview) {
-		// R9-14: Never auto-draw pooled excess margin on a historical-handover site.
-		marginExcess = decimal.Zero
-	} else if pooledErr != nil {
-		return AdtyOwnerFundingSplit{}, pooledErr
-	}
-	if marginExcess.IsNegative() {
-		marginExcess = decimal.Zero
 	}
 	fromEarnings := decimal.Min(earnAvail, amountUSD)
 	fromMargin := amountUSD.Sub(fromEarnings)
@@ -123,6 +99,38 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 		MarginUSD:   fromMargin,
 		TotalUSD:    amountUSD,
 	}, nil
+}
+
+func adtyOwnerFundingAvailableTx(tx *gorm.DB, siteID int, earnWallet, marginWallet *model.AdtySiteWallet, lockOffsets bool) (earnings, margin, marginFloor decimal.Decimal, err error) {
+	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, lockOffsets)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, decimal.Zero, err
+	}
+	earnRawFree := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
+	if earnRawFree.IsNegative() {
+		earnRawFree = decimal.Zero
+	}
+	earnAvail := earnRawFree.Sub(pendingNeg)
+	uncoveredNeg := decimal.Zero
+	if earnAvail.IsNegative() {
+		uncoveredNeg = earnAvail.Neg()
+		earnAvail = decimal.Zero
+	}
+	floor, err := adtyMarginExcessFloorTx(tx, siteID, marginWallet)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, decimal.Zero, err
+	}
+	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor).Sub(uncoveredNeg)
+	if pooledErr := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(pooledErr, ErrAdtyOwnerWalletReview) {
+		// R9-14: Never auto-draw pooled excess margin on a historical-handover site.
+		marginExcess = decimal.Zero
+	} else if pooledErr != nil {
+		return decimal.Zero, decimal.Zero, decimal.Zero, pooledErr
+	}
+	if marginExcess.IsNegative() {
+		marginExcess = decimal.Zero
+	}
+	return earnAvail, marginExcess, floor, nil
 }
 
 // adtyFreezeOwnerAutoFundingTx freezes earnings first and excess margin above
@@ -444,4 +452,37 @@ func ListAdtySiteTierPrincipalAdjustments(siteID, offset, limit int) ([]model.Ad
 		items = append(items, adj)
 	}
 	return items, total, nil
+}
+
+type AdtyOwnerFundingWallet struct {
+	model.AdtySiteWallet
+	FundingAvailableUSD decimal.Decimal  `json:"funding_available_usd"`
+	FundingFloorUSD     *decimal.Decimal `json:"funding_floor_usd,omitempty"`
+}
+
+func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
+	if err := ReviewAdtyPooledSiteFinance(model.DB, siteID); err != nil {
+		return nil, err
+	}
+	wallets, err := ListAdtySiteWallets(siteID)
+	if err != nil {
+		return nil, err
+	}
+	var earnWallet, marginWallet model.AdtySiteWallet
+	for _, wallet := range wallets {
+		switch wallet.Kind {
+		case model.AdtySiteWalletEarnings:
+			earnWallet = wallet
+		case model.AdtySiteWalletMargin:
+			marginWallet = wallet
+		}
+	}
+	earnings, margin, floor, err := adtyOwnerFundingAvailableTx(model.DB, siteID, &earnWallet, &marginWallet, false)
+	if err != nil {
+		return nil, err
+	}
+	return []AdtyOwnerFundingWallet{
+		{AdtySiteWallet: earnWallet, FundingAvailableUSD: earnings},
+		{AdtySiteWallet: marginWallet, FundingAvailableUSD: margin, FundingFloorUSD: &floor},
+	}, nil
 }

@@ -32,6 +32,8 @@ type AdtyHourlySettlementSummary struct {
 
 // AdtySiteHourEstimate reports unsettled current-hour revenue, supply cost, and site spread.
 type AdtySiteHourEstimate struct {
+	allPendingEarningUSD decimal.Decimal
+
 	PendingRevenueUSD  decimal.Decimal `json:"revenue_usd"`
 	PendingPlatformUSD decimal.Decimal `json:"platform_usd"`
 	PendingEarningUSD  decimal.Decimal `json:"earning_usd"`
@@ -222,9 +224,13 @@ type adtyHourlySlotSpec struct {
 	WindowEnd   int64
 }
 
+func adtySettlementHourStart(now time.Time, loc *time.Location) time.Time {
+	t := now.In(loc)
+	return t.Add(-time.Duration(t.Minute())*time.Minute - time.Duration(t.Second())*time.Second - time.Duration(t.Nanosecond()))
+}
+
 func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot string, slots []adtyHourlySlotSpec, err error) {
-	localNow := now.In(loc)
-	currentHourStart := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), localNow.Hour(), 0, 0, 0, loc)
+	currentHourStart := adtySettlementHourStart(now, loc)
 	latestStart := currentHourStart.Add(-time.Hour)
 	latestSlot = latestStart.Format("2006-01-02T15")
 	cutoffUnix := currentHourStart.Unix()
@@ -416,6 +422,37 @@ func adtyListPendingStep1SiteIDs(windowEnd int64) ([]int, error) {
 	return out, nil
 }
 
+// ReleaseMainReferralsAfterHourlyRefunds keeps a scoped administrative release
+// behind the same closed-hour refund processing as the scheduled run.
+func ReleaseMainReferralsAfterHourlyRefunds(now time.Time, siteID *int) (int, error) {
+	unlock, err := acquireAdtyHourlySettlementLock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	cutoff, err := referralReleaseCutoffTx(model.DB, 0, now)
+	if err != nil || cutoff == 0 {
+		return 0, err
+	}
+	return RunReferralSettlementOnceForSite(cutoff, 500, siteID)
+}
+
+// Out-of-band releases must leave closed-hour refunds to the hourly job first.
+func referralReleaseCutoffTx(tx *gorm.DB, siteID int, now time.Time) (int64, error) {
+	cutoff := adtySettlementHourStart(now, model.AdtyBusinessLocation(tx)).Unix()
+	hasEvents, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
+	if err != nil || !hasEvents {
+		return cutoff, err
+	}
+	var pending model.AdtyOperatingPrincipalEvent
+	res := tx.Select("id").Where("event_type = ? AND direction = ? AND site_id = ? AND settled = ? AND created_at < ?",
+		model.AdtyPrincipalEventTypeConsume, "refund", siteID, false, cutoff).Limit(1).Find(&pending)
+	if res.Error != nil || res.RowsAffected > 0 {
+		return 0, res.Error
+	}
+	return cutoff, nil
+}
+
 // RunAdtyHourlySettlement settles all completed hours before the current hour in business timezone,
 // executing Steps 1 -> 2 -> 3 -> 4 in strict order and recording AdtyHourlySettlementRun rows.
 func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error) {
@@ -557,35 +594,8 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	if dailyErr := settlePendingAdtySiteEarningDailies(0, now); dailyErr != nil && firstErr == nil {
 		firstErr = dailyErr
 	}
-	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(nowUnix, 0)); relErr != nil {
-		common.SysError(common.LogText("hourly settlement release site invite commissions failed: %s", relErr.Error()))
-		if firstErr == nil {
-			firstErr = relErr
-		}
-	}
-	const (
-		mainRefReleaseBatch      = 500
-		mainRefReleaseMaxBatches = 20
-	)
-	var mainRefCursor ReferralSettlementCursor
-	for range mainRefReleaseMaxBatches {
-		released, scanned, refRelErr := RunReferralSettlementOnceBatchForSite(nowUnix, mainRefReleaseBatch, nil, &mainRefCursor)
-		summary.MainRefReleased += released
-		if refRelErr != nil {
-			common.SysError(common.LogText("hourly settlement release main referral commissions failed: %s", refRelErr.Error()))
-			if firstErr == nil {
-				firstErr = refRelErr
-			}
-			if scanned == 0 {
-				break
-			}
-		}
-		if scanned < mainRefReleaseBatch {
-			break
-		}
-	}
-	if summary.MainRefReleased > 0 {
-		common.SysLog(common.LogText("hourly settlement released %d due main referral commissions", summary.MainRefReleased))
+	if firstErr == nil {
+		summary.MainRefReleased, firstErr = releaseHourlyReferralCommissions(adtySettlementHourStart(now, loc))
 	}
 	partnerReleased, partnerRelErr := ReleaseAdtySitePartnerCommissions(nowUnix)
 	summary.PartnerReleased += partnerReleased
@@ -603,6 +613,38 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	}
 
 	return summary, firstErr
+}
+
+func releaseHourlyReferralCommissions(releaseThrough time.Time) (mainReleased int, firstErr error) {
+	if relErr := ReleaseAdtySiteInviteCommissions(releaseThrough); relErr != nil {
+		common.SysError(common.LogText("hourly settlement release site invite commissions failed: %s", relErr.Error()))
+		firstErr = relErr
+	}
+	const (
+		mainRefReleaseBatch      = 500
+		mainRefReleaseMaxBatches = 20
+	)
+	var mainRefCursor ReferralSettlementCursor
+	for range mainRefReleaseMaxBatches {
+		released, scanned, refRelErr := RunReferralSettlementOnceBatchForSite(releaseThrough.Unix(), mainRefReleaseBatch, nil, &mainRefCursor)
+		mainReleased += released
+		if refRelErr != nil {
+			common.SysError(common.LogText("hourly settlement release main referral commissions failed: %s", refRelErr.Error()))
+			if firstErr == nil {
+				firstErr = refRelErr
+			}
+			if scanned == 0 {
+				break
+			}
+		}
+		if scanned < mainRefReleaseBatch {
+			break
+		}
+	}
+	if mainReleased > 0 {
+		common.SysLog(common.LogText("hourly settlement released %d due main referral commissions", mainReleased))
+	}
+	return mainReleased, firstErr
 }
 
 // FlushAdtySiteBeforeClose immediately flushes all unsettled operating events, earning events,
@@ -684,7 +726,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
 		common.SysError(common.LogText("close flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
 	}
-	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
+	if relErr := releaseAdtySiteInviteCommissionsForSite(time.Unix(now, 0), siteID); relErr != nil {
 		common.SysError(common.LogText("close flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
 	}
 	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {
@@ -754,7 +796,7 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 	if resumeErr := ResumeAdtySiteInviteCoverage(siteID, time.Unix(now, 0)); resumeErr != nil {
 		common.SysError(common.LogText("post-close tail flush resume invite coverage failed site=%d: %s", siteID, resumeErr.Error()))
 	}
-	if relErr := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); relErr != nil {
+	if relErr := releaseAdtySiteInviteCommissionsForSite(time.Unix(now, 0), siteID); relErr != nil {
 		common.SysError(common.LogText("post-close tail flush release invite commissions failed site=%d: %s", siteID, relErr.Error()))
 	}
 	if dailyErr := settlePendingAdtySiteEarningDailies(siteID, time.Unix(now, 0)); dailyErr != nil && firstErr == nil {

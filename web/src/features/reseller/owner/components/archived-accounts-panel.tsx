@@ -33,6 +33,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { RechargeAudit } from '@/features/payment-admin/audit'
 import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
 import { useAuthQuery } from '@/hooks/use-auth-query'
@@ -499,6 +500,9 @@ export function ArchivedAccountsPanel() {
             </NativeSelect>
             <ArchivedDomains siteId={siteId} />
             <ArchiveLedger siteId={siteId} />
+            <ContentSection title={t('Orders')}>
+              <RechargeAudit ownerMode ownerSiteId={siteId} archived />
+            </ContentSection>
             <SiteWalletLedger
               label={t('Wallet ledger')}
               kinds={['earnings', 'margin']}

@@ -269,10 +269,7 @@ func ListModels(c *gin.Context, modelType int) {
 	case constant.ChannelTypeGemini:
 		userGeminiModels := make([]dto.GeminiModel, len(userOpenAiModels))
 		for i, model := range userOpenAiModels {
-			userGeminiModels[i] = dto.GeminiModel{
-				Name:        model.Id,
-				DisplayName: model.Id,
-			}
+			userGeminiModels[i] = geminiModelResource(model.Id)
 		}
 		c.JSON(200, gin.H{
 			"models":        userGeminiModels,
@@ -375,6 +372,10 @@ func requesterCanSeeModel(c *gin.Context, modelName string) (bool, error) {
 	return false, nil
 }
 
+func geminiModelResource(name string) dto.GeminiModel {
+	return dto.GeminiModel{Name: "models/" + strings.TrimPrefix(name, "models/"), DisplayName: name}
+}
+
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
 	visible, err := requesterCanSeeModel(c, modelId)
@@ -383,6 +384,12 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		return
 	}
 	if !visible {
+		if modelType == constant.ChannelTypeGemini {
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{
+				"code": http.StatusNotFound, "status": "NOT_FOUND", "message": fmt.Sprintf("Model %s was not found", modelId),
+			}})
+			return
+		}
 		if modelType == constant.ChannelTypeAnthropic {
 			c.JSON(http.StatusNotFound, gin.H{
 				"type": "error",
@@ -405,6 +412,8 @@ func RetrieveModel(c *gin.Context, modelType int) {
 	}
 	aiModel := buildOpenAIModel(modelId, nil)
 	switch modelType {
+	case constant.ChannelTypeGemini:
+		c.JSON(http.StatusOK, geminiModelResource(modelId))
 	case constant.ChannelTypeAnthropic:
 		c.JSON(http.StatusOK, dto.AnthropicModel{
 			ID:          aiModel.Id,

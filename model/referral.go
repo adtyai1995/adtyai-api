@@ -283,6 +283,10 @@ type ReferralCommission struct {
 	CoveredAt             int64                                             `json:"-" gorm:"not null;default:0"`
 	CoverageCancellations AdtyJSONSlice[AdtyCommissionCoverageCancellation] `json:"-" gorm:"column:coverage_cancellations"`
 
+	// Original consumption commission still reversible by its own refunds.
+	// Wallet holds can also pay a different charge's refund within the pair.
+	RefundableCommissionUSD *decimal.Decimal `json:"-" gorm:"type:numeric(20,8)"`
+
 	// Unified partner referral hourly settlement fields (program_kind='site_partner').
 	HourSlot         string          `json:"-" gorm:"type:varchar(48);index"`
 	ReferredSiteId   int             `json:"-" gorm:"not null;default:0;index"`

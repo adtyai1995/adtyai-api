@@ -297,291 +297,13 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					return err
 				}
 			}
-			var events []model.AdtyOperatingPrincipalEvent
-			if err := model.AdtyLockForUpdate(tx).
-				Where("event_type = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeConsume, siteID, inviteeID, false, windowEnd).
-				Order("id ASC").
-				Find(&events).Error; err != nil {
-				return err
-			}
-			if len(events) == 0 {
-				return nil
-			}
-			eventIDs := make([]int64, 0, len(events))
-			netUSD := decimal.Zero
-			var maxEventCreatedAt int64
-			for _, evt := range events {
-				eventIDs = append(eventIDs, evt.Id)
-				netUSD = netUSD.Add(evt.AmountUSD)
-				if evt.CreatedAt > maxEventCreatedAt {
-					maxEventCreatedAt = evt.CreatedAt
-				}
-			}
-			markSettled := func() error {
-				const updateChunk = 1000
-				for start := 0; start < len(eventIDs); start += updateChunk {
-					end := min(start+updateChunk, len(eventIDs))
-					if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
-						Where("id IN ?", eventIDs[start:end]).
-						Updates(map[string]any{"settled": true, "hour_slot": hourSlot}).Error; err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-			if !siteExists {
-				return markSettled()
-			}
-			isNegative := netUSD.IsNegative()
-			siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
-			if rateErr != nil {
-				return rateErr
-			}
-			if !isNegative && (!rateFound || !siteRate.Enabled) {
-				return markSettled()
-			}
-			var inviteRaw model.ReferralBinding
-			invLookup := tx.Where("site_id = ? AND invitee_user_id = ?", siteID, inviteeID).Limit(1).Find(&inviteRaw)
-			if invLookup.Error != nil {
-				return invLookup.Error
-			}
-			invite := inviteRaw.ToAdtySiteInvite()
-			if invLookup.RowsAffected == 0 || invite.InviterId <= 0 || invite.InviterId == inviteeID || invite.RiskFlag == model.ReferralRiskSelfInvite {
-				return markSettled()
-			}
-			activeReferrer, err := isActiveSiteReferrerUserTx(tx, siteID, invite.InviterId)
+			events, err := referralDeliveredEventsTx(tx, siteID, inviteeID, windowEnd, hourSlot)
 			if err != nil {
 				return err
 			}
-			if !activeReferrer && site.Status == model.AdtySiteStatusClosed && (site.ClosedAt == 0 || maxEventCreatedAt <= site.ClosedAt) {
-				// Allow archived subsite members to settle pre-close consumption events after
-				// ExecuteAdtySiteClose has already migrated User.SiteId to 0 (R1-P1-7).
-				var inviter model.User
-				invRes := tx.Select("id", "staff_site_id", "status").Where("id = ?", invite.InviterId).Limit(1).Find(&inviter)
-				if invRes.Error != nil {
-					return invRes.Error
-				}
-				if invRes.RowsAffected > 0 && inviter.StaffSiteId == 0 && inviter.Status == common.UserStatusEnabled {
-					hasCustTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{})
-					if tblErr != nil {
-						return tblErr
-					}
-					if hasCustTable {
-						var archivedCount int64
-						if err := tx.Model(&model.AdtySiteCustomer{}).
-							Where("site_id = ? AND user_id = ? AND archived_at > 0", siteID, invite.InviterId).
-							Count(&archivedCount).Error; err != nil {
-							return err
-						}
-						activeReferrer = archivedCount > 0
-					}
-				}
-			}
-			aff, affFound, err := loadSiteReferralAffiliateTx(tx, siteID, invite.InviterId)
-			if err != nil {
-				return err
-			}
-			liveEligible := rateFound && siteRate.Enabled && activeReferrer && !(affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled)
-			// Option A live rate (fraction 0..0.30).
-			rate := decimal.Zero
-			priorSettledCap := decimal.Zero
-			var lockedPriorComms []model.ReferralCommission
-			if liveEligible {
-				rate = siteRate.Rate
-				if affFound && aff.RateOverride != nil {
-					override := *aff.RateOverride
-					if override.IsNegative() {
-						override = decimal.Zero
-					} else if override.GreaterThan(adtySiteMaxReferralRate) {
-						override = adtySiteMaxReferralRate
-					}
-					rate = override
-				}
-			}
-			if isNegative {
-				// Lock all commissions for this pair (including offset-settled clawed_back rows)
-				// in ascending id order BEFORE locking site wallets or commission offsets so
-				// lifetime net-commission cap preserves cross-invitee debt repayment tracked in
-				// offset_applied_usd and never erases refund clawback liability.
-				if err := model.AdtyLockForUpdate(tx).
-					Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND (status <> ? OR offset_applied_usd > 0)",
-						model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID,
-						model.ReferralCommissionStatusVoid).
-					Order("id ASC").
-					Find(&lockedPriorComms).Error; err != nil {
-					return err
-				}
-				latestPositiveRate := decimal.Zero
-				for _, pc := range lockedPriorComms {
-					delivered := decimal.Zero
-					if pc.Status != model.ReferralCommissionStatusVoid && pc.Status != model.AdtySiteCommissionClawedBack {
-						if net := pc.CommissionAmount.Sub(pc.ClawedUSD); net.IsPositive() {
-							delivered = delivered.Add(net)
-						}
-					}
-					if pc.OffsetAppliedUSD.IsPositive() {
-						delivered = delivered.Add(pc.OffsetAppliedUSD)
-					}
-					if delivered.IsPositive() {
-						priorSettledCap = priorSettledCap.Add(delivered)
-						if pc.Rate.IsPositive() {
-							latestPositiveRate = pc.Rate
-						}
-					}
-				}
-				if !priorSettledCap.IsPositive() {
-					return markSettled()
-				}
-				if !rate.IsPositive() {
-					if !latestPositiveRate.IsPositive() {
-						return markSettled()
-					}
-					rate = latestPositiveRate
-				}
-			} else if !rate.IsPositive() {
-				return markSettled()
-			}
-			batchHash := adtyHourlyInt64BatchHash(eventIDs)
-			if len(batchHash) > 16 {
-				batchHash = batchHash[:16]
-			}
-			tradeNo := adtySiteInviteConsumeTradeNo(hourSlot, siteID, inviteeID, batchHash)
-			var existingCount int64
-			if err := tx.Model(&model.ReferralCommission{}).
-				Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, tradeNo).
-				Count(&existingCount).Error; err != nil {
-				return err
-			}
-			if existingCount > 0 {
-				return markSettled()
-			}
-			// GAP-P1-10: Cumulative-base exact rounding (scale=8) within the same
-			// (site, hour_slot, inviter, invitee, rate) group so split batches match
-			// a single combined batch with zero rounding drift.
-			var priorRows []decimal.Decimal
-			if err := tx.Model(&model.ReferralCommission{}).
-				Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND rate = ? AND hour_slot = ? AND (status NOT IN ? OR offset_applied_usd > 0)",
-					model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID, rate, hourSlot,
-					[]string{model.AdtySiteCommissionClawedBack, model.ReferralCommissionStatusVoid}).
-				Pluck("base_amount", &priorRows).Error; err != nil {
-				return err
-			}
-			priorBase := decimal.Zero
-			for _, b := range priorRows {
-				priorBase = priorBase.Add(b)
-			}
-			priorGross := priorBase.Mul(rate).Round(8)
-			cumGross := priorBase.Add(netUSD).Mul(rate).Round(8)
-			rawComm := cumGross.Sub(priorGross)
-			// Pre-lock site wallets (earnings -> margin) AFTER ReferralCommission(id ASC)
-			// and BEFORE AdtyCommissionOffset so canonical Lock Order #3 holds.
-			if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-				return err
-			}
-			if rawComm.IsNegative() {
-				existingNeg, negErr := getAdtyCommissionOffsetTotalNegativeTx(
-					tx,
-					model.AdtyCommissionOffsetScopeSiteInvite,
-					fmt.Sprintf("sinv:%d:%d:%d", siteID, invite.InviterId, inviteeID),
-				)
-				if negErr != nil {
-					return negErr
-				}
-				remainingCap := priorSettledCap.Sub(existingNeg)
-				if !remainingCap.IsPositive() {
-					rawComm = decimal.Zero
-				} else if rawComm.Abs().GreaterThan(remainingCap) {
-					rawComm = remainingCap.Neg().Round(8)
-				}
-				if rawComm.IsNegative() {
-					remainingAbs, mc, clawErr := clawBackUnreleasedSiteInviteCommissionsTx(
-						tx,
-						&site,
-						lockedPriorComms,
-						rawComm.Abs().Round(8),
-						now,
-						hourSlot+":"+batchHash,
-					)
-					if clawErr != nil {
-						return clawErr
-					}
-					if mc {
-						marginChanged = true
-					}
-					if remainingAbs.IsPositive() {
-						if _, _, offErr := applySiteInviteCrossBucketOffsetTx(
-							tx,
-							siteID,
-							invite.InviterId,
-							inviteeID,
-							remainingAbs.Neg(),
-						); offErr != nil {
-							return offErr
-						}
-					}
-				}
-				return markSettled()
-			}
-			effective := rawComm.Round(8)
-			if !effective.IsPositive() {
-				return markSettled()
-			}
-			// ModeF-R6-P0-01: Never prematurely consume cross-bucket PendingNegativeUSD before
-			// wallet coverage and observation maturity. When observation_days == 0 and the site
-			// covers the commission, markSiteCommissionCovered immediately invokes
-			// releaseMaturedSiteInviteCoveredRowTx in the same transaction.
-			observationDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
-			if affFound && !aff.SettlementEnabled {
-				raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
-					SiteId:             siteID,
-					InviterId:          invite.InviterId,
-					InviteeId:          inviteeID,
-					TradeNo:            tradeNo,
-					FaceUSD:            netUSD.Round(8),
-					Rate:               rate,
-					AmountUSD:          effective,
-					Status:             model.AdtySiteCommissionRiskHeld,
-					PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
-					ObservationDays:    observationDays,
-					CreatedAt:          now,
-				})
-				raw.HourSlot = hourSlot
-				raw.SettlementBaseAmount = netUSD.Round(8)
-				if err := tx.Create(&raw).Error; err != nil {
-					return err
-				}
-			} else {
-				raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
-					SiteId:             siteID,
-					InviterId:          invite.InviterId,
-					InviteeId:          inviteeID,
-					TradeNo:            tradeNo,
-					FaceUSD:            netUSD.Round(8),
-					Rate:               rate,
-					AmountUSD:          effective,
-					Status:             model.AdtySiteCommissionPendingCoverage,
-					PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
-					ObservationDays:    observationDays,
-					CreatedAt:          now,
-				})
-				raw.HourSlot = hourSlot
-				raw.SettlementBaseAmount = netUSD.Round(8)
-				if err := tx.Create(&raw).Error; err != nil {
-					return err
-				}
-				mc, coverErr := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false)
-				if mc {
-					marginChanged = true
-				}
-				if coverErr != nil {
-					return coverErr
-				}
-			}
-			if err := markSettled(); err != nil {
-				return err
-			}
-			didSettle = true
-			return nil
+			return settleReferralBatchesTx(tx, events, hourSlot, func(batch *referralConsumeBatch) error {
+				return settleSiteInviteBatchTx(tx, batch, &site, siteExists, siteID, inviteeID, hourSlot, now, &didSettle, &marginChanged)
+			})
 		})
 		if txErr != nil {
 			common.SysError(common.LogText("site invite hourly settle site=%d user=%d slot=%s: %s", siteID, inviteeID, hourSlot, txErr.Error()))
@@ -598,6 +320,262 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		}
 	}
 	return settledCount, firstErr
+}
+
+func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *model.AdtySite, siteExists bool, siteID, inviteeID int, hourSlot string, now int64, didSettle, marginChanged *bool) error {
+	if !siteExists {
+		return nil
+	}
+	isNegative := batch.base.IsNegative()
+	siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
+	if rateErr != nil {
+		return rateErr
+	}
+	if !isNegative && (!rateFound || !siteRate.Enabled) {
+		return nil
+	}
+	var inviteRaw model.ReferralBinding
+	invLookup := tx.Where("site_id = ? AND invitee_user_id = ?", siteID, inviteeID).Limit(1).Find(&inviteRaw)
+	if invLookup.Error != nil {
+		return invLookup.Error
+	}
+	invite := inviteRaw.ToAdtySiteInvite()
+	if invLookup.RowsAffected == 0 || invite.InviterId <= 0 || invite.InviterId == inviteeID || invite.RiskFlag == model.ReferralRiskSelfInvite {
+		return nil
+	}
+	activeReferrer, err := isActiveSiteReferrerUserTx(tx, siteID, invite.InviterId)
+	if err != nil {
+		return err
+	}
+	if !activeReferrer && site.Status == model.AdtySiteStatusClosed && (site.ClosedAt == 0 || batch.latest <= site.ClosedAt) {
+		// Allow archived subsite members to settle pre-close consumption events after
+		// ExecuteAdtySiteClose has already migrated User.SiteId to 0 (R1-P1-7).
+		var inviter model.User
+		invRes := tx.Select("id", "staff_site_id", "status").Where("id = ?", invite.InviterId).Limit(1).Find(&inviter)
+		if invRes.Error != nil {
+			return invRes.Error
+		}
+		if invRes.RowsAffected > 0 && inviter.StaffSiteId == 0 && inviter.Status == common.UserStatusEnabled {
+			hasCustTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteCustomer{})
+			if tblErr != nil {
+				return tblErr
+			}
+			if hasCustTable {
+				var archivedCount int64
+				if err := tx.Model(&model.AdtySiteCustomer{}).
+					Where("site_id = ? AND user_id = ? AND archived_at > 0", siteID, invite.InviterId).
+					Count(&archivedCount).Error; err != nil {
+					return err
+				}
+				activeReferrer = archivedCount > 0
+			}
+		}
+	}
+	aff, affFound, err := loadSiteReferralAffiliateTx(tx, siteID, invite.InviterId)
+	if err != nil {
+		return err
+	}
+	liveEligible := rateFound && siteRate.Enabled && activeReferrer && !(affFound && aff.Status == model.AdtySiteAffiliateStatusDisabled)
+	// Option A live rate (fraction 0..0.30).
+	rate := decimal.Zero
+	priorSettledCap := decimal.Zero
+	var lockedPriorComms []model.ReferralCommission
+	if liveEligible {
+		rate = siteRate.Rate
+		if affFound && aff.RateOverride != nil {
+			override := *aff.RateOverride
+			if override.IsNegative() {
+				override = decimal.Zero
+			} else if override.GreaterThan(adtySiteMaxReferralRate) {
+				override = adtySiteMaxReferralRate
+			}
+			rate = override
+		}
+		rate = rate.Round(6) // Match the persisted grouping key.
+	}
+	if isNegative {
+		// Lock all commissions for this pair (including offset-settled clawed_back rows)
+		// in ascending id order BEFORE locking site wallets or commission offsets so
+		// lifetime net-commission cap preserves cross-invitee debt repayment tracked in
+		// offset_applied_usd and never erases refund clawback liability.
+		if err := model.AdtyLockForUpdate(tx).
+			Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND (status <> ? OR offset_applied_usd > 0)",
+				model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID,
+				model.ReferralCommissionStatusVoid).
+			Order("id ASC").
+			Find(&lockedPriorComms).Error; err != nil {
+			return err
+		}
+		legacyRate := decimal.Zero
+		ambiguousRate := false
+		for _, pc := range lockedPriorComms {
+			delivered := decimal.Zero
+			if pc.Status != model.ReferralCommissionStatusVoid && pc.Status != model.AdtySiteCommissionClawedBack {
+				if net := pc.CommissionAmount.Sub(pc.ClawedUSD); net.IsPositive() {
+					delivered = delivered.Add(net)
+				}
+			}
+			if pc.OffsetAppliedUSD.IsPositive() {
+				delivered = delivered.Add(pc.OffsetAppliedUSD)
+			}
+			priorSettledCap = priorSettledCap.Add(delivered)
+			if pc.Rate.IsPositive() {
+				ambiguousRate = ambiguousRate || legacyRate.IsPositive() && !legacyRate.Equal(pc.Rate)
+				legacyRate = pc.Rate
+			}
+		}
+		if !priorSettledCap.IsPositive() {
+			return nil
+		}
+		if batch.byTrade == nil {
+			if ambiguousRate {
+				return fmt.Errorf("refund batch %v has multiple historical commission rates and no allocation evidence", batch.ids)
+			}
+			if !legacyRate.IsPositive() {
+				return fmt.Errorf("refund batch %v missing historical commission rate", batch.ids)
+			}
+			rate = legacyRate
+		}
+	} else if !rate.IsPositive() {
+		return nil
+	}
+	batchHash := adtyHourlyInt64BatchHash(batch.ids)
+	if len(batchHash) > 16 {
+		batchHash = batchHash[:16]
+	}
+	tradeNo := adtySiteInviteConsumeTradeNo(hourSlot, siteID, inviteeID, batchHash)
+	var existingCount int64
+	if err := tx.Model(&model.ReferralCommission{}).
+		Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, tradeNo).
+		Count(&existingCount).Error; err != nil {
+		return err
+	}
+	batch.tradeNo = tradeNo
+	if existingCount > 0 {
+		batch.existing = true
+		return nil
+	}
+	// GAP-P1-10: Cumulative-base exact rounding (scale=8) within the same
+	// (site, hour_slot, inviter, invitee, rate) group so split batches match
+	// a single combined batch with zero rounding drift.
+	var rawComm decimal.Decimal
+	if batch.byTrade != nil {
+		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms)
+		if err != nil {
+			return err
+		}
+	} else {
+		var priorRows []decimal.Decimal
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND invitee_user_id = ? AND rate = ? AND hour_slot = ? AND (status NOT IN ? OR offset_applied_usd > 0)",
+				model.ReferralProgramSiteInvite, siteID, invite.InviterId, inviteeID, rate, hourSlot,
+				[]string{model.AdtySiteCommissionClawedBack, model.ReferralCommissionStatusVoid}).
+			Pluck("base_amount", &priorRows).Error; err != nil {
+			return err
+		}
+		priorBase := decimal.Zero
+		for _, b := range priorRows {
+			priorBase = priorBase.Add(b)
+		}
+		rawComm = batch.commission(priorBase, rate, 8)
+	}
+	// Pre-lock site wallets (earnings -> margin) AFTER ReferralCommission(id ASC)
+	// and BEFORE AdtyCommissionOffset so canonical Lock Order #3 holds.
+	if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
+	if rawComm.IsNegative() {
+		existingNeg, negErr := getAdtyCommissionOffsetTotalNegativeTx(
+			tx,
+			model.AdtyCommissionOffsetScopeSiteInvite,
+			fmt.Sprintf("sinv:%d:%d:%d", siteID, invite.InviterId, inviteeID),
+		)
+		if negErr != nil {
+			return negErr
+		}
+		remainingCap := priorSettledCap.Sub(existingNeg)
+		if !remainingCap.IsPositive() {
+			rawComm = decimal.Zero
+		} else if rawComm.Abs().GreaterThan(remainingCap) {
+			rawComm = remainingCap.Neg().Round(8)
+		}
+		if rawComm.IsNegative() {
+			remainingAbs, mc, clawErr := clawBackUnreleasedSiteInviteCommissionsTx(
+				tx,
+				site,
+				lockedPriorComms,
+				rawComm.Abs().Round(8),
+				now,
+				hourSlot+":"+batchHash,
+			)
+			if clawErr != nil {
+				return clawErr
+			}
+			if mc {
+				*marginChanged = true
+			}
+			if remainingAbs.IsPositive() {
+				if _, _, offErr := applySiteInviteCrossBucketOffsetTx(
+					tx,
+					siteID,
+					invite.InviterId,
+					inviteeID,
+					remainingAbs.Neg(),
+				); offErr != nil {
+					return offErr
+				}
+			}
+		}
+		return nil
+	}
+	effective := rawComm.Round(8)
+	if !effective.IsPositive() && !batch.base.IsPositive() {
+		return nil
+	}
+	// ModeF-R6-P0-01: Never prematurely consume cross-bucket PendingNegativeUSD before
+	// wallet coverage and observation maturity. When observation_days == 0 and the site
+	// covers the commission, markSiteCommissionCovered immediately invokes
+	// releaseMaturedSiteInviteCoveredRowTx in the same transaction.
+	observationDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
+	status := model.AdtySiteCommissionPendingCoverage
+	if effective.IsZero() {
+		status = model.AdtySiteCommissionAvailable
+	} else if affFound && !aff.SettlementEnabled {
+		status = model.AdtySiteCommissionRiskHeld
+	}
+	raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
+		SiteId:             siteID,
+		InviterId:          invite.InviterId,
+		InviteeId:          inviteeID,
+		TradeNo:            tradeNo,
+		FaceUSD:            batch.base.Round(8),
+		Rate:               rate,
+		AmountUSD:          effective,
+		Status:             status,
+		PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
+		ObservationDays:    observationDays,
+		CreatedAt:          now,
+	})
+	raw.HourSlot = hourSlot
+	raw.RefundableCommissionUSD = &rawComm
+	raw.SettlementBaseAmount = batch.base.Round(8)
+	if err := tx.Create(&raw).Error; err != nil {
+		return err
+	}
+	if effective.IsZero() {
+		return nil
+	}
+	if status == model.AdtySiteCommissionPendingCoverage {
+		mc, coverErr := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false)
+		if mc {
+			*marginChanged = true
+		}
+		if coverErr != nil {
+			return coverErr
+		}
+	}
+	*didSettle = true
+	return nil
 }
 
 func compactSiteInviteHoldIdemBase(prefix, token string) string {
@@ -978,7 +956,14 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		now := time.Now()
 		nowUnix := now.Unix()
 		if row.Status == model.AdtySiteCommissionCovered {
-			if row.AvailableAt > nowUnix {
+			releaseThrough := nowUnix
+			if row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt {
+				releaseThrough, err = referralReleaseCutoffTx(tx, site.Id, now)
+				if err != nil {
+					return err
+				}
+			}
+			if row.AvailableAt > releaseThrough {
 				return common.NewMessage("Commissions in freeze period cannot be released early")
 			}
 			if row.AvailableAt <= 0 {
@@ -1183,6 +1168,9 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 			}).Error; err != nil {
 				return err
 			}
+		}
+		if err := tx.Model(&rawRow).Update("refundable_commission_usd", 0).Error; err != nil {
+			return err
 		}
 		return recordSiteReferralAuditTx(
 			tx, site.Id, "commission_risk_void", row.InviterId, ownerID, reason, ip, ua,
@@ -1478,6 +1466,14 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 				}
 			}
 		}
+		// Only the covered amount survives an administrative partial void.
+		remaining := row.AmountUSD.Sub(newClawed)
+		if rawRow.RefundableCommissionUSD != nil {
+			remaining = decimal.Min(remaining, *rawRow.RefundableCommissionUSD)
+		}
+		if err := tx.Model(&rawRow).Update("refundable_commission_usd", decimal.Max(decimal.Zero, remaining)).Error; err != nil {
+			return err
+		}
 		if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {
 			return err
 		}
@@ -1545,6 +1541,10 @@ func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, comm
 // Affiliates with settlement frozen on their site are skipped until restored.
 // It does not credit personal quota or a second commission account.
 func ReleaseAdtySiteInviteCommissions(now time.Time) error {
+	return releaseAdtySiteInviteCommissionsForSite(now, 0)
+}
+
+func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) error {
 	if model.DB == nil {
 		return nil
 	}
@@ -1563,6 +1563,9 @@ func ReleaseAdtySiteInviteCommissions(now time.Time) error {
 	query := model.DB.Model(&model.ReferralCommission{}).
 		Select("DISTINCT site_id, affiliate_user_id").
 		Where("program_kind = ? AND status = ? AND available_at > 0 AND available_at <= ?", model.ReferralProgramSiteInvite, model.AdtySiteCommissionCovered, nowUnix)
+	if onlySiteID > 0 {
+		query = query.Where("site_id = ?", onlySiteID)
+	}
 	if hasAffiliateTable {
 		query = query.Where(
 			"NOT EXISTS (SELECT 1 FROM referral_affiliates a WHERE a.site_id = referral_commissions.site_id AND a.user_id = referral_commissions.affiliate_user_id AND a.settlement_enabled = ?)",

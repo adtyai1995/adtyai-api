@@ -127,7 +127,7 @@ export function AppHeader({
               <TopNav links={links} />
             </div>
           )}
-          {showNotifications && (
+          {showNotifications && notifications.available && (
             <NotificationPopover
               open={notifications.popoverOpen}
               onOpenChange={notifications.setPopoverOpen}

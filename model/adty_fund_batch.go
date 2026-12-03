@@ -271,9 +271,6 @@ func adtyFundBatchLess(a, b AdtyFundBatch) bool {
 	if a.CreatedAt != b.CreatedAt {
 		return a.CreatedAt < b.CreatedAt
 	}
-	if rankA == 0 && a.Source != b.Source {
-		return a.Source < b.Source
-	}
 	return a.Id < b.Id
 }
 
@@ -350,16 +347,12 @@ func SumAdtyFundBatchRemainingByKindForUsers(userIDs []int) (map[int]AdtyFundBat
 			}
 		}
 	}
-	loc, err := AdtyBusinessLocationStrict(DB)
-	if err != nil {
-		return nil, err
-	}
-	nowUnix := time.Now().In(loc).Unix()
+	nowUnix := time.Now().Unix()
 	for i := range rows {
 		row := rows[i]
 		current := out[row.UserId]
 		current.HasLots = true
-		if row.Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&row, nowUnix, loc) {
+		if row.Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(&row, nowUnix) {
 			out[row.UserId] = current
 			continue
 		}

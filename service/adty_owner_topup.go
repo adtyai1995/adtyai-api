@@ -152,6 +152,18 @@ func resolveAdtyOwnerTopupSiteIDWithStatuses(userID, requestSiteID int, statuses
 }
 
 func AdtyQuoteForPayment(userID, requestSiteID int, group, business string, face int64, method string) (*AdtyQuote, error) {
+	quote, err := AdtyCheckoutQuote(userID, requestSiteID, group, business, face, method)
+	if err == nil && quote.SiteID > 0 && quote.BonusUSD.IsPositive() {
+		err = SiteBonusEarningCovers(quote.SiteID, quote.BonusUSD)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return quote, nil
+}
+
+// Checkout matches an existing reservation first. New orders reserve the gift in their create transaction.
+func AdtyCheckoutQuote(userID, requestSiteID int, group, business string, face int64, method string) (*AdtyQuote, error) {
 	user, _, err := adtyPaymentIdentity(model.DB, userID, false)
 	if err != nil {
 		return nil, err

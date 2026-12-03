@@ -268,6 +268,27 @@ func CanCreditPaymentOrphanEventTx(tx *gorm.DB, orphan *PaymentOrphanEvent, orde
 	return true, nil
 }
 
+// PaymentOrphanAutoClosesOnVerifiedCredit reports whether a later verified
+// credit of the same order may mark this review row as already booked.
+// Amount, method, and status mismatches stay pending so finance can still see
+// the payment that did not match. A channel_deleted_unknown row closes with a
+// verified credit of the same order. Cross-channel callbacks stay pending.
+func PaymentOrphanAutoClosesOnVerifiedCredit(row PaymentOrphanEvent) bool {
+	switch strings.ToLower(strings.TrimSpace(row.EventType)) {
+	case "payment_callback", "payment_query", "team_payment_query", "channel_deleted_unknown":
+	default:
+		return false
+	}
+	errText := strings.ToLower(row.Error)
+	for _, needle := range []error{ErrPaymentAmountMismatch, ErrPaymentMethodMismatch, ErrTopUpStatusInvalid} {
+		msg := strings.ToLower(needle.Error())
+		if msg != "" && strings.Contains(errText, msg) {
+			return false
+		}
+	}
+	return true
+}
+
 // LockPaymentOrphanTx 在事务里锁住一条事件。
 func LockPaymentOrphanTx(tx *gorm.DB, id int64) (*PaymentOrphanEvent, error) {
 	var rows []PaymentOrphanEvent

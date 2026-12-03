@@ -37,8 +37,10 @@ var (
 	adtyOrderToken          = regexp.MustCompile(`[A-Za-z]{0,6}\d{6,}`)
 	adtyWordRunToken        = regexp.MustCompile(`[A-Za-z]+`)
 	adtyCurrencySymbolToken = regexp.MustCompile(`[$¥￥€£]`)
-	adtyNegationSource      = regexp.MustCompile(`不|未|禁止|没有|勿`)
-	adtyNegationTarget      = regexp.MustCompile(`(?i)\b(not|no|never|without|cannot|can['’]t|do not|don['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|won['’]t|wouldn['’]t|shouldn['’]t|couldn['’]t|mustn['’]t|haven['’]t|hasn['’]t|hadn['’]t|unable|unavailable|prohibited|forbidden|invalid|denied|blocked|disallowed|refused|none|neither|nor)\b`)
+	adtyNumberLabel         = regexp.MustCompile(`(?i)\bno\.\s*[a-z]{0,6}\d+`)
+	adtySentenceBreak       = regexp.MustCompile(`[。！？!?；;\n]+|\.(?:\s+|$)`)
+	adtyNegationSource      = regexp.MustCompile(`不|未|禁止|没有|勿|无法|无效|无权|尚无|暂无|拒绝|驳回`)
+	adtyNegationTarget      = regexp.MustCompile(`(?i)\b(not|no|never|without|cannot|can['’]t|do not|don['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|won['’]t|wouldn['’]t|shouldn['’]t|couldn['’]t|mustn['’]t|haven['’]t|hasn['’]t|hadn['’]t|unable|unavailable|prohibited|forbidden|invalid|denied|rejected|declined|blocked|disallowed|refused|none|neither|nor)\b`)
 	adtyHTMLTagPattern      = regexp.MustCompile(`(?i)</?(?:p|br|div|span|strong|b|em|i|u|h[1-6]|ul|ol|li|blockquote|font)\b[^>]*>`)
 
 	adtyProtectedCurrencies = map[string]struct{}{

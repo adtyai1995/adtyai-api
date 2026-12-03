@@ -524,32 +524,35 @@ func IncrementAdtyEpayUnpaidAndMaybeMaintain(channelID int, expectedConfigVersio
 		if current.ConfigVersion != expectedConfigVersion || current.Status == AdtyEpayStatusRevoked {
 			return nil
 		}
-		nextStreak := current.UnpaidStreak + 1
-		effectiveThreshold := threshold
-		if current.UnpaidThreshold > 0 {
-			effectiveThreshold = current.UnpaidThreshold
-		}
-		updates := map[string]any{"unpaid_streak": nextStreak}
-		willMaintain := effectiveThreshold > 0 && nextStreak >= effectiveThreshold && current.Status == AdtyEpayStatusEnabled
-		query := tx.Model(&AdtyEpayChannel{}).Where("id = ? AND config_version = ?", channelID, expectedConfigVersion)
-		if willMaintain {
-			updates["status"] = AdtyEpayStatusMaintenance
-			updates["status_reason"] = AdtyEpayReasonUnpaid
-			query = query.Where("status = ?", AdtyEpayStatusEnabled)
-		}
-		res := query.Updates(updates)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return nil
-		}
-		channelName = current.Name
-		streak = nextStreak
-		movedToMaintenance = willMaintain
-		return nil
+		movedToMaintenance, channelName, streak, err = IncrementAdtyEpayUnpaidTx(tx, &current, threshold)
+		return err
 	})
-	return movedToMaintenance, channelName, streak, err
+	return
+}
+
+// IncrementAdtyEpayUnpaidTx updates a channel the caller has locked for this transition.
+func IncrementAdtyEpayUnpaidTx(tx *gorm.DB, current *AdtyEpayChannel, threshold int) (bool, string, int, error) {
+	nextStreak := current.UnpaidStreak + 1
+	effectiveThreshold := threshold
+	if current.UnpaidThreshold > 0 {
+		effectiveThreshold = current.UnpaidThreshold
+	}
+	updates := map[string]any{"unpaid_streak": nextStreak}
+	willMaintain := effectiveThreshold > 0 && nextStreak >= effectiveThreshold && current.Status == AdtyEpayStatusEnabled
+	query := tx.Model(&AdtyEpayChannel{}).Where("id = ? AND config_version = ?", current.Id, current.ConfigVersion)
+	if willMaintain {
+		updates["status"] = AdtyEpayStatusMaintenance
+		updates["status_reason"] = AdtyEpayReasonUnpaid
+		query = query.Where("status = ?", AdtyEpayStatusEnabled)
+	}
+	res := query.Updates(updates)
+	if res.Error != nil {
+		return false, "", 0, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return false, "", 0, nil
+	}
+	return willMaintain, current.Name, nextStreak, nil
 }
 
 // ApplyAdtyEpayProbeResult atomically persists an Epay probe outcome inside a

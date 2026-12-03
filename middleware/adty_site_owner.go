@@ -101,23 +101,18 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 			fullPath == prefix || strings.HasPrefix(fullPath, prefix+"/")
 	}
 	// Item 2: Account security, auth, step-up verification, and self-deletion.
-	if matchPrefix("/api/user/self") ||
+	if rawPath == "/api/user/self" && (method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete) ||
+		rawPath == "/api/user/self/deletion-code" && method == http.MethodPost ||
+		rawPath == "/api/user/self/delete-precheck" && method == http.MethodGet ||
 		matchPrefix("/api/user/2fa") ||
 		matchPrefix("/api/user/sessions") ||
 		matchPrefix("/api/user/auth") ||
 		matchPrefix("/api/oauth/email/bind") ||
-		rawPath == "/api/user/setting" ||
 		matchPrefix("/api/security") ||
 		matchPrefix("/api/verify") ||
 		rawPath == "/api/status" ||
 		rawPath == "/api/adty/site" ||
 		rawPath == "/api/notice" {
-		return true
-	}
-	// Read-only workspace/inbox/sidebar state.
-	if matchPrefix("/api/adty/notifications") ||
-		matchPrefix("/api/adty/badges") ||
-		(method == http.MethodGet && matchPrefix("/api/adty/workspace")) {
 		return true
 	}
 	// Item 1: Read-only archived site accounting, wallets, ledgers, earnings, orders, settlement sheets.
@@ -127,12 +122,9 @@ func adtyArchivedOwnerPathAllowed(method, rawPath, fullPath string) bool {
 			rawPath == "/api/adty/site/wallet-ledgers" ||
 			matchPrefix("/api/adty/site/earnings") ||
 			rawPath == "/api/adty/site/settlement-sheets" ||
-			rawPath == "/api/adty/site/stats" ||
 			matchPrefix("/api/adty/site/orders") ||
 			matchPrefix("/api/adty/site/withdrawals") ||
-			matchPrefix("/api/adty/site/margin-refunds") ||
-			rawPath == "/api/adty/site/export" ||
-			rawPath == "/api/adty/site/self" {
+			matchPrefix("/api/adty/site/margin-refunds") {
 			return true
 		}
 	}

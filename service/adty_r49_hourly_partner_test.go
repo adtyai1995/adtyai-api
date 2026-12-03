@@ -414,7 +414,7 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	}).Error)
 
 	// Before H1 settles: check real-time pending-hour estimates!
-	estB, err := GetAdtySiteCurrentHourEstimate(siteB.Id)
+	estB, err := getAdtySiteCurrentHourEstimateScoped(siteB.Id, 0, time.Unix(h1EventTime, 0))
 	require.NoError(t, err)
 	assert.True(t, estB.PendingEarningUSD.Equal(decimal.NewFromInt(20)))
 	partnerPendTotal, partnerPendMap, err := GetAdtySitePartnerPendingHourUSD(siteA.Id)

@@ -172,11 +172,11 @@ OpenAI 已于 2026-05-12 下线 DALL·E 2/3；其校验、默认值和倍率保�
 | `param` | `param(path) → any` | Reads a JSON path from the request body (uses gjson); `path` must be a string literal so static AST extraction can freeze it for async settlement |
 | `header` | `header(key) → string` | Reads a request header value; `key` must be a string literal so static AST extraction can freeze it for async settlement |
 | `has` | `has(source, substr) → bool` | Substring check |
-| `hour` | `hour(tz) → int` | Current hour in timezone (0-23) |
-| `minute` | `minute(tz) → int` | Current minute (0-59) |
-| `weekday` | `weekday(tz) → int` | Day of week (0=Sunday, 6=Saturday) |
-| `month` | `month(tz) → int` | Month (1-12) |
-| `day` | `day(tz) → int` | Day of month (1-31) |
+| `hour` | `hour(tz) → int` | Hour 0-23. `tz` is accepted and ignored; the clock is Asia/Shanghai |
+| `minute` | `minute(tz) → int` | Minute 0-59 on the Asia/Shanghai clock |
+| `weekday` | `weekday(tz) → int` | Day of week (0=Sunday, 6=Saturday) on the Asia/Shanghai clock |
+| `month` | `month(tz) → int` | Month 1-12 on the Asia/Shanghai clock |
+| `day` | `day(tz) → int` | Day of month 1-31 on the Asia/Shanghai clock |
 | `max` | `max(a, b) → float64` | Math max |
 | `min` | `min(a, b) → float64` | Math min |
 | `abs` | `abs(x) → float64` | Absolute value |

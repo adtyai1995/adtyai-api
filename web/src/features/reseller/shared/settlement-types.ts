@@ -55,9 +55,9 @@ export type SettlementSheet = {
   day_end: number
   event_watermark?: number
   batch_id?: string
-  topup_face_usd: string
-  paid_usd: string
-  paid_by_currency: string
+  topup_face_usd?: string
+  paid_usd?: string
+  paid_by_currency?: string
   consumption_usd: string
   supply_cost_usd: string
   spread_usd: string

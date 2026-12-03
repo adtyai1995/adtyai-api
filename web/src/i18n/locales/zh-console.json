@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Transfer detected. Waiting for confirmation.": "已检测到转账，正在等待链上确认。",
     "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"": "\"default\": \"us-central1\", \"claude-3-5-sonnet-20240620\": \"europe-west1\"",
     "(ID: {{id}})": "（ID：{{id}}）",
     "(Leave empty to dissolve tag)": "（留空以删除标签）",
@@ -1525,7 +1526,7 @@
     "Credited to your balance right away, no fee.": "立即转入余额，不收手续费。",
     "Crediting a payment requires a fresh verification.": "给这笔支付入账需要重新验证身份。",
     "Crediting site margin directly requires a fresh verification.": "直接向分站保证金入账需要重新完成安全验证。",
-    "Credits the site margin wallet directly and opens a new 90% margin cycle without touching any main-site customer wallet. Excess margin above the site level deposit floor can also be used by the owner to issue customer redemption codes.": "直接向该分站保证金钱包入账并开启新的 90% 保证金周期，不改动任何主站客户钱包。超出当前分站等级底线的超额保证金也可供站长发行客户兑换码。",
+    "Credits the site margin wallet directly. A new 90% margin cycle opens only after qualified top-ups in the same cycle reach at least 10% of the cycle tier. It does not touch any main-site customer wallet. Excess margin above the site level deposit floor can also be used by the owner to issue customer redemption codes.": "直接向该分站保证金钱包入账。同一周期内合格补缴累计达到当前周期档位的 10% 才开启新一轮 90% 保证金周期，不改动任何主站客户钱包。超出当前分站等级底线的超额保证金也可供站长发行客户兑换码。",
     "Cross-group retry": "跨分组重试",
     "Cumulative customer net top-up principal": "累计客户净充值本金",
     "Cumulative external reversal amount": "累计外部冲正金额",
@@ -4251,7 +4252,7 @@
     "Page redirect (submit.php)": "页面跳转 (submit.php)",
     "Page {{page}} of {{totalPages}}, {{total}} tickets total": "第 {{page}}/{{totalPages}} 页，共 {{total}} 个工单",
     "Paid amount": "实付金额",
-    "Paid amount credits the site margin wallet and opens a new 90% margin cycle. No bonus or customer balance applies.": "实付金额直接计入分站保证金钱包并开启新一轮 90% 保证金周期，不发放赠送，也不计入客户余额。",
+    "Paid amount credits the site margin wallet. A new 90% margin cycle opens only after qualified top-ups in the same cycle reach at least 10% of the cycle tier. No bonus or customer balance applies.": "实付金额直接计入分站保证金钱包。同一周期内合格补缴累计达到当前周期档位的 10% 才开启新一轮 90% 保证金周期，不发放赠送，也不计入客户余额。",
     "Paid amount differs": "实付金额不符",
     "Paid consumption": "实付消费",
     "Paid in USD": "美元实付",
@@ -6427,7 +6428,7 @@
     "Tiered pricing": "阶梯计费",
     "Time Granularity": "时间粒度",
     "Time between scheduled channel checks": "定时渠道检查的执行间隔",
-    "Time functions use the timezone written in the expression.": "时间函数使用表达式中指定的时区。",
+    "Time functions always use Asia/Shanghai. A timezone written in the expression does not move the clock.": "时间函数一律按北京时间计算。表达式里写的时区不会改动时钟。",
     "Time left": "剩余时间",
     "Time range": "时间范围",
     "Time window for rate limiting": "速率限制的时间窗口",

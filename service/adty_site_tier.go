@@ -85,9 +85,10 @@ func downgradeMarginCycleTierTx(tx *gorm.DB, siteIDs []int, newDeposit decimal.D
 
 // upgradeMarginCycleTierTx synchronizes a margin wallet's cycle_tier_usd upward when
 // a site moves to a higher deposit tier (P1-15):
-//   - Case A: If no cycle has ever been opened (cycle_tier_usd <= 0 && cycle_number == 0)
-//     and current free net margin balance (balance - frozen_usd - excess_frozen_usd) >= newDeposit,
-//     atomically open cycle #1 at newDeposit.
+//   - Case A: A never-opened cycle (cycle_tier_usd <= 0 && cycle_number == 0) stays
+//     closed. Parked free balance is not a qualified top-up. The cycle opens only in
+//     applyAdtySiteWalletChangeTx, when same-cycle qualified credits reach 0.1*T or a
+//     stacked qualified credit leaves the post-freeze net balance at or above T.
 //   - Case B: If a cycle already exists (cycle_tier_usd > 0 or cycle_number > 0) and
 //     newDeposit > cycle_tier_usd, raise cycle_tier_usd to newDeposit while strictly
 //     preserving cycle_used_usd and cycle_carry_frozen_usd so tier changes can never
@@ -95,9 +96,6 @@ func downgradeMarginCycleTierTx(tx *gorm.DB, siteIDs []int, newDeposit decimal.D
 func upgradeMarginCycleTierTx(tx *gorm.DB, siteID int, newDeposit decimal.Decimal, now int64) error {
 	if tx == nil || siteID <= 0 || !newDeposit.IsPositive() {
 		return nil
-	}
-	if now <= 0 {
-		now = time.Now().Unix()
 	}
 	var w model.AdtySiteWallet
 	res := model.AdtyLockForUpdate(tx).
@@ -111,25 +109,10 @@ func upgradeMarginCycleTierTx(tx *gorm.DB, siteID int, newDeposit decimal.Decima
 		return nil
 	}
 	if !w.CycleTierUSD.IsPositive() && w.CycleNumber == 0 {
-		netFree := w.Balance.Sub(w.FrozenUSD).Sub(w.ExcessFrozenUSD)
-		if netFree.GreaterThanOrEqual(newDeposit) {
-			return tx.Model(&model.AdtySiteWallet{}).
-				Where("id = ?", w.Id).
-				Updates(map[string]any{
-					"cycle_tier_usd":                 newDeposit,
-					"cycle_number":                   int64(1),
-					"cycle_started_at":               now,
-					"cycle_initial_usd":              w.Balance,
-					"cycle_used_usd":                 decimal.Zero,
-					"cycle_carry_frozen_usd":         w.FrozenUSD,
-					"cycle_external_topup_accum_usd": decimal.Zero,
-				}).Error
-		}
 		return nil
 	}
 	if (w.CycleTierUSD.IsPositive() || w.CycleNumber > 0) && newDeposit.GreaterThan(w.CycleTierUSD) {
-		qualifyingMargin := w.Balance.Sub(w.ExcessFrozenUSD)
-		if qualifyingMargin.GreaterThanOrEqual(newDeposit) {
+		if w.Balance.GreaterThanOrEqual(newDeposit) {
 			return tx.Model(&model.AdtySiteWallet{}).
 				Where("id = ?", w.Id).
 				Update("cycle_tier_usd", newDeposit).Error
@@ -656,20 +639,14 @@ func loadAdtySiteTierStatsTx(tx *gorm.DB, siteID int) (AdtySiteTierStats, error)
 		return stats, tblErr
 	} else if hasAccountTable {
 		var marginWallet model.AdtySiteWallet
-		marginRes := tx.Select("balance", "excess_frozen_usd").
+		marginRes := tx.Select("balance").
 			Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, siteID, model.AdtySiteWalletMargin).
 			Limit(1).Find(&marginWallet)
 		if marginRes.Error != nil {
 			return stats, marginRes.Error
 		}
 		if marginRes.RowsAffected > 0 {
-			// P1-16: Deduct excess-margin voucher holds (ExcessFrozenUSD) from qualifying
-			// margin balance while keeping regular 90% cycle business holds (FrozenUSD) intact.
-			effectiveMargin := marginWallet.Balance.Sub(marginWallet.ExcessFrozenUSD)
-			if effectiveMargin.IsNegative() {
-				effectiveMargin = decimal.Zero
-			}
-			stats.MarginBalanceUSD = effectiveMargin
+			stats.MarginBalanceUSD = decimal.Max(decimal.Zero, marginWallet.Balance)
 		}
 	}
 	return stats, nil

@@ -68,7 +68,7 @@ function isOrderExpiredAt(
   order: AdtyOrder | undefined,
   nowSeconds: number
 ): boolean {
-  if (!order) return false
+  if (!order || order.confirming) return false
   if (order.status === 'expired') return true
   const expireAt = order.ext?.expire_at ?? 0
   return order.status === 'pending' && expireAt > 0 && nowSeconds >= expireAt
@@ -153,7 +153,7 @@ export function usePaymentOrderLifecycle(
     ext?.expire_at && ext.expire_at > 0 ? ext.expire_at : undefined
   const now = useNowSeconds(status === 'pending', expireAt)
   const expired = isOrderExpiredAt(order, now)
-  const isActivePending = status === 'pending' && !expired
+  const isActivePending = status === 'pending' && !expired && !order?.confirming
 
   const { refetch } = orderQuery
   // Once local countdown hits expire_at while server still reported pending,

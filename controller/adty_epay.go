@@ -18,7 +18,7 @@ import (
 // 易支付多通道下单和回调（任务 5.2）。
 
 var (
-	adtyEpayMaxAttempts            = service.AdtyEpayMaxPickAttempts
+	adtyEpayMaxAttempts             = service.AdtyEpayMaxPickAttempts
 	errAdtyEpayCrossChannelMismatch = errors.New("order belongs to another channel")
 )
 
@@ -57,7 +57,7 @@ func RequestAdtyEpayPay(c *gin.Context) {
 	}
 	req.Device = service.AdtyNormalizeCheckoutDevice(req.Device)
 	userID := c.GetInt("id")
-	quote, err := service.AdtyQuoteForPayment(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Method)
+	quote, err := service.AdtyCheckoutQuote(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Method)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -214,29 +214,21 @@ func RequestAdtyEpayPay(c *gin.Context) {
 // adtyEpayCallbackParams 读回调参数：GET 读 query；POST 优先读 PostForm，若为空则安全回退读取 URL query（C-P1-05）。
 // 任一参数名重复出现（HTTP Parameter Pollution）时直接拒绝返回 ok=false。
 func adtyEpayCallbackParams(c *gin.Context) (map[string]string, bool) {
-	params := map[string]string{}
-	if c.Request.Method == http.MethodPost {
-		if err := c.Request.ParseForm(); err == nil {
-			for key, values := range c.Request.PostForm {
-				if len(values) > 1 {
-					return nil, false
-				}
-				if len(values) == 1 {
-					params[key] = values[0]
-				}
-			}
-		}
-		if len(params) > 0 {
-			return params, true
-		}
+	if err := c.Request.ParseForm(); err != nil {
+		return nil, false
 	}
-	for key, values := range c.Request.URL.Query() {
-		if len(values) > 1 {
+	for _, values := range c.Request.Form {
+		if len(values) != 1 {
 			return nil, false
 		}
-		if len(values) == 1 {
-			params[key] = values[0]
-		}
+	}
+	fields := c.Request.Form
+	if len(c.Request.PostForm) > 0 {
+		fields = c.Request.PostForm
+	}
+	params := make(map[string]string, len(fields))
+	for name, values := range fields {
+		params[name] = values[0]
 	}
 	return params, true
 }

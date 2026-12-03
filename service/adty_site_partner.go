@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/hmac"
 	"encoding/base64"
 	"errors"
@@ -271,10 +272,7 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 	}
 
 	ownerUsername := strings.TrimSpace(input.OwnerUsername)
-	if len(ownerUsername) < 3 || len(ownerUsername) > 20 || strings.Contains(ownerUsername, "@") || !model.ValidateUsernameNoControl(ownerUsername) {
-		return nil, "", common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
-	}
-	if err := common.Validate.StructPartial(&model.User{Username: ownerUsername}, "Username"); err != nil {
+	if !validAdtyNewOwnerUsername(ownerUsername) {
 		return nil, "", common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
 	}
 	if err := common.ValidateNewAccountPassword(input.OwnerPassword); err != nil {
@@ -942,43 +940,114 @@ func ApproveAdtyPartnerLeadWithAudit(leadID int64, operatorID int, input AdtyPar
 	if err != nil {
 		return nil, "", false, err
 	}
-	if !replayed {
-		if ownerEmail := model.NormalizeEmail(lead.OwnerEmail); ownerEmail != "" && AdtySendSiteEmailAsync != nil {
-			siteHost := AdtySiteDisplayHost(site)
-			siteURL := AdtySitePublicBaseURL(site)
-			apiURL := strings.TrimSpace(AdtySiteAPIBaseURL(site))
-			if apiURL == "" && model.DB != nil {
-				var apiDomain model.AdtySiteDomain
-				if res := model.DB.Select("hostname").
-					Where("site_id = ? AND role = ? AND status <> ?", site.Id, model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainRemoved).
-					Order("id ASC").Limit(1).Find(&apiDomain); res.Error == nil && res.RowsAffected > 0 && strings.TrimSpace(apiDomain.Hostname) != "" {
-					apiURL = adtyScheme() + "://" + strings.TrimSpace(apiDomain.Hostname)
-				}
-			}
-			apiLine := "API 域名 / API Domain: 请在站长后台查看或绑定自定义 API 域名 / View or configure an API domain in the owner console"
-			if apiURL != "" {
-				apiLine = fmt.Sprintf("API 域名 / API Domain: %s", apiURL)
-			}
-			brandName := AdtyBrandFor(nil).Name
-			subject := fmt.Sprintf("%s：分站申请已审核通过 / Reseller Site Application Approved", brandName)
-			msg := AdtyMailMessage{
-				Title: "分站申请已审核通过 / Reseller Site Application Approved",
-				Intro: fmt.Sprintf("恭喜！您的分站合作申请 #%d 已审核通过并开通。/ Congratulations! Your reseller site application #%d has been approved and provisioned.", lead.Id, lead.Id),
-				Paragraphs: []string{
-					fmt.Sprintf("站点访问域名 / Site Domain: %s (%s)", siteHost, siteURL),
-					apiLine,
-					fmt.Sprintf("登录用户名 / Owner Username: %s", lead.OwnerUsername),
-					"请使用您提交申请时设置的密码登录管理控制台，并建议首次登录后立即开启两步验证（2FA）以保障账号安全。",
-					"Please sign in to the management console using the password you set during application, and enable two-factor authentication (2FA) immediately after signing in.",
-				},
-				ActionLabel: "登录分站控制台 / Sign in to Site Console",
-				ActionURL:   strings.TrimRight(siteURL, "/") + "/sign-in",
-				Footnote:    "出于安全考虑，本邮件不包含您的密码。如非本人申请请联系平台管理员。/ For your security, this email does not contain your password. Contact the platform administrator if you did not submit this application.",
-			}
-			AdtySendSiteEmailAsync(nil, subject, ownerEmail, AdtyRenderMail(nil, msg))
-		}
-	}
+	flushPartnerReviewMail(model.DB, lead.Id)
 	return site, eventID, replayed, nil
+}
+
+// The review transaction records the obligation. A stable delivery key makes retry
+// safe even if the process exits after enqueue and before clearing the pending flag.
+var enqueuePartnerReviewMail = func(db *gorm.DB, req AdtySystemEmailRequest) error {
+	_, err := enqueueAdtySystemEmailOnDB(db, req)
+	return err
+}
+
+func retryPartnerReviewMail(ctx context.Context, _ int64) {
+	db := model.DB.WithContext(ctx)
+	var ids []int64
+	if err := db.Model(&model.AdtyPartnerLead{}).Where("review_mail_pending = ?", true).Order("id").Limit(200).Pluck("id", &ids).Error; err != nil {
+		common.SysError(common.LogText("load pending partner review mail: %s", err))
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		flushPartnerReviewMail(db, id)
+	}
+}
+
+func flushPartnerReviewMail(db *gorm.DB, id int64) {
+	if err := queuePartnerReviewMail(db, id); err != nil {
+		common.SysError(common.LogText("queue partner review mail %d: %s", id, err))
+	}
+}
+
+func queuePartnerReviewMail(db *gorm.DB, id int64) error {
+	var lead model.AdtyPartnerLead
+	res := db.Where("id = ? AND review_mail_pending = ?", id, true).Limit(1).Find(&lead)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return res.Error
+	}
+	var subject string
+	var msg AdtyMailMessage
+	switch lead.Status {
+	case model.AdtyPartnerLeadStatusApproved:
+		site := &model.AdtySite{}
+		if err := db.First(site, lead.OpenedSiteId).Error; err != nil {
+			return err
+		}
+		siteHost := AdtySiteDisplayHost(site)
+		siteURL := AdtySitePublicBaseURL(site)
+		apiURL := strings.TrimSpace(AdtySiteAPIBaseURL(site))
+		if apiURL == "" {
+			var apiDomain model.AdtySiteDomain
+			if res := db.Select("hostname").
+				Where("site_id = ? AND role = ? AND status <> ?", site.Id, model.AdtySiteDomainRoleBaseURL, model.AdtySiteDomainRemoved).
+				Order("id ASC").Limit(1).Find(&apiDomain); res.Error == nil && res.RowsAffected > 0 && strings.TrimSpace(apiDomain.Hostname) != "" {
+				apiURL = adtyScheme() + "://" + strings.TrimSpace(apiDomain.Hostname)
+			}
+		}
+		apiLine := "API 域名 / API Domain: 请在站长后台查看或绑定自定义 API 域名 / View or configure an API domain in the owner console"
+		if apiURL != "" {
+			apiLine = fmt.Sprintf("API 域名 / API Domain: %s", apiURL)
+		}
+		brandName := AdtyBrandFor(nil).Name
+		subject = fmt.Sprintf("%s：分站申请已审核通过 / Reseller Site Application Approved", brandName)
+		msg = AdtyMailMessage{
+			Title: "分站申请已审核通过 / Reseller Site Application Approved",
+			Intro: fmt.Sprintf("恭喜！您的分站合作申请 #%d 已审核通过并开通。/ Congratulations! Your reseller site application #%d has been approved and provisioned.", lead.Id, lead.Id),
+			Paragraphs: []string{
+				fmt.Sprintf("站点访问域名 / Site Domain: %s (%s)", siteHost, siteURL),
+				apiLine,
+				fmt.Sprintf("登录用户名 / Owner Username: %s", lead.OwnerUsername),
+				"请使用您提交申请时设置的密码登录管理控制台，并建议首次登录后立即开启两步验证（2FA）以保障账号安全。",
+				"Please sign in to the management console using the password you set during application, and enable two-factor authentication (2FA) immediately after signing in.",
+			},
+			ActionLabel: "登录分站控制台 / Sign in to Site Console",
+			ActionURL:   strings.TrimRight(siteURL, "/") + "/sign-in",
+			Footnote:    "出于安全考虑，本邮件不包含您的密码。如非本人申请请联系平台管理员。/ For your security, this email does not contain your password. Contact the platform administrator if you did not submit this application.",
+		}
+	case model.AdtyPartnerLeadStatusRejected:
+		brandName := AdtyBrandFor(nil).Name
+		safeNote := redactAdtySecrets(lead.ReviewNote)
+		paragraphs := []string{
+			fmt.Sprintf("很遗憾，您的分站合作申请 #%d 未能通过审核。", lead.Id),
+			fmt.Sprintf("Unfortunately, your reseller site application #%d was not approved.", lead.Id),
+		}
+		if safeNote != "" {
+			paragraphs = append(paragraphs, fmt.Sprintf("审核说明 / Review Note: %s", safeNote))
+		}
+		subject = fmt.Sprintf("%s：分站申请未通过审核 / Reseller Site Application Rejected", brandName)
+		msg = AdtyMailMessage{
+			Title:      "分站申请未通过审核 / Reseller Site Application Rejected",
+			Intro:      "感谢您关注并提交分站合作申请。/ Thank you for your interest and application.",
+			Paragraphs: paragraphs,
+			Footnote:   "如有疑问，请联系平台管理员或完善资料后重新提交申请。/ If you have questions, please contact the platform administrator or submit a new application.",
+		}
+	default:
+		return fmt.Errorf("unexpected partner review status %q", lead.Status)
+	}
+	req := AdtySystemEmailRequest{
+		EventKey:  fmt.Sprintf("partner-review:%d:%s", id, lead.Status),
+		Category:  AdtySystemEmailCategoryOrderNotice,
+		Recipient: lead.OwnerEmail,
+		Subject:   subject,
+		Content:   AdtyRenderMail(nil, msg),
+	}
+	if err := enqueuePartnerReviewMail(db, req); err != nil {
+		return err
+	}
+	return db.Model(&lead).Update("review_mail_pending", false).Error
 }
 
 // RejectAdtyPartnerLead rejects a pending partner lead and records an admin audit entry.
@@ -1007,6 +1076,7 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 		}
 		oldStatus := lead.Status
 		updates := map[string]any{
+			"review_mail_pending": strings.TrimSpace(lead.OwnerEmail) != "",
 			"status":              model.AdtyPartnerLeadStatusRejected,
 			"reviewed_by":         operatorID,
 			"reviewed_at":         now,
@@ -1039,25 +1109,7 @@ func RejectAdtyPartnerLeadWithAudit(leadID int64, operatorID int, reviewNote str
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
-	if ownerEmail := model.NormalizeEmail(lead.OwnerEmail); ownerEmail != "" && AdtySendSiteEmailAsync != nil {
-		brandName := AdtyBrandFor(nil).Name
-		safeNote := redactAdtySecrets(note)
-		paragraphs := []string{
-			fmt.Sprintf("很遗憾，您的分站合作申请 #%d 未能通过审核。", lead.Id),
-			fmt.Sprintf("Unfortunately, your reseller site application #%d was not approved.", lead.Id),
-		}
-		if safeNote != "" {
-			paragraphs = append(paragraphs, fmt.Sprintf("审核说明 / Review Note: %s", safeNote))
-		}
-		subject := fmt.Sprintf("%s：分站申请未通过审核 / Reseller Site Application Rejected", brandName)
-		msg := AdtyMailMessage{
-			Title:      "分站申请未通过审核 / Reseller Site Application Rejected",
-			Intro:      "感谢您关注并提交分站合作申请。/ Thank you for your interest and application.",
-			Paragraphs: paragraphs,
-			Footnote:   "如有疑问，请联系平台管理员或完善资料后重新提交申请。/ If you have questions, please contact the platform administrator or submit a new application.",
-		}
-		AdtySendSiteEmailAsync(nil, subject, ownerEmail, AdtyRenderMail(nil, msg))
-	}
+	flushPartnerReviewMail(model.DB, lead.Id)
 	lead.OwnerPasswordHash = ""
 	return &lead, eventID, nil
 }
@@ -3223,4 +3275,10 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 		}
 	}
 	return items, total, nil
+}
+
+func validAdtyNewOwnerUsername(name string) bool {
+	length := utf8.RuneCountInString(name)
+	return utf8.ValidString(name) && length >= 3 && length <= 20 && model.ValidateUsernameNoControl(name) &&
+		common.Validate.StructPartial(&model.User{Username: name}, "Username") == nil
 }

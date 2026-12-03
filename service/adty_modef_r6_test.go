@@ -190,7 +190,7 @@ func TestModeF_R6_P1_01_DelayedCoverageMaturityNetsPendingNegativeAndReleasesHol
 		Domain: model.AdtyAccountDomainSiteOwner, SiteId: site.Id, Kind: model.AdtySiteWalletMargin, Balance: decimal.Zero,
 	}).Error)
 
-	// Day 0 pending_coverage commission ($50, 7d observation -> already matured on Day 8).
+	// Day 0 pending_coverage commission. Observation starts at coverage, not at creation.
 	comm := &model.ReferralCommission{
 		ProgramKind:      model.ReferralProgramSiteInvite,
 		SiteId:           site.Id,
@@ -212,21 +212,17 @@ func TestModeF_R6_P1_01_DelayedCoverageMaturityNetsPendingNegativeAndReleasesHol
 		PendingNegativeUSD: decimal.NewFromInt(40), TotalNegativeUSD: decimal.NewFromInt(40),
 	}).Error)
 
-	// Day 8: ResumeAdtySiteInviteCoverage covers C2 AND immediately nets $40 debt + releases $40 hold!
+	// Day 8: covering a row created 8 days ago must still keep the 7-day freeze.
 	require.NoError(t, ResumeAdtySiteInviteCoverage(site.Id, time.Unix(now, 0)))
 
 	negAfter, err := GetAdtySiteInvitePendingNegativeUSD(site.Id, 96021)
 	require.NoError(t, err)
-	assert.True(t, negAfter.IsZero(), "matured delayed coverage MUST net $40 PendingNegativeUSD to 0, got %s", negAfter)
+	assert.True(t, negAfter.Equal(decimal.NewFromInt(40)), "delayed coverage must not net pending negative before the observation clock ends, got %s", negAfter)
 
 	var gotComm model.ReferralCommission
 	require.NoError(t, db.First(&gotComm, comm.Id).Error)
-	assert.Equal(t, model.AdtySiteCommissionAvailable, gotComm.Status)
-	assert.True(t, gotComm.OffsetAppliedUSD.Equal(decimal.NewFromInt(40)), "expected offset_applied_usd=40, got %s", gotComm.OffsetAppliedUSD)
-	assert.True(t, gotComm.ClawedUSD.Equal(decimal.NewFromInt(40)), "expected clawed_usd=40, got %s", gotComm.ClawedUSD)
-	assert.True(t, gotComm.EarningsHoldUSD.Equal(decimal.NewFromInt(10)), "only net $10 hold should remain frozen, got %s", gotComm.EarningsHoldUSD)
-
-	var earnings model.AdtySiteWallet
-	require.NoError(t, db.Where("domain = ? AND owner_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletEarnings).First(&earnings).Error)
-	assert.True(t, earnings.FrozenUSD.Equal(decimal.NewFromInt(10)), "owner wallet frozen_usd must release $40 leaving $10, got %s", earnings.FrozenUSD)
+	assert.Equal(t, model.AdtySiteCommissionCovered, gotComm.Status)
+	assert.Equal(t, now+7*86400, gotComm.AvailableAt)
+	assert.True(t, gotComm.OffsetAppliedUSD.IsZero(), "offset must wait for hourly release, got %s", gotComm.OffsetAppliedUSD)
+	assert.True(t, gotComm.ClawedUSD.IsZero(), "clawback must wait for hourly release, got %s", gotComm.ClawedUSD)
 }

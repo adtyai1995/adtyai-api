@@ -39,7 +39,7 @@ func RequestBEpusdtPay(c *gin.Context) {
 		return
 	}
 	userID := c.GetInt("id")
-	quote, err := service.AdtyQuoteForPayment(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Chain)
+	quote, err := service.AdtyCheckoutQuote(userID, service.AdtyRequestSiteID(c), c.GetString("group"), req.Business, req.Amount, req.Chain)
 	if err != nil {
 		common.ApiError(c, err)
 		return

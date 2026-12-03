@@ -68,7 +68,6 @@ export function OpenSiteOwnerSection(props: {
           <Input
             id={`${fieldId}-owner-username`}
             value={props.ownerUsername}
-            maxLength={20}
             autoComplete='off'
             placeholder='partner_admin'
             aria-invalid={props.usernameError !== ''}
@@ -78,7 +77,7 @@ export function OpenSiteOwnerSection(props: {
             <p className='text-destructive text-xs'>{props.usernameError}</p>
           ) : (
             <p className='text-muted-foreground text-xs'>
-              {t('3 to 20 characters (letters, digits, _, ., -, no @)')}
+              {t('3–20 characters, no @')}
             </p>
           )}
         </div>

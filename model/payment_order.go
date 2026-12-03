@@ -160,6 +160,8 @@ func (order *PaymentOrder) ValidOwnerMarginCredit() bool {
 
 // PaymentOrderView 是用户和后台看到的单笔支付订单 JSON 视图（100% 兼容原顶层 + ext 结构）。
 type PaymentOrderView struct {
+	Confirming bool `json:"confirming,omitempty"`
+
 	Id              int64           `json:"id"`
 	UserId          int             `json:"user_id"`
 	Amount          int64           `json:"amount"`
@@ -211,6 +213,19 @@ func (order *PaymentOrder) PopulateSubmitForm() {
 	}
 }
 
+// IsConfirmingTransfer keeps a detected chain transfer out of the payable UI until settlement.
+func (order *PaymentOrder) IsConfirmingTransfer() bool {
+	if order == nil || order.Provider != PaymentProviderAdtyBEpusdt || order.Status != common.TopUpStatusPending {
+		return false
+	}
+	for _, event := range order.PaymentEvents {
+		if event.Outcome == "confirming" && (event.Source == AdtyPaymentSourceCallback || event.Source == AdtyPaymentSourceQuery) {
+			return true
+		}
+	}
+	return false
+}
+
 // View projects a single payment_orders row into the API response shape without joins.
 func (order *PaymentOrder) View() PaymentOrderView {
 	if order == nil {
@@ -229,7 +244,14 @@ func (order *PaymentOrder) View() PaymentOrderView {
 	if moneyExact.IsZero() && copied.FaceUSD.IsPositive() {
 		moneyExact = copied.FaceUSD
 	}
+	confirming := order.IsConfirmingTransfer()
+	if confirming {
+		copied.PayURL = ""
+		copied.PayAddress = ""
+		copied.QRCode = ""
+	}
 	return PaymentOrderView{
+		Confirming:      confirming,
 		Id:              copied.Id,
 		UserId:          copied.UserId,
 		Amount:          copied.FaceUSD.IntPart(),
@@ -371,8 +393,14 @@ var AdtyBeforeExpireReleaseTx func(tx *gorm.DB, order *PaymentOrder, now int64) 
 // PaymentOrderIsExpired reports whether order has passed its payment deadline at now,
 // falling back to provider timeout from CreatedAt for legacy rows whose ExpireAt is 0.
 func PaymentOrderIsExpired(order *PaymentOrder, now int64) bool {
+	deadline := order.PaymentDeadline()
+	return deadline > 0 && deadline <= now
+}
+
+// PaymentDeadline includes the provider timeout for older orders with no stored expiry.
+func (order *PaymentOrder) PaymentDeadline() int64 {
 	if order == nil {
-		return false
+		return 0
 	}
 	deadline := order.ExpireAt
 	if deadline == 0 && order.CreatedAt > 0 {
@@ -392,7 +420,7 @@ func PaymentOrderIsExpired(order *PaymentOrder, now int64) bool {
 			deadline = order.CreatedAt + seconds
 		}
 	}
-	return deadline > 0 && deadline <= now
+	return deadline
 }
 
 // AdtyPrepareTopUpGiftOnCreditTx runs inside the credit transaction with the
@@ -522,6 +550,13 @@ func escapeAdtySQLLike(raw string) string {
 	return escapeAdtySQLLikeRaw(strings.ToLower(strings.TrimSpace(raw)))
 }
 
+func personalWalletTopupOrders(query *gorm.DB) *gorm.DB {
+	return query.Where(
+		"COALESCE(team_id, 0) = 0 AND COALESCE(business, '') IN ('', ?) AND NOT (COALESCE(provider, '') = ? AND COALESCE(method, '') = ?)",
+		AdtyBusinessWalletTopup, AdtyVoucherProvider, AdtyVoucherPurposeSiteMargin,
+	)
+}
+
 // ListUserPaymentOrdersFiltered returns paginated user payment orders with all
 // business, status, method, scene, trade_no, keyword, and timestamp filters applied in SQL.
 func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) ([]PaymentOrderView, int64, error) {
@@ -549,10 +584,7 @@ func ListUserPaymentOrdersFiltered(userID int, filter AdtyUserTopUpListFilter) (
 	if !strings.EqualFold(business, "all") && business != "" {
 		switch business {
 		case AdtyBusinessWalletTopup:
-			base = base.Where(
-				"COALESCE(team_id, 0) = 0 AND COALESCE(business, '') IN ('', ?) AND NOT (COALESCE(provider, '') = ? AND COALESCE(method, '') = ?)",
-				AdtyBusinessWalletTopup, AdtyVoucherProvider, AdtyVoucherPurposeSiteMargin,
-			)
+			base = personalWalletTopupOrders(base)
 		case AdtyBusinessOwnerMarginTopup:
 			base = base.Where(
 				"(business = ? OR (provider = ? AND method = ?))",

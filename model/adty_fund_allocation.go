@@ -209,8 +209,7 @@ func allocateAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, 
 		}
 		remaining -= take
 	}
-	var loc *time.Location
-	var nowUnix int64
+	nowUnix := time.Now().Unix()
 	for _, batch := range batches {
 		if remaining <= 0 {
 			break
@@ -221,14 +220,8 @@ func allocateAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, 
 		if batch.Status == AdtyFundBatchStatusExpired {
 			continue
 		}
-		if batch.IsExpiringGift() && batch.ExpiresAt != nil && *batch.ExpiresAt > 0 {
-			if loc == nil {
-				loc = AdtyBusinessLocation(tx)
-				nowUnix = time.Now().In(loc).Unix()
-			}
-			if isAdtyFundBatchExpiredAt(&batch, nowUnix, loc) {
-				continue
-			}
+		if isAdtyFundBatchExpiredAt(&batch, nowUnix) {
+			continue
 		}
 		available := batch.Remaining - heldByBatch[batch.Id]
 		if available <= 0 {
@@ -268,14 +261,8 @@ func allocateAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, 
 			if batches[i].Status == AdtyFundBatchStatusExpired {
 				continue
 			}
-			if batches[i].IsExpiringGift() && batches[i].ExpiresAt != nil && *batches[i].ExpiresAt > 0 {
-				if loc == nil {
-					loc = AdtyBusinessLocation(tx)
-					nowUnix = time.Now().In(loc).Unix()
-				}
-				if isAdtyFundBatchExpiredAt(&batches[i], nowUnix, loc) {
-					continue
-				}
+			if isAdtyFundBatchExpiredAt(&batches[i], nowUnix) {
+				continue
 			}
 			lotTotal += batches[i].Remaining
 		}
@@ -293,7 +280,7 @@ func allocateAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, 
 		//
 		// 这么写是因为原来那句「覆盖两种正当情形」把边界说大了一圈，而它正是
 		// 讨论 drift 的前提。
-		effectiveBalanceBefore, err := adtyEffectiveLegacyBalanceTx(tx, userID, balanceBefore, batches, heldByBatch, loc, nowUnix)
+		effectiveBalanceBefore, err := adtyEffectiveLegacyBalanceTx(tx, userID, balanceBefore, batches, heldByBatch, nowUnix)
 		if err != nil {
 			return err
 		}
@@ -762,11 +749,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 	if !hasAllocTable || !hasBatchTable {
 		return nil, 0, nil
 	}
-	bizLoc, err := AdtyBusinessLocationStrict(tx)
-	if err != nil {
-		return nil, 0, err
-	}
-	nowUnix := time.Now().In(bizLoc).Unix()
+	nowUnix := time.Now().Unix()
 	var shares []AdtyFundAllocation
 	if err := lockForUpdate(tx).
 		Where("user_id = ? AND operation_id IN ? AND settled > 0", userID, sources).
@@ -797,7 +780,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			batch = &batches[0]
 		}
 		expiredExpiringGift := batch != nil && batch.IsExpiringGift() &&
-			(batch.Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(batch, nowUnix, bizLoc))
+			(batch.Status == AdtyFundBatchStatusExpired || isAdtyFundBatchExpiredAt(batch, nowUnix))
 		if expiredExpiringGift {
 			// S03-P1-02: Never resurrect expired time-limited gift balances on refund.
 			skippedExpiredQuota += giveBack
@@ -835,6 +818,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			}
 			principalDeltas = append(principalDeltas, AdtyPrincipalBatchDelta{
 				BatchId: batch.Id, SiteId: siteID, Source: batch.Source, Quota: -giveBack,
+				OriginalOperation: shares[i].OperationId,
 			})
 		} else if !expiredExpiringGift && isAdtyBonusBatchKind(shares[i].Kind) && shares[i].Source != "" && batch != nil && !batch.IsExpiringGift() {
 			bonusBySource[shares[i].Source] += giveBack

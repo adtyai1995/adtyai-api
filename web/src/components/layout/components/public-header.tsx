@@ -83,7 +83,7 @@ export function PublicHeader(props: PublicHeaderProps) {
     siteName: customSiteName,
     homeUrl = '/',
     showAuthButtons = true,
-    showNotifications = true,
+    showNotifications: notificationsRequested = true,
   } = props
 
   const { t } = useTranslation()
@@ -106,6 +106,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   } = useSystemConfig()
   const dynamicLinks = useTopNavLinks()
   const notifications = useNotifications()
+  const showNotifications = notificationsRequested && notifications.available
   const routerState = useRouterState()
   const pathname = routerState.location.pathname
   // Keep the server-rendered brand visible while /api/status refreshes.

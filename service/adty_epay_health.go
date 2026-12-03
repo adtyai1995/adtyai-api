@@ -490,43 +490,36 @@ func adtyQueuePaymentReview(tradeNo, sessionID, cause, payload string) error {
 	return nil
 }
 
-// countAdtyEpayUnpaid 把过期的易支付订单计入通道的连续未付，每笔只计一次（用户主动取消不计入，避免单人刷取消把健康通道打进维护）。达到阈值就转维护并通知。
-func countAdtyEpayUnpaid(tradeNos []string) {
-	if len(tradeNos) == 0 {
-		return
+// The caller holds the channel and order locks. Notification runs only after commit.
+func recordAdtyEpayUnpaidTx(tx *gorm.DB, order *model.PaymentOrder, channel *model.AdtyEpayChannel) (func(), error) {
+	if order.UnpaidCounted || (order.Status != model.TopUpStatusCanceled && order.Status != common.TopUpStatusExpired) ||
+		!model.AdtyEpayOrderMatchesChannelIdentity(order, channel) || channel.Status == model.AdtyEpayStatusRevoked {
+		return nil, nil
 	}
-	var exts []model.PaymentOrder
-	// 过期之后又入账或已核实付款进入孤儿审核的订单不再算连续未付，避免 R-41 #1 迟付过期单误触健康通道维护。
-	q := model.DB.Table("payment_orders AS a").Select("a.*").
-		Where("a.trade_no IN ? AND a.provider = ? AND a.unpaid_counted = ? AND a.status NOT IN ?",
-			tradeNos, model.PaymentProviderAdtyEpay, false, []string{common.TopUpStatusSuccess, common.TopUpStatusRefunded})
-	hasOrphanTable, err := model.AdtyTableExists(model.DB, &model.PaymentOrphanEvent{})
+	hasOrphans, err := model.AdtyTableExists(tx, &model.PaymentOrphanEvent{})
 	if err != nil {
-		common.SysError(common.LogText("count unpaid epay orders check orphan table: %s", err.Error()))
-		return
+		return nil, err
 	}
-	if hasOrphanTable {
-		q = q.Where("NOT EXISTS (SELECT 1 FROM adty_payment_orphan_events o WHERE o.provider = a.provider AND o.reference_id = a.trade_no AND o.event_type IN ('payment_callback','payment_query') AND o.event_id NOT LIKE 'reversal:%' AND o.status <> ?)",
-			model.PaymentOrphanStatusDismissed)
+	if hasOrphans {
+		var count int64
+		err := tx.Model(&model.PaymentOrphanEvent{}).Where("provider = ? AND reference_id = ? AND event_type IN ? AND event_id NOT LIKE ? AND status <> ?",
+			order.Provider, order.TradeNo, []string{"payment_callback", "payment_query"}, "reversal:%", model.PaymentOrphanStatusDismissed).Count(&count).Error
+		if err != nil || count > 0 {
+			return nil, err
+		}
 	}
-	if err := q.Find(&exts).Error; err != nil {
-		common.SysError(common.LogText("count unpaid epay orders: %s", err.Error()))
-		return
+	moved, name, streak, err := model.IncrementAdtyEpayUnpaidTx(tx, channel, adty_setting.GetEpaySetting().UnpaidThreshold)
+	if err != nil {
+		return nil, err
 	}
-	globalThreshold := adty_setting.GetEpaySetting().UnpaidThreshold
-	for _, ext := range exts {
-		result := model.DB.Model(&model.PaymentOrder{}).Where("id = ? AND unpaid_counted = ?", ext.Id, false).Update("unpaid_counted", true)
-		if result.Error != nil || result.RowsAffected == 0 {
-			continue
-		}
-		channel, err := model.GetAdtyEpayChannel(ext.ChannelId)
-		if err != nil || !model.AdtyEpayOrderMatchesChannelIdentity(&ext, channel) {
-			continue
-		}
-		moved, name, streak, err := model.IncrementAdtyEpayUnpaidAndMaybeMaintain(channel.Id, ext.ChannelConfigVersion, globalThreshold)
-		if err != nil || !moved {
-			continue
-		}
+	if err := tx.Model(order).Update("unpaid_counted", true).Error; err != nil {
+		return nil, err
+	}
+	order.UnpaidCounted = true
+	if !moved {
+		return nil, nil
+	}
+	return func() {
 		model.RecordOperationAuditLog(0, common.RoleRootUser, "Payment channel "+name+" moved to maintenance after unpaid orders", "", "adty.epay_channel.maintenance",
 			map[string]any{"id": channel.Id, "reason": model.AdtyEpayReasonUnpaid, "streak": streak}, nil, nil)
 		eventID := fmt.Sprintf("epay_maintenance:%d:%d", channel.Id, time.Now().UnixNano())
@@ -534,17 +527,7 @@ func countAdtyEpayUnpaid(tradeNos []string) {
 			args := map[string]any{"Name": name, "Count": streak}
 			return i18n.Translate(lang, i18n.MsgAdtyEpayMaintenanceSubject, args), i18n.Translate(lang, i18n.MsgAdtyEpayMaintenanceBody, args)
 		})
-	}
-}
-
-// resetAdtyEpayUnpaid 在易支付订单入账后把通道的连续未付清零。
-func resetAdtyEpayUnpaid(ext *model.PaymentOrder) {
-	if ext == nil || ext.Provider != model.PaymentProviderAdtyEpay || ext.ChannelId == 0 {
-		return
-	}
-	_ = model.DB.Model(&model.AdtyEpayChannel{}).
-		Where("id = ? AND config_version = ?", ext.ChannelId, ext.ChannelConfigVersion).
-		Update("unpaid_streak", 0).Error
+	}, nil
 }
 
 // runAdtyEpayProbes 探活（默认关）：失败标维护（原因 probe）；原因是 probe 的通道连续 3 次正常就恢复。

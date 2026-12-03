@@ -51,7 +51,7 @@ func TestSumAdtyFundBatchRemainingExcludesExpiredOverdueAndInFlightHolds(t *test
 	loc := AdtyBusinessLocation(db)
 	now := time.Now().In(loc)
 	todayUnix := AdtyGiftExpiryMidnightUnix(now.Unix(), loc)
-	overdueExp := todayUnix + 3600 // today's calendar day -> midnight cutoff <= now (overdue unswept!)
+	overdueExp := now.Unix() - 1 // overdue, not yet swept
 	futureExp1 := time.Unix(todayUnix, 0).In(loc).AddDate(0, 0, 3).Unix()
 	futureExp2 := time.Unix(todayUnix, 0).In(loc).AddDate(0, 0, 7).Unix()
 
