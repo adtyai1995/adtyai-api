@@ -108,7 +108,7 @@ func TestModeF_R2_P1_03_MainReferralPendingManualReleaseAfterMaturity(t *testing
 	}
 
 	// Step 3: Mature SettleAt while affiliate still has SettlementEnabled=false.
-	if err := db.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Update("settle_at", now-60).Error; err != nil {
+	if err := db.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Update("settle_at", now-3600).Error; err != nil {
 		t.Fatalf("mature settle_at: %v", err)
 	}
 	// Auto batch skips disabled-settlement affiliates.

@@ -391,6 +391,7 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 			}
 			rate = override
 		}
+		rate = rate.Round(6) // Match the persisted grouping key.
 	}
 	if isNegative {
 		// Lock all commissions for this pair (including offset-settled clawed_back rows)
@@ -528,7 +529,7 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 		return nil
 	}
 	effective := rawComm.Round(8)
-	if !effective.IsPositive() {
+	if !effective.IsPositive() && !batch.base.IsPositive() {
 		return nil
 	}
 	// ModeF-R6-P0-01: Never prematurely consume cross-bucket PendingNegativeUSD before
@@ -536,46 +537,35 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 	// covers the commission, markSiteCommissionCovered immediately invokes
 	// releaseMaturedSiteInviteCoveredRowTx in the same transaction.
 	observationDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
-	if affFound && !aff.SettlementEnabled {
-		raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
-			SiteId:             siteID,
-			InviterId:          invite.InviterId,
-			InviteeId:          inviteeID,
-			TradeNo:            tradeNo,
-			FaceUSD:            batch.base.Round(8),
-			Rate:               rate,
-			AmountUSD:          effective,
-			Status:             model.AdtySiteCommissionRiskHeld,
-			PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
-			ObservationDays:    observationDays,
-			CreatedAt:          now,
-		})
-		raw.HourSlot = hourSlot
-		raw.RefundableCommissionUSD = &rawComm
-		raw.SettlementBaseAmount = batch.base.Round(8)
-		if err := tx.Create(&raw).Error; err != nil {
-			return err
-		}
-	} else {
-		raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
-			SiteId:             siteID,
-			InviterId:          invite.InviterId,
-			InviteeId:          inviteeID,
-			TradeNo:            tradeNo,
-			FaceUSD:            batch.base.Round(8),
-			Rate:               rate,
-			AmountUSD:          effective,
-			Status:             model.AdtySiteCommissionPendingCoverage,
-			PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
-			ObservationDays:    observationDays,
-			CreatedAt:          now,
-		})
-		raw.HourSlot = hourSlot
-		raw.RefundableCommissionUSD = &rawComm
-		raw.SettlementBaseAmount = batch.base.Round(8)
-		if err := tx.Create(&raw).Error; err != nil {
-			return err
-		}
+	status := model.AdtySiteCommissionPendingCoverage
+	if effective.IsZero() {
+		status = model.AdtySiteCommissionAvailable
+	} else if affFound && !aff.SettlementEnabled {
+		status = model.AdtySiteCommissionRiskHeld
+	}
+	raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
+		SiteId:             siteID,
+		InviterId:          invite.InviterId,
+		InviteeId:          inviteeID,
+		TradeNo:            tradeNo,
+		FaceUSD:            batch.base.Round(8),
+		Rate:               rate,
+		AmountUSD:          effective,
+		Status:             status,
+		PendingCoverageCap: site.MarketingPolicy.PendingCoverageCap,
+		ObservationDays:    observationDays,
+		CreatedAt:          now,
+	})
+	raw.HourSlot = hourSlot
+	raw.RefundableCommissionUSD = &rawComm
+	raw.SettlementBaseAmount = batch.base.Round(8)
+	if err := tx.Create(&raw).Error; err != nil {
+		return err
+	}
+	if effective.IsZero() {
+		return nil
+	}
+	if status == model.AdtySiteCommissionPendingCoverage {
 		mc, coverErr := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false)
 		if mc {
 			*marginChanged = true
@@ -966,7 +956,14 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		now := time.Now()
 		nowUnix := now.Unix()
 		if row.Status == model.AdtySiteCommissionCovered {
-			if row.AvailableAt > nowUnix {
+			releaseThrough := nowUnix
+			if row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt {
+				releaseThrough, err = referralReleaseCutoffTx(tx, site.Id, now)
+				if err != nil {
+					return err
+				}
+			}
+			if row.AvailableAt > releaseThrough {
 				return common.NewMessage("Commissions in freeze period cannot be released early")
 			}
 			if row.AvailableAt <= 0 {
@@ -1544,6 +1541,10 @@ func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, comm
 // Affiliates with settlement frozen on their site are skipped until restored.
 // It does not credit personal quota or a second commission account.
 func ReleaseAdtySiteInviteCommissions(now time.Time) error {
+	return releaseAdtySiteInviteCommissionsForSite(now, 0)
+}
+
+func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) error {
 	if model.DB == nil {
 		return nil
 	}
@@ -1562,6 +1563,9 @@ func ReleaseAdtySiteInviteCommissions(now time.Time) error {
 	query := model.DB.Model(&model.ReferralCommission{}).
 		Select("DISTINCT site_id, affiliate_user_id").
 		Where("program_kind = ? AND status = ? AND available_at > 0 AND available_at <= ?", model.ReferralProgramSiteInvite, model.AdtySiteCommissionCovered, nowUnix)
+	if onlySiteID > 0 {
+		query = query.Where("site_id = ?", onlySiteID)
+	}
 	if hasAffiliateTable {
 		query = query.Where(
 			"NOT EXISTS (SELECT 1 FROM referral_affiliates a WHERE a.site_id = referral_commissions.site_id AND a.user_id = referral_commissions.affiliate_user_id AND a.settlement_enabled = ?)",

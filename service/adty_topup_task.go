@@ -88,18 +88,6 @@ func RunAdtyTopUpMaintenanceOnceWithContext(ctx context.Context, now int64) {
 	if ctx.Err() != nil {
 		return
 	}
-	if _, err := RunReferralSettlementOnce(now, 200); err != nil {
-		common.SysError(common.LogText("referral settlement: %s", err.Error()))
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if err := ReleaseAdtySiteInviteCommissions(time.Unix(now, 0)); err != nil {
-		common.SysError(common.LogText("release site invite commissions: %s", err.Error()))
-	}
-	if ctx.Err() != nil {
-		return
-	}
 	if err := retryScheduledGiftFulfillments(ctx, 0); err != nil {
 		common.SysError(common.LogText("resume main-site pending gift fulfillments: %s", err.Error()))
 	}

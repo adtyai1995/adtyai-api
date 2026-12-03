@@ -742,10 +742,21 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 				Find(&coveredRows).Error; err != nil {
 				return err
 			}
-			nowUnix := time.Now().Unix()
+			now := time.Now()
+			nowUnix := now.Unix()
+			cutoff, err := referralReleaseCutoffTx(tx, siteID, now)
+			if err != nil {
+				return err
+			}
+			isDue := func(row model.ReferralCommission) bool {
+				if row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt {
+					return row.AvailableAt > 0 && row.AvailableAt <= cutoff
+				}
+				return row.AvailableAt <= nowUnix
+			}
 			hasDue := false
 			for i := range coveredRows {
-				if coveredRows[i].AvailableAt <= nowUnix {
+				if isDue(coveredRows[i]) {
 					hasDue = true
 					break
 				}
@@ -766,7 +777,7 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 				}
 				idemTag := fmt.Sprintf("restore-%d", nowUnix)
 				for i := range coveredRows {
-					if coveredRows[i].AvailableAt > nowUnix {
+					if !isDue(coveredRows[i]) {
 						continue
 					}
 					_, _, mc, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, siteID, &coveredRows[i], nowUnix, idemTag)

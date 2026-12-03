@@ -162,3 +162,30 @@ func TestPG18ReferralConcurrentDeliveryAndRefund(t *testing.T) {
 	require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Select("COALESCE(SUM(total_negative_usd),0)").Scan(&debt).Error)
 	require.True(t, debt.Equal(decimal.NewFromInt(2)), "concurrent refund reversed %s", debt)
 }
+
+func TestSplitTinyReferralSpendsRetainRoundingBasis(t *testing.T) {
+	for _, site := range []int{0, 22} {
+		t.Run(fmt.Sprintf("site%d", site), func(t *testing.T) {
+			r := newReferralConsumeFixture(t, site)
+			want := decimal.New(1, -6)
+			if site != 0 {
+				require.NoError(t, model.SaveAdtySiteReferralRateTx(r.db, model.AdtySiteReferralRate{SiteId: site, Enabled: true, Rate: decimal.New(1, -3)}))
+				want = decimal.New(1, -8)
+			}
+			end := time.Now().Unix()
+			for _, key := range []string{"tiny-first", "tiny-second"} {
+				require.NoError(t, r.db.Create(&model.AdtyOperatingPrincipalEvent{EventType: model.AdtyPrincipalEventTypeConsume,
+					Direction: "spend", OperationKey: key, UserId: 12, SiteId: site, Quota: 2, AmountUSD: decimal.New(4, -6), CreatedAt: end - 1}).Error)
+				r.settle(t, end)
+			}
+			r.settle(t, end)
+			var rows []model.ReferralCommission
+			require.NoError(t, r.db.Order("id").Find(&rows).Error)
+			require.Len(t, rows, 2)
+			require.True(t, rows[0].CommissionAmount.IsZero())
+			require.True(t, rows[1].CommissionAmount.Equal(want), "posted %s, want %s", rows[1].CommissionAmount, want)
+			require.NotNil(t, rows[0].RefundableCommissionUSD)
+			require.True(t, rows[0].RefundableCommissionUSD.IsZero())
+		})
+	}
+}

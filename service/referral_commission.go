@@ -1114,34 +1114,6 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 		effective = normalizeReferralMoney(effective)
 		offsetApplied = normalizeReferralMoney(offsetApplied)
 	}
-	if !effective.IsPositive() {
-		if offsetApplied.IsPositive() {
-			offsetRow := &model.ReferralCommission{
-				AffiliateId:          affiliate.Id,
-				AffiliateUserId:      affiliate.UserId,
-				InviteeUserId:        inviteeUserID,
-				SourceType:           model.ReferralSourceConsume,
-				SourceTradeNo:        tradeNo,
-				OrderType:            "consume",
-				HourSlot:             hourSlot,
-				BaseAmount:           batch.base.Round(8),
-				SettlementCurrency:   "USD",
-				SettlementFxRate:     decimal.NewFromInt(1),
-				SettlementBaseAmount: batch.base.Round(8),
-				Rate:                 rateNormalized,
-				CommissionAmount:     decimal.Zero,
-				OffsetAppliedUSD:     offsetApplied,
-				Status:               model.ReferralCommissionStatusClawedBack,
-				SettleAt:             now,
-				AvailableAt:          now,
-			}
-			offsetRow.RefundableCommissionUSD = &rawComm
-			if err := tx.Create(offsetRow).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	commission := &model.ReferralCommission{
 		AffiliateId:          affiliate.Id,
 		AffiliateUserId:      affiliate.UserId,
@@ -1159,6 +1131,18 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 		OffsetAppliedUSD:     offsetApplied,
 	}
 	commission.RefundableCommissionUSD = &rawComm
+	if !effective.IsPositive() {
+		if !offsetApplied.IsPositive() && !batch.base.IsPositive() {
+			return nil
+		}
+		// Keep the qualified base even when its incremental commission rounds to zero.
+		commission.Status = model.ReferralCommissionStatusAvailable
+		if offsetApplied.IsPositive() {
+			commission.Status = model.ReferralCommissionStatusClawedBack
+		}
+		commission.SettleAt, commission.AvailableAt = now, now
+		return tx.Create(commission).Error
+	}
 	if affiliate.SettlementEnabled {
 		if freezeDays > 0 {
 			commission.Status = model.ReferralCommissionStatusPending
@@ -1413,7 +1397,15 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		if beforeStatus != model.ReferralCommissionStatusRiskHeld && beforeStatus != model.ReferralCommissionStatusPending {
 			return common.NewMessage("Only risk-held or matured pending commissions can be released")
 		}
-		if beforeStatus == model.ReferralCommissionStatusPending && commission.SettleAt > now {
+		releaseThrough := now
+		if beforeStatus == model.ReferralCommissionStatusPending || commission.SettleAt > commission.CreatedAt {
+			var err error
+			releaseThrough, err = referralReleaseCutoffTx(tx, 0, time.Unix(now, 0))
+			if err != nil {
+				return err
+			}
+		}
+		if beforeStatus == model.ReferralCommissionStatusPending && commission.SettleAt > releaseThrough {
 			return common.NewMessage("Commissions in freeze period cannot be released early")
 		}
 		account, err := lockReferralAccountTx(tx, commission.AffiliateId)
@@ -1433,7 +1425,7 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		var updates map[string]any
 		effective := amount
 		offsetApplied := decimal.Zero
-		if commission.SettleAt > now {
+		if commission.SettleAt > releaseThrough {
 			// P2-04 / ModeF-R6-P0-01: Unexpired freeze period — move risk_held into
 			// pending while preserving its original SettleAt and PendingAmount without
 			// prematurely burning cross-bucket PendingNegativeUSD before maturity.

@@ -927,18 +927,19 @@ func TestPartnerV2MainReferralAndSiteInviteSevenDayFreezeAndRelease(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, 0, earlyMain)
 
-	dueMain, err := RunReferralSettlementOnce(h1SettleNow.Unix()+7*86400+60, 100)
+	// Maturity falls at five past the hour. A scheduler restart or admin run
+	// before the next hour must keep both balances frozen.
+	midHour := h1SettleNow.Add(7*24*time.Hour + time.Minute)
+	RunAdtyTopUpMaintenanceOnce(midHour.Unix())
+	_, err = RunAdtyHourlySettlement(midHour)
 	require.NoError(t, err)
-	assert.Equal(t, 1, dueMain)
-
+	mainSite := 0
+	released, err := ReleaseMainReferralsAfterHourlyRefunds(midHour, &mainSite)
+	require.NoError(t, err)
+	require.Zero(t, released)
 	require.NoError(t, db.First(&mainComm, mainComm.Id).Error)
-	assert.Equal(t, model.ReferralCommissionStatusAvailable, mainComm.Status)
-	acc, err = model.FindReferralCommissionAccount(db, mAff.Id)
-	require.NoError(t, err)
-	assert.True(t, acc.PendingAmount.IsZero())
-	assert.True(t, acc.AvailableAmount.Equal(decimal.NewFromInt(10)))
+	require.Equal(t, model.ReferralCommissionStatusPending, mainComm.Status)
 
-	// 2. Site invite: stays covered during 7-day observation, cannot convert early, becomes available after 7 days.
 	var siteComm model.ReferralCommission
 	require.NoError(t, db.Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?",
 		model.ReferralProgramSiteInvite, siteS.Id, 411).First(&siteComm).Error)
@@ -954,9 +955,29 @@ func TestPartnerV2MainReferralAndSiteInviteSevenDayFreezeAndRelease(t *testing.T
 	require.NoError(t, db.First(&siteComm, siteComm.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionCovered, siteComm.Status)
 
-	require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Now()))
+	// A refund posted between maturity and the hour must reduce the first releasable amount.
+	for i, uid := range []int{402, 412} {
+		sid := 0
+		if i == 1 {
+			sid = siteS.Id
+		}
+		require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{EventType: model.AdtyPrincipalEventTypeConsume,
+			OperationKey: fmt.Sprintf("refund-before-release-%d", uid), Direction: "refund", UserId: uid, SiteId: sid,
+			Quota: -20 * oneUSD, AmountUSD: decimal.NewFromInt(-20), CreatedAt: midHour.Unix()}).Error)
+	}
+	_, err = RunAdtyHourlySettlement(midHour.Truncate(time.Hour).Add(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, db.First(&mainComm, mainComm.Id).Error)
+	assert.Equal(t, model.ReferralCommissionStatusAvailable, mainComm.Status)
+	acc, err = model.FindReferralCommissionAccount(db, mAff.Id)
+	require.NoError(t, err)
+	assert.True(t, acc.PendingAmount.IsZero())
+	assert.True(t, acc.AvailableAmount.Equal(decimal.NewFromInt(8)))
+
 	require.NoError(t, db.First(&siteComm, siteComm.Id).Error)
 	assert.Equal(t, model.AdtySiteCommissionAvailable, siteComm.Status)
+	afterRelease := siteComm.ToAdtySiteInviteCommission()
+	require.True(t, SiteInviteCommissionWithdrawableAmount(&afterRelease, time.Now()).Equal(decimal.NewFromInt(8)))
 
 	require.NoError(t, ConvertAdtySiteInviteCommission(411, int64(siteComm.Id), decimal.NewFromInt(5), "due-cvt"))
 	var inviterAfter model.User
@@ -1080,6 +1101,8 @@ func TestPartnerV2RootMarginDebitWithdrawFloorAndCrossSiteRisk(t *testing.T) {
 	_, _, _, err = CreditAdtySiteMarginByRootWithAudit(siteC.Id, 1, decimal.NewFromInt(100), "restore margin", "credit-c-floor")
 	require.NoError(t, err)
 
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteC.Id, model.AdtySiteWalletMargin).
+		Update("excess_frozen_usd", decimal.NewFromInt(20)).Error)
 	wdC, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteC.Id, OwnerID: 503, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,

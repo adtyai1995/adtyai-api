@@ -798,13 +798,8 @@ func RunReferralSettlement(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		settled, err := service.RunReferralSettlementOnceForSite(now.Unix(), 500, siteID)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
 		recordManageAudit(c, "adty.hourly_settlement.run", map[string]any{"triggered_by": c.GetInt("id")})
-		totalSettled := settled + extractHourlySettledCount(hourly)
+		totalSettled := hourly.MainRefReleased + extractHourlySettledCount(hourly)
 		common.ApiSuccess(c, gin.H{"settled": totalSettled, "hourly": hourly})
 		return
 	}
@@ -815,7 +810,7 @@ func RunReferralSettlement(c *gin.Context) {
 	if siteID == nil {
 		siteID = &mainSiteID
 	}
-	settled, err := service.RunReferralSettlementOnceForSite(now.Unix(), 500, siteID)
+	settled, err := service.ReleaseMainReferralsAfterHourlyRefunds(now, siteID)
 	if err != nil {
 		common.ApiError(c, err)
 		return
