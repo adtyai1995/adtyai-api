@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -67,17 +68,18 @@ func setupPartnerV2TestDB(t *testing.T) (*gorm.DB, *[]capturedPartnerMail, *sync
 	oldRedis := common.RedisEnabled
 	oldMemCache := common.MemoryCacheEnabled
 	oldEmailVerify := common.EmailVerificationEnabled
-	oldSendMail := AdtySendSiteEmailAsync
+	oldSendMail := enqueuePartnerReviewMail
 
 	oldReseller := adty_setting.GetResellerSetting()
 	oldReferral := adty_setting.GetReferralSetting()
 
 	var mailMu sync.Mutex
 	mails := make([]capturedPartnerMail, 0)
-	AdtySendSiteEmailAsync = func(_ *model.AdtySite, subject, to, content string) {
+	enqueuePartnerReviewMail = func(_ *gorm.DB, req AdtySystemEmailRequest) error {
 		mailMu.Lock()
-		mails = append(mails, capturedPartnerMail{To: to, Subject: subject, Content: content})
+		mails = append(mails, capturedPartnerMail{To: req.Recipient, Subject: req.Subject, Content: req.Content})
 		mailMu.Unlock()
+		return nil
 	}
 
 	common.RedisEnabled = false
@@ -122,7 +124,7 @@ func setupPartnerV2TestDB(t *testing.T) (*gorm.DB, *[]capturedPartnerMail, *sync
 		common.OptionMapRWMutex.Unlock()
 		_ = model.ApplyOptionValues(restoreOpts)
 
-		AdtySendSiteEmailAsync = oldSendMail
+		enqueuePartnerReviewMail = oldSendMail
 		common.EmailVerificationEnabled = oldEmailVerify
 		model.DB = oldDB
 		model.LOG_DB = oldLogDB
@@ -389,6 +391,10 @@ func TestPartnerV2SelfServeLeadValidationRiskAndOneClickApprove(t *testing.T) {
 
 	// 4. ApproveAdtyPartnerLeadWithAudit one-click provisioning + optional initial margin + password login check.
 	initMargin := decimal.NewFromInt(120)
+	captureMail := enqueuePartnerReviewMail
+	enqueuePartnerReviewMail = func(_ *gorm.DB, _ AdtySystemEmailRequest) error {
+		return fmt.Errorf("outbox temporarily unavailable")
+	}
 	openedSite, eventID, replayed, err := ApproveAdtyPartnerLeadWithAudit(cleanLead.Id, root.Id, AdtyPartnerLeadApproveInput{
 		InitialMarginUSD: &initMargin,
 		MarginReason:     "initial margin deposit",
@@ -421,6 +427,11 @@ func TestPartnerV2SelfServeLeadValidationRiskAndOneClickApprove(t *testing.T) {
 	assert.Equal(t, openedSite.Id, approvedLead.OpenedSiteId)
 	assert.Equal(t, "verified partner", approvedLead.ReviewNote)
 	assert.Empty(t, approvedLead.OwnerPasswordHash, "approved lead must scrub stored password hash")
+	require.True(t, approvedLead.ReviewMailPending)
+	enqueuePartnerReviewMail = captureMail
+	retryPartnerReviewMail(context.Background(), 0)
+	require.NoError(t, db.First(&approvedLead, cleanLead.Id).Error)
+	require.False(t, approvedLead.ReviewMailPending)
 
 	// Idempotent replay with same key & params succeeds; changing initial margin must return conflict.
 	replayedSite, _, isReplay, replayErr := ApproveAdtyPartnerLeadWithAudit(cleanLead.Id, root.Id, AdtyPartnerLeadApproveInput{
@@ -446,6 +457,7 @@ func TestPartnerV2SelfServeLeadValidationRiskAndOneClickApprove(t *testing.T) {
 	var approvedMail *capturedPartnerMail
 	for i := range *mails {
 		if (*mails)[i].To == cleanEmail {
+			assert.Nil(t, approvedMail, "replaying the approval must not queue another message")
 			cp := (*mails)[i]
 			approvedMail = &cp
 		}
@@ -1136,13 +1148,14 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	// Capture outgoing partner emails without hitting external SMTP.
 	var mailMu sync.Mutex
 	var mails []capturedPartnerMail
-	oldSendMail := AdtySendSiteEmailAsync
-	AdtySendSiteEmailAsync = func(_ *model.AdtySite, subject, to, content string) {
+	oldSendMail := enqueuePartnerReviewMail
+	enqueuePartnerReviewMail = func(_ *gorm.DB, req AdtySystemEmailRequest) error {
 		mailMu.Lock()
-		mails = append(mails, capturedPartnerMail{To: to, Subject: subject, Content: content})
+		mails = append(mails, capturedPartnerMail{To: req.Recipient, Subject: req.Subject, Content: req.Content})
 		mailMu.Unlock()
+		return nil
 	}
-	t.Cleanup(func() { AdtySendSiteEmailAsync = oldSendMail })
+	t.Cleanup(func() { enqueuePartnerReviewMail = oldSendMail })
 
 	// Configure reseller & withdrawal settings for PG18 acceptance.
 	setTestPartnerFreezeDays(t, 7)

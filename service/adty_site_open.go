@@ -718,6 +718,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			}
 			if partnerLead != nil {
 				leadUpdates := map[string]any{
+					"review_mail_pending": preset.ApproveLeadCredentials && strings.TrimSpace(partnerLead.OwnerEmail) != "",
 					"status":              model.AdtyPartnerLeadStatusApproved,
 					"opened_site_id":      site.Id,
 					"reviewed_by":         preset.OperatorId,

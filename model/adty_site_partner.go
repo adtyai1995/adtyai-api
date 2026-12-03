@@ -25,6 +25,8 @@ const (
 
 // AdtyPartnerLead stores a prospective subsite partner inquiry submitted on the main site (/partner).
 type AdtyPartnerLead struct {
+	ReviewMailPending bool `json:"-" gorm:"not null;default:false"`
+
 	Id                int64  `json:"id" gorm:"primaryKey"`
 	ReferrerSiteId    int    `json:"referrer_site_id" gorm:"index;not null;default:0"`
 	ReferralCode      string `json:"referral_code" gorm:"type:varchar(32)"`
