@@ -81,6 +81,7 @@ const STATUSES: AdtyOrderStatus[] = [
 export function RechargeAudit(props: {
   ownerMode?: boolean
   ownerSiteId?: number
+  archived?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -90,6 +91,7 @@ export function RechargeAudit(props: {
     props.ownerMode || canAdmin(user, ADTY_PERMISSIONS.FINANCE_READ)
   const canComplete =
     !props.ownerMode && canAdmin(user, ADTY_PERMISSIONS.FINANCE_MANUAL_CREDIT)
+  const archivedSiteId = props.archived ? props.ownerSiteId : undefined
   const [keyword, setKeyword] = useState('')
   const [filters, setFilters] = useState<RechargeAuditFilters>({
     page: 1,
@@ -123,8 +125,9 @@ export function RechargeAudit(props: {
       props.ownerSiteId,
       'orders',
       filters,
+      archivedSiteId,
     ],
-    queryFn: () => getRechargeAudit(filters, props.ownerMode),
+    queryFn: () => getRechargeAudit(filters, props.ownerMode, archivedSiteId),
     enabled: canRead,
   })
   const summaryQuery = useAuthQuery({
@@ -599,6 +602,7 @@ export function RechargeAudit(props: {
             userId={user.id}
             ownerMode={props.ownerMode}
             ownerSiteId={props.ownerSiteId}
+            archivedSiteId={archivedSiteId}
             onClose={() => setViewing(null)}
           />
         )}

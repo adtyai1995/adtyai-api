@@ -169,13 +169,14 @@ function auditParams(filters: RechargeAuditFilters) {
 
 export async function getRechargeAudit(
   filters: RechargeAuditFilters,
-  ownerMode = false
+  ownerMode = false,
+  archivedSiteId?: number
 ) {
   const res = await api.get<ApiResponse<PageResponse<RechargeAuditOrder>>>(
     ownerMode
       ? '/api/adty/site/orders'
       : '/api/user/admin/finance/recharge-audit',
-    { params: auditParams(filters) }
+    { params: { ...auditParams(filters), archived_site_id: archivedSiteId } }
   )
   return requireServerSuccess(res.data).data
 }
@@ -243,7 +244,8 @@ export async function getOrderTrace(
   page: number,
   ownerMode = false,
   orderType?: UnifiedOrderType,
-  sourceType?: string
+  sourceType?: string,
+  archivedSiteId?: number
 ) {
   const prefix = ownerMode
     ? '/api/adty/site/orders'
@@ -257,6 +259,7 @@ export async function getOrderTrace(
         page_size: 20,
         order_type: orderType,
         source_type: sourceType,
+        archived_site_id: archivedSiteId,
       },
     }
   )

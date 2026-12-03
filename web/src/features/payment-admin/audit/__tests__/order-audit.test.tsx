@@ -28,6 +28,8 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
 import { GiftFulfillmentsPanel } from '../components/gift-fulfillments-panel'
 import { OrderDetailDialog } from '../components/order-detail-dialog'
 import { OrderTraceTable } from '../components/order-trace-table'
@@ -159,6 +161,50 @@ const SAMPLE_ORDER = {
 }
 
 describe('Order audit details and payment reviews', () => {
+  it.each([undefined, 17])(
+    'requests owner orders and their details in the same archived site scope (%s)',
+    async (archivedSiteId) => {
+      const audit = await vi.importActual<typeof import('../api')>('../api')
+      const get = vi.spyOn(api, 'get').mockResolvedValue({
+        data: { success: true, data: {} },
+      })
+      try {
+        await audit.getRechargeAudit(
+          { page: 2, pageSize: 20 },
+          true,
+          archivedSiteId
+        )
+        await audit.getOrderTrace(
+          'ORD-100',
+          'payments',
+          1,
+          true,
+          'topup',
+          undefined,
+          archivedSiteId
+        )
+        expect(get).toHaveBeenNthCalledWith(1, '/api/adty/site/orders', {
+          params: expect.objectContaining({
+            p: 2,
+            archived_site_id: archivedSiteId,
+          }),
+        })
+        expect(get).toHaveBeenNthCalledWith(
+          2,
+          '/api/adty/site/orders/ORD-100',
+          {
+            params: expect.objectContaining({
+              section: 'payments',
+              archived_site_id: archivedSiteId,
+            }),
+          }
+        )
+      } finally {
+        get.mockRestore()
+      }
+    }
+  )
+
   beforeEach(() => {
     requestVerificationMock.mockResolvedValue({ proof_token: 'proof-123' })
   })
