@@ -140,13 +140,16 @@ func ListUserAccessTokens(userID int) ([]UserAccessToken, error) {
 
 // CreateUserAccessToken inserts a token while holding the owner's users row, so
 // concurrent creates cannot exceed limit. Expired rows awaiting cleanup count.
-func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error {
+func CreateUserAccessToken(identity AuthSessionIdentity, token *UserAccessToken, limit int) error {
+	userID := identity.UserID
 	if userID <= 0 || token == nil || token.TokenHash == "" {
 		return ErrAccessTokenNotFound
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := lockForUpdate(tx).Select("id").First(&user, userID).Error; err != nil {
+		if _, isPAT := ParseAccessTokenSessionID(identity.SessionID); isPAT {
+			return ErrUserSessionInactive
+		}
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 			return err
 		}
 		var count int64

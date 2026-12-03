@@ -143,19 +143,20 @@ func ResetUserPasswordByIdentity(email, username, password string, siteID int) (
 	if err != nil {
 		return outcome, err
 	}
-	return resetUserPasswordWithOutcome(user, password, siteID)
+	return ResetUserPasswordForChallenge(user, password, siteID)
 }
 
 func ResetUserPasswordByEmailWithOutcome(email string, password string, siteID int) (PasswordResetOutcome, error) {
 	return ResetUserPasswordByIdentity(email, "", password, siteID)
 }
 
-func resetUserPasswordWithOutcome(user *User, password string, reqSiteID int) (PasswordResetOutcome, error) {
+// ResetUserPasswordForChallenge uses the account snapshot bound to the consumed code.
+func ResetUserPasswordForChallenge(user *User, password string, reqSiteID int) (PasswordResetOutcome, error) {
 	outcome := PasswordResetOutcome{}
 	if user == nil || user.Id <= 0 || password == "" {
 		return outcome, common.NewMessage("Email or password is empty!")
 	}
-	email, siteID := user.Email, user.SiteId
+	siteID := user.SiteId
 	outcome.UserID, outcome.Role = user.Id, user.Role
 	outcome.Email, outcome.Language = user.Email, user.GetSetting().Language
 	hashedPassword, err := common.HashAccountPassword(password)
@@ -172,7 +173,7 @@ func resetUserPasswordWithOutcome(user *User, password string, reqSiteID int) (P
 			}
 			return err
 		}
-		if NormalizeEmail(current.Email) != NormalizeEmail(email) || current.SiteId != siteID || current.Status != common.UserStatusEnabled || current.AuthVersion != user.AuthVersion {
+		if current.Status != common.UserStatusEnabled || PasswordResetCodeKey(&current) != PasswordResetCodeKey(user) {
 			return ErrEmailNotFound
 		}
 		eligible, eligErr := IsEligibleForSelfServicePasswordResetTx(tx, &current, reqSiteID)

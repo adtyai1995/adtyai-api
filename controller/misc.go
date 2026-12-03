@@ -647,7 +647,7 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
-	outcome, err := model.ResetUserPasswordByIdentity(user.Email, user.Username, req.Password, siteID)
+	outcome, err := model.ResetUserPasswordForChallenge(user, req.Password, siteID)
 	if outcome.UserID > 0 {
 		committed, notificationFailed := outcome.State == model.PasswordResetCommitted, false
 		if committed {
