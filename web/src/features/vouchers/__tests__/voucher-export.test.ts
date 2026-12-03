@@ -113,7 +113,7 @@ describe('adty-voucher export and batch calculation', () => {
       )
     ).toBe(true)
     expect(csv).toContain(
-      'ADTY-AAA1,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",'
+      'ADTY-AAA1,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",2023-11-15 06:13:20'
     )
     expect(csv).toContain(
       'ADTY-BBB2,10.00,main_user,BATCH-20260617-01,"Campaign, ""VIP""",'
@@ -217,7 +217,7 @@ describe('adty-voucher export and batch calculation', () => {
       'vouchers-BATCH_2026-01.csv'
     )
     expect(
-      buildVoucherExportFilename('', 'txt', new Date('2026-06-17T06:36:00Z'))
-    ).toMatch(/^vouchers-\d{8}-\d{6}\.txt$/)
+      buildVoucherExportFilename('', 'txt', new Date('2026-06-17T16:00:00Z'))
+    ).toBe('vouchers-20260618-000000.txt')
   })
 })

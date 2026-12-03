@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import dayjs from '@/lib/dayjs'
+import { formatShanghai, formatShanghaiUnix } from '@/lib/dayjs'
 import { parseUsdUnits, USD_SCALE, USD_SCALE_FACTOR } from '@/lib/money-bigint'
 
 import type { VoucherBatchIssued, VoucherBatchItem } from './api'
@@ -232,7 +232,7 @@ function escapeCsvField(value: string): string {
 
 function formatIsoOrEmpty(createdAt: number): string {
   if (!createdAt || createdAt <= 0) return ''
-  return dayjs(createdAt * 1000).format('YYYY-MM-DD HH:mm:ss')
+  return formatShanghaiUnix(createdAt)
 }
 
 /**
@@ -266,7 +266,7 @@ export function buildVoucherExportFilename(
     .trim()
     .replaceAll(/[^a-zA-Z0-9_-]+/g, '-')
     .replaceAll(/^-+|-+$/g, '')
-  const suffix = sanitizedBatch || dayjs(now).format('YYYYMMDD-HHmmss')
+  const suffix = sanitizedBatch || formatShanghai(now, 'YYYYMMDD-HHmmss')
   return `vouchers-${suffix}.${ext}`
 }
 
