@@ -59,7 +59,7 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			beforeGroupDec = beforeGroupDec.Mul(multDec)
 		}
 		groupRatioDec := info.PriceData.GroupRatioInfo.BilledGroupRatio()
-		quota, err = common.QuotaFromDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
+		quota, err = common.QuotaFromPositiveDecimalStrict(beforeGroupDec.Mul(groupRatioDec))
 		if err == nil {
 			snap.EstimatedImageCount = trace.ImageCount
 			snap.EstimatedQuotaBeforeGroup = beforeGroupDec.InexactFloat64()
@@ -90,7 +90,7 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			}
 		}
 		totalDec := info.PriceData.ApplyOtherRatiosToDecimal(baseDec.Mul(info.PriceData.GroupRatioInfo.BilledGroupRatio()))
-		quota, err = common.QuotaFromDecimalStrict(totalDec)
+		quota, err = common.QuotaFromPositiveDecimalStrict(totalDec)
 	}
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())

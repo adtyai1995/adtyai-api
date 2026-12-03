@@ -225,7 +225,7 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 			return nil, errors.New("invalid tiered billing estimated quota")
 		}
 	}
-	estimatedQuota, err := common.QuotaFromDecimalStrict(beforeGroupDec.Mul(billedGroupRatio))
+	estimatedQuota, err := common.QuotaFromPositiveDecimalStrict(beforeGroupDec.Mul(billedGroupRatio))
 	if err != nil {
 		return nil, err
 	}

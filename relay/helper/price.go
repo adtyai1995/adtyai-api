@@ -89,7 +89,7 @@ func RefreshPriceDataForSelectedGroup(c *gin.Context, info *relaycommon.RelayInf
 		if info.RelayFormat != types.RelayFormatTask {
 			quotaDec = info.PriceData.ApplyOtherRatiosToDecimal(quotaDec)
 		}
-		quota, err := common.QuotaFromDecimalStrict(quotaDec)
+		quota, err := common.QuotaFromPositiveDecimalStrict(quotaDec)
 		if err != nil {
 			return err
 		}
@@ -339,7 +339,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	}
 	quotaBeforeGroup := quotaBeforeGroupDec.InexactFloat64()
 	billedGroupRatio := groupRatioInfo.BilledGroupRatio()
-	preConsumedQuota, err := common.QuotaFromDecimalStrict(quotaBeforeGroupDec.Mul(billedGroupRatio))
+	preConsumedQuota, err := common.QuotaFromPositiveDecimalStrict(quotaBeforeGroupDec.Mul(billedGroupRatio))
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
