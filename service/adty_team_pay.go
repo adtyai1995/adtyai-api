@@ -598,7 +598,15 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	}
 	fields, recoverErr := recoverTeamCheckout(ctx, &extSnapshot, epayChannel, clientIP, dev, isReplay)
 	if errors.Is(recoverErr, ErrAdtyPaymentDetected) {
-		if err := RecoverAdtyHostedPayment(ctx, &extSnapshot); err != nil {
+		recoveryOrder := &extSnapshot
+		if len(fields) > 0 {
+			if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(tradeNo, fields); updErr != nil {
+				common.SysError(common.LogText("team topup persist detected payment identity failed trade_no=%s: %s", tradeNo, updErr.Error()))
+			} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(tradeNo); loadErr == nil && reloaded != nil {
+				recoveryOrder = reloaded
+			}
+		}
+		if err := RecoverAdtyHostedPayment(ctx, recoveryOrder); err != nil {
 			return nil, err
 		}
 		return model.GetPaymentOrderByTradeNo(tradeNo)
@@ -614,13 +622,30 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	// Tx 2: Re-lock and persist checkout fields only if still pending, unexpired,
 	// unready, and the team remains active under the same leader and site.
 	var (
-		discarded         bool
-		expired           bool
-		alreadyReady      bool
-		teamForbidden     bool
-		terminalStatus    string
-		curGatewayTradeID string
+		discarded          bool
+		expired            bool
+		alreadyReady       bool
+		teamForbidden      bool
+		channelUnavailable bool
+		terminalStatus     string
+		curGatewayTradeID  string
 	)
+	preserveGatewayIdentityTx := func(tx *gorm.DB, cur *model.PaymentOrder) error {
+		if extSnapshot.Provider != model.PaymentProviderAdtyEpay || cur == nil || len(fields) == 0 {
+			return nil
+		}
+		idFields := map[string]any{}
+		if gwID, _ := fields["gateway_trade_id"].(string); strings.TrimSpace(gwID) != "" && strings.TrimSpace(cur.GatewayTradeId) == "" {
+			idFields["gateway_trade_id"] = strings.TrimSpace(gwID)
+		}
+		if gwBase, _ := fields["checkout_gateway"].(string); strings.TrimSpace(gwBase) != "" && strings.TrimSpace(cur.CheckoutGateway) == "" {
+			idFields["checkout_gateway"] = strings.TrimSpace(gwBase)
+		}
+		if len(idFields) == 0 {
+			return nil
+		}
+		return tx.Model(cur).Updates(idFields).Error
+	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		var cur model.PaymentOrder
 		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ? AND user_id = ?", tradeNo, leaderID).First(&cur).Error; err != nil {
@@ -636,6 +661,9 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			discarded = true
 			expired = true
 			alreadyReady = AdtyOrderCheckoutReady(&cur)
+			if !alreadyReady {
+				_ = preserveGatewayIdentityTx(tx, &cur)
+			}
 			return nil
 		}
 		var team model.AdtyTeam
@@ -643,12 +671,18 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			discarded = true
 			teamForbidden = true
 			alreadyReady = AdtyOrderCheckoutReady(&cur)
+			if !alreadyReady {
+				_ = preserveGatewayIdentityTx(tx, &cur)
+			}
 			return nil
 		}
 		if team.LeaderUserId != leaderID || team.Status != model.AdtyTeamStatusActive || cur.SiteId != team.SiteId {
 			discarded = true
 			teamForbidden = true
 			alreadyReady = AdtyOrderCheckoutReady(&cur)
+			if !alreadyReady {
+				_ = preserveGatewayIdentityTx(tx, &cur)
+			}
 			return nil
 		}
 		if AdtyOrderCheckoutReady(&cur) {
@@ -660,18 +694,23 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			var latestCh model.AdtyEpayChannel
 			if err := tx.First(&latestCh, cur.ChannelId).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAdtyEpayChosenChannelUnavailable
+					discarded = true
+					channelUnavailable = true
+					return preserveGatewayIdentityTx(tx, &cur)
 				}
 				return err
 			}
 			if latestCh.Status != model.AdtyEpayStatusEnabled || !latestCh.HasCredentials() || !model.AdtyEpayOrderMatchesChannelIdentity(&cur, &latestCh) {
-				return ErrAdtyEpayChosenChannelUnavailable
+				discarded = true
+				channelUnavailable = true
+				return preserveGatewayIdentityTx(tx, &cur)
 			}
 		}
 		fields["checkout_stage"] = "ready"
 		return tx.Model(&cur).Updates(fields).Error
 	})
 	if err != nil || discarded {
+		cancelledRemote := false
 		if extSnapshot.Provider == model.PaymentProviderAdtyBEpusdt {
 			if gwID, _ := fields["gateway_trade_id"].(string); gwID != "" && gwID != curGatewayTradeID {
 				cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -679,19 +718,37 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 				cancelCleanup()
 				if cancelErr != nil {
 					common.SysError(common.LogText("failed to cancel discarded team BEpusdt order %s: %s", gwID, cancelErr.Error()))
+					if err == nil && !alreadyReady && terminalStatus == "" {
+						idFields := map[string]any{"gateway_trade_id": gwID}
+						if addr, _ := fields["pay_address"].(string); strings.TrimSpace(addr) != "" {
+							idFields["pay_address"] = strings.TrimSpace(addr)
+						}
+						if amt, ok := fields["pay_amount"]; ok {
+							idFields["pay_amount"] = amt
+						}
+						if gwBase, _ := fields["checkout_gateway"].(string); strings.TrimSpace(gwBase) != "" {
+							idFields["checkout_gateway"] = strings.TrimSpace(gwBase)
+						}
+						_, _ = model.UpdatePendingAdtyTopupOrderCheckout(tradeNo, idFields)
+					}
+				} else {
+					cancelledRemote = true
 				}
 			}
 		}
 		if err != nil {
-			if !isReplay {
+			if !isReplay && extSnapshot.Provider == model.PaymentProviderAdtyBEpusdt && cancelledRemote {
 				if failErr := model.FailPendingAdtyTopUp(tradeNo, extSnapshot.Provider); failErr != nil {
 					common.SysError(common.LogText("team topup fail pending order %s after writeback error failed: %s", tradeNo, failErr.Error()))
 				}
 			}
 			return nil, err
 		}
+		if channelUnavailable {
+			return nil, ErrAdtyEpayChosenChannelUnavailable
+		}
 		if teamForbidden {
-			if !isReplay && !alreadyReady {
+			if !isReplay && !alreadyReady && extSnapshot.Provider == model.PaymentProviderAdtyBEpusdt && cancelledRemote {
 				_ = model.FailPendingAdtyTopUp(tradeNo, extSnapshot.Provider)
 			}
 			return nil, ErrAdtyTeamForbidden
@@ -743,6 +800,9 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 			VerifyOrder: true,
 		})
 		if err != nil {
+			if errors.Is(err, ErrAdtyPaymentDetected) && out != nil {
+				return out.Fields, err
+			}
 			return nil, err
 		}
 		return out.Fields, nil

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -120,7 +121,15 @@ func RequestBEpusdtPay(c *gin.Context) {
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrAdtyPaymentDetected) {
-			if recErr := service.RecoverAdtyHostedPayment(c.Request.Context(), topUp); recErr != nil {
+			recoveryOrder := topUp
+			if out != nil && len(out.Fields) > 0 {
+				if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields); updErr != nil {
+					common.SysError(common.LogText("bepusdt persist detected payment identity failed trade_no=%s: %s", topUp.TradeNo, updErr.Error()))
+				} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(topUp.TradeNo); loadErr == nil && reloaded != nil {
+					recoveryOrder = reloaded
+				}
+			}
+			if recErr := service.RecoverAdtyHostedPayment(c.Request.Context(), recoveryOrder); recErr != nil {
 				common.SysError(common.LogText("bepusdt immediate recovery failed trade_no=%s: %s", topUp.TradeNo, recErr.Error()))
 			}
 			if view, viewErr := model.GetUserPaymentOrder(topUp.TradeNo, topUp.UserId); viewErr == nil {
@@ -143,20 +152,33 @@ func RequestBEpusdtPay(c *gin.Context) {
 	}
 	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields)
 	if err != nil {
-		if out.Order != nil && out.Order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrderContext(c.Request.Context(), out.Order.TradeId); cancelErr != nil {
+		cancelledRemote := false
+		if out != nil && out.Order != nil && out.Order.TradeId != "" {
+			cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			cancelErr := service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
+			cancelCleanup()
+			if cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel order after writeback error trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
+			} else {
+				cancelledRemote = true
 			}
 		}
-		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
-			common.SysError(common.LogText("bepusdt fail pending order %s after writeback error failed: %s", topUp.TradeNo, failErr.Error()))
+		if cancelledRemote {
+			if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
+				common.SysError(common.LogText("bepusdt fail pending order %s after writeback error failed: %s", topUp.TradeNo, failErr.Error()))
+			}
+		} else {
+			common.SysLog(common.LogText("bepusdt keeping pending order %s after writeback error without confirmed remote cancel", topUp.TradeNo))
 		}
 		writeAdtyTopUpError(c, err)
 		return
 	}
 	if !updated {
-		if out.Order != nil && out.Order.TradeId != "" {
-			if cancelErr := service.CancelBEpusdtOrderContext(c.Request.Context(), out.Order.TradeId); cancelErr != nil {
+		if out != nil && out.Order != nil && out.Order.TradeId != "" {
+			cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+			cancelErr := service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
+			cancelCleanup()
+			if cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel stale order trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
 			}
 		}

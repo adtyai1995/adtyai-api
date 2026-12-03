@@ -195,9 +195,7 @@ func RequestAdtyEpayPay(c *gin.Context) {
 	}
 	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, fields)
 	if err != nil {
-		if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyEpay); failErr != nil {
-			common.SysError(common.LogText("epay fail pending order %s after writeback error failed: %s", topUp.TradeNo, failErr.Error()))
-		}
+		common.SysError(common.LogText("epay writeback failed keeping pending order %s for verification: %s", topUp.TradeNo, err.Error()))
 		writeAdtyTopUpError(c, err)
 		return
 	}

@@ -387,8 +387,37 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 		common.SysLog(common.LogText("bepusdt create order failed trade_no=%s: %s", input.TradeNo, safeErr.Error()))
 		return nil, fmt.Errorf("%w: %w", ErrAdtyPaymentGatewayUnavailable, safeErr)
 	}
+	effectiveExpire := order.ExpireAt
+	if deadline > 0 && (effectiveExpire <= 0 || deadline < effectiveExpire) {
+		effectiveExpire = deadline
+	}
+	money, _ := order.ActualAmount.Float64()
+	gatewayBase := strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/")
 	if order.Status == 2 || order.Status == 5 {
-		return nil, fmt.Errorf("%w: bepusdt order already in status %d", ErrAdtyPaymentDetected, order.Status)
+		detectedFields := map[string]any{}
+		if strings.TrimSpace(order.Address) != "" {
+			detectedFields["pay_address"] = order.Address
+		}
+		if order.ActualAmount.IsPositive() {
+			detectedFields["pay_amount"] = order.ActualAmount
+		}
+		if strings.TrimSpace(order.PaymentURL) != "" {
+			detectedFields["pay_url"] = order.PaymentURL
+		}
+		if effectiveExpire > 0 {
+			detectedFields["expire_at"] = effectiveExpire
+		}
+		if strings.TrimSpace(order.TradeId) != "" {
+			detectedFields["gateway_trade_id"] = order.TradeId
+		}
+		if gatewayBase != "" {
+			detectedFields["checkout_gateway"] = gatewayBase
+		}
+		return &AdtyBEpusdtCheckoutOutput{
+			Order:  order,
+			Money:  money,
+			Fields: detectedFields,
+		}, fmt.Errorf("%w: bepusdt order already in status %d", ErrAdtyPaymentDetected, order.Status)
 	}
 	// R9-P1-03: Never promote an already expired/canceled/failed (3/4/6) or unrecognized
 	// BEpusdt order to checkout_stage="ready" with a stale deposit address.
@@ -398,18 +427,13 @@ func (AdtyCheckoutOrchestrator) ExecuteBEpusdt(ctx context.Context, input AdtyBE
 	if order.Status != 0 && order.Status != 1 {
 		return nil, fmt.Errorf("%w: unrecognized bepusdt order status %d", ErrAdtyPaymentGatewayUnavailable, order.Status)
 	}
-	effectiveExpire := order.ExpireAt
-	if deadline > 0 && (effectiveExpire <= 0 || deadline < effectiveExpire) {
-		effectiveExpire = deadline
-	}
-	money, _ := order.ActualAmount.Float64()
 	fields := map[string]any{
 		"pay_address":      order.Address,
 		"pay_amount":       order.ActualAmount,
 		"pay_url":          order.PaymentURL,
 		"expire_at":        effectiveExpire,
 		"gateway_trade_id": order.TradeId,
-		"checkout_gateway": strings.TrimRight(strings.TrimSpace(setting.GetBEpusdtSetting().BaseURL), "/"),
+		"checkout_gateway": gatewayBase,
 		"checkout_stage":   "ready",
 	}
 	return &AdtyBEpusdtCheckoutOutput{
