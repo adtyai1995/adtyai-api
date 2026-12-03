@@ -281,6 +281,9 @@ func siteInviteCommissionHoldUSD(row AdtySiteInviteCommission) decimal.Decimal {
 }
 
 func siteInviteCommissionUncoveredUSD(row AdtySiteInviteCommission, withdrawnLive decimal.Decimal) decimal.Decimal {
+	if row.Status == ReferralCommissionStatusVoid || row.Status == AdtySiteCommissionClawedBack {
+		return decimal.Zero
+	}
 	if withdrawnLive.IsNegative() {
 		withdrawnLive = decimal.Zero
 	}
@@ -294,6 +297,9 @@ func siteInviteCommissionUncoveredUSD(row AdtySiteInviteCommission, withdrawnLiv
 // SiteInviteCommissionRefundParts splits this refund's claw the same way
 // adtySiteInviteCommissionAfterRefundTx does. It does not move money.
 func SiteInviteCommissionRefundParts(row AdtySiteInviteCommission, withdrawnLive decimal.Decimal, refundQuota, faceQuota int64) (release, convertedClaw, withdrawnRecovery, pendingCancel, thisClaw decimal.Decimal) {
+	if row.Status == ReferralCommissionStatusVoid || row.Status == AdtySiteCommissionClawedBack {
+		return decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+	}
 	thisClaw = SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, refundQuota, faceQuota)
 	if withdrawnLive.IsNegative() {
 		withdrawnLive = decimal.Zero

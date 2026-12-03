@@ -446,13 +446,33 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			}
 			settledAmt := inv.WithdrawnUSD.Add(inv.ConvertedUSD).Round(8)
 			if settledAmt.IsPositive() {
-				// R10-P1-02: Preserve partially-settled site_invite commissions in terminal
-				// zero-hold available state with covered_usd aligned to settledAmt (never
-				// regress back to covered, which would deadlock archived-owner refunds/deletion).
+				// R10-P1-02 / ModeF-R5-P1-02: Preserve partially-settled site_invite commissions in terminal
+				// zero-hold state with covered_usd aligned to settledAmt and clawed_usd aligned strictly to
+				// the clawed portion of settledAmt (never leaving stale clawed_usd > commission_amount).
+				withdrawnLive, err := model.SiteInviteCommissionWithdrawnLive(tx, inv.Id, inv.WithdrawnUSD)
+				if err != nil {
+					return err
+				}
+				withdrawnClawed := inv.WithdrawnUSD.Sub(withdrawnLive).Round(8)
+				if withdrawnClawed.IsNegative() {
+					withdrawnClawed = decimal.Zero
+				}
+				settledClawed := inv.ConvertedClawedUSD.Add(withdrawnClawed).Round(8)
+				if settledClawed.IsNegative() {
+					settledClawed = decimal.Zero
+				}
+				if settledClawed.GreaterThan(settledAmt) {
+					settledClawed = settledAmt
+				}
+				finalStatus := model.AdtySiteCommissionAvailable
+				if !settledAmt.Sub(settledClawed).IsPositive() {
+					finalStatus = model.AdtySiteCommissionClawedBack
+				}
 				updates := map[string]any{
-					"status":            model.AdtySiteCommissionAvailable,
+					"status":            finalStatus,
 					"commission_amount": settledAmt,
 					"covered_usd":       settledAmt,
+					"clawed_usd":        settledClawed,
 					"earnings_hold_usd": decimal.Zero,
 					"margin_hold_usd":   decimal.Zero,
 				}

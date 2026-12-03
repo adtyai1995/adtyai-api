@@ -85,7 +85,7 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	}
 	var rawRow model.ReferralCommission
 	lookup := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&rawRow)
-	if lookup.Error != nil || lookup.RowsAffected == 0 || rawRow.Status == model.AdtySiteCommissionClawedBack {
+	if lookup.Error != nil || lookup.RowsAffected == 0 || rawRow.Status == model.AdtySiteCommissionClawedBack || rawRow.Status == model.ReferralCommissionStatusVoid {
 		return lookup.Error
 	}
 	row := rawRow.ToAdtySiteInviteCommission()
