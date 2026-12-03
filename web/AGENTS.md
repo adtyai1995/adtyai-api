@@ -68,7 +68,7 @@
   各 feature 的 `constants.ts` 中常出现「枚举/状态 + 展示文案」或「成功/错误消息」，须统一约定以免遗漏 i18n、用法混乱：
   - **成功/错误/提示类消息**（如 `SUCCESS_MESSAGES`、`ERROR_MESSAGES`）：常量值仅表示 **i18n 键**（与英文 fallback 同字面量）。展示时**必须**通过 `t()` 使用，例如 `toast.success(t(SUCCESS_MESSAGES.API_KEY_CREATED))`、`toast.error(t(ERROR_MESSAGES.UNEXPECTED))`，**禁止**直接 `toast.success(SUCCESS_MESSAGES.xxx)` 当作最终文案。
   - **状态/选项的 label**：在常量中统一用 **labelKey**（字符串，即 i18n 键），组件中通过 `t(config.labelKey)` 渲染；或约定用 `label` 存与 en 一致的 key 字符串，组件用 `t(config.label)`。同一 feature 内只采用一种方式，避免混用。
-  - **新增此类常量时**：新 key 必须在正式语言包 `src/i18n/locales/en.json` 与 `zh.json`（公开页高频键，总大小控制在 `<= 80 KiB`）或 `zh-console.json`（控制台按需加载包）中有非空文本；除品牌和技术名词外，中文不得等于英文显示值或英文原始键。英文显示值可以不同于语义键。CI 共享工作流（`reusable-checks.yml`）与本地脚本都会跑 `node scripts/adty/i18n-check.mjs` 检查这一点。
+  - **新增此类常量时**：新 key 必须在正式语言包 `src/i18n/locales/en.json` 与 `zh.json`（公开页用到的键，含登录、注册等接口返回的错误文案，总大小控制在 `<= 80 KiB`）或 `zh-console.json`（控制台按需加载包）中有非空文本；除品牌和技术名词外，中文不得等于英文显示值或英文原始键。英文显示值可以不同于语义键。CI 共享工作流（`reusable-checks.yml`）与本地脚本都会跑 `node scripts/adty/i18n-check.mjs` 检查这一点。
 
 **数字格式化与 Intl 语言参数（强制）**
 
@@ -249,3 +249,4 @@
 - **2026-11-16**：删除没有任何引用的前端文件：`components/ai-elements` 只保留 `code-block`，以及未使用的 `components/ui` 基础组件、品牌图标、首页未渲染区块与已退役的静态键清单文件；移除 11 个不再使用的依赖。
 - **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；清理死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（具体文件数与用例数以实测门禁输出为准）。
 - **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁（`bun run typecheck`、`bun run lint`、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun --bun vitest run`、`bun run build` 含 `prerender-home`）以各门禁命令实测通过为准。
+- **2026-12-03**：明确公开页使用的接口错误文案随公开中文语言包加载，登录和注册时即可显示中文。
