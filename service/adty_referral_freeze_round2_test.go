@@ -719,14 +719,17 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 	require.NoError(t, db.First(&mainRH, mainRH.Id).Error)
 	assert.Equal(t, model.ReferralCommissionStatusPending, mainRH.Status, "unexpired risk_held release must enter pending, not available")
 	assert.Equal(t, now+7*86400, mainRH.SettleAt, "SettleAt must stay preserved")
-	assert.True(t, mainRH.CommissionAmount.Equal(decimal.NewFromInt(7)), "net amount after $3 offset should be $7, got %s", mainRH.CommissionAmount)
+	assert.True(t, mainRH.CommissionAmount.Equal(decimal.NewFromInt(10)), "unexpired release must NOT prematurely burn $3 offset; full $10 stays pending, got %s", mainRH.CommissionAmount)
+	negStillHeld, negErr := GetAdtyMainReferralPendingNegativeUSD(5501)
+	require.NoError(t, negErr)
+	assert.True(t, negStillHeld.Equal(decimal.NewFromInt(3)), "PendingNegativeUSD must stay $3 until maturity, got %s", negStillHeld)
 
 	acc, err := model.FindReferralCommissionAccount(db, 5501)
 	require.NoError(t, err)
 	assert.True(t, acc.AvailableAmount.IsZero(), "must not credit AvailableAmount before SettleAt")
-	assert.True(t, acc.PendingAmount.Equal(decimal.NewFromInt(7)), "PendingAmount must equal net pending $7, got %s", acc.PendingAmount)
+	assert.True(t, acc.PendingAmount.Equal(decimal.NewFromInt(10)), "PendingAmount must equal full pending $10, got %s", acc.PendingAmount)
 
-	// Matured main risk_held row (SettleAt <= now) transitions directly to available!
+	// Matured main risk_held row (SettleAt <= now) nets $3 PendingNegativeUSD at maturity and credits $9 to available!
 	maturedMainRH := model.ReferralCommission{
 		ProgramKind: model.ReferralProgramMain, AffiliateId: 5501, AffiliateUserId: 55001, InviteeUserId: 55002,
 		SourceType: model.ReferralSourceConsume, SourceTradeNo: "r2p2-m-matured",
@@ -735,14 +738,18 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 	}
 	require.NoError(t, db.Create(&maturedMainRH).Error)
 	require.NoError(t, db.Model(&model.AdtyAccount{}).Where("owner_id = ? AND domain = ?", 5501, model.AdtyAccountDomainMainReferral).
-		Update("pending_usd", decimal.NewFromInt(19)).Error)
+		Update("pending_usd", decimal.NewFromInt(22)).Error)
 	require.NoError(t, ReleaseMainReferralRiskHeldCommissionForActor(maturedMainRH.Id, 55000, common.RoleRootUser, false, "matured", "", ""))
 	require.NoError(t, db.First(&maturedMainRH, maturedMainRH.Id).Error)
 	assert.Equal(t, model.ReferralCommissionStatusAvailable, maturedMainRH.Status)
+	assert.True(t, maturedMainRH.CommissionAmount.Equal(decimal.NewFromInt(9)), "matured release nets $3 offset -> $9 available, got %s", maturedMainRH.CommissionAmount)
+	negAfterMature, negErr := GetAdtyMainReferralPendingNegativeUSD(5501)
+	require.NoError(t, negErr)
+	assert.True(t, negAfterMature.IsZero(), "PendingNegativeUSD must be netted to 0 on maturity, got %s", negAfterMature)
 	acc, err = model.FindReferralCommissionAccount(db, 5501)
 	require.NoError(t, err)
-	assert.True(t, acc.AvailableAmount.Equal(decimal.NewFromInt(12)))
-	assert.True(t, acc.PendingAmount.Equal(decimal.NewFromInt(7)))
+	assert.True(t, acc.AvailableAmount.Equal(decimal.NewFromInt(9)))
+	assert.True(t, acc.PendingAmount.Equal(decimal.NewFromInt(10)))
 
 	// P2-04 Subsite invite: releasing risk_held preserves original observation_days and target maturity.
 	obs7 := int64(7)

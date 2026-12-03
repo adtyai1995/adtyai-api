@@ -522,53 +522,14 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				}
 				return markSettled()
 			}
-			var effective decimal.Decimal
-			var offsetApplied decimal.Decimal
-			if rawComm.IsZero() {
-				effective = decimal.Zero
-			} else if rawComm.IsPositive() && affFound && !aff.SettlementEnabled {
-				// Risk-frozen promoters must NOT consume cross-bucket PendingNegativeUSD before
-				// owner review; otherwise voiding a fraudulent commission permanently erases debt.
-				effective = rawComm.Round(8)
-			} else {
-				var offErr error
-				effective, offsetApplied, offErr = applySiteInviteCrossBucketOffsetTx(
-					tx,
-					siteID,
-					invite.InviterId,
-					inviteeID,
-					rawComm,
-				)
-				if offErr != nil {
-					return offErr
-				}
-				offsetApplied = offsetApplied.Round(8)
-			}
+			effective := rawComm.Round(8)
 			if !effective.IsPositive() {
-				if offsetApplied.IsPositive() {
-					offsetRow := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
-						SiteId:          siteID,
-						InviterId:       invite.InviterId,
-						InviteeId:       inviteeID,
-						TradeNo:         tradeNo,
-						FaceUSD:         netUSD.Round(8),
-						Rate:            rate,
-						AmountUSD:       offsetApplied,
-						ClawedUSD:       offsetApplied,
-						Status:          model.AdtySiteCommissionClawedBack,
-						ObservationDays: effectiveSiteInviteObservationDays(site.MarketingPolicy),
-						AvailableAt:     now,
-						CreatedAt:       now,
-					})
-					offsetRow.HourSlot = hourSlot
-					offsetRow.SettlementBaseAmount = netUSD.Round(8)
-					offsetRow.OffsetAppliedUSD = offsetApplied
-					if err := tx.Create(&offsetRow).Error; err != nil {
-						return err
-					}
-				}
 				return markSettled()
 			}
+			// ModeF-R6-P0-01: Never prematurely consume cross-bucket PendingNegativeUSD before
+			// wallet coverage and observation maturity. When observation_days == 0 and the site
+			// covers the commission, markSiteCommissionCovered immediately invokes
+			// releaseMaturedSiteInviteCoveredRowTx in the same transaction.
 			observationDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
 			if affFound && !aff.SettlementEnabled {
 				raw := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
@@ -586,7 +547,6 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				})
 				raw.HourSlot = hourSlot
 				raw.SettlementBaseAmount = netUSD.Round(8)
-				raw.OffsetAppliedUSD = offsetApplied
 				if err := tx.Create(&raw).Error; err != nil {
 					return err
 				}
@@ -606,12 +566,15 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 				})
 				raw.HourSlot = hourSlot
 				raw.SettlementBaseAmount = netUSD.Round(8)
-				raw.OffsetAppliedUSD = offsetApplied
 				if err := tx.Create(&raw).Error; err != nil {
 					return err
 				}
-				if err := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false); err != nil {
-					return err
+				mc, coverErr := coverAdtySiteInviteCommissionTx(tx, int64(raw.Id), time.Unix(now, 0), false)
+				if mc {
+					marginChanged = true
+				}
+				if coverErr != nil {
+					return coverErr
 				}
 			}
 			if err := markSettled(); err != nil {
@@ -767,8 +730,12 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 					if days < 0 && site != nil {
 						days = effectiveSiteInviteObservationDays(site.MarketingPolicy)
 					}
-					if err := markSiteCommissionCovered(tx, &inv, time.Unix(now, 0), days); err != nil {
-						return decimal.Zero, marginChanged, err
+					mc, coverErr := markSiteCommissionCovered(tx, &inv, time.Unix(now, 0), days)
+					if mc {
+						marginChanged = true
+					}
+					if coverErr != nil {
+						return decimal.Zero, marginChanged, coverErr
 					}
 					if site != nil && site.Status == model.AdtySiteStatusClosed {
 						if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, inv.SiteId, inv.Id, 0, "Commission covered after refund adjustment"); err != nil {
@@ -1065,32 +1032,10 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 				map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "effective_usd": "0", "offset_applied": "0"},
 			)
 		}
-		effective, offsetApplied, offErr := applySiteInviteCrossBucketOffsetFlexibleTx(tx, site.Id, row.InviterId, row.InviteeId, rowNet)
-		if offErr != nil {
-			return offErr
-		}
-		if !effective.IsPositive() {
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-				"status":             model.AdtySiteCommissionClawedBack,
-				"clawed_usd":         row.AmountUSD,
-				"offset_applied_usd": rawRow.OffsetAppliedUSD.Add(offsetApplied).Round(8),
-			}).Error; err != nil {
-				return err
-			}
-			return recordSiteReferralAuditTx(
-				tx, site.Id, "commission_risk_release", row.InviterId, ownerID, reason, ip, ua,
-				map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionRiskHeld, "amount_usd": row.AmountUSD.String()},
-				map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "effective_usd": "0", "offset_applied": offsetApplied.String()},
-			)
-		}
-		// P2-04: Preserve the row's original observation_days so releasing a risk_held
-		// commission never bypasses its remaining freeze period.
+		// P2-04 / ModeF-R6-P0-01: Preserve the row's original observation_days and never
+		// prematurely burn PendingNegativeUSD before coverage & maturity.
 		updates := map[string]any{
 			"status": model.AdtySiteCommissionPendingCoverage,
-		}
-		if offsetApplied.IsPositive() {
-			updates["clawed_usd"] = row.ClawedUSD.Add(offsetApplied).Round(8)
-			updates["offset_applied_usd"] = rawRow.OffsetAppliedUSD.Add(offsetApplied).Round(8)
 		}
 		if row.PendingCoverageCap == nil && site.MarketingPolicy.PendingCoverageCap != nil {
 			updates["pending_coverage_cap"] = site.MarketingPolicy.PendingCoverageCap
@@ -1098,8 +1043,10 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 			return err
 		}
-		if err := coverAdtySiteInviteCommissionTx(tx, row.Id, now, true); err != nil {
+		if mc, err := coverAdtySiteInviteCommissionTx(tx, row.Id, now, true); err != nil {
 			return err
+		} else if mc {
+			marginChanged = true
 		}
 		var afterRaw model.ReferralCommission
 		if err := tx.First(&afterRaw, row.Id).Error; err != nil {
@@ -1107,16 +1054,27 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		}
 		after := afterRaw.ToAdtySiteInviteCommission()
 		if after.Status == model.AdtySiteCommissionCovered && after.AvailableAt <= nowUnix {
-			availUpdates := map[string]any{
-				"status": model.AdtySiteCommissionAvailable,
+			finalStatus, _, mc, relErr := releaseMaturedSiteInviteCoveredRowTx(
+				tx, site.Id, &afterRaw, nowUnix, fmt.Sprintf("owner-rel-%d", nowUnix),
+			)
+			if relErr != nil {
+				return relErr
 			}
-			if after.AvailableAt <= 0 {
-				availUpdates["available_at"] = nowUnix
+			if mc {
+				marginChanged = true
 			}
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Updates(availUpdates).Error; err != nil {
+			after.Status = finalStatus
+			if err := tx.First(&afterRaw, row.Id).Error; err != nil {
 				return err
 			}
-			after.Status = model.AdtySiteCommissionAvailable
+		}
+		offsetApplied := afterRaw.OffsetAppliedUSD.Sub(rawRow.OffsetAppliedUSD).Round(8)
+		if offsetApplied.IsNegative() {
+			offsetApplied = decimal.Zero
+		}
+		effective := rowNet.Sub(offsetApplied).Round(8)
+		if effective.IsNegative() {
+			effective = decimal.Zero
 		}
 		return recordSiteReferralAuditTx(
 			tx, site.Id, "commission_risk_release", row.InviterId, ownerID, reason, ip, ua,
@@ -1287,25 +1245,16 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 			return err
 		}
 		beforeStatus := row.Status
-		effective := row.AmountUSD.Sub(row.ClawedUSD).Round(8)
-		if effective.IsNegative() {
-			effective = decimal.Zero
+		rowNet := row.AmountUSD.Sub(row.ClawedUSD).Round(8)
+		if rowNet.IsNegative() {
+			rowNet = decimal.Zero
 		}
-		offsetApplied := decimal.Zero
 		if row.Status == model.AdtySiteCommissionRiskHeld {
-			if effective.IsPositive() {
-				var offErr error
-				effective, offsetApplied, offErr = applySiteInviteCrossBucketOffsetFlexibleTx(tx, site.Id, row.InviterId, row.InviteeId, effective)
-				if offErr != nil {
-					return offErr
-				}
-			}
-			if !effective.IsPositive() {
+			if !rowNet.IsPositive() {
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-					"status":             model.AdtySiteCommissionClawedBack,
-					"clawed_usd":         row.AmountUSD,
-					"offset_applied_usd": rawRow.OffsetAppliedUSD.Add(offsetApplied).Round(8),
-					"observation_days":   int64(0),
+					"status":           model.AdtySiteCommissionClawedBack,
+					"clawed_usd":       row.AmountUSD,
+					"observation_days": int64(0),
 				}).Error; err != nil {
 					return err
 				}
@@ -1316,14 +1265,14 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 				auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(tx, adminID, site.Id, "site_invite_commission", strconv.FormatInt(row.Id, 10),
 					"adty.site_invite_commission.closed_release", strings.TrimSpace(reason), "", ip,
 					map[string]any{"commission_id": row.Id, "status": beforeStatus, "amount_usd": row.AmountUSD.String()},
-					map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "effective_usd": "0", "offset_applied": offsetApplied.String()},
+					map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "effective_usd": "0", "offset_applied": "0"},
 					model.AuditResultSuccess)
 				if auditErr != nil {
 					return auditErr
 				}
 				if err := recordSiteReferralAuditTx(tx, site.Id, "commission_closed_release", row.InviterId, adminID, reason, ip, ua,
 					map[string]any{"commission_id": row.Id, "status": beforeStatus},
-					map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "offset_applied": offsetApplied.String()}); err != nil {
+					map[string]any{"commission_id": row.Id, "status": model.AdtySiteCommissionClawedBack, "offset_applied": "0"}); err != nil {
 					return err
 				}
 				return recordReferralAuditTx(tx, "site_invite_commission_release", row.InviterId, 0, adminID, reason, ip, ua,
@@ -1334,16 +1283,12 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 				"status":           model.AdtySiteCommissionPendingCoverage,
 				"observation_days": int64(0),
 			}
-			if offsetApplied.IsPositive() {
-				updates["clawed_usd"] = row.ClawedUSD.Add(offsetApplied).Round(8)
-				updates["offset_applied_usd"] = rawRow.OffsetAppliedUSD.Add(offsetApplied).Round(8)
-			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 				return err
 			}
 		}
 		if row.Status != model.AdtySiteCommissionCovered {
-			if err := coverAdtySiteInviteCommissionTx(tx, row.Id, time.Now(), true); err != nil {
+			if _, err := coverAdtySiteInviteCommissionTx(tx, row.Id, time.Now(), true); err != nil {
 				return err
 			}
 		}
@@ -1355,13 +1300,32 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 		if after.Status == model.AdtySiteCommissionCovered {
 			nowUnix := time.Now().Unix()
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Updates(map[string]any{
-				"status":           model.AdtySiteCommissionAvailable,
 				"observation_days": int64(0),
 				"available_at":     nowUnix,
 			}).Error; err != nil {
 				return err
 			}
-			after.Status = model.AdtySiteCommissionAvailable
+			afterRaw.ObservationDays = 0
+			afterRaw.AvailableAt = nowUnix
+			finalStatus, _, _, relErr := releaseMaturedSiteInviteCoveredRowTx(
+				tx, site.Id, &afterRaw, nowUnix, fmt.Sprintf("closed-rel-%d", nowUnix),
+			)
+			if relErr != nil {
+				return relErr
+			}
+			after.Status = finalStatus
+			if err := tx.First(&afterRaw, row.Id).Error; err != nil {
+				return err
+			}
+			after = afterRaw.ToAdtySiteInviteCommission()
+		}
+		offsetApplied := afterRaw.OffsetAppliedUSD.Sub(rawRow.OffsetAppliedUSD).Round(8)
+		if offsetApplied.IsNegative() {
+			offsetApplied = decimal.Zero
+		}
+		effective := rowNet.Sub(offsetApplied).Round(8)
+		if effective.IsNegative() {
+			effective = decimal.Zero
 		}
 		if after.Status == model.AdtySiteCommissionAvailable || after.Status == model.AdtySiteCommissionClawedBack {
 			if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {

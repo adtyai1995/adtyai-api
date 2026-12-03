@@ -217,12 +217,23 @@ func ResumeAdtySiteInviteCoverage(siteID int, now time.Time) error {
 		Order("created_at, id").Pluck("id", &ids).Error; err != nil {
 		return err
 	}
+	marginChanged := false
 	for _, id := range ids {
 		if err := model.DB.Transaction(func(tx *gorm.DB) error {
-			return coverAdtySiteInviteCommissionTx(tx, id, now, true)
+			mc, err := coverAdtySiteInviteCommissionTx(tx, id, now, true)
+			if mc {
+				marginChanged = true
+			}
+			return err
 		}); err != nil {
+			if marginChanged {
+				refreshAdtySiteAutoTierAfterMarginChange(siteID, "site invite resume coverage offset")
+			}
 			return err
 		}
+	}
+	if marginChanged {
+		refreshAdtySiteAutoTierAfterMarginChange(siteID, "site invite resume coverage offset")
 	}
 	return nil
 }
@@ -242,14 +253,22 @@ func ResumeAdtySiteInviteCoverageWithAudit(siteID, operatorID int, now time.Time
 	beforePending := int64(len(ids))
 	processed := 0
 	var runErr error
+	marginChanged := false
 	for _, id := range ids {
 		if err := model.DB.Transaction(func(tx *gorm.DB) error {
-			return coverAdtySiteInviteCommissionTx(tx, id, now, true)
+			mc, err := coverAdtySiteInviteCommissionTx(tx, id, now, true)
+			if mc {
+				marginChanged = true
+			}
+			return err
 		}); err != nil {
 			runErr = err
 			break
 		}
 		processed++
+	}
+	if marginChanged {
+		refreshAdtySiteAutoTierAfterMarginChange(siteID, "site invite resume coverage audit offset")
 	}
 	if runErr != nil && processed == 0 {
 		return runErr
@@ -272,24 +291,24 @@ func ResumeAdtySiteInviteCoverageWithAudit(siteID, operatorID int, now time.Time
 	return auditErr
 }
 
-func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resume bool) error {
+func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resume bool) (bool, error) {
 	var stub struct {
 		SiteId int
 	}
 	if err := tx.Model(&model.ReferralCommission{}).Select("site_id").Where("id = ? AND program_kind = ?", id, model.ReferralProgramSiteInvite).First(&stub).Error; err != nil {
-		return err
+		return false, err
 	}
 	var site model.AdtySite
 	if err := model.AdtyLockForUpdate(tx).First(&site, stub.SiteId).Error; err != nil {
-		return err
+		return false, err
 	}
 	var rawRow model.ReferralCommission
 	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ?", id, model.ReferralProgramSiteInvite).First(&rawRow).Error; err != nil {
-		return err
+		return false, err
 	}
 	row := rawRow.ToAdtySiteInviteCommission()
 	if row.Status != model.AdtySiteCommissionPendingCoverage {
-		return nil
+		return false, nil
 	}
 	// Preserve each row's snapshotted observation_days (including explicit 0);
 	// only negative sentinel values fall back to the site's current policy.
@@ -305,7 +324,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		} else {
 			legacyCap, err := loadLegacySiteCommissionCapTx(tx)
 			if err != nil {
-				return err
+				return false, err
 			}
 			cap = legacyCap
 		}
@@ -321,7 +340,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	}
 	if len(initUpdates) > 0 {
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(initUpdates).Error; err != nil {
-			return err
+			return false, err
 		}
 	}
 	if !resume && cap != nil && cap.IsPositive() {
@@ -329,42 +348,44 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		if err := tx.Model(&model.ReferralCommission{}).
 			Where("program_kind = ? AND site_id = ? AND status = ? AND id <> ?", model.ReferralProgramSiteInvite, row.SiteId, model.AdtySiteCommissionPendingCoverage, row.Id).
 			Select("COALESCE(SUM(commission_amount - clawed_usd - covered_usd + recovered_usd), 0)").Scan(&pending).Error; err != nil {
-			return err
+			return false, err
 		}
 		if !pending.LessThan(*cap) {
-			return nil
+			return false, nil
 		}
 	}
 	if !row.AmountUSD.Sub(row.ClawedUSD).IsPositive() {
 		row.Status = model.AdtySiteCommissionClawedBack
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Update("status", row.Status).Error; err != nil {
-			return err
+			return false, err
 		}
-		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission net amount zeroed; shortfall resolved")
+		return false, resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission net amount zeroed; shortfall resolved")
+	}
+	// Pre-lock earnings -> margin BEFORE markSiteCommissionCovered / freezeSiteCommissionSourceTx
+	// touches AdtyCommissionOffset so canonical Lock Order #3/#8 always holds.
+	if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return false, err
 	}
 	target := siteCommissionNetTargetUSD(&row)
 	need := target.Sub(row.CoveredUSD)
 	if !need.IsPositive() {
-		if err := markSiteCommissionCovered(tx, &row, now, days); err != nil {
-			return err
+		mc, err := markSiteCommissionCovered(tx, &row, now, days)
+		if err != nil {
+			return mc, err
 		}
-		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully covered; shortfall resolved")
-	}
-	// Pre-lock earnings -> margin BEFORE freezeSiteCommissionSourceTx locks AdtyCommissionOffset (Lock Order #3/#8).
-	if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-		return err
+		return mc, resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully covered; shortfall resolved")
 	}
 	siteClosed := site.Status == model.AdtySiteStatusClosed
 	taken, err := freezeSiteCommissionSourceTx(tx, row.SiteId, model.AdtySiteWalletEarnings, need, row.TradeNo)
 	if err != nil {
-		return err
+		return false, err
 	}
 	row.CoveredUSD = row.CoveredUSD.Add(taken)
 	row.EarningsHoldUSD = row.EarningsHoldUSD.Add(taken)
 	if row.CoveredUSD.LessThan(target) {
 		marginTaken, err := freezeSiteCommissionMarginTx(tx, row.SiteId, target.Sub(row.CoveredUSD), row.TradeNo, siteClosed)
 		if err != nil {
-			return err
+			return false, err
 		}
 		row.CoveredUSD = row.CoveredUSD.Add(marginTaken)
 		row.MarginHoldUSD = row.MarginHoldUSD.Add(marginTaken)
@@ -373,11 +394,11 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 			"covered_usd": row.CoveredUSD, "earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
 		}).Error; err != nil {
-			return err
+			return false, err
 		}
 		if siteClosed {
 			if hasAnom, anomErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); anomErr != nil {
-				return anomErr
+				return false, anomErr
 			} else if hasAnom {
 				shortfall := target.Sub(row.CoveredUSD).Round(8)
 				if err := upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
@@ -396,19 +417,20 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 						"shortfall_usd": shortfall.String(),
 					}),
 				}); err != nil {
-					return err
+					return false, err
 				}
 			}
 		}
-		return nil
+		return false, nil
 	}
-	if err := markSiteCommissionCovered(tx, &row, now, days); err != nil {
-		return err
+	mc, err := markSiteCommissionCovered(tx, &row, now, days)
+	if err != nil {
+		return mc, err
 	}
 	if siteClosed {
-		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Closed-site invite commission fully covered")
+		return mc, resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Closed-site invite commission fully covered")
 	}
-	return nil
+	return mc, nil
 }
 
 func freezeSiteCommissionMarginTx(tx *gorm.DB, siteID int, need decimal.Decimal, tradeNo string, siteClosed bool) (decimal.Decimal, error) {
@@ -544,7 +566,7 @@ func applySiteCommissionFreezeTx(tx *gorm.DB, siteID int, kind, tradeNo string, 
 	return take, nil
 }
 
-func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission, now time.Time, days int64) error {
+func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission, now time.Time, days int64) (bool, error) {
 	if days < 0 {
 		days = 0
 	}
@@ -554,21 +576,35 @@ func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission,
 		targetAvailableAt = max(row.CreatedAt+days*86400, nowUnix)
 	}
 	row.Status = model.AdtySiteCommissionCovered
-	if targetAvailableAt <= nowUnix {
-		aff, found, err := loadSiteReferralAffiliateTx(tx, row.SiteId, row.InviterId)
-		if err != nil {
-			return err
-		}
-		if !found || aff.SettlementEnabled {
-			row.Status = model.AdtySiteCommissionAvailable
-		}
-	}
 	row.ObservationDays = days
 	row.CoveredAt = nowUnix
 	row.AvailableAt = targetAvailableAt
 	row.CoveredUSD = siteCommissionNetTargetUSD(row)
-	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
+	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 		"status": row.Status, "observation_days": row.ObservationDays, "covered_at": row.CoveredAt, "available_at": row.AvailableAt, "covered_usd": row.CoveredUSD,
 		"earnings_hold_usd": row.EarningsHoldUSD, "margin_hold_usd": row.MarginHoldUSD,
-	}).Error
+	}).Error; err != nil {
+		return false, err
+	}
+	if targetAvailableAt <= nowUnix {
+		aff, found, err := loadSiteReferralAffiliateTx(tx, row.SiteId, row.InviterId)
+		if err != nil {
+			return false, err
+		}
+		if !found || aff.SettlementEnabled {
+			var rawRow model.ReferralCommission
+			if err := tx.First(&rawRow, row.Id).Error; err != nil {
+				return false, err
+			}
+			// ModeF-R6-P1-01: Matured coverage transition MUST net cross-bucket
+			// PendingNegativeUSD and release the offset portion of owner holds atomically.
+			finalStatus, _, marginChanged, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, row.SiteId, &rawRow, nowUnix, "cover")
+			if relErr != nil {
+				return marginChanged, relErr
+			}
+			row.Status = finalStatus
+			return marginChanged, nil
+		}
+	}
+	return false, nil
 }

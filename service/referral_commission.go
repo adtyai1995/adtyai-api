@@ -1082,13 +1082,17 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				}
 				return markSettled()
 			}
+			freezeDays := adty_setting.EffectiveReferralFreezeDays()
 			var effective decimal.Decimal
 			var offsetApplied decimal.Decimal
 			if rawComm.IsZero() {
 				effective = decimal.Zero
-			} else if rawComm.IsPositive() && !affiliate.SettlementEnabled {
-				// Risk-frozen affiliates must NOT consume cross-bucket PendingNegativeUSD before
-				// admin review; otherwise voiding a fraudulent commission would permanently erase debt.
+			} else if rawComm.IsPositive() && (!affiliate.SettlementEnabled || freezeDays > 0) {
+				// P0-2 / ModeF-R6-P0-01: Frozen (freezeDays > 0) and risk-held commissions must
+				// NOT prematurely consume cross-bucket PendingNegativeUSD before maturity;
+				// otherwise an unmatured spend that later refunds would unlock existing available
+				// funds for immediate withdrawal. Maturity-time netting runs in
+				// RunReferralSettlementOnceBatchForSite / ReleaseMainReferralRiskHeldCommissionForActor.
 				effective = normalizeReferralMoney(rawComm)
 			} else {
 				effective, offsetApplied, err = applyMainReferralCrossBucketOffsetTx(
@@ -1146,7 +1150,6 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 				CommissionAmount:     effective,
 				OffsetAppliedUSD:     offsetApplied,
 			}
-			freezeDays := adty_setting.EffectiveReferralFreezeDays()
 			if affiliate.SettlementEnabled {
 				if freezeDays > 0 {
 					commission.Status = model.ReferralCommissionStatusPending
@@ -1425,17 +1428,6 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 			return err
 		}
 		amount := normalizeReferralMoney(commission.CommissionAmount)
-		effective := decimal.Zero
-		offsetApplied := decimal.Zero
-		if amount.IsPositive() {
-			var offErr error
-			effective, offsetApplied, offErr = applyMainReferralCrossBucketOffsetFlexibleTx(tx, affiliate.Id, commission.InviteeUserId, amount)
-			if offErr != nil {
-				return offErr
-			}
-			effective = normalizeReferralMoney(effective)
-			offsetApplied = normalizeReferralMoney(amount.Sub(effective))
-		}
 		remark := strings.TrimSpace(reason)
 		if remark == "" {
 			remark = "risk-held commission released"
@@ -1446,70 +1438,40 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		}
 		var finalStatus string
 		var updates map[string]any
-		if amount.IsPositive() && !effective.IsPositive() {
-			finalStatus = model.ReferralCommissionStatusClawedBack
-			updates = map[string]any{
-				"status":             finalStatus,
-				"offset_applied_usd": normalizeReferralMoney(commission.OffsetAppliedUSD.Add(offsetApplied)),
-				"settle_at":          now,
-			}
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
-				return err
-			}
-			if err := AdjustAccountTx(tx, account, amount.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
-				CommissionId:  commission.Id,
-				Type:          "commission_risk_release",
-				RefType:       refType,
-				RefId:         commission.SourceTradeNo,
-				ExternalRefId: fmt.Sprintf("risk-release:%d", commission.Id),
-				Remark:        truncateText(remark, 1000),
-				Operator:      fmt.Sprint(adminID),
-			}); err != nil {
-				return err
-			}
-		} else if commission.SettleAt > now {
-			// P2-04: Unexpired freeze period — move risk_held into pending while
-			// preserving its original SettleAt and keeping PendingAmount conserved.
+		effective := amount
+		offsetApplied := decimal.Zero
+		if commission.SettleAt > now {
+			// P2-04 / ModeF-R6-P0-01: Unexpired freeze period — move risk_held into
+			// pending while preserving its original SettleAt and PendingAmount without
+			// prematurely burning cross-bucket PendingNegativeUSD before maturity.
 			finalStatus = model.ReferralCommissionStatusPending
 			updates = map[string]any{
 				"status": finalStatus,
 			}
-			if offsetApplied.IsPositive() {
-				updates["commission_amount"] = effective
-				updates["offset_applied_usd"] = normalizeReferralMoney(commission.OffsetAppliedUSD.Add(offsetApplied))
-			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
 				return err
-			}
-			if offsetApplied.IsPositive() {
-				if err := AdjustAccountTx(tx, account, offsetApplied.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
-					CommissionId:  commission.Id,
-					Type:          "commission_risk_release",
-					RefType:       refType,
-					RefId:         commission.SourceTradeNo,
-					ExternalRefId: fmt.Sprintf("risk-release-offset:%d", commission.Id),
-					Remark:        truncateText(remark, 1000),
-					Operator:      fmt.Sprint(adminID),
-				}); err != nil {
-					return err
-				}
 			}
 		} else {
-			finalStatus = model.ReferralCommissionStatusAvailable
-			updates = map[string]any{
-				"status":       finalStatus,
-				"settle_at":    now,
-				"available_at": now,
-			}
-			if offsetApplied.IsPositive() {
-				updates["commission_amount"] = effective
-				updates["offset_applied_usd"] = normalizeReferralMoney(commission.OffsetAppliedUSD.Add(offsetApplied))
-			}
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
-				return err
-			}
 			if amount.IsPositive() {
-				if err := AdjustAccountTx(tx, account, amount.Neg(), effective, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
+				var offErr error
+				effective, offsetApplied, offErr = applyMainReferralCrossBucketOffsetFlexibleTx(tx, affiliate.Id, commission.InviteeUserId, amount)
+				if offErr != nil {
+					return offErr
+				}
+				effective = normalizeReferralMoney(effective)
+				offsetApplied = normalizeReferralMoney(amount.Sub(effective))
+			}
+			if amount.IsPositive() && !effective.IsPositive() {
+				finalStatus = model.ReferralCommissionStatusClawedBack
+				updates = map[string]any{
+					"status":             finalStatus,
+					"offset_applied_usd": normalizeReferralMoney(commission.OffsetAppliedUSD.Add(offsetApplied)),
+					"settle_at":          now,
+				}
+				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
+					return err
+				}
+				if err := AdjustAccountTx(tx, account, amount.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
 					CommissionId:  commission.Id,
 					Type:          "commission_risk_release",
 					RefType:       refType,
@@ -1519,6 +1481,33 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 					Operator:      fmt.Sprint(adminID),
 				}); err != nil {
 					return err
+				}
+			} else {
+				finalStatus = model.ReferralCommissionStatusAvailable
+				updates = map[string]any{
+					"status":       finalStatus,
+					"settle_at":    now,
+					"available_at": now,
+				}
+				if offsetApplied.IsPositive() {
+					updates["commission_amount"] = effective
+					updates["offset_applied_usd"] = normalizeReferralMoney(commission.OffsetAppliedUSD.Add(offsetApplied))
+				}
+				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
+					return err
+				}
+				if amount.IsPositive() {
+					if err := AdjustAccountTx(tx, account, amount.Neg(), effective, decimal.Zero, decimal.Zero, model.ReferralCommissionLedger{
+						CommissionId:  commission.Id,
+						Type:          "commission_risk_release",
+						RefType:       refType,
+						RefId:         commission.SourceTradeNo,
+						ExternalRefId: fmt.Sprintf("risk-release:%d", commission.Id),
+						Remark:        truncateText(remark, 1000),
+						Operator:      fmt.Sprint(adminID),
+					}); err != nil {
+						return err
+					}
 				}
 			}
 		}

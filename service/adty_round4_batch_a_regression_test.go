@@ -386,11 +386,21 @@ func TestRound4P1_09_10_ReferralAndSiteInviteNegativeClawbackAndCrossBucketOffse
 	_, err = settleMainReferralConsumeHourTx("2026-06-01T11", now, now)
 	require.NoError(t, err)
 
+	// Under default 7-day freeze, invitee B's unmatured pending commission must NOT prematurely burn
+	// invitee A's $50 debt; cross-bucket offset executes atomically at maturity (SettleAt).
 	pendingMain, err = adtyMainReferralPendingNegativeTx(db, 9401, false)
 	require.NoError(t, err)
-	assert.True(t, pendingMain.IsZero(), "invitee B positive commission must cross-offset invitee A negative bucket to 0, got %s", pendingMain)
+	assert.True(t, pendingMain.Equal(decimal.NewFromInt(50)), "unmatured frozen commission must preserve $50 negative bucket until maturity, got %s", pendingMain)
+
+	mainSiteZero := 0
+	_, _, err = RunReferralSettlementOnceBatchForSite(now+7*86400, 100, &mainSiteZero, nil)
+	require.NoError(t, err)
+
+	pendingMain, err = adtyMainReferralPendingNegativeTx(db, 9401, false)
+	require.NoError(t, err)
+	assert.True(t, pendingMain.IsZero(), "matured invitee B commission must cross-offset invitee A negative bucket to 0, got %s", pendingMain)
 
 	var commB model.ReferralCommission
 	require.NoError(t, db.Where("affiliate_id = ? AND invitee_user_id = ?", 9401, 9443).First(&commB).Error)
-	assert.True(t, commB.CommissionAmount.Equal(decimal.NewFromInt(30)), "net commission after cross-invitee offset should be $30, got %s", commB.CommissionAmount)
+	assert.True(t, commB.CommissionAmount.Equal(decimal.NewFromInt(30)), "net commission after maturity cross-invitee offset should be $30, got %s", commB.CommissionAmount)
 }

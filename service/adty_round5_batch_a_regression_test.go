@@ -83,23 +83,27 @@ func TestRound5P0_01_RiskHeldCommissionDefersCrossBucketOffsetUntilRelease(t *te
 	assert.Equal(t, model.ReferralCommissionStatusRiskHeld, comm.Status)
 	assert.True(t, comm.CommissionAmount.Equal(decimal.NewFromInt(80)))
 
-	// 2. Releasing the risk_held commission applies the $50 cross-bucket offset, leaving net $30 pending until freeze matures (P2-04).
+	// 2. Releasing an unexpired risk_held commission moves it to pending without prematurely
+	// burning the $50 debt during the freeze window (ModeF-R6-P0-01 / P2-04).
 	require.NoError(t, ReleaseMainReferralRiskHeldCommissionForActor(comm.Id, 9600, common.RoleRootUser, false, "approved", "", ""))
 	negAfter, err := GetAdtyMainReferralPendingNegativeUSD(961)
 	require.NoError(t, err)
-	assert.True(t, negAfter.IsZero(), "releasing risk_held commission must settle $50 debt, got %s", negAfter)
+	assert.True(t, negAfter.Equal(decimal.NewFromInt(50)), "unexpired risk_held release must preserve $50 debt until maturity, got %s", negAfter)
 
 	acct, err := model.FindReferralCommissionAccount(db, 961)
 	require.NoError(t, err)
 	require.NotNil(t, acct)
-	assert.True(t, acct.PendingAmount.Equal(decimal.NewFromInt(30)), "remaining net $30 should stay pending during freeze window, got %s", acct.PendingAmount)
+	assert.True(t, acct.PendingAmount.Equal(decimal.NewFromInt(80)), "full $80 should stay pending during freeze window, got %s", acct.PendingAmount)
 	assert.True(t, acct.AvailableAmount.Equal(decimal.NewFromInt(100)), "available must stay $100 until freeze matures, got %s", acct.AvailableAmount)
 
 	// 3. Once the affiliate settlement is restored and the original freeze window matures,
-	// hourly settlement credits net $30 to available (100+30=130).
+	// hourly settlement atomically nets the $50 debt and credits net $30 to available (100+30=130).
 	require.NoError(t, db.Model(&model.ReferralAffiliate{}).Where("id = ?", 961).Update("settlement_enabled", true).Error)
 	_, _, err = RunReferralSettlementOnceBatchForSite(now+8*86400, 100, nil, nil)
 	require.NoError(t, err)
+	negFinal, err := GetAdtyMainReferralPendingNegativeUSD(961)
+	require.NoError(t, err)
+	assert.True(t, negFinal.IsZero(), "matured settlement must settle $50 debt to 0, got %s", negFinal)
 	acct, err = model.FindReferralCommissionAccount(db, 961)
 	require.NoError(t, err)
 	require.NotNil(t, acct)
