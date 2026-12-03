@@ -25,8 +25,6 @@ const (
 	adtyModelProbeSchedulerTick       = 1 * time.Minute
 	adtyModelProbeScheduledRunTimeout = 5 * time.Minute
 	adtyModelProbeMaxErrorBodyBytes   = 64 << 10
-	adtyImageProbeMinTimeout          = 45 * time.Second
-	adtyImageProbeMaxTimeout          = 90 * time.Second
 	adtyImageProbeMaxBodyBytes        = 16 << 20
 )
 
