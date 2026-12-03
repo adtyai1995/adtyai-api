@@ -231,7 +231,11 @@ describe('PartnerProgram application flow', () => {
     expect(screen.queryByLabelText(/Email Verification Code/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull()
 
-    fillValidBaseForm()
+    const username = '𠮷'.repeat(20)
+    expect(
+      screen.getByLabelText(/Owner Login Username/).hasAttribute('maxlength')
+    ).toBe(false)
+    fillValidBaseForm({ username })
     fireEvent.click(
       screen.getByRole('button', { name: 'Submit Partner Application' })
     )
@@ -241,7 +245,7 @@ describe('PartnerProgram application flow', () => {
     })
     expect(submitPartnerLead).toHaveBeenCalledWith(
       expect.objectContaining({
-        owner_username: 'studio_owner',
+        owner_username: username,
         owner_password: 'StrongPass123!',
         owner_email: 'owner@studio.test',
         verification_code: undefined,
@@ -263,6 +267,16 @@ describe('PartnerProgram application flow', () => {
       )
     ).toBeTruthy()
     expect(screen.getByText('@official_partner_ops')).toBeTruthy()
+  })
+
+  it('rejects owner usernames outside the code point limits or containing control characters', async () => {
+    vi.mocked(getPartnerPublicConfig).mockResolvedValue(makePublicConfig())
+    renderPartnerProgram()
+    const input = await screen.findByLabelText(/Owner Login Username/)
+    for (const username of ['𠮷𠮷', '𠮷'.repeat(21), 'a\u0081b', 'a@b']) {
+      fireEvent.change(input, { target: { value: username } })
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+    }
   })
 
   it('shows email verification input and send code button when email verification is enabled', async () => {

@@ -80,17 +80,6 @@ export function formatCostFactor(factor: string | null | undefined): string {
   return formatUsdUnits(rounded6)
 }
 
-export function isValidOwnerUsername(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (trimmed.length < 3 || trimmed.length > 20) return false
-  if (trimmed.includes('@')) return false
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i)
-    if (code < 0x20 || code === 0x7f) return false
-  }
-  return true
-}
-
 export function isValidOwnerPassword(password: string): boolean {
   const length = [...password].length
   return length >= 8 && length <= 128

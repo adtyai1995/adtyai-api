@@ -322,7 +322,9 @@ describe('Root reseller control-plane step-up verifications', () => {
       'Initial cost factor (optional)'
     )
     const contactInput = screen.getByLabelText('Owner contact (optional)')
-    fireEvent.change(usernameInput, { target: { value: 'partner_new' } })
+    const username = '𠮷'.repeat(20)
+    expect(usernameInput.hasAttribute('maxlength')).toBe(false)
+    fireEvent.change(usernameInput, { target: { value: username } })
     fireEvent.change(passwordInput, { target: { value: 'SecretPass123!' } })
     fireEvent.change(emailInput, { target: { value: 'owner@partner.test' } })
     fireEvent.change(displayNameInput, { target: { value: 'Partner Owner' } })
@@ -330,7 +332,7 @@ describe('Root reseller control-plane step-up verifications', () => {
     fireEvent.change(contactInput, { target: { value: '@partner_tg' } })
 
     const confirmCheckbox = await screen.findByRole('checkbox', {
-      name: 'Confirm creating standalone site owner partner_new',
+      name: `Confirm creating standalone site owner ${username}`,
     })
     fireEvent.click(confirmCheckbox)
 
@@ -345,7 +347,7 @@ describe('Root reseller control-plane step-up verifications', () => {
         expect.objectContaining({
           scope: 'adty.admin.site_create',
           context: {
-            owner_username: 'partner_new',
+            owner_username: username,
             owner_email: 'owner@partner.test',
             owner_display_name: 'Partner Owner',
             root_domain: 'example.com',
@@ -364,7 +366,7 @@ describe('Root reseller control-plane step-up verifications', () => {
       firstVerifyCall?.context?.idempotency_key ?? ''
     )
     expect(createSiteMock).not.toHaveBeenCalled()
-    expect((usernameInput as HTMLInputElement).value).toBe('partner_new')
+    expect((usernameInput as HTMLInputElement).value).toBe(username)
 
     requestVerificationMock.mockResolvedValueOnce({
       proof_token: 'proof-site-create',
@@ -375,7 +377,7 @@ describe('Root reseller control-plane step-up verifications', () => {
     await waitFor(() => {
       expect(createSiteMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          owner_username: 'partner_new',
+          owner_username: username,
           owner_email: 'owner@partner.test',
           owner_display_name: 'Partner Owner',
           root_domain: 'example.com',

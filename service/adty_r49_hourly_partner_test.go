@@ -724,3 +724,12 @@ func TestAdtyBusinessTimezoneCacheAndTaskScheduler(t *testing.T) {
 	StopAdtyBackgroundTasks()
 	assert.GreaterOrEqual(t, ticks.Load(), int32(2))
 }
+
+func TestNewOwnerUsernameCountsUnicodeCodePoints(t *testing.T) {
+	for _, valid := range []string{"测试站长甲乙丙", strings.Repeat("𠀀", 20), "站ab"} {
+		require.True(t, validAdtyNewOwnerUsername(valid), valid)
+	}
+	for _, invalid := range []string{"𠀀𠀀", strings.Repeat("中", 21), "a@站", "a\x7fb", "a\u0081b"} {
+		require.False(t, validAdtyNewOwnerUsername(invalid))
+	}
+}

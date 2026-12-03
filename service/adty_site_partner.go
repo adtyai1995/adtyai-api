@@ -272,10 +272,7 @@ func SubmitAdtyPartnerLead(input AdtyPartnerLeadInput, ip, cookieCode string) (*
 	}
 
 	ownerUsername := strings.TrimSpace(input.OwnerUsername)
-	if len(ownerUsername) < 3 || len(ownerUsername) > 20 || strings.Contains(ownerUsername, "@") || !model.ValidateUsernameNoControl(ownerUsername) {
-		return nil, "", common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
-	}
-	if err := common.Validate.StructPartial(&model.User{Username: ownerUsername}, "Username"); err != nil {
+	if !validAdtyNewOwnerUsername(ownerUsername) {
 		return nil, "", common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
 	}
 	if err := common.ValidateNewAccountPassword(input.OwnerPassword); err != nil {
@@ -3278,4 +3275,10 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 		}
 	}
 	return items, total, nil
+}
+
+func validAdtyNewOwnerUsername(name string) bool {
+	length := utf8.RuneCountInString(name)
+	return utf8.ValidString(name) && length >= 3 && length <= 20 && model.ValidateUsernameNoControl(name) &&
+		common.Validate.StructPartial(&model.User{Username: name}, "Username") == nil
 }
