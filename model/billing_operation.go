@@ -95,6 +95,8 @@ type BillingOperation struct {
 	Movements           AdtyJSONSlice[BillingOperationMovement] `gorm:"column:movements"`
 	CreatedAt           int64                                   `gorm:"autoCreateTime;index"`
 	UpdatedAt           int64                                   `gorm:"autoUpdateTime;index"`
+	// Set at reservation even if the upstream task's local insert later fails.
+	TaskDeliveryRequired bool `gorm:"not null;default:false"`
 }
 
 // BillingOperationMovement preserves every committed debit/credit stage even

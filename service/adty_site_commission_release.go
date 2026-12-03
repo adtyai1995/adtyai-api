@@ -297,11 +297,8 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 					return err
 				}
 			}
-			var events []model.AdtyOperatingPrincipalEvent
-			if err := model.AdtyLockForUpdate(tx).
-				Where("event_type = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeConsume, siteID, inviteeID, false, windowEnd).
-				Order("id ASC").
-				Find(&events).Error; err != nil {
+			events, err := referralDeliveredEventsTx(tx, siteID, inviteeID, windowEnd, hourSlot)
+			if err != nil {
 				return err
 			}
 			if len(events) == 0 {

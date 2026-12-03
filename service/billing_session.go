@@ -371,6 +371,7 @@ func newDurableBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, 
 
 func (s *BillingSession) durableSpec() model.BillingOperation {
 	row := model.BillingOperation{OperationKey: s.operationKey, UserId: s.relayInfo.UserId, TokenId: s.relayInfo.TokenId, TokenUnlimited: s.relayInfo.TokenUnlimited, LeaseOwner: billingProcessLeaseOwner}
+	row.TaskDeliveryRequired = s.relayInfo.TaskRelayInfo != nil
 	if s.relayInfo.IsPlayground {
 		row.TokenId = 0
 	}

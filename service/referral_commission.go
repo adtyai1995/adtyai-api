@@ -865,11 +865,8 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 	for _, inviteeUserID := range userIDs {
 		didSettle := false
 		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
-			var events []model.AdtyOperatingPrincipalEvent
-			if err := model.AdtyLockForUpdate(tx).
-				Where("event_type = ? AND site_id = 0 AND user_id = ? AND settled = ? AND created_at < ?", model.AdtyPrincipalEventTypeConsume, inviteeUserID, false, windowEnd).
-				Order("id ASC").
-				Find(&events).Error; err != nil {
+			events, err := referralDeliveredEventsTx(tx, 0, inviteeUserID, windowEnd, hourSlot)
+			if err != nil {
 				return err
 			}
 			if len(events) == 0 {
