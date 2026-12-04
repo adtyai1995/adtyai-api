@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -833,6 +834,19 @@ func TestP111SiteOwnerCacheInvalidatedOnLifecycleChanges(t *testing.T) {
 	activeAfterClose, err := AdtyIsActiveSiteOwnerStrict(owner.Id)
 	require.NoError(t, err)
 	assert.False(t, activeAfterClose, "active owner cache must be invalidated immediately after site close")
+
+	// rules/05 §3: a scheduled (non-immediate) close keeps at least 7 days of notice even
+	// when an older stored setting says 0 days.
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get(adty_setting.ResellerSettingModule), map[string]string{"close_notice_days": "0"}))
+	t.Cleanup(func() {
+		_ = config.UpdateConfigFromMap(config.GlobalConfig.Get(adty_setting.ResellerSettingModule), map[string]string{"close_notice_days": "7"})
+	})
+	noticeSite := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "p111notice", RootDomain: "sites.example.invalid", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&noticeSite).Error)
+	before := time.Now().Unix()
+	scheduled, _, _, err := ScheduleAdtySiteCloseWithAudit(noticeSite.Id, 1, AdtySiteClosePlan{Reason: "notice period check"})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, scheduled.CloseExecuteAt, before+int64(adty_setting.MinCloseNoticeDays)*86400)
 }
 
 func TestP219SubsiteTwoFAIssuerTicketPrefixAndStatusCleanup(t *testing.T) {

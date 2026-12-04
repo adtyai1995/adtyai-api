@@ -1109,6 +1109,7 @@
     "Client headers override the gateway defaults and may cause upstream errors": "客户端请求头会覆盖网关默认请求头，可能导致上游报错",
     "Client information such as User-Agent and IP is exposed to the upstream": "客户端信息（如 User-Agent、IP）会暴露给上游",
     "Close notice days": "关站提前通知天数",
+    "Close notice days (at least 7)": "关站提前通知天数（至少 7 天）",
     "Close now without the notice period": "立即关站，不等通知期",
     "Close panel": "关闭面板",
     "Close request sent. When the site closes, customer balances and unredeemed redemption codes are automatically inherited by the main site.": "关站申请已提交。分站关闭后，客户余额与未核销兑换码将自动由主站承接。",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -126,7 +127,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			wasPending = true
 			immediate = true
 		}
-		executeAt := now + int64(max(resellerSetting().CloseNoticeDays, 0))*86400
+		executeAt := now + int64(max(resellerSetting().CloseNoticeDays, adty_setting.MinCloseNoticeDays))*86400
 		if plan.ExecuteAt > 0 {
 			executeAt = plan.ExecuteAt
 		}

@@ -147,3 +147,17 @@ func TestEpaySettingBoundsAndBonusLockRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// rules/05 §3: a scheduled site close always gives customers at least 7 days of notice.
+func TestValidateResellerPatchCloseNoticeDaysMinimum(t *testing.T) {
+	for _, days := range []int{-1, 0, 6} {
+		s := DefaultResellerSetting()
+		s.CloseNoticeDays = days
+		assert.Error(t, ValidateResellerPatch(&s, false, map[string]string{"close_notice_days": "x"}), "days=%d", days)
+	}
+	for _, days := range []int{MinCloseNoticeDays, 30, 90} {
+		s := DefaultResellerSetting()
+		s.CloseNoticeDays = days
+		assert.NoError(t, ValidateResellerPatch(&s, false, map[string]string{"close_notice_days": "x"}), "days=%d", days)
+	}
+}

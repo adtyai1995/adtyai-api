@@ -282,7 +282,7 @@ export function SettingsAdvancedSection(props: {
     markup_increase_delay_hours: t(
       'Supply price increase delay (hours, 0 = immediate)'
     ),
-    close_notice_days: t('Close notice days'),
+    close_notice_days: t('Close notice days (at least 7)'),
     fingerprint_window_days: t('Fingerprint window (days)'),
     customer_lookup_per_hour: t('Customer lookups per hour'),
     max_custom_domains_per_site: t('Custom domains per site'),

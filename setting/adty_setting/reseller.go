@@ -16,6 +16,10 @@ import (
 // 密钥按约定 D 用 Token、Secret 结尾的键名，GET /api/option/ 会过滤掉。
 // 这些键只能通过分站管理的设置接口改（controller/adty_site_admin.go），通用的 /api/option/ 拒绝写入，
 // 否则绕过下面的校验就能在没设 d 的情况下打开分站。
+// MinCloseNoticeDays is the shortest notice for a scheduled site close. A closing
+// site keeps its customers informed for at least this long before the migration runs.
+const MinCloseNoticeDays = 7
+
 type ResellerSetting struct {
 	MaxMarkup               *float64 `json:"-"` // Deprecated Go field; excluded from configuration and retail pricing.
 	DomainAutomationEnabled bool     `json:"domain_automation_enabled"`
@@ -513,7 +517,7 @@ func ValidateResellerPatch(s *ResellerSetting, _ bool, changed map[string]string
 		key        string
 		value, min int
 	}{
-		{"markup_increase_delay_hours", s.MarkupIncreaseDelayHours, 0}, {"close_notice_days", s.CloseNoticeDays, 0}, {"fingerprint_window_days", s.FingerprintWindowDays, 1},
+		{"markup_increase_delay_hours", s.MarkupIncreaseDelayHours, 0}, {"close_notice_days", s.CloseNoticeDays, MinCloseNoticeDays}, {"fingerprint_window_days", s.FingerprintWindowDays, 1},
 		{"customer_lookup_per_hour", s.CustomerLookupPerHour, 0}, {"max_custom_domains_per_site", s.MaxCustomDomainsPerSite, 0}, {"custom_domain_creates_per_hour", s.CustomDomainCreatesPerHour, 0},
 		{"settle_hour", s.SettleHour, 0}, {"freeze_days", s.FreezeDays, 0},
 	} {

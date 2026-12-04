@@ -34,7 +34,7 @@ export function resellerFieldLabel(
     case 'markup_increase_delay_hours':
       return t('Supply price increase delay (hours, 0 = immediate)')
     case 'close_notice_days':
-      return t('Close notice days')
+      return t('Close notice days (at least 7)')
     case 'fingerprint_window_days':
       return t('Fingerprint window (days)')
     case 'customer_lookup_per_hour':
