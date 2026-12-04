@@ -96,7 +96,10 @@ func setWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher, extern
 		}
 	}
 	spaFallbackHandler := func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
+		// A missing build file must not fall back to the page: edges cache
+		// /static/ across hosts, so a fallback page would leak one site's brand.
+		if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") ||
+			strings.HasPrefix(c.Request.URL.Path, "/static/") {
 			controller.RelayNotFound(c)
 			return
 		}

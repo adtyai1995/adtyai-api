@@ -92,6 +92,15 @@ func TestR49SubsitePartnerPagesAndAPIReturn404WhileMainSiteServes(t *testing.T) 
 		}
 	}
 
+	// A missing build file under the host-agnostic /static/ edge cache is a 404 that
+	// must not be stored, never a site page carrying one host's brand.
+	for _, host := range []string{"www.adtyai.test", "alpha.sub.adtyai.test"} {
+		w := doReq(http.MethodGet, host, "/static/js/missing.js", "")
+		assert.Equal(t, http.StatusNotFound, w.Code, host)
+		assert.Contains(t, w.Header().Get("Cache-Control"), "no-store", host)
+		assert.NotContains(t, w.Header().Get("Content-Type"), "text/html", host)
+	}
+
 	// Main site MUST serve /partner SPA shell and /api/adty/partner/public cleanly.
 	assert.Equal(t, http.StatusOK, doReq(http.MethodGet, "www.adtyai.test", "/partner", "").Code)
 	pub := doReq(http.MethodGet, "www.adtyai.test", "/api/adty/partner/public", "")
