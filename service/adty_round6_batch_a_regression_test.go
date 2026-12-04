@@ -95,7 +95,7 @@ func TestRound6P1_02_ResumeSettlementAlwaysBlocksOpenOperatingShortfall(t *testi
 	}).Error)
 
 	_, _, err := ResumeAdtySiteSettlementWithAuditForActor(972, 9701, common.RoleRootUser, false, time.Now())
-	require.ErrorIs(t, err, ErrAdtySiteCloseBlocked)
+	require.ErrorIs(t, err, ErrAdtySiteShortfallUnresolved)
 }
 
 func TestRound6P1_03_HistoricalRateRefundCapSubtractsExistingPendingNegative(t *testing.T) {

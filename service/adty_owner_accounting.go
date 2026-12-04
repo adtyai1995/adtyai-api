@@ -18,6 +18,8 @@ const ownerTransfer = "owner_self_use_transfer"
 var (
 	ErrAdtyOwnerWalletReview  = common.NewMessage("Contact the platform to reconcile this historical site account")
 	ErrAdtySiteSettlementHeld = common.NewMessage("Site settlement is on hold pending reconciliation")
+	// ErrAdtySiteShortfallUnresolved blocks resuming settlement while an operating shortfall anomaly is open or under review.
+	ErrAdtySiteShortfallUnresolved = common.NewMessage("Resolve the open operating shortfall anomaly before resuming settlement")
 )
 
 // ReviewAdtyPooledSiteFinance is a no-op since site ownership handovers and

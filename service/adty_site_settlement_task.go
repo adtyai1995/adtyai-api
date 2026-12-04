@@ -743,7 +743,7 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 				return err
 			}
 			if openShortfalls > 0 {
-				return ErrAdtySiteCloseBlocked
+				return ErrAdtySiteShortfallUnresolved
 			}
 		}
 		// Keep the hold visible to hourly payouts until reconciliation succeeds.
