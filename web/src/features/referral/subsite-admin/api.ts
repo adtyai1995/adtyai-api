@@ -23,6 +23,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 const BASE = SITE_OWNER_BASE
 
 export type SiteReferralView = {
+  revision: number
   pending_coverage_cap: string | null
   cancel_window_minutes?: number | null
   observation_days: number | null
@@ -31,7 +32,8 @@ export type SiteReferralView = {
   batch_register_threshold?: number | null
   batch_register_window_hours?: number | null
   min_usd: string | null
-  fee_usd: string | null
+  fee_usd?: string | null
+  usdt_network_fees?: Record<string, string>
   cny_rate: string | null
   withdraw_methods?: string[]
   withdraw_usdt_networks?: string[]
@@ -237,13 +239,19 @@ export async function getOwnerSiteReferral(): Promise<SiteReferralView> {
 
 type SiteMarketingField = Exclude<
   keyof SiteReferralView,
-  'rate_configured' | 'enabled' | 'withdraw_methods' | 'withdraw_usdt_networks'
+  | 'rate_configured'
+  | 'enabled'
+  | 'withdraw_methods'
+  | 'withdraw_usdt_networks'
+  | 'usdt_network_fees'
 >
 
 export type SiteMarketingUpdate = Partial<
   Record<SiteMarketingField, string>
 > & {
   enabled?: boolean
+  expected_revision?: number
+  usdt_network_fees?: Record<string, string>
   withdraw_methods?: string[]
   withdraw_usdt_networks?: string[]
 }

@@ -32,6 +32,7 @@ import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useWithdrawalIntent } from '../shared/use-withdrawal-intent'
 import { WithdrawalRecovery } from '../shared/withdrawal-recovery'
@@ -72,6 +73,9 @@ export function SiteCommissionPanel(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const allowBalance = useAuthStore(
+    (state) => !state.auth.user?.is_team_employee
+  )
   const rows = useAuthQuery({
     queryKey: siteCommissionsQueryKey,
     queryFn: listSiteCommissions,
@@ -79,9 +83,11 @@ export function SiteCommissionPanel(props: {
   return (
     <section className='flex flex-col gap-3'>
       <h2 className='text-sm font-medium'>{t('Available commission')}</h2>
-      <p className='text-muted-foreground text-sm'>
-        {t('The amount moves from available commission to your balance.')}
-      </p>
+      {allowBalance && (
+        <p className='text-muted-foreground text-sm'>
+          {t('The amount moves from available commission to your balance.')}
+        </p>
+      )}
       {rows.isPending && <LoadingState />}
       {rows.isError && <ErrorState onRetry={() => void rows.refetch()} />}
       {rows.isSuccess && rows.data.items.length === 0 && <EmptyState />}
@@ -90,6 +96,7 @@ export function SiteCommissionPanel(props: {
           <CommissionRow
             key={row.id}
             row={row}
+            allowBalance={allowBalance}
             onConverted={() => {
               props.onConverted()
               void client.invalidateQueries({
@@ -101,7 +108,7 @@ export function SiteCommissionPanel(props: {
             }}
           />
         ))}
-      {rows.isSuccess && rows.data.items.length > 0 && (
+      {rows.isSuccess && (rows.data.items.length > 0 || props.legacyMode) && (
         <SiteInviteWithdrawPanel
           rows={rows.data.items}
           netWithdrawableBySite={rows.data.netWithdrawableBySite}
@@ -124,6 +131,7 @@ export function SiteCommissionPanel(props: {
 
 function CommissionRow(props: {
   row: SiteCommission
+  allowBalance: boolean
   onConverted: () => void
 }) {
   const { t } = useTranslation()
@@ -195,7 +203,8 @@ function CommissionRow(props: {
         onReset={() => setAmount('')}
         onRecovered={props.onConverted}
       />
-      {!intent.saved?.accepted &&
+      {props.allowBalance &&
+        !intent.saved?.accepted &&
         canConvertCommissionToBalance(props.row.status) && (
           <>
             <div className='flex flex-col gap-1'>

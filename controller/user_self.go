@@ -114,6 +114,15 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"site_terms_version":               version,
 	}
 	attachWalletLotProjection(data, user)
+	excluded, mainHistory, siteHistory, historyErr := service.TeamReferralHistory(model.DB, user.Id)
+	data["adty_team_referral_excluded"] = excluded || historyErr != nil
+	data["adty_has_legacy_main_commissions"] = mainHistory
+	if excluded && siteHistory {
+		data["adty_has_legacy_site_commissions"] = true
+	}
+	if historyErr != nil {
+		common.SysError(historyErr.Error())
+	}
 	return data
 }
 

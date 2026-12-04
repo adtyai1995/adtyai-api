@@ -26,24 +26,22 @@ import { BASE, listOrEmpty, type ApiResponse } from './shared'
 
 export async function getAdminWithdrawRules() {
   const res = await api.get<
-    ApiResponse<
-      Partial<
-        Record<
-          'min_usd' | 'fee_usd' | 'alipay_cny_rate' | 'usdt_usd_rate',
-          string
-        >
-      >
-    >
+    ApiResponse<{
+      revision: number
+      min_usd?: string
+      networks: string[]
+      usdt_network_fees: Record<string, string>
+    }>
   >(`${BASE}/site-withdrawals/rules`)
   return requireServerSuccess(res.data).data
 }
 
 export async function saveAdminWithdrawRules(
   body: {
+    expected_revision: number
     min_usd: string
-    fee_usd: string
-    alipay_cny_rate?: string
-    usdt_usd_rate: string
+    networks: string[]
+    usdt_network_fees: Record<string, string>
   },
   proofToken: string
 ): Promise<void> {

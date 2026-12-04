@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 // 推广返佣的用户侧接口（任务 6.1–6.4）。
@@ -51,6 +52,10 @@ func GetAdtyReferralPublicSettings(c *gin.Context) {
 		return
 	}
 	cfg := adty_setting.GetReferralSetting()
+	if err := service.LoadMainReferralWithdrawalOptions(model.DB, cfg); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	hasRate := false
 	if _, _, err := service.CurrentWithdrawCNYRate(); err == nil {
 		hasRate = true
@@ -64,7 +69,7 @@ func GetAdtyReferralPublicSettings(c *gin.Context) {
 		"default_rate":           cfg.DefaultRate,
 		"freeze_days":            adty_setting.EffectiveReferralFreezeDays(),
 		"min_withdraw_usd":       cfg.MinWithdrawUSD,
-		"usdt_withdraw_fee":      cfg.USDTWithdrawFee,
+		"usdt_network_fees":      cfg.EffectiveUSDTNetworkFees(),
 		"cookie_ttl_days":        cfg.CookieTTLDays,
 		"withdraw_methods":       methods,
 		"withdraw_usdt_networks": networks,
@@ -72,23 +77,23 @@ func GetAdtyReferralPublicSettings(c *gin.Context) {
 }
 
 type referralProfile struct {
-	Affiliate            *model.ReferralAffiliate         `json:"affiliate"`
-	Account              *model.ReferralCommissionAccount `json:"account"`
-	Rate                 string                           `json:"rate"`
-	FreezeDays           int                              `json:"freeze_days"`
-	PendingHourUSD       string                           `json:"pending_hour_usd"`
-	PendingNegativeUSD   string                           `json:"pending_negative_usd"`
-	WithdrawableAmount   string                           `json:"withdrawable_amount"`
-	MinWithdrawUSD       *common.DecimalNumber            `json:"min_withdraw_usd"`  // null：未设置
-	USDTWithdrawFee      *common.DecimalNumber            `json:"usdt_withdraw_fee"` // null：未设置
-	WithdrawMethods      []string                         `json:"withdraw_methods"`
-	WithdrawUSDTNetworks []string                         `json:"withdraw_usdt_networks"`
-	SiteOwner            bool                             `json:"site_owner"` // 开了分站，邀请返佣停止
-	CancelWindowMins     int                              `json:"cancel_window_minutes"`
-	CNYRate              string                           `json:"cny_rate"`
-	CNYRateUpdatedAt     int64                            `json:"cny_rate_updated_at"`
-	Enabled              bool                             `json:"enabled"`
-	Funnel               map[string]any                   `json:"funnel"`
+	Affiliate  *model.ReferralAffiliate         `json:"affiliate"`
+	Account    *model.ReferralCommissionAccount `json:"account"`
+	Rate       string                           `json:"rate"`
+	FreezeDays int                              `json:"freeze_days"`
+	service.ReferralHourEstimate
+	PendingNegativeUSD   string                 `json:"pending_negative_usd"`
+	WithdrawableAmount   string                 `json:"withdrawable_amount"`
+	MinWithdrawUSD       *common.DecimalNumber  `json:"min_withdraw_usd"` // null：未设置
+	USDTNetworkFees      common.USDTNetworkFees `json:"usdt_network_fees"`
+	WithdrawMethods      []string               `json:"withdraw_methods"`
+	WithdrawUSDTNetworks []string               `json:"withdraw_usdt_networks"`
+	SiteOwner            bool                   `json:"site_owner"` // 开了分站，邀请返佣停止
+	CancelWindowMins     int                    `json:"cancel_window_minutes"`
+	CNYRate              string                 `json:"cny_rate"`
+	CNYRateUpdatedAt     int64                  `json:"cny_rate_updated_at"`
+	Enabled              bool                   `json:"enabled"`
+	Funnel               map[string]any         `json:"funnel"`
 }
 
 func rejectAdminUserReferral(c *gin.Context) bool {
@@ -112,11 +117,34 @@ func RejectAdminUserReferral(c *gin.Context) {
 
 // GetReferralProfile 返回推广资料：推广员（没有就兜底建一个）、账户、比例、规则、提现汇率（查库）。
 func GetReferralProfile(c *gin.Context) {
+	getReferralProfile(c, false)
+}
+
+func GetHistoricalReferralProfile(c *gin.Context) {
+	getReferralProfile(c, true)
+}
+
+func getReferralProfile(c *gin.Context, historical bool) {
 	if rejectAdminUserReferral(c) {
 		return
 	}
 	userID := c.GetInt("id")
-	affiliate, err := service.Referral.EnsureAffiliate(userID)
+	var affiliate *model.ReferralAffiliate
+	var err error
+	if historical {
+		_, hasMain, _, historyErr := service.TeamReferralHistory(model.DB, userID)
+		if historyErr != nil {
+			common.ApiError(c, historyErr)
+			return
+		}
+		if !hasMain {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+			return
+		}
+		affiliate, err = service.ExistingMainReferralAffiliate(userID)
+	} else {
+		affiliate, err = service.Referral.EnsureAffiliate(userID)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -127,16 +155,24 @@ func GetReferralProfile(c *gin.Context) {
 		return
 	}
 	cfg := adty_setting.GetReferralSetting()
+	if err := service.LoadMainReferralWithdrawalOptions(model.DB, cfg); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	redactedAffiliate := redactReferralAffiliateForUser(affiliate)
+	if historical {
+		redactedAffiliate.InviteCode = ""
+		redactedAffiliate.AcquisitionEnabled = false
+	}
 	profile := referralProfile{
 		Affiliate: redactedAffiliate, Account: account,
-		FreezeDays: adty_setting.EffectiveReferralFreezeDays(), MinWithdrawUSD: cfg.MinWithdrawUSD, USDTWithdrawFee: cfg.USDTWithdrawFee,
+		FreezeDays: adty_setting.EffectiveReferralFreezeDays(), MinWithdrawUSD: cfg.MinWithdrawUSD, USDTNetworkFees: cfg.EffectiveUSDTNetworkFees(),
 		CancelWindowMins: cfg.CancelWindowMinutes, Enabled: cfg.Enabled, SiteOwner: affiliate.SiteOwnerSince > 0,
 	}
 	if rate, ok := service.AffiliateRate(affiliate); ok {
 		profile.Rate = rate.String()
 	}
-	pendingHourUSD, err := service.GetAdtyMainReferralPendingHourUSD(affiliate.Id)
+	profile.ReferralHourEstimate, err = service.ReferralProfileEstimate(service.GetAdtyMainReferralPendingHourUSD(affiliate.Id))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -155,10 +191,6 @@ func GetReferralProfile(c *gin.Context) {
 	}
 	profile.PendingNegativeUSD = pendingNegUSD.Round(6).String()
 	profile.WithdrawableAmount = withdrawable.String()
-	if pendingHourUSD.IsNegative() {
-		pendingHourUSD = decimal.Zero
-	}
-	profile.PendingHourUSD = pendingHourUSD.Round(8).String()
 	hasRate := false
 	if rate, updatedAt, err := service.CurrentWithdrawCNYRate(); err == nil {
 		profile.CNYRate, profile.CNYRateUpdatedAt = rate.String(), updatedAt
@@ -168,6 +200,10 @@ func GetReferralProfile(c *gin.Context) {
 		return
 	}
 	profile.WithdrawMethods, profile.WithdrawUSDTNetworks = cfg.UsableWithdrawConfig(hasRate)
+	if historical {
+		common.ApiSuccess(c, profile)
+		return
+	}
 	var signups, paying int64
 	var earned decimal.Decimal
 	clicks, err := model.GetReferralClickCount(affiliate.Id)
@@ -198,7 +234,10 @@ func GetReferralCommissions(c *gin.Context) {
 	if rejectAdminUserReferral(c) {
 		return
 	}
-	affiliate, err := service.Referral.EnsureAffiliate(c.GetInt("id"))
+	affiliate, err := service.ExistingMainReferralAffiliate(c.GetInt("id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		affiliate, err = service.Referral.EnsureAffiliate(c.GetInt("id"))
+	}
 	if err != nil {
 		writeReferralError(c, err)
 		return
@@ -332,14 +371,16 @@ func resignWithdrawalAssets(items []model.ReferralWithdrawal) {
 }
 
 type referralWithdrawRequest struct {
-	Amount          common.BoundedDecimal `json:"amount"`
-	AccountType     string                `json:"account_type"`
-	AccountNetwork  string                `json:"account_network"`
-	AccountNo       string                `json:"account_no"`
-	AccountName     string                `json:"account_name"`
-	QRImageURL      string                `json:"qr_image_url"`
-	ExpectedCNYRate common.BoundedDecimal `json:"expected_cny_rate"`
-	IdempotencyKey  string                `json:"idempotency_key"`
+	Amount          common.BoundedDecimal  `json:"amount"`
+	AccountType     string                 `json:"account_type"`
+	AccountNetwork  string                 `json:"account_network"`
+	AccountNo       string                 `json:"account_no"`
+	AccountName     string                 `json:"account_name"`
+	QRImageURL      string                 `json:"qr_image_url"`
+	ExpectedUSDTFee *common.BoundedDecimal `json:"expected_usdt_fee"`
+	ExpectedUSDTNet *common.BoundedDecimal `json:"expected_usdt_net"`
+	ExpectedCNYRate common.BoundedDecimal  `json:"expected_cny_rate"`
+	IdempotencyKey  string                 `json:"idempotency_key"`
 }
 
 // CreateReferralWithdrawal 提交提现。人民币汇率变了时返回 rate_changed 和新的汇率、人民币金额。
@@ -355,9 +396,14 @@ func CreateReferralWithdrawal(c *gin.Context) {
 	withdrawal, err := service.Referral.CreateWithdrawal(service.ReferralWithdrawalCreateInput{
 		UserId: c.GetInt("id"), Amount: req.Amount.Decimal, AccountType: req.AccountType, AccountNetwork: req.AccountNetwork,
 		AccountNo: req.AccountNo, AccountName: req.AccountName, QRImageURL: req.QRImageURL,
-		ExpectedCNYRate: req.ExpectedCNYRate.Decimal, IdempotencyKey: req.IdempotencyKey,
+		ExpectedUSDTFee: req.ExpectedUSDTFee, ExpectedUSDTNet: req.ExpectedUSDTNet, ExpectedCNYRate: req.ExpectedCNYRate.Decimal, IdempotencyKey: req.IdempotencyKey,
 	})
 	if err != nil {
+		var fee *service.ReferralUSDTFeeChanged
+		if errors.As(err, &fee) {
+			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("The network fee has changed. Confirm the new amount"), gin.H{"code": "fee_changed", "data": fee})
+			return
+		}
 		var changed *service.RateChangedError
 		if errors.As(err, &changed) {
 			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("The exchange rate has changed. Confirm the new amount"), gin.H{"code": "rate_changed", "data": changed.Change})

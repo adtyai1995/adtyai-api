@@ -58,15 +58,8 @@ func bindSiteInviteFromIPTx(tx *gorm.DB, siteID, inviterID, inviteeID int, ipHas
 		inviter.Role != common.RoleCommonUser || invitee.Role != common.RoleCommonUser {
 		return common.NewMessage("No permission to perform this action")
 	}
-	if isEmp, empErr := adtyIsIndependentTeamEmployeeTx(tx, inviterID); empErr != nil {
-		return empErr
-	} else if isEmp {
-		return common.NewMessage("No permission to perform this action")
-	}
-	if isEmp, empErr := adtyIsIndependentTeamEmployeeTx(tx, inviteeID); empErr != nil {
-		return empErr
-	} else if isEmp {
-		return common.NewMessage("No permission to perform this action")
+	if err := rejectTeamReferralTx(tx, inviterID, inviteeID); err != nil {
+		return err
 	}
 	var site model.AdtySite
 	if err := tx.First(&site, siteID).Error; err != nil {

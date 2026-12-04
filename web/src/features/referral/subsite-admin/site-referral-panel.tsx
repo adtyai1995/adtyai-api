@@ -46,8 +46,10 @@ import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import {
+  USDT_NETWORKS,
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
   type CashWithdrawMethod,
@@ -88,11 +90,10 @@ const SITE_RULE_KEYS: SiteRuleKey[] = [
   'batch_register_window_hours',
 ]
 
-type SiteSettingsDraft = {
+type SiteSettingsDraft = Record<UsdtNetwork, string> & {
   rate_percent: string
   pending_coverage_cap: string
   min_usd: string
-  fee_usd: string
   cny_rate: string
   cookie_ttl_days: string
   observation_days: string
@@ -109,7 +110,10 @@ function toDraft(policy: SiteReferralView): SiteSettingsDraft {
       : '',
     pending_coverage_cap: String(policy.pending_coverage_cap ?? ''),
     min_usd: String(policy.min_usd ?? ''),
-    fee_usd: String(policy.fee_usd ?? ''),
+    TRC20: policy.usdt_network_fees?.TRC20 ?? '',
+    BEP20: policy.usdt_network_fees?.BEP20 ?? '',
+    POLYGON: policy.usdt_network_fees?.POLYGON ?? '',
+    XLAYER: policy.usdt_network_fees?.XLAYER ?? '',
     cny_rate: String(policy.cny_rate ?? ''),
     cookie_ttl_days:
       policy.cookie_ttl_days === null || policy.cookie_ttl_days === undefined
@@ -173,8 +177,10 @@ function buildSiteReferralUpdate(
     payload.min_usd = draft.min_usd.trim()
     withdrawalTouched = true
   }
-  if (draft.fee_usd.trim() !== baseline.fee_usd.trim()) {
-    payload.fee_usd = draft.fee_usd.trim()
+  if (USDT_NETWORKS.some((network) => draft[network] !== baseline[network])) {
+    payload.usdt_network_fees = Object.fromEntries(
+      USDT_NETWORKS.map((network) => [network, draft[network].trim()])
+    )
     withdrawalTouched = true
   }
   if (draft.cny_rate.trim() !== baseline.cny_rate.trim()) {
@@ -217,19 +223,28 @@ export function SiteReferralPanel(props: {
   const [enabled, setEnabled] = useState(false)
   const [methods, setMethods] = useState<CashWithdrawMethod[]>([])
   const [networks, setNetworks] = useState<UsdtNetwork[]>([])
+  const draftRevision = useRef<number | undefined>(undefined)
+  const rememberRevision = () => {
+    draftRevision.current ??= saved?.revision
+  }
   const previousSaved = useRef<SiteReferralView | null>(null)
   const resetOnNextSaved = useRef(false)
+
+  function resetDraft(next: SiteReferralView) {
+    setDraft(toDraft(next))
+    setEnabled(next.enabled === true)
+    setMethods(canonicalWithdrawMethods(next.withdraw_methods))
+    setNetworks(canonicalWithdrawNetworks(next.withdraw_usdt_networks))
+    resetOnNextSaved.current = false
+    draftRevision.current = undefined
+    previousSaved.current = next
+  }
 
   useEffect(() => {
     if (!saved) return
     const prev = previousSaved.current
     if (!prev || resetOnNextSaved.current) {
-      resetOnNextSaved.current = false
-      setDraft(toDraft(saved))
-      setEnabled(saved.enabled === true)
-      setMethods(canonicalWithdrawMethods(saved.withdraw_methods))
-      setNetworks(canonicalWithdrawNetworks(saved.withdraw_usdt_networks))
-      previousSaved.current = saved
+      resetDraft(saved)
       return
     }
     if (prev === saved) return
@@ -318,15 +333,23 @@ export function SiteReferralPanel(props: {
         .catch(() => {})
       toast.success(t('Saved successfully'))
     },
-    onError: (error) => handleServerError(error),
+    onError: async (error) => {
+      handleServerError(error)
+      if (getServerErrorStatus(error) === 409) {
+        const latest = await query.refetch()
+        if (latest.isSuccess) resetDraft(latest.data)
+      }
+    },
   })
 
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
   if (!saved || !draft) return <LoadingState />
 
   const disabled = Boolean(props.closing) || save.isPending
-  const set = (key: keyof SiteSettingsDraft, value: string) =>
+  const set = (key: keyof SiteSettingsDraft, value: string) => {
+    rememberRevision()
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
+  }
 
   const rateTrimmed = draft.rate_percent.trim()
   const rateMissing = rateTrimmed === ''
@@ -352,27 +375,14 @@ export function SiteReferralPanel(props: {
     minMissingError = t('Must be greater than 0')
   }
 
-  const feeRaw = draft.fee_usd.trim()
-  const feeVal = Number(feeRaw)
-  let feeMissingError = ''
-  let minFeeError = false
-  if (usdtEnabled) {
-    if (feeRaw === '') {
-      feeMissingError = t('Not set')
-    } else if (!Number.isFinite(feeVal) || feeVal < 0) {
-      feeMissingError = t('Invalid parameters')
-    } else if (
-      minRaw !== '' &&
-      Number.isFinite(minVal) &&
-      minVal > 0 &&
-      minVal <= feeVal
-    ) {
-      feeMissingError = t(
-        'Minimum withdrawal must be greater than the USDT fee'
-      )
-      minFeeError = true
-    }
-  }
+  const fees = Object.fromEntries(
+    USDT_NETWORKS.map((network) => [network, draft[network]])
+  )
+  const invalidFee = Object.values(fees).some(
+    (value) =>
+      value.trim() !== '' &&
+      !/^([0-9]{1,12}(\.[0-9]{0,8})?|\.[0-9]{1,8})$/.test(value.trim())
+  )
   const cnyVal = Number(draft.cny_rate)
   const cnyMissingError =
     alipayEnabled &&
@@ -433,26 +443,18 @@ export function SiteReferralPanel(props: {
     rateInvalid ||
     usdtChainError ||
     minMissingError ||
-    feeMissingError ||
+    invalidFee ||
     cnyMissingError ||
     hasRuleError
   )
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
+    rememberRevision()
     setMethods((prev) => {
       const next = checked
         ? [...prev, method]
         : prev.filter((item) => item !== method)
       return canonicalWithdrawMethods(next)
-    })
-  }
-
-  const toggleNetwork = (network: UsdtNetwork, checked: boolean) => {
-    setNetworks((prev) => {
-      const next = checked
-        ? [...prev, network]
-        : prev.filter((item) => item !== network)
-      return canonicalWithdrawNetworks(next)
     })
   }
 
@@ -502,7 +504,10 @@ export function SiteReferralPanel(props: {
             networks
           )
           if (Object.keys(payload).length === 0) return
-          save.mutate(payload)
+          save.mutate({
+            ...payload,
+            expected_revision: draftRevision.current ?? saved.revision,
+          })
         }}
       >
         <div className='border-border flex flex-col gap-3 border-b pb-4'>
@@ -610,7 +615,7 @@ export function SiteReferralPanel(props: {
                 step='0.01'
                 value={draft.min_usd}
                 placeholder={t('Not set')}
-                aria-invalid={Boolean(minMissingError || minFeeError)}
+                aria-invalid={Boolean(minMissingError)}
                 onChange={(event) => set('min_usd', event.target.value)}
               />
               {minMissingError ? (
@@ -639,19 +644,28 @@ export function SiteReferralPanel(props: {
             disabled={disabled}
             methods={methods}
             networks={networks}
-            usdtFee={draft.fee_usd}
+            fees={fees}
             cnyRate={draft.cny_rate}
-            usdtFeeLabel={t('USDT withdrawal fee (USDT)')}
             usdtChainError={usdtChainError}
-            feeMissingError={feeMissingError}
             cnyRateMissingError={cnyMissingError}
             subsectionClassName='bg-muted space-y-4 rounded-[12px] p-4'
             inputClassName='w-40 tabular-nums'
             onToggleMethod={toggleMethod}
-            onToggleNetwork={toggleNetwork}
-            onUsdtFeeChange={(value) => set('fee_usd', value)}
+            onNetworksChange={(next) => {
+              rememberRevision()
+              setNetworks(next)
+            }}
+            onFeesChange={(next) => {
+              rememberRevision()
+              setDraft((current) => current && { ...current, ...next })
+            }}
             onCnyRateChange={(value) => set('cny_rate', value)}
           />
+          {invalidFee && (
+            <p className='text-destructive text-xs'>
+              {t('Invalid parameters')}
+            </p>
+          )}
         </div>
 
         <div className='border-border border-t pt-5'>

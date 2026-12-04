@@ -101,7 +101,7 @@ const SAMPLE_GROUPS: ModelProbeGroupResult[] = [
     avgPingMs: 420,
     cacheHitRate: null,
     lastCheckedAt: '2026-11-25 03:08:55',
-    heartbeats: [{ status: 2, time: '2026-11-25 03:08:55', ping: 420 }],
+    heartbeats: [{ status: 0, time: '2026-11-25 03:08:55', ping: 420 }],
   },
 ]
 
@@ -126,7 +126,8 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     render(<ModelStatusPage />)
 
     expect(screen.getByText('Channel Status')).toBeTruthy()
-    expect(screen.getByText('Partial degradation')).toBeTruthy()
+    expect(screen.getByText('Partial outage')).toBeTruthy()
+    expect(screen.getByText('Abnormal')).toBeTruthy()
     expect(screen.getByText('GPT Plus')).toBeTruthy()
     expect(screen.getByText('Claude Pro')).toBeTruthy()
     expect(screen.getByText('5.53s')).toBeTruthy()
@@ -142,6 +143,7 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     fireEvent.click(screen.getByRole('button', { name: /OpenAI/i }))
     expect(screen.getByText('GPT Plus')).toBeTruthy()
     expect(screen.queryByText('Claude Pro')).toBeNull()
+    expect(screen.getByText('Partial outage')).toBeTruthy()
 
     // Click Create API Key on GPT Plus card
     fireEvent.click(screen.getByRole('button', { name: /Create API Key/i }))

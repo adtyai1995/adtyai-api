@@ -390,6 +390,10 @@ func applySiteInviteCrossBucketOffsetTx(tx *gorm.DB, siteID, inviterID, inviteeI
 // PendingNegativeUSD for rows created before TotalNegativeUSD existed so
 // cross-invitee debt repayment never reopens per-invitee refund clawback caps.
 func getAdtyCommissionOffsetTotalNegativeTx(tx *gorm.DB, scope, ownerKey string) (decimal.Decimal, error) {
+	return readAdtyCommissionOffsetTotalNegativeTx(tx, scope, ownerKey, true)
+}
+
+func readAdtyCommissionOffsetTotalNegativeTx(tx *gorm.DB, scope, ownerKey string, lock bool) (decimal.Decimal, error) {
 	scope = strings.TrimSpace(scope)
 	ownerKey = strings.TrimSpace(ownerKey)
 	if tx == nil || scope == "" || ownerKey == "" {
@@ -399,8 +403,11 @@ func getAdtyCommissionOffsetTotalNegativeTx(tx *gorm.DB, scope, ownerKey string)
 	if err != nil || !hasTable {
 		return decimal.Zero, err
 	}
+	if lock {
+		tx = model.AdtyLockForUpdate(tx)
+	}
 	var rows []model.AdtyCommissionOffset
-	if err := model.AdtyLockForUpdate(tx).
+	if err := tx.
 		Where("scope = ? AND owner_key = ?", scope, ownerKey).
 		Limit(1).
 		Find(&rows).Error; err != nil {

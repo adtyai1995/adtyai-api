@@ -199,9 +199,8 @@ func TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw(t *testing.T) {
 
 	// Seed site withdrawal rules so CreateAdtySiteWithdrawal exercises options -> sites -> wallets lock order.
 	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
-		MinUSD:      "10",
-		FeeUSD:      "1",
-		USDTUSDRate: "1",
+		MinUSD:   "10",
+		Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"},
 	}, root.Id)
 	require.NoError(t, err)
 
@@ -255,13 +254,13 @@ func TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
-				SiteID:         site.Id,
-				OwnerID:        owner.Id,
-				AmountUSD:      decimal.RequireFromString("15"),
-				Method:         "usdt",
-				Network:        "TRC20",
-				AccountNo:      "TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL",
-				IdempotencyKey: fmt.Sprintf("sw-%d", idx),
+				SiteID:      site.Id,
+				OwnerID:     owner.Id,
+				AmountUSD:   decimal.RequireFromString("15"),
+				Method:      "usdt",
+				Network:     "TRC20",
+				AccountNo:   "TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL",
+				ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(14)), IdempotencyKey: fmt.Sprintf("sw-%d", idx),
 			})
 			if isPGDeadlockErr(err) {
 				errCh <- fmt.Errorf("site-withdraw worker %d hit PG deadlock 40P01: %w", idx, err)
@@ -317,9 +316,8 @@ func TestAdtyPG18ConcurrencyReferralWithdrawVsOptionUpdates(t *testing.T) {
 	require.NoError(t, db.Create(&model.Option{Key: adty_setting.ReferralKeyWithdrawCNYRate, Value: "7.20"}).Error)
 	require.NoError(t, db.Create(&model.Option{Key: adty_setting.ReferralKeyWithdrawCNYRateUpdatedAt, Value: fmt.Sprintf("%d", time.Now().Unix())}).Error)
 	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
-		MinUSD:      "10",
-		FeeUSD:      "1",
-		USDTUSDRate: "1",
+		MinUSD:   "10",
+		Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"},
 	}, root.Id)
 	require.NoError(t, err)
 

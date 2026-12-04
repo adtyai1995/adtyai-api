@@ -1,8 +1,10 @@
 # Referral Program
 
-Invite developers and teams to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with a **configurable settlement freeze period** (default **7 days**, configurable from **0–90 days**; when set to `0`, settled commissions unlock immediately). Live program terms and the active freeze window for the current site are displayed directly below.
+Invite developers and community members to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with a **configurable settlement freeze period** (default **7 days**, configurable from **0–90 days**; when set to `0`, settled commissions unlock immediately). Live program terms and the active freeze window for the current site are displayed directly below.
 
 <ReferralSummary />
+
+Personal referrals are available to individual customers. Team leaders and members cannot refer others or earn commission for their referrers. Team accounts can settle earlier earnings under **My Team → Historical commissions**. Independent team employees can withdraw earlier earnings using the available external payout methods. Their personal balance cannot be used for team spending.
 
 ## How Invite Links & Attribution Work
 
@@ -41,7 +43,7 @@ Converted funds enter your USD wallet balance immediately and can be spent on an
 
 When the current site has external cash withdrawals enabled (see the **Cash Withdrawal Methods** card at the top of this page):
 
-- Supported payout rails (such as USDT on configured networks or Alipay), minimum withdrawal amount, and any fixed network/processing fees follow the live rules shown above and in your console.
+- The site sets a fee per USDT withdrawal for each enabled network. A blank or zero fee means the withdrawal is free. Confirm the network, fee and payout amount before submitting.
 - External withdrawal requests go through risk and manual review before payout dispatch.
 - Once the site operator records offline payout proof and marks the withdrawal as paid, the payout freeze is released; if funds have not arrived, open a ticket in the **Support Center** with your order details and supporting evidence for platform arbitration.
 - Double-check your payout address and selected blockchain network carefully—on-chain transfers sent to an incorrect address or mismatched network cannot be reversed.

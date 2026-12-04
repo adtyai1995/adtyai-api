@@ -471,7 +471,9 @@ type AdtySiteBalances struct {
 	PendingUSD     decimal.Decimal `json:"pending_usd"`
 	PendingHourUSD decimal.Decimal `json:"pending_hour_usd"`
 	SkippedUSD     decimal.Decimal `json:"skipped_usd"`
-	AvailableUSD   decimal.Decimal `json:"available_usd"` // 站点收益钱包可提现余额（balance - frozen_usd）
+	AvailableUSD   decimal.Decimal `json:"available_usd"` // Eligible for external withdrawal.
+	MaturingUSD    decimal.Decimal `json:"maturing_usd"`  // Settled spread still within 24h of posting.
+	NextUnlockAt   int64           `json:"next_unlock_at"`
 	FrozenUSD      decimal.Decimal `json:"frozen_usd"`
 	WithdrawnUSD   decimal.Decimal `json:"withdrawn_usd"`
 }
@@ -533,8 +535,12 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 		result.AvailableUSD, result.FrozenUSD = decimal.Zero, decimal.Zero
 		return result, nil
 	}
-	result.AvailableUSD, result.FrozenUSD = available, frozen
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	result.MaturingUSD, result.NextUnlockAt = siteSpreadMaturity(&wallet, available, model.DB.NowFunc().Unix())
+	result.AvailableUSD, result.FrozenUSD = available.Sub(result.MaturingUSD), frozen
+	return result, nil
 }
 
 // AdtyMonthlySeries 把按天的数据合成按月（2026-10）。付费和活跃客户数是按天去重的，不能相加，按月序列里不给（为 0）；

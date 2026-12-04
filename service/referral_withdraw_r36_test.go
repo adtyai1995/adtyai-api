@@ -133,7 +133,9 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	usdtWd, err := Referral.CreateWithdrawal(ReferralWithdrawalCreateInput{
 		UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToUSDT,
 		AccountNetwork: "POLYGON", AccountNo: "0x1234567890abcdef1234567890abcdef12345678",
-		IdempotencyKey: "wd-usdt-polygon-ok",
+		ExpectedUSDTFee: &common.BoundedDecimal{Decimal: decimal.NewFromInt(1)},
+		ExpectedUSDTNet: &common.BoundedDecimal{Decimal: decimal.RequireFromString("19")},
+		IdempotencyKey:  "wd-usdt-polygon-ok",
 	})
 	if err != nil || usdtWd.AccountNetwork != "POLYGON" {
 		t.Fatalf("expected POLYGON withdrawal to succeed, got %v, err=%v", usdtWd, err)
@@ -280,6 +282,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 2. Decoupled USDT-only: clear CNYRate, restrict chains to ["TRC20"].
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     1,
 		MinUSD:               strPtr("10"),
 		FeeUSD:               strPtr("1"),
 		CNYRate:              strPtr(""),
@@ -297,10 +300,10 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	}
 
 	// Quote for alipay must fail; quote for usdt must succeed.
-	if _, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay"); err == nil {
+	if _, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay", ""); err == nil {
 		t.Fatalf("expected alipay quote to fail when alipay disabled")
 	}
-	usdtQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "usdt")
+	usdtQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "usdt", "TRC20")
 	if err != nil {
 		t.Fatalf("expected usdt quote to succeed, got: %v", err)
 	}
@@ -316,6 +319,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 3. Decoupled Alipay-only: clear FeeUSD and chains.
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     2,
 		MinUSD:               strPtr("10"),
 		FeeUSD:               strPtr(""),
 		CNYRate:              strPtr("7.1"),
@@ -332,7 +336,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected alipay-only rules: %+v", rules)
 	}
 
-	alipayQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay")
+	alipayQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay", "")
 	if err != nil {
 		t.Fatalf("expected alipay quote to succeed, got: %v", err)
 	}
@@ -380,6 +384,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 4. Disable all external methods -> rules only returns balance, and balance withdrawal works.
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     3,
 		WithdrawMethods:      strSlicePtr([]string{}),
 		WithdrawUSDTNetworks: strSlicePtr([]string{}),
 	}); err != nil {

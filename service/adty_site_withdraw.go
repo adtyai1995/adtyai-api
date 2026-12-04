@@ -4,47 +4,48 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
 const (
-	adtySiteWithdrawMinKey  = "adty_site_withdraw.min_usd"
-	adtySiteWithdrawFeeKey  = "adty_site_withdraw.fee_usd"
-	adtySiteWithdrawUSDTKey = "adty_site_withdraw.usdt_usd_rate"
+	adtySiteWithdrawMinKey    = "adty_site_withdraw.min_usd"
+	adtySiteWithdrawFeeKey    = "adty_site_withdraw.fee_usd"
+	adtySiteWithdrawConfigKey = model.AdtyStoreOptionPrefix + "site_withdraw.rules"
+	adtySiteWithdrawParity    = "1"
 )
 
 var (
-	ErrAdtySiteWithdrawUnset     = errors.New("site withdrawal rules are not configured")
-	ErrAdtySiteWithdrawLocked    = errors.New("withdrawal can no longer be cancelled")
-	adtySiteWithdrawUSDTNetworks = []string{"TRC20", "BEP20", "POLYGON", "XLAYER"}
-	adtySiteWithdrawMinUSDTRate  = decimal.RequireFromString("0.95")
-	adtySiteWithdrawMaxUSDTRate  = decimal.RequireFromString("1.05")
+	ErrAdtyWithdrawPolicyChanged    = common.NewMessage("These settings have changed")
+	ErrAdtySiteWithdrawUnset        = errors.New("site withdrawal rules are not configured")
+	ErrAdtySiteWithdrawLocked       = errors.New("withdrawal can no longer be cancelled")
+	adtySiteWithdrawUSDTNetworks    = adty_setting.AllReferralWithdrawUSDTNetworks()
+	ErrAdtySiteWithdrawQuoteChanged = common.NewMessage("Withdrawal quote changed. Confirm the updated amount.")
 )
 
 func isAllowedAdtySiteWithdrawNetwork(network string) bool {
-	switch network {
-	case "TRC20", "BEP20", "POLYGON", "XLAYER":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(adtySiteWithdrawUSDTNetworks, network)
 }
 
-// AdtySiteWithdrawRules is Root configuration. Empty or non-positive values are unset.
+// AdtySiteWithdrawRules configures a positive minimum and independent fixed fees per USDT network.
 type AdtySiteWithdrawRules struct {
-	MinUSD      string `json:"min_usd"`
-	FeeUSD      string `json:"fee_usd"`
-	USDTUSDRate string `json:"usdt_usd_rate"`
+	ExpectedRevision int64                  `json:"expected_revision"`
+	MinUSD           string                 `json:"min_usd"`
+	Networks         []string               `json:"networks"`
+	USDTNetworkFees  common.USDTNetworkFees `json:"usdt_network_fees"`
 }
 
 type AdtySiteWithdrawInput struct {
+	ExpectedFee    *decimal.Decimal
 	ExpectedPayout *decimal.Decimal
 	SiteID         int
 	OwnerID        int
@@ -57,6 +58,13 @@ type AdtySiteWithdrawInput struct {
 	ExpectedRate   decimal.Decimal
 	IdempotencyKey string
 	ClientIP       string
+}
+
+func (in AdtySiteWithdrawInput) replayRate() decimal.Decimal {
+	if in.ExpectedRate.IsZero() {
+		return decimal.NewFromInt(1)
+	}
+	return in.ExpectedRate
 }
 
 // CanonicalReferralAssetURL strips signed query parameters and returns the
@@ -77,66 +85,47 @@ func resignSiteWithdrawalQR(row *model.AdtySiteWithdrawal, now time.Time) {
 }
 
 type adtySiteWithdrawConfig struct {
-	Min         decimal.Decimal
-	Fee         decimal.Decimal
-	USDTUSDRate decimal.Decimal
-	USDTUSDRaw  string
+	Revision        int64                  `json:"revision"`
+	Min             decimal.Decimal        `json:"min_usd"`
+	Networks        []string               `json:"networks"`
+	USDTNetworkFees common.USDTNetworkFees `json:"usdt_network_fees"`
 }
 
 func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int, clientIP ...string) (string, error) {
-	minDec, minRaw, err := requiredPositiveDecimal(rules.MinUSD)
+	minUSD, _, err := requiredPositiveDecimal(rules.MinUSD)
+	networks, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(rules.Networks)
+	if err != nil || !valid || rules.Networks == nil {
+		return "", common.NewMessage("Invalid parameters")
+	}
+	fees, err := rules.USDTNetworkFees.Normalize()
 	if err != nil {
 		return "", common.NewMessage("Invalid parameters")
 	}
-	// GAP-P1-15: Allow fee_usd >= 0 (including 0) while strictly requiring fee_usd < min_usd.
-	feeDec, feeRaw, err := requiredNonNegativeDecimal(rules.FeeUSD)
-	if err != nil {
-		return "", common.NewMessage("Invalid parameters")
-	}
-	if !feeDec.LessThan(minDec) {
-		return "", common.NewMessage("Withdrawal fee must be less than minimum withdrawal amount")
-	}
-	usdtDec, usdtRaw, err := requiredPositiveDecimal(rules.USDTUSDRate)
-	if err != nil {
-		return "", common.NewMessage("Invalid parameters")
-	}
-	if usdtDec.LessThan(adtySiteWithdrawMinUSDTRate) || usdtDec.GreaterThan(adtySiteWithdrawMaxUSDTRate) {
-		return "", common.NewMessage("USDT/USD rate must be between 0.95 and 1.05")
-	}
-	values := map[string]string{
-		adtySiteWithdrawMinKey:  minRaw,
-		adtySiteWithdrawFeeKey:  feeRaw,
-		adtySiteWithdrawUSDTKey: usdtRaw,
-	}
-	after := map[string]any{
-		"configured":    true,
-		"min_usd":       minRaw,
-		"fee_usd":       feeRaw,
-		"usdt_usd_rate": usdtRaw,
-	}
+	cfg := adtySiteWithdrawConfig{Min: minUSD, Networks: networks, USDTNetworkFees: fees}
 	var auditEvent *model.AuditLog
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		before := map[string]any{"configured": false}
-		if prev, cfgErr := loadAdtySiteWithdrawConfigTx(tx, true); cfgErr == nil {
-			before = map[string]any{
-				"configured":    true,
-				"min_usd":       prev.Min.String(),
-				"fee_usd":       prev.Fee.String(),
-				"usdt_usd_rate": prev.USDTUSDRaw,
-			}
+		var before any = map[string]any{"configured": false}
+		prev, cfgErr := loadAdtySiteWithdrawConfigTx(tx, true)
+		if cfgErr == nil {
+			before = prev
 		} else if !errors.Is(cfgErr, ErrAdtySiteWithdrawUnset) {
 			return cfgErr
 		}
-		if err := model.SaveOptionsTx(tx, values); err != nil {
+		if !prev.Min.Equal(cfg.Min) || !slices.Equal(prev.Networks, cfg.Networks) || !maps.Equal(prev.USDTNetworkFees, cfg.USDTNetworkFees) {
+			if rules.ExpectedRevision != prev.Revision {
+				return ErrAdtyWithdrawPolicyChanged
+			}
+			cfg.Revision = prev.Revision + 1
+		} else {
+			cfg.Revision = prev.Revision
+		}
+		if err := model.WriteOptionStoreJSON(tx, adtySiteWithdrawConfigKey, cfg); err != nil {
 			return err
 		}
 		var err error
-		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, operatorID, 0, "site_withdraw_rules", "global", "adty.site_withdraw.rules.update", "", "", firstAdtyAuditIP(clientIP...), before, after, model.AuditResultSuccess)
+		auditEvent, err = appendAdtyOfficialAuditWithIPTx(tx, operatorID, 0, "site_withdraw_rules", "global", "adty.site_withdraw.rules.update", "", "", firstAdtyAuditIP(clientIP...), before, cfg, model.AuditResultSuccess)
 		return err
 	}); err != nil {
-		return "", err
-	}
-	if err := model.ApplyOptionValues(values); err != nil {
 		return "", err
 	}
 	eventID := ""
@@ -197,83 +186,69 @@ func requiredNonNegativeDecimal(raw string) (decimal.Decimal, string, error) {
 
 func loadAdtySiteWithdrawConfigTx(tx *gorm.DB, lock bool) (adtySiteWithdrawConfig, error) {
 	var cfg adtySiteWithdrawConfig
-	var err error
-	// Lock/read keys in strict lexicographical order matching SaveOptionsTx
-	// (fee_usd < min_usd < usdt_usd_rate) to avoid deadlocks.
-	// GAP-P1-15: Enforce fee_usd >= 0, fee_usd < min_usd, and mandatory
-	// usdt_usd_rate in [0.95, 1.05] symmetrically on read as well as write.
-	if cfg.Fee, _, err = readNonNegativeOptionTx(tx, adtySiteWithdrawFeeKey, lock); err != nil {
+	if !lock {
+		found, err := model.ReadOptionStoreJSON(tx, adtySiteWithdrawConfigKey, &cfg)
+		if err != nil || found {
+			return cfg, err
+		}
+		err = tx.Transaction(func(inner *gorm.DB) error {
+			var loadErr error
+			cfg, loadErr = loadAdtySiteWithdrawConfigTx(inner, true)
+			return loadErr
+		})
 		return cfg, err
 	}
-	if cfg.Min, _, err = readPositiveOptionTx(tx, adtySiteWithdrawMinKey, lock); err != nil {
+	found, err := model.ReadOptionStoreJSONForUpdate(tx, adtySiteWithdrawConfigKey, &cfg)
+	if err != nil || found {
 		return cfg, err
 	}
-	if cfg.USDTUSDRate, cfg.USDTUSDRaw, err = readPositiveOptionTx(tx, adtySiteWithdrawUSDTKey, lock); err != nil {
-		return cfg, err
-	}
-	if !cfg.Fee.LessThan(cfg.Min) {
-		return cfg, ErrAdtySiteWithdrawUnset
-	}
-	if cfg.USDTUSDRate.LessThan(adtySiteWithdrawMinUSDTRate) || cfg.USDTUSDRate.GreaterThan(adtySiteWithdrawMaxUSDTRate) {
-		return cfg, ErrAdtySiteWithdrawUnset
-	}
-	return cfg, nil
-}
-
-func readNonNegativeOptionTx(tx *gorm.DB, key string, lock bool) (decimal.Decimal, string, error) {
-	var (
-		raw string
-		ok  bool
-		err error
-	)
-	if lock {
-		raw, ok, err = model.ReadOptionForUpdate(tx, key)
-	} else {
-		raw, ok, err = model.ReadOptionInTx(tx, key)
-	}
+	// Before this setting existed, every configured owner site accepted all four
+	// chains. Snapshot that legacy policy exactly once under the new row lock.
+	rawFee, _, err := model.ReadOptionForUpdate(tx, adtySiteWithdrawFeeKey)
 	if err != nil {
-		return decimal.Zero, "", err
+		return cfg, err
+	}
+	fee := decimal.Zero
+	if strings.TrimSpace(rawFee) != "" {
+		fee, _, err = requiredNonNegativeDecimal(rawFee)
+		if err != nil {
+			return cfg, err
+		}
+	}
+	rawMin, ok, err := model.ReadOptionForUpdate(tx, adtySiteWithdrawMinKey)
+	if err != nil {
+		return cfg, err
 	}
 	if !ok {
-		return decimal.Zero, "", ErrAdtySiteWithdrawUnset
+		return cfg, ErrAdtySiteWithdrawUnset
 	}
-	return requiredNonNegativeDecimal(raw)
-}
-
-func readPositiveOptionTx(tx *gorm.DB, key string, lock bool) (decimal.Decimal, string, error) {
-	var (
-		raw string
-		ok  bool
-		err error
-	)
-	if lock {
-		raw, ok, err = model.ReadOptionForUpdate(tx, key)
-	} else {
-		raw, ok, err = model.ReadOptionInTx(tx, key)
-	}
+	cfg.Min, _, err = requiredPositiveDecimal(rawMin)
 	if err != nil {
-		return decimal.Zero, "", err
+		return cfg, err
 	}
-	if !ok {
-		return decimal.Zero, "", ErrAdtySiteWithdrawUnset
+	if !fee.LessThan(cfg.Min) {
+		return cfg, ErrAdtySiteWithdrawUnset
 	}
-	return requiredPositiveDecimal(raw)
+	cfg.Networks = slices.Clone(adtySiteWithdrawUSDTNetworks)
+	cfg.USDTNetworkFees = common.LegacyUSDTNetworkFees(cfg.Networks, fee)
+	return cfg, model.WriteOptionStoreJSON(tx, adtySiteWithdrawConfigKey, cfg)
 }
 
 // AdtySiteWithdrawRulesView is what the owner page may show. Unset rules stay blank.
 type AdtySiteWithdrawRulesView struct {
-	Configured  bool     `json:"configured"`
-	MinUSD      string   `json:"min_usd,omitempty"`
-	FeeUSD      string   `json:"fee_usd,omitempty"`
-	USDTUSDRate string   `json:"usdt_usd_rate,omitempty"`
-	Methods     []string `json:"methods"`
-	Networks    []string `json:"networks"`
+	Revision        int64                  `json:"revision"`
+	Configured      bool                   `json:"configured"`
+	MinUSD          string                 `json:"min_usd,omitempty"`
+	USDTNetworkFees common.USDTNetworkFees `json:"usdt_network_fees"`
+	USDTUSDRate     string                 `json:"usdt_usd_rate,omitempty"`
+	Methods         []string               `json:"methods"`
+	Networks        []string               `json:"networks"`
 }
 
 func LoadAdtySiteWithdrawRules() (AdtySiteWithdrawRulesView, error) {
 	view := AdtySiteWithdrawRulesView{
 		Methods:  []string{"usdt"},
-		Networks: append([]string(nil), adtySiteWithdrawUSDTNetworks...),
+		Networks: []string{}, USDTNetworkFees: common.USDTNetworkFees{},
 	}
 	cfg, err := loadAdtySiteWithdrawConfigTx(model.DB, false)
 	if errors.Is(err, ErrAdtySiteWithdrawUnset) {
@@ -283,9 +258,11 @@ func LoadAdtySiteWithdrawRules() (AdtySiteWithdrawRulesView, error) {
 		return view, err
 	}
 	view.Configured = true
+	view.Revision = cfg.Revision
 	view.MinUSD = cfg.Min.String()
-	view.FeeUSD = cfg.Fee.String()
-	view.USDTUSDRate = cfg.USDTUSDRaw
+	view.Networks = cfg.Networks
+	view.USDTNetworkFees = cfg.USDTNetworkFees
+	view.USDTUSDRate = adtySiteWithdrawParity // Read-only compatibility field for older owner clients.
 	return view, nil
 }
 
@@ -382,34 +359,57 @@ func ListAdtySiteWithdrawalsForAdmin(status string, offset, limit int, domainFil
 	return items, total, nil
 }
 
-func siteWithdrawalPayout(net, rate decimal.Decimal, method string) decimal.Decimal {
-	precision := int32(2)
-	if method == "usdt" {
-		precision = 6
-	}
-	return net.Mul(rate).Round(precision)
-}
-
-func QuoteSiteWithdrawal(amount decimal.Decimal, method string) (decimal.Decimal, error) {
-	normalized := strings.ToLower(strings.TrimSpace(method))
-	if normalized == "" {
-		normalized = "usdt"
-	}
-	if normalized != "usdt" {
-		return decimal.Zero, common.NewMessage("Only USDT withdrawal is supported")
-	}
-	cfg, err := loadAdtySiteWithdrawConfigTx(model.DB, false)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if !amount.Equal(amount.Round(8)) || amount.LessThan(cfg.Min) || !amount.GreaterThan(cfg.Fee) {
-		return decimal.Zero, common.NewMessage("Invalid parameters")
-	}
-	payout := siteWithdrawalPayout(amount.Sub(cfg.Fee), cfg.USDTUSDRate, normalized)
+// New owner withdrawals and margin refunds settle the net USD at parity to six USDT decimals.
+func siteWithdrawalPayout(net decimal.Decimal) (decimal.Decimal, error) {
+	payout := net.Round(6)
 	if !payout.IsPositive() {
 		return decimal.Zero, common.NewMessage("The payout amount is too small")
 	}
 	return payout, nil
+}
+
+func confirmedSiteWithdrawalPayout(amount, fee decimal.Decimal, input AdtySiteWithdrawInput) (decimal.Decimal, error) {
+	if !input.ExpectedRate.IsZero() && !input.ExpectedRate.Equal(decimal.NewFromInt(1)) {
+		return decimal.Zero, &RateChangedError{Change: ReferralRateChange{Rate: adtySiteWithdrawParity, UpdatedAt: time.Now().Unix()}}
+	}
+	if input.ExpectedFee == nil || !input.ExpectedFee.Equal(fee) {
+		return decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
+	}
+	payout, err := siteWithdrawalPayout(amount.Sub(fee))
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if input.ExpectedPayout == nil || !input.ExpectedPayout.Equal(payout) {
+		return decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
+	}
+	return payout, nil
+}
+
+type AdtySiteWithdrawalQuote struct {
+	Network      string          `json:"network"`
+	FeeUSD       decimal.Decimal `json:"fee_usd"`
+	PayoutAmount decimal.Decimal `json:"payout_amount"`
+}
+
+func QuoteSiteWithdrawal(amount decimal.Decimal, method, network string) (AdtySiteWithdrawalQuote, error) {
+	var quote AdtySiteWithdrawalQuote
+	if method != "" && !strings.EqualFold(strings.TrimSpace(method), "usdt") {
+		return quote, common.NewMessage("Only USDT withdrawal is supported")
+	}
+	cfg, err := loadAdtySiteWithdrawConfigTx(model.DB, false)
+	if err != nil {
+		return quote, err
+	}
+	quote.Network = strings.ToUpper(strings.TrimSpace(network))
+	if !slices.Contains(cfg.Networks, quote.Network) {
+		return quote, common.NewMessage("Unsupported USDT network")
+	}
+	quote.FeeUSD = cfg.USDTNetworkFees.Fee(quote.Network)
+	if !amount.Equal(amount.Round(8)) || amount.LessThan(cfg.Min) || !amount.GreaterThan(quote.FeeUSD) {
+		return quote, common.NewMessage("Invalid parameters")
+	}
+	quote.PayoutAmount, err = siteWithdrawalPayout(amount.Sub(quote.FeeUSD))
+	return quote, err
 }
 
 func adtySiteWithdrawScopedKey(siteID int, rawKey string) string {
@@ -475,9 +475,9 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 		replayed = false
 		// B2-P1-06: Follow canonical global lock order options (key ASC) -> adty_sites
 		// so concurrent SaveOptionsTx never forms an AB-BA deadlock cycle.
-		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
-		if err != nil {
-			return err
+		cfg, configErr := loadAdtySiteWithdrawConfigTx(tx, true)
+		if configErr != nil && !errors.Is(configErr, ErrAdtySiteWithdrawUnset) {
+			return configErr
 		}
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).First(&site, input.SiteID).Error; err != nil {
@@ -502,6 +502,9 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			if err != nil {
 				return err
 			}
+			if input.ExpectedFee != nil && !input.ExpectedFee.Equal(existingRow.FeeUSD) {
+				return model.ErrAdtyIdempotencyConflict
+			}
 			existingPayout, payoutErr := decimal.NewFromString(existingRow.PayoutAmount)
 			if input.ExpectedPayout != nil && (payoutErr != nil || !input.ExpectedPayout.Equal(existingPayout)) {
 				return model.ErrAdtyIdempotencyConflict
@@ -515,13 +518,20 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 				!existingRow.AmountUSD.Equal(amount) || existingRow.Method != method ||
 				existingRow.Network != input.Network || existingRow.AccountNo != accountNo ||
 				existingRow.AccountName != accountName || existingQR != normalizedQR ||
-				rateErr != nil || !existingRate.Equal(input.ExpectedRate) {
+				rateErr != nil || !existingRate.Equal(input.replayRate()) {
 				return model.ErrAdtyIdempotencyConflict
 			}
 			created = &existingRow
 			replayed = true
 			return nil
 		}
+		if configErr != nil {
+			return configErr
+		}
+		if !slices.Contains(cfg.Networks, network) {
+			return ErrAdtySiteWithdrawQuoteChanged
+		}
+		fee := cfg.USDTNetworkFees.Fee(network)
 		currentOwner := site.OwnerUserId == input.OwnerID
 		if currentOwner && site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusClosed {
 			return common.NewMessage("No permission to perform this action")
@@ -532,22 +542,13 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
 			return err
 		}
-		if amount.LessThan(cfg.Min) || !amount.GreaterThan(cfg.Fee) {
+		if amount.LessThan(cfg.Min) {
 			return common.NewMessage("The amount is below the configured withdrawal minimum")
 		}
-		rate := cfg.USDTUSDRate
-		rateRaw := cfg.USDTUSDRaw
-		currency := "USDT"
-		if !rate.Equal(input.ExpectedRate) {
-			return &RateChangedError{Change: ReferralRateChange{Rate: rate.String(), UpdatedAt: time.Now().Unix()}}
-		}
-		net := amount.Sub(cfg.Fee)
-		payout := siteWithdrawalPayout(net, rate, method)
-		if !payout.IsPositive() {
-			return common.NewMessage("The payout amount is too small")
-		}
-		if input.ExpectedPayout != nil && !input.ExpectedPayout.Equal(payout) {
-			return common.NewMessage("Withdrawal quote changed. Confirm the updated amount.")
+		net := amount.Sub(fee)
+		payout, err := confirmedSiteWithdrawalPayout(amount, fee, input)
+		if err != nil {
+			return err
 		}
 		if site.Status == model.AdtySiteStatusActive {
 			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
@@ -584,9 +585,9 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 		}
 		key := scopedKey
 		row := &model.AdtySiteWithdrawal{
-			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: cfg.Fee, NetUSD: net,
+			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: fee, NetUSD: net,
 			Method: method, Network: input.Network, AccountNo: accountNo, AccountName: accountName,
-			QRImageURL: normalizedQR, Rate: rateRaw, PayoutAmount: payout.String(), PayoutCurrency: currency,
+			QRImageURL: normalizedQR, Rate: adtySiteWithdrawParity, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
@@ -788,9 +789,9 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		created = nil
 		auditEvent = nil
 		replayed = false
-		cfg, err := loadAdtySiteWithdrawConfigTx(tx, true)
-		if err != nil {
-			return err
+		cfg, configErr := loadAdtySiteWithdrawConfigTx(tx, true)
+		if configErr != nil && !errors.Is(configErr, ErrAdtySiteWithdrawUnset) {
+			return configErr
 		}
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).First(&site, input.SiteID).Error; err != nil {
@@ -816,6 +817,9 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		}
 		if len(existingRaw) > 0 {
 			existingRow := existingRaw[0].ToAdtySiteWithdrawal()
+			if input.ExpectedFee != nil && !input.ExpectedFee.Equal(existingRow.FeeUSD) {
+				return model.ErrAdtyIdempotencyConflict
+			}
 			existingPayout, payoutErr := decimal.NewFromString(existingRow.PayoutAmount)
 			if input.ExpectedPayout != nil && (payoutErr != nil || !input.ExpectedPayout.Equal(existingPayout)) {
 				return model.ErrAdtyIdempotencyConflict
@@ -823,7 +827,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			existingRate, rateErr := decimal.NewFromString(existingRow.Rate)
 			if existingRow.SiteId != input.SiteID || existingRow.OwnerUserId != input.OwnerID ||
 				existingRow.Network != network || existingRow.AccountNo != accountNo ||
-				rateErr != nil || !existingRate.Equal(input.ExpectedRate) ||
+				rateErr != nil || !existingRate.Equal(input.replayRate()) ||
 				(input.AmountUSD.IsPositive() && !existingRow.AmountUSD.Equal(input.AmountUSD)) {
 				return model.ErrAdtyIdempotencyConflict
 			}
@@ -831,6 +835,13 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			replayed = true
 			return nil
 		}
+		if configErr != nil {
+			return configErr
+		}
+		if !slices.Contains(cfg.Networks, network) {
+			return ErrAdtySiteWithdrawQuoteChanged
+		}
+		fee := cfg.USDTNetworkFees.Fee(network)
 
 		if strings.TrimSpace(site.SettleHoldReason) != "" {
 			return ErrAdtySiteSettlementHeld
@@ -845,11 +856,17 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
 			return err
 		}
+		if input.AmountUSD.IsPositive() && !input.AmountUSD.Equal(margin.Balance) {
+			return ErrAdtySiteWithdrawQuoteChanged
+		}
 		if !margin.Balance.IsPositive() {
 			return common.NewMessage("Margin wallet balance is zero")
 		}
 		if margin.FrozenUSD.IsPositive() || margin.ExcessFrozenUSD.IsPositive() {
 			return common.NewMessage("Margin wallet still has frozen funds; wait until all freezes are released")
+		}
+		if err := checkSiteMarginRefundMaturity(&margin, decimal.Zero, tx.NowFunc().Unix()); err != nil {
+			return err
 		}
 		negTotal, negErr := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)
 		if negErr != nil {
@@ -923,24 +940,10 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 
 		// One-shot full refund of the entire remaining margin balance.
 		amount := margin.Balance
-		if input.AmountUSD.IsPositive() && !input.AmountUSD.Equal(amount) {
-			return common.NewMessage("Margin refund must request the full remaining margin balance")
-		}
-		if !amount.GreaterThan(cfg.Fee) {
-			return common.NewMessage("The amount must be larger than the withdrawal fee")
-		}
-		rate := cfg.USDTUSDRate
-		rateRaw := cfg.USDTUSDRaw
-		if !rate.Equal(input.ExpectedRate) {
-			return &RateChangedError{Change: ReferralRateChange{Rate: rate.String(), UpdatedAt: time.Now().Unix()}}
-		}
-		net := amount.Sub(cfg.Fee)
-		payout := siteWithdrawalPayout(net, rate, method)
-		if !payout.IsPositive() {
-			return common.NewMessage("The payout amount is too small")
-		}
-		if input.ExpectedPayout != nil && !input.ExpectedPayout.Equal(payout) {
-			return common.NewMessage("Withdrawal quote changed. Confirm the updated amount.")
+		net := amount.Sub(fee)
+		payout, err := confirmedSiteWithdrawalPayout(amount, fee, input)
+		if err != nil {
+			return err
 		}
 		if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, decimal.Zero, AdtySiteWalletChange{
 			Type: "margin_refund_freeze", HoldDelta: amount, SkipMarginCycleCheck: true,
@@ -951,9 +954,9 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		}
 		row := &model.AdtySiteWithdrawal{
 			Domain: model.AdtyWithdrawalDomainSiteOwnerMarginRefund,
-			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: cfg.Fee, NetUSD: net,
+			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: fee, NetUSD: net,
 			Method: method, Network: network, AccountNo: accountNo,
-			Rate: rateRaw, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
+			Rate: adtySiteWithdrawParity, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
 			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
@@ -1073,6 +1076,13 @@ func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error
 		return ErrAdtySiteSettlementHeld
 	}
 	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		return err
+	}
+	var margin model.AdtySiteWallet
+	if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
+		return err
+	}
+	if err := checkSiteMarginRefundMaturity(&margin, margin.Balance.Sub(margin.FrozenUSD).Sub(margin.ExcessFrozenUSD), tx.NowFunc().Unix()); err != nil {
 		return err
 	}
 	negTotal, negErr := adtySiteOwnerPendingNegativeTx(tx, site.Id, true)

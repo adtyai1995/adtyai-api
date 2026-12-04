@@ -28,8 +28,8 @@ export type OwnerStat = {
 /** Row of headline numbers drawn as connected cells (1px hairlines, 14px
  *  radius); negative amounts are marked with data-negative for styling and tests. */
 export function OwnerStatGrid(props: { items: OwnerStat[]; label: string }) {
-  const threeUp = props.items.length === 3
-  const columns = threeUp ? 3 : 4
+  const count = props.items.length
+  const columns = count === 3 || count === 5 ? count : 4
   const desktopFill = (columns - (props.items.length % columns)) % columns
   const mobileFill = props.items.length % 2
   return (
@@ -37,7 +37,9 @@ export function OwnerStatGrid(props: { items: OwnerStat[]; label: string }) {
       aria-label={props.label}
       className={cn(
         'border-border bg-border grid grid-cols-2 gap-px overflow-hidden rounded-[14px] border',
-        threeUp ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+        columns === 3 && 'lg:grid-cols-3',
+        columns === 4 && 'lg:grid-cols-4',
+        columns === 5 && 'lg:grid-cols-5'
       )}
     >
       {props.items.map((item) => (
@@ -57,7 +59,7 @@ export function OwnerStatGrid(props: { items: OwnerStat[]; label: string }) {
         </div>
       ))}
       {/* Keep the trailing cells white when a row is not full (2 columns on
-          mobile, 3 or 4 on desktop); no copy. */}
+          mobile, 3–5 on desktop); no copy. */}
       {['stat-filler-a', 'stat-filler-b', 'stat-filler-c']
         .slice(0, Math.max(desktopFill, mobileFill))
         .map((key, index) => (

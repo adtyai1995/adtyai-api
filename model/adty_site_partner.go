@@ -84,18 +84,19 @@ const (
 // referral settlement (event_type='consume'), and Root tier principal adjustments
 // (event_type='tier_adjust').
 type AdtyOperatingPrincipalEvent struct {
-	Id           int64           `json:"id" gorm:"primaryKey"`
-	EventType    string          `json:"event_type" gorm:"type:varchar(24);uniqueIndex:ux_adty_op_principal_evt,priority:1;not null;default:'operating'"`
-	OperationKey string          `json:"operation_key" gorm:"type:varchar(191);uniqueIndex:ux_adty_op_principal_evt,priority:2;not null"`
-	Direction    string          `json:"direction" gorm:"type:varchar(16);uniqueIndex:ux_adty_op_principal_evt,priority:3;not null"` // spend | refund | adjust
-	SiteId       int             `json:"site_id" gorm:"uniqueIndex:ux_adty_op_principal_evt,priority:4;index;not null"`
-	UserId       int             `json:"user_id" gorm:"index;not null"`
-	Quota        int64           `json:"quota" gorm:"not null"`
-	AmountUSD    decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null;default:0"`
-	Settled      bool            `json:"settled" gorm:"not null"`
-	HourSlot     string          `json:"hour_slot" gorm:"type:varchar(48);index"`
-	Metadata     string          `json:"metadata,omitempty" gorm:"type:text"`
-	CreatedAt    int64           `json:"created_at" gorm:"autoCreateTime;index"`
+	ReferralClockUS int64           `json:"-" gorm:"->;column:referral_clock_us;not null;default:0"`
+	Id              int64           `json:"id" gorm:"primaryKey"`
+	EventType       string          `json:"event_type" gorm:"type:varchar(24);uniqueIndex:ux_adty_op_principal_evt,priority:1;not null;default:'operating'"`
+	OperationKey    string          `json:"operation_key" gorm:"type:varchar(191);uniqueIndex:ux_adty_op_principal_evt,priority:2;not null"`
+	Direction       string          `json:"direction" gorm:"type:varchar(16);uniqueIndex:ux_adty_op_principal_evt,priority:3;not null"` // spend | refund | adjust
+	SiteId          int             `json:"site_id" gorm:"uniqueIndex:ux_adty_op_principal_evt,priority:4;index;not null"`
+	UserId          int             `json:"user_id" gorm:"index;not null"`
+	Quota           int64           `json:"quota" gorm:"not null"`
+	AmountUSD       decimal.Decimal `json:"amount_usd" gorm:"type:decimal(20,8);not null;default:0"`
+	Settled         bool            `json:"settled" gorm:"not null"`
+	HourSlot        string          `json:"hour_slot" gorm:"type:varchar(48);index"`
+	Metadata        string          `json:"metadata,omitempty" gorm:"type:text"`
+	CreatedAt       int64           `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtyOperatingPrincipalEvent) TableName() string { return "adty_operating_principal_events" }

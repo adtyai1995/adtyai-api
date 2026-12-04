@@ -48,12 +48,14 @@ export type ReferralProfile = {
   freeze_days: number
   /** Current hour estimated commission from unsettled paid-principal consumption (USD decimal string). */
   pending_hour_usd?: string
+  pending_hour_needs_review?: boolean
   /** Net withdrawable amount after deducting cross-bucket pending_negative_usd (USD decimal string). */
   withdrawable_amount?: string
   /** Outstanding cross-bucket negative offset to be deducted before withdrawals/transfers (USD decimal string). */
   pending_negative_usd?: string
   min_withdraw_usd: number | null
-  usdt_withdraw_fee: number | null
+  usdt_network_fees?: Record<string, string>
+  usdt_withdraw_fee?: number | null
   withdraw_methods?: string[]
   withdraw_usdt_networks?: string[]
   cancel_window_minutes: number
@@ -85,6 +87,7 @@ export type SiteCustomerReferralProfile = {
   rate_percent?: string
   observation_days?: number | null
   pending_hour_usd?: string
+  pending_hour_needs_review?: boolean
   invite_code: string
   invite_url: string
   invited_count: number
@@ -162,6 +165,8 @@ export type WithdrawalRequest = {
   account_no?: string
   account_name?: string
   qr_image_url?: string
+  expected_usdt_fee?: string
+  expected_usdt_net?: string
   expected_cny_rate?: string
   idempotency_key: string
 }
@@ -178,7 +183,8 @@ export type ReferralPublicSettings = {
   default_rate: number | null
   freeze_days: number
   min_withdraw_usd: number | null
-  usdt_withdraw_fee: number | null
+  usdt_network_fees?: Record<string, string>
+  usdt_withdraw_fee?: number | null
   withdraw_methods?: string[]
   withdraw_usdt_networks?: string[]
   cookie_ttl_days: number

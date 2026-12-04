@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -13,6 +14,7 @@ import (
 )
 
 type SiteInviteWithdrawalQuote struct {
+	Network        string          `json:"network,omitempty"`
 	QuoteID        string          `json:"quote_id"`
 	FeeUSD         decimal.Decimal `json:"fee_usd"`
 	Rate           decimal.Decimal `json:"rate"`
@@ -21,13 +23,16 @@ type SiteInviteWithdrawalQuote struct {
 }
 type SiteInviteQuoteChanged struct{ Quote SiteInviteWithdrawalQuote }
 
-func (*SiteInviteQuoteChanged) Error() string {
+func (changed *SiteInviteQuoteChanged) Error() string {
+	if changed.Quote.QuoteID == "" {
+		return "The payout amount is too small"
+	}
 	return "Withdrawal quote changed. Confirm the updated amount."
 }
 
 func siteInvitePayable(gross, fee, rate decimal.Decimal, method string) string {
 	net := decimal.Max(gross.Sub(fee), decimal.Zero)
-	payout := siteWithdrawalPayout(net, rate, method)
+	payout := net.Mul(rate)
 	if method == "usdt" {
 		return payout.StringFixed(6)
 	}
@@ -45,7 +50,7 @@ func payableSiteInviteWithdrawal(row *model.AdtySiteInviteWithdrawal) bool {
 	return err == nil && amount.IsPositive()
 }
 
-func siteInviteQuote(site *model.AdtySite, amount decimal.Decimal, method string) (q SiteInviteWithdrawalQuote, err error) {
+func siteInviteQuote(site *model.AdtySite, amount decimal.Decimal, method, network string) (q SiteInviteWithdrawalQuote, err error) {
 	p := site.MarketingPolicy
 	scale := int32(2)
 	if method == "usdt" {
@@ -54,19 +59,20 @@ func siteInviteQuote(site *model.AdtySite, amount decimal.Decimal, method string
 	if !amount.IsPositive() || !amount.Equal(amount.Truncate(scale)) {
 		return q, common.NewMessage("Invalid parameters")
 	}
-	methods, _ := usableSiteInviteWithdrawConfig(p)
+	methods, networks := usableSiteInviteWithdrawConfig(p)
 	switch method {
 	case "usdt":
-		if !slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) || p.MinUSD == nil || p.FeeUSD == nil {
+		if !slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) || p.MinUSD == nil {
 			return q, common.NewMessage("This withdrawal method is not available")
 		}
 		if amount.LessThan(*p.MinUSD) {
 			return q, common.NewMessage("The minimum withdrawal is ${{amount}}", map[string]any{"amount": p.MinUSD.String()})
 		}
-		q.Rate, q.FeeUSD, q.PayoutCurrency = decimal.NewFromInt(1), *p.FeeUSD, "USDT"
-		if !amount.GreaterThan(q.FeeUSD) {
-			return q, common.NewMessage("The amount must be larger than the network fee")
+		q.Network = strings.ToUpper(strings.TrimSpace(network))
+		if !slices.Contains(networks, q.Network) {
+			return q, common.NewMessage("This USDT network is not enabled")
 		}
+		q.Rate, q.FeeUSD, q.PayoutCurrency = decimal.NewFromInt(1), p.InviteNetworkFees().Fee(q.Network), "USDT"
 	case "alipay":
 		if !slices.Contains(methods, adty_setting.ReferralWithdrawMethodAlipay) || p.MinUSD == nil || p.CNYRate == nil {
 			return q, common.NewMessage("This withdrawal method is not available")
@@ -80,14 +86,21 @@ func siteInviteQuote(site *model.AdtySite, amount decimal.Decimal, method string
 	}
 	q.PayoutAmount = siteInvitePayable(amount, q.FeeUSD, q.Rate, method)
 	if decimal.RequireFromString(q.PayoutAmount).IsZero() {
+		if method == "usdt" {
+			// Return the latest fee for editing, without issuing a confirmable quote.
+			return q, &SiteInviteQuoteChanged{Quote: q}
+		}
 		return q, common.NewMessage("The payout amount is too small")
 	}
 	facts := fmt.Sprintf("%d|%s|%s|%s|%s|%s", site.Id, method, amount, q.FeeUSD, q.Rate, q.PayoutAmount)
+	if method == "usdt" {
+		facts += "|" + q.Network
+	}
 	q.QuoteID = fmt.Sprintf("%x", sha256.Sum256([]byte(facts)))
 	return q, nil
 }
 
-func QuoteAdtySiteInviteWithdrawal(userID, siteID int, amount decimal.Decimal, method string) (q SiteInviteWithdrawalQuote, err error) {
+func QuoteAdtySiteInviteWithdrawal(userID, siteID int, amount decimal.Decimal, method, network string) (q SiteInviteWithdrawalQuote, err error) {
 	user, err := RequireAdtySiteCommissionCustomerTx(model.DB, userID)
 	if err != nil {
 		return
@@ -102,7 +115,7 @@ func QuoteAdtySiteInviteWithdrawal(userID, siteID int, amount decimal.Decimal, m
 	if err = model.DB.First(&site, siteID).Error; err != nil {
 		return
 	}
-	return siteInviteQuote(&site, amount, method)
+	return siteInviteQuote(&site, amount, method, network)
 }
 
 func siteInviteCancelDeadline(created int64, override *int64) int64 {

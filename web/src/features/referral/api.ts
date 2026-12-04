@@ -16,9 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { QueryFunctionContext } from '@tanstack/react-query'
+
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { readPersonalReferralProfile } from './lib/eligibility'
 import type {
   ReferralCommission,
   ReferralPage,
@@ -45,9 +48,18 @@ export const referralQueryKeys = {
   publicSettings: ['referral', 'public-settings'] as const,
 }
 
-export async function getReferralProfile(): Promise<ReferralProfile> {
+export function getReferralProfile(
+  context: QueryFunctionContext
+): Promise<ReferralProfile> {
+  return readPersonalReferralProfile('/api/user/referral/profile', context)
+}
+
+export async function getHistoricalReferralProfile({
+  signal,
+}: QueryFunctionContext): Promise<ReferralProfile> {
   const res = await api.get<ApiResponse<ReferralProfile>>(
-    '/api/user/referral/profile'
+    '/api/user/referral/history/profile',
+    { signal }
   )
   return requireServerSuccess(res.data).data
 }
@@ -77,17 +89,21 @@ export type RateChange = { rate: string; cnyAmount: string; updatedAt: number }
 export type WithdrawalResult =
   | { kind: 'ok'; withdrawal: ReferralWithdrawal }
   | ({ kind: 'rate_changed' } & RateChange)
+  | { kind: 'fee_changed'; network: string; fee: string; net: string }
 
+type FeeChangedBody = { network: string; fee: string; net: string }
 type RateChangedBody = { rate: string; cny_amount: string; updated_at: number }
 
 /** Submits a withdrawal; a changed CNY rate comes back as rate_changed instead of an error. */
 export async function createReferralWithdrawal(
   request: WithdrawalRequest
 ): Promise<WithdrawalResult> {
-  const res = await api.post<ApiResponse<ReferralWithdrawal | RateChangedBody>>(
-    '/api/user/referral/withdrawals',
-    request
-  )
+  const res = await api.post<
+    ApiResponse<ReferralWithdrawal | RateChangedBody | FeeChangedBody>
+  >('/api/user/referral/withdrawals', request)
+  if (res.data.success === false && res.data.code === 'fee_changed') {
+    return { kind: 'fee_changed', ...(res.data.data as FeeChangedBody) }
+  }
   if (res.data.success === false && res.data.code === 'rate_changed') {
     const change = res.data.data as RateChangedBody
     return {

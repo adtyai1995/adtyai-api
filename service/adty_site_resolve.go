@@ -841,13 +841,13 @@ func IsAdtyReferralEnabledForSite(siteID int) bool {
 // AdtyPublicReferralInfo is the public non-sensitive referral summary exposed in GET /api/status
 // so white-label documentation automatically reflects live main-site and subsite commission rules.
 type AdtyPublicReferralInfo struct {
-	Enabled              bool     `json:"enabled"`
-	DefaultRatePercent   string   `json:"default_rate_percent,omitempty"`
-	FreezeDays           int      `json:"freeze_days"`
-	MinWithdrawUSD       string   `json:"min_withdraw_usd,omitempty"`
-	USDTWithdrawFeeUSD   string   `json:"usdt_withdraw_fee_usd,omitempty"`
-	WithdrawMethods      []string `json:"withdraw_methods"`
-	WithdrawUSDTNetworks []string `json:"withdraw_usdt_networks"`
+	Enabled              bool                   `json:"enabled"`
+	DefaultRatePercent   string                 `json:"default_rate_percent,omitempty"`
+	FreezeDays           int                    `json:"freeze_days"`
+	MinWithdrawUSD       string                 `json:"min_withdraw_usd,omitempty"`
+	USDTNetworkFees      common.USDTNetworkFees `json:"usdt_network_fees"`
+	WithdrawMethods      []string               `json:"withdraw_methods"`
+	WithdrawUSDTNetworks []string               `json:"withdraw_usdt_networks"`
 }
 
 func formatAdtyPublicDecimal(d decimal.Decimal) string {
@@ -901,8 +901,8 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 		if cfg.MinWithdrawUSD != nil && cfg.MinWithdrawUSD.IsPositive() && len(info.WithdrawMethods) > 0 {
 			info.MinWithdrawUSD = formatAdtyPublicDecimal(cfg.MinWithdrawUSD.Decimal)
 		}
-		if cfg.USDTWithdrawFee != nil && !cfg.USDTWithdrawFee.IsNegative() && slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
-			info.USDTWithdrawFeeUSD = formatAdtyPublicDecimal(cfg.USDTWithdrawFee.Decimal)
+		if slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
+			info.USDTNetworkFees = cfg.EffectiveUSDTNetworkFees()
 		}
 		return info
 	}
@@ -958,8 +958,8 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 	if site.MarketingPolicy.MinUSD != nil && site.MarketingPolicy.MinUSD.IsPositive() && len(info.WithdrawMethods) > 0 {
 		info.MinWithdrawUSD = formatAdtyPublicDecimal(*site.MarketingPolicy.MinUSD)
 	}
-	if site.MarketingPolicy.FeeUSD != nil && !site.MarketingPolicy.FeeUSD.IsNegative() && slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
-		info.USDTWithdrawFeeUSD = formatAdtyPublicDecimal(*site.MarketingPolicy.FeeUSD)
+	if slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
+ info.USDTNetworkFees = site.MarketingPolicy.InviteNetworkFees()
 	}
 	return info
 }

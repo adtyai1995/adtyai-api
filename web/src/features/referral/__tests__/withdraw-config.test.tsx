@@ -259,6 +259,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
         <WithdrawDrawer
           open
           onOpenChange={vi.fn()}
+          onRefreshProfile={vi.fn()}
           profile={profile}
           onDone={vi.fn()}
         />
@@ -315,7 +316,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
             data: {
               configured: true,
               min_usd: '10',
-              fee_usd: '1',
+              usdt_network_fees: { POLYGON: '1' },
               methods: ['balance', 'usdt'],
               usdt_networks: ['POLYGON'],
             },
@@ -380,8 +381,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     )
     // Alipay is disabled -> button must not be rendered at all.
     expect(screen.queryByRole('button', { name: 'Alipay' })).toBeNull()
-    // Rules summary shows min & USDT fee, NOT CNY rate.
-    expect(screen.getByText('Minimum 10 USD · USDT fee 1 USD')).toBeTruthy()
+    expect(screen.getByText('Minimum 10 USD')).toBeTruthy()
     // History shows Alipay account_name + account_no cleanly.
     expect(screen.getByText(/Alice · alice@example\.com/)).toBeTruthy()
 
@@ -389,6 +389,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'USDT' }))
     const netSelect = screen.getByLabelText('Network') as HTMLSelectElement
     expect(netSelect.value).toBe('POLYGON')
+    expect(screen.getByText('Polygon withdrawal fee: 1 USDT')).toBeTruthy()
     expect([...netSelect.options].map((o) => o.value)).toEqual(['POLYGON'])
   })
 

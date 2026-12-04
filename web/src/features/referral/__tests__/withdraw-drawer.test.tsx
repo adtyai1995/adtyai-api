@@ -157,6 +157,7 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
           open
           onOpenChange={vi.fn()}
           profile={makeProfile()}
+          onRefreshProfile={vi.fn()}
           onDone={vi.fn()}
         />
       </QueryClientProvider>
@@ -244,6 +245,7 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
           open
           onOpenChange={vi.fn()}
           profile={makeProfile()}
+          onRefreshProfile={vi.fn()}
           onDone={vi.fn()}
         />
       </QueryClientProvider>

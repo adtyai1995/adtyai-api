@@ -74,7 +74,7 @@ sudo cp .env.example .env && sudo chmod 600 .env
 
 | 键 | 说明 |
 | --- | --- |
-| `adty_site_withdraw.min_usd`、`fee_usd`、`usdt_usd_rate` | 站长收益提现（现行仅支持 USDT 四链）的最低额、手续费（允许 `>= 0` 且须 `< min_usd`）和 USDT 汇率（无内置默认值，必须由 Root 显式配置在 `[0.95, 1.05]` 区间内）。任一未设或越界时，站长的 USDT 收益提现将被拒绝；历史 `adty_site_withdraw.alipay_cny_rate` 不再强制必填，仅保留历史兼容读取（`service/adty_site_withdraw.go` 中的 `SaveAdtySiteWithdrawRules`） |
+| `adty_store.site_withdraw.rules` | 主站配置站长 USDT 提现与保证金清退的最低额、启用链及各链手续费。某条启用链的费额留空或填 0 即免费。新单按 1 USD 净额支付 1 USDT，已提交订单保留原实付金额。 |
 | 业务日切时区 | 全站业务日切、日结单、保证金月周期与统计边界统一固定锁定为 `Asia/Shanghai`（北京时间，原可写 `adty.business_timezone` 入口已下线，`service/adty_site_settlement_sheet.go`） |
 | `adty_site_referral.batch_register_threshold`、`batch_register_window_hours` | 批量注册风控的触发人数和统计窗口（小时），不配就不启用。注意键名里是 `batch_register_window_hours`（`service/adty_site_referral_policy.go`） |
 | `adty_reseller_setting.max_custom_domains_per_site` | 每个站点最多绑几个自定义域名（不配时用代码内默认值 `2`，`setting/adty_setting/reseller.go` 中的 `DefaultResellerSetting`；原每小时创建限流 `custom_domain_creates_per_hour` 已随全站移除业务限流 `d4fc6658` 停用） |

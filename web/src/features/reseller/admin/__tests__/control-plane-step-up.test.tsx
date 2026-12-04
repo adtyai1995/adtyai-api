@@ -293,9 +293,10 @@ describe('Root reseller control-plane step-up verifications', () => {
     })
     getSiteStatsMock.mockResolvedValue({})
     getAdminWithdrawRulesMock.mockResolvedValue({
+      revision: 5,
       min_usd: '10',
-      fee_usd: '1',
-      usdt_usd_rate: '1',
+      networks: ['TRC20'],
+      usdt_network_fees: { TRC20: '1' },
     })
     getAdminSiteBonusMarginFillMock.mockResolvedValue({
       site_id: 42,
@@ -598,9 +599,10 @@ describe('Root reseller control-plane step-up verifications', () => {
     await waitFor(() => {
       expect(saveAdminWithdrawRulesMock).toHaveBeenCalledWith(
         {
+          expected_revision: 5,
           min_usd: '25',
-          fee_usd: '1',
-          usdt_usd_rate: '1',
+          networks: ['TRC20'],
+          usdt_network_fees: { TRC20: '1' },
         },
         'proof-withdraw-rules'
       )

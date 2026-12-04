@@ -17,6 +17,11 @@ func adtyWithdrawalReceipt(c *gin.Context, id int64, err error) {
 	common.ApiSuccess(c, gin.H{"id": id})
 }
 
+func GetMainReferralWithdrawalByKey(c *gin.Context) {
+	id, err := service.LookupMainReferralWithdrawal(c.GetInt("id"), c.GetHeader("Idempotency-Key"))
+	adtyWithdrawalReceipt(c, id, err)
+}
+
 func GetAdtySiteInviteWithdrawalByKey(c *gin.Context) {
 	siteID, _ := strconv.Atoi(c.Query("site_id"))
 	id, err := service.LookupSiteInviteWithdrawal(c.GetInt("id"), siteID, c.GetHeader("Idempotency-Key"))

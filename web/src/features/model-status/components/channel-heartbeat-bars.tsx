@@ -60,14 +60,12 @@ const PLACEHOLDER_KEYS = [
 
 function getBarColorClass(status: number): string {
   if (status === 1) return 'bg-success'
-  if (status === 2) return 'bg-warning'
   if (status === 0) return 'bg-destructive'
   return 'bg-muted-foreground/30'
 }
 
 function getBarStatusLabelKey(status: number): string {
   if (status === 1) return 'Healthy'
-  if (status === 2) return 'Channel degraded'
   if (status === 0) return 'Abnormal'
   return 'No data'
 }

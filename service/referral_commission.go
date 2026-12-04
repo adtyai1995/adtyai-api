@@ -863,16 +863,27 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 	settledCount := 0
 	var firstErr error
 	for _, inviteeUserID := range userIDs {
-		didSettle := false
+		var effects referralPostingEffects
+		var review error
 		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+			binding, err := mainReferralSettlementBinding(tx, inviteeUserID)
+			if err != nil {
+				return err
+			}
 			events, err := referralDeliveredEventsTx(tx, 0, inviteeUserID, windowEnd, hourSlot)
 			if err != nil {
 				return err
 			}
-			return settleReferralBatchesTx(tx, events, hourSlot, func(batch *referralConsumeBatch) error {
-				return settleMainReferralBatchTx(tx, batch, inviteeUserID, hourSlot, now, &didSettle)
+			return settleReferralBatchesTx(tx, events, hourSlot, binding.InviterUserId, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
+				return settleMainReferralBatchTx(inner, batch, binding, hourSlot, now, &result.settled)
 			})
 		})
+		if txErr == nil {
+			if effects.settled {
+				settledCount++
+			}
+			txErr = review
+		}
 		if txErr != nil {
 			common.SysError(common.LogText("main referral hourly settle user=%d slot=%s: %s", inviteeUserID, hourSlot, txErr.Error()))
 			if firstErr == nil {
@@ -880,26 +891,19 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			}
 			continue
 		}
-		if didSettle {
-			settledCount++
-		}
 	}
 	return settledCount, firstErr
 }
 
-func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, inviteeUserID int, hourSlot string, now int64, didSettle *bool) error {
+func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding model.ReferralBinding, hourSlot string, now int64, didSettle *bool) error {
 	isNegative := batch.base.IsNegative()
 	if !isNegative && !Referral.IsEnabled() {
 		return nil
 	}
-	var bindings []model.ReferralBinding
-	if err := tx.Where("site_id = 0 AND invitee_user_id = ?", inviteeUserID).Limit(1).Find(&bindings).Error; err != nil {
-		return err
-	}
-	if len(bindings) == 0 || bindings[0].RiskFlag == model.ReferralRiskSelfInvite || bindings[0].AffiliateId <= 0 || bindings[0].InviterUserId == inviteeUserID {
+	inviteeUserID := binding.InviteeUserId
+	if binding.Id == 0 || binding.RiskFlag == model.ReferralRiskSelfInvite || binding.AffiliateId <= 0 || binding.InviterUserId == inviteeUserID {
 		return nil
 	}
-	binding := bindings[0]
 	if !isNegative {
 		var invitee model.User
 		if err := tx.Unscoped().Select("id", "site_id", "role").Where("id = ?", inviteeUserID).First(&invitee).Error; err != nil {
@@ -947,8 +951,8 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 	}
 	// Option A live rate (percentage, e.g. 10 = 10%).
 	rate := decimal.Zero
-	priorSettledCap := decimal.Zero
 	var lockedPriorComms []model.ReferralCommission
+	var remainingCap decimal.Decimal
 	if liveEligible {
 		if liveRate, ok := AffiliateRate(&affiliate); ok && liveRate.IsPositive() {
 			rate = liveRate
@@ -959,41 +963,14 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 		// Lock all non-void consume commissions (including offset-settled clawed_back rows)
 		// so lifetime net-commission cap includes cross-invitee debt repayments tracked in
 		// offset_applied_usd without losing refund liability on the repaying invitee.
-		if err := model.AdtyLockForUpdate(tx).
-			Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND invitee_user_id = ? AND (status <> ? OR offset_applied_usd > 0)",
-				model.ReferralProgramMain, model.ReferralSourceConsume, affiliate.Id, inviteeUserID,
-				model.ReferralCommissionStatusVoid).
-			Order("id ASC").
-			Find(&lockedPriorComms).Error; err != nil {
-			return err
+		var historyErr error
+		lockedPriorComms, historyErr = referralRefundHistoryTx(model.AdtyLockForUpdate(tx), 0, affiliate.Id, inviteeUserID)
+		if historyErr != nil {
+			return historyErr
 		}
-		legacyRate := decimal.Zero
-		ambiguousRate := false
-		for _, pc := range lockedPriorComms {
-			delivered := decimal.Zero
-			if pc.Status != model.ReferralCommissionStatusVoid && pc.Status != model.ReferralCommissionStatusClawedBack && pc.CommissionAmount.IsPositive() {
-				delivered = delivered.Add(pc.CommissionAmount)
-			}
-			if pc.OffsetAppliedUSD.IsPositive() {
-				delivered = delivered.Add(pc.OffsetAppliedUSD)
-			}
-			priorSettledCap = priorSettledCap.Add(delivered)
-			if pc.Rate.IsPositive() {
-				ambiguousRate = ambiguousRate || legacyRate.IsPositive() && !legacyRate.Equal(pc.Rate)
-				legacyRate = pc.Rate
-			}
-		}
-		if !priorSettledCap.IsPositive() {
+		remainingCap = referralRefundCap(lockedPriorComms, 0)
+		if !remainingCap.IsPositive() {
 			return nil
-		}
-		if batch.byTrade == nil {
-			if ambiguousRate {
-				return fmt.Errorf("refund batch %v has multiple historical commission rates and no allocation evidence", batch.ids)
-			}
-			if !legacyRate.IsPositive() {
-				return fmt.Errorf("refund batch %v missing historical commission rate", batch.ids)
-			}
-			rate = legacyRate
 		}
 	} else if !rate.IsPositive() {
 		return nil
@@ -1014,12 +991,33 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 		batch.existing = true
 		return nil
 	}
+	// Lock AdtyAccount BEFORE AdtyCommissionOffset so canonical lock order
+	// Affiliate -> ReferralCommission(id ASC) -> AdtyAccount -> AdtyCommissionOffset holds.
+	account, err := lockReferralAccountTx(tx, affiliate.Id)
+	if err != nil {
+		return err
+	}
+	if isNegative {
+		prior, err := getAdtyCommissionOffsetTotalNegativeTx(tx, model.AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%d", affiliate.Id, inviteeUserID))
+		if err != nil {
+			return err
+		}
+		remainingCap = remainingCap.Sub(prior)
+		if batch.byTrade == nil {
+			if !remainingCap.IsPositive() {
+				return nil
+			}
+			rate, err = unlinkedReferralRefundRate(lockedPriorComms, decimal.Zero, batch.ids)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	// GAP-P1-10 / R6-P2-05: Normalize rate to column precision (decimal(10,6))
 	// consistently for grouping, gross calculation, and storage so split batches
 	// match a single combined batch with zero rounding or rate drift.
 	rateNormalized := rate.Round(6)
 	var rawComm decimal.Decimal
-	var err error
 	if batch.byTrade != nil {
 		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms)
 		if err != nil {
@@ -1042,28 +1040,16 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, invitee
 		}
 		rawComm = batch.commission(priorBase, rateNormalized.Shift(-2), 6)
 	}
-	// Lock AdtyAccount BEFORE AdtyCommissionOffset so canonical lock order
-	// Affiliate -> ReferralCommission(id ASC) -> AdtyAccount -> AdtyCommissionOffset holds.
-	account, err := lockReferralAccountTx(tx, affiliate.Id)
-	if err != nil {
-		return err
-	}
 	if rawComm.IsNegative() {
-		existingNeg, negErr := getAdtyCommissionOffsetTotalNegativeTx(
-			tx,
-			model.AdtyCommissionOffsetScopeMainReferral,
-			fmt.Sprintf("mref:%d:%d", affiliate.Id, inviteeUserID),
-		)
-		if negErr != nil {
-			return negErr
-		}
-		remainingCap := priorSettledCap.Sub(existingNeg)
 		if !remainingCap.IsPositive() {
 			rawComm = decimal.Zero
 		} else if rawComm.Abs().GreaterThan(remainingCap) {
 			rawComm = remainingCap.Neg().Round(6)
 		}
 		if rawComm.IsNegative() {
+			if err := checkTeamRefundOriginsTx(tx, 0, affiliate.UserId, inviteeUserID, batch); err != nil {
+				return err
+			}
 			remainingAbs, clawErr := clawBackUnreleasedMainReferralCommissionsTx(
 				tx,
 				account,

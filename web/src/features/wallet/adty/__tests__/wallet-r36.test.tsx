@@ -34,6 +34,7 @@ import { OwnerVerificationProvider } from '@/features/reseller/owner/components/
 import type { OwnerSite } from '@/features/reseller/owner/types'
 import { RechargeBonusSection } from '@/features/system-settings/billing/recharge-bonus-section'
 import { BILLING_SECTION_IDS } from '@/features/system-settings/billing/section-registry'
+import { ReferralEntryConfirmed } from '@/hooks/use-public-referral-entry'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
@@ -614,7 +615,7 @@ describe('R-36 Items 2, 3, and 4', () => {
     ).toBeTruthy()
   })
 
-  it('shows Referral sidebar entry for migrated main-site user with adty_has_legacy_site_commissions even when referral is off (R1-12)', () => {
+  it('shows the historical referral sidebar entry for a migrated customer when personal referrals are disabled', () => {
     useAuthStore.getState().auth.setUser({
       id: 99,
       username: 'migrated',
@@ -622,6 +623,7 @@ describe('R-36 Items 2, 3, and 4', () => {
       site_id: 0,
       adty_referral_enabled: false,
       adty_has_legacy_site_commissions: true,
+      adty_team_referral_excluded: false,
     })
 
     let personalUrls: string[] = []
@@ -633,7 +635,11 @@ describe('R-36 Items 2, 3, and 4', () => {
       )
       return null
     }
-    render(<Probe />)
+    render(
+      <ReferralEntryConfirmed.Provider value>
+        <Probe />
+      </ReferralEntryConfirmed.Provider>
+    )
     expect(personalUrls).toContain('/referral')
   })
 

@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { SettingsSection } from '@/components/settings/settings-section'
+import { USDTNetworkFeeFields } from '@/components/settings/usdt-network-fee-fields'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -34,30 +35,20 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
 import { parseUsdUnits } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
+import { getServerErrorStatus } from '@/lib/server-error-message'
+import { canonicalWithdrawNetworks } from '@/lib/withdrawal-shared'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAdminWithdrawRules, saveAdminWithdrawRules } from '../api'
 
-const USDT_RATE_MIN_UNITS = 95_000_000n
-const USDT_RATE_MAX_UNITS = 105_000_000n
-
 function isValidDecimal(raw: string, allowZero: boolean): boolean {
   const trimmed = raw.trim()
-  if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return false
+  if (!/^\d{1,12}(?:\.\d{1,8})?$/.test(trimmed)) return false
   const units = parseUsdUnits(trimmed)
   if (units === null) return false
   return allowZero ? units >= 0n : units > 0n
 }
 
-function isValidUsdtRate(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!/^\d+(?:\.\d{1,8})?$/.test(trimmed)) return false
-  const units = parseUsdUnits(trimmed)
-  if (units === null) return false
-  return units >= USDT_RATE_MIN_UNITS && units <= USDT_RATE_MAX_UNITS
-}
-
-/** Root enters every withdrawal figure. The form does not suggest a minimum, fee, or rate. */
 export function WithdrawRulesPanel() {
   const { t } = useTranslation()
   const verification = useSecureVerification()
@@ -68,35 +59,22 @@ export function WithdrawRulesPanel() {
     queryFn: getAdminWithdrawRules,
     enabled: isRoot,
   })
-  const [minUsd, setMinUsd] = useState<string>()
-  const [feeUsd, setFeeUsd] = useState<string>()
-  const [usdtRate, setUsdtRate] = useState<string>()
-
-  const minValue = (minUsd ?? current.data?.min_usd ?? '').trim()
-  const feeValue = (feeUsd ?? current.data?.fee_usd ?? '').trim()
-  const rateValue = (usdtRate ?? current.data?.usdt_usd_rate ?? '').trim()
-
+  const [draft, setDraft] =
+    useState<Awaited<ReturnType<typeof getAdminWithdrawRules>>>()
+  const rules = draft ?? current.data
+  const networks = canonicalWithdrawNetworks(rules?.networks)
+  const networkFees = rules?.usdt_network_fees ?? {}
+  const minValue = (rules?.min_usd ?? '').trim()
   const minValid = isValidDecimal(minValue, false)
-  const feeValid = isValidDecimal(feeValue, true)
-  const rateValid = isValidUsdtRate(rateValue)
-  const minUnits = minValid ? parseUsdUnits(minValue) : null
-  const feeUnits = feeValid ? parseUsdUnits(feeValue) : null
-  const feeNotLessThanMin =
-    minUnits !== null && feeUnits !== null && feeUnits >= minUnits
   const minInvalid = minValue !== '' && !minValid
-  const feeInvalid = (feeValue !== '' && !feeValid) || feeNotLessThanMin
-  const rateInvalid = rateValue !== '' && !rateValid
+  const feeValid = Object.values(networkFees).every(
+    (fee) => !fee.trim() || isValidDecimal(fee, true)
+  )
 
   const save = useMutation({
     mutationFn: async () => {
-      if (!rateValid) {
-        throw new Error(t('USDT/USD rate must be between 0.95 and 1.05'))
-      }
-      if (!minValid || !feeValid) {
+      if (!rules || !minValid || !feeValid) {
         throw new Error(t('Enter valid positive withdrawal rule figures'))
-      }
-      if (feeNotLessThanMin) {
-        throw new Error(t('Fee must be less than minimum withdrawal'))
       }
       const proof = await verification.requestVerification({
         scope: 'adty.admin.withdraw.settings',
@@ -109,9 +87,10 @@ export function WithdrawRulesPanel() {
       if (!proof?.proof_token) return false
       await saveAdminWithdrawRules(
         {
+          expected_revision: rules.revision,
           min_usd: minValue,
-          fee_usd: feeValue,
-          usdt_usd_rate: rateValue,
+          networks,
+          usdt_network_fees: networkFees,
         },
         proof.proof_token
       )
@@ -121,28 +100,31 @@ export function WithdrawRulesPanel() {
       if (!saved) return
       toast.success(t('Saved successfully'))
       await current.refetch()
-      setMinUsd(undefined)
-      setFeeUsd(undefined)
-      setUsdtRate(undefined)
+      setDraft(undefined)
     },
-    onError: (error) => handleServerError(error),
+    onError: async (error) => {
+      handleServerError(error)
+      if (getServerErrorStatus(error) === 409) {
+        await current.refetch()
+        setDraft(undefined)
+      }
+    },
   })
   if (!isRoot) return null
   if (current.isError) {
     return <ErrorState onRetry={() => void current.refetch()} />
   }
-  const ready =
-    current.isSuccess && minValid && feeValid && !feeNotLessThanMin && rateValid
+  const ready = current.isSuccess && minValid && feeValid
   return (
     <>
       <SettingsSection
         title={t('Withdrawal rules')}
         description={`${t('These figures apply only to new owner withdrawal requests.')} ${t(
           'Site owner earnings withdrawals are paid in USDT (TRC20 / BEP20 / Polygon / X Layer).'
-        )}`}
+        )} ${t('Each USD after fees pays 1 USDT.')}`}
       >
         <div className='flex flex-col gap-5'>
-          <div className='grid max-w-2xl gap-4 sm:grid-cols-3'>
+          <div className='grid max-w-2xl gap-4 sm:grid-cols-2'>
             <div className='flex flex-col gap-2'>
               <Label htmlFor='withdraw-min'>
                 {t('Minimum withdrawal (USD)')}
@@ -150,10 +132,13 @@ export function WithdrawRulesPanel() {
               <Input
                 id='withdraw-min'
                 className='sm:max-w-48'
-                value={minUsd ?? current.data?.min_usd ?? ''}
+                value={rules?.min_usd ?? ''}
+                disabled={!rules || save.isPending}
                 inputMode='decimal'
                 aria-invalid={minInvalid}
-                onChange={(event) => setMinUsd(event.target.value)}
+                onChange={(event) =>
+                  rules && setDraft({ ...rules, min_usd: event.target.value })
+                }
               />
               {minInvalid && (
                 <p className='text-destructive text-xs' role='alert'>
@@ -161,41 +146,29 @@ export function WithdrawRulesPanel() {
                 </p>
               )}
             </div>
-            <div className='flex flex-col gap-2'>
-              <Label htmlFor='withdraw-fee'>{t('Fee (USD)')}</Label>
-              <Input
-                id='withdraw-fee'
-                className='sm:max-w-48'
-                value={feeUsd ?? current.data?.fee_usd ?? ''}
-                inputMode='decimal'
-                aria-invalid={feeInvalid}
-                onChange={(event) => setFeeUsd(event.target.value)}
-              />
-              {feeInvalid && (
-                <p className='text-destructive text-xs' role='alert'>
-                  {feeNotLessThanMin
-                    ? t('Fee must be less than minimum withdrawal')
-                    : t('Must be 0 or greater')}
-                </p>
-              )}
-            </div>
-            <div className='flex flex-col gap-2'>
-              <Label htmlFor='withdraw-usdt'>{t('USDT/USD rate')}</Label>
-              <Input
-                id='withdraw-usdt'
-                className='sm:max-w-48'
-                value={usdtRate ?? current.data?.usdt_usd_rate ?? ''}
-                inputMode='decimal'
-                aria-invalid={rateInvalid}
-                onChange={(event) => setUsdtRate(event.target.value)}
-              />
-              {rateInvalid && (
-                <p className='text-destructive text-xs' role='alert'>
-                  {t('Must be between 0.95 and 1.05')}
-                </p>
-              )}
-            </div>
           </div>
+          <USDTNetworkFeeFields
+            idPrefix='site-owner-withdraw'
+            networks={networks}
+            disabled={!rules || save.isPending}
+            fees={networkFees}
+            onToggleNetwork={(network, checked) =>
+              rules &&
+              setDraft({
+                ...rules,
+                networks: checked
+                  ? [...networks, network]
+                  : networks.filter((item) => item !== network),
+              })
+            }
+            onFeeChange={(network, value) =>
+              rules &&
+              setDraft({
+                ...rules,
+                usdt_network_fees: { ...networkFees, [network]: value },
+              })
+            }
+          />
           <div>
             <Button
               type='button'

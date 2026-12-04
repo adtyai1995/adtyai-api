@@ -259,6 +259,8 @@ type SiteBalances = {
   requires_review?: boolean
   pending_usd: string
   pending_hour_usd?: string
+  maturing_usd: string
+  next_unlock_at: number
   skipped_usd: string
   available_usd: string
   frozen_usd: string

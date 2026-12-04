@@ -167,6 +167,10 @@ func PutAdtyOwnerSiteReferral(c *gin.Context) {
 		return
 	}
 	if err := service.SaveAdtyOwnerSiteMarketingWithAudit(site.Id, c.GetInt("id"), body, c.ClientIP(), c.Request.UserAgent()); err != nil {
+		if errors.Is(err, service.ErrAdtyWithdrawPolicyChanged) {
+			common.ApiErrorStatus(c, http.StatusConflict, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -391,12 +395,24 @@ func GetAdtySiteInviteWithdrawalQuote(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	quote, err := service.QuoteAdtySiteInviteWithdrawal(c.GetInt("id"), source, amount, c.Query("method"))
+	quote, err := service.QuoteAdtySiteInviteWithdrawal(c.GetInt("id"), source, amount, c.Query("method"), c.Query("network"))
 	if err != nil {
+		if writeSiteInviteQuoteChanged(c, err) {
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, quote)
+}
+
+func writeSiteInviteQuoteChanged(c *gin.Context, err error) bool {
+	var changed *service.SiteInviteQuoteChanged
+	if !errors.As(err, &changed) {
+		return false
+	}
+	common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(changed.Error()), gin.H{"code": "quote_changed", "data": changed.Quote})
+	return true
 }
 
 func PostAdtySiteInviteWithdrawal(c *gin.Context) {
@@ -435,9 +451,7 @@ func PostAdtySiteInviteWithdrawal(c *gin.Context) {
 		IdempotencyKey: strings.TrimSpace(c.GetHeader("Idempotency-Key")),
 	})
 	if err != nil {
-		var quote *service.SiteInviteQuoteChanged
-		if errors.As(err, &quote) {
-			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage(quote.Error()), gin.H{"code": "quote_changed", "data": quote.Quote})
+		if writeSiteInviteQuoteChanged(c, err) {
 			return
 		}
 		var changed *service.RateChangedError

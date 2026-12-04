@@ -183,6 +183,8 @@
 - 前后端均做数据校验（如 Zod），不信任仅前端校验；敏感信息不落前端存储，配置用环境变量，禁止硬编码密钥。
 - 依赖 React 默认转义，慎用 `dangerouslySetInnerHTML`；跨域与 Cookie 使用 `withCredentials` 并按后端要求处理 CSRF。
 - 分站由 Root 创建。站长不可更换，前端不得提供交接或更换站长入口。关站迁移仅 Root 可发起。历史订单、任务和结算沿用原操作冻结的财务归属，不能按当前站长重算。客户充值退款功能已全面退役（历史退款流水仅只读保留），前端不再提供客户充值退款申请或审批入口。员工使用独立工作区及明确授权，客服身份不授予调额、提现、Key 或钱包操作。前端入口不能代替服务端校验。
+- 团队负责人和成员的个人邀请入口按服务端资格核验，站内导航时首页、顶部和侧栏共享请求，确认前隐藏。历史佣金由“我的团队”进入，独立员工的历史款项按可用外部方式提现。USDT 表单按启用链展示费用，留空或 0 免费；配置冲突保留其他链草稿并重新确认受影响的链。浏览器无法持久保存申请编号时提示本次未发送，已有申请使用原编号查询。
+- 站长收益页分列经营可用额、成熟可提现额和下一批解锁时间，每批净差价实际入账满 24 小时可外提，转入保证金沿用原到期时间。渠道状态取主模型最近一次有效探活结果，24 小时均值与成功率单列，平台筛选不改变可见组总览。
 - 团队页、工单和内置轻量模型/图片探活（渠道状态 `/model-status` 与概览面板；原分组健康页已退役）沿用现有 ADTY 组件；Telegram 通知绑定入口**本期暂缓隐藏**（路由默认关闭）。工单只上传图片。模型探活无样本时显示暂无数据，不用绿色表示 100%，且模型广场 `/pricing` 不展示连通性。监控数据不能改 Key 分组。
 
 ### 3.14 测试
@@ -251,4 +253,4 @@
 - **2026-11-28**：完成两轮全仓审查与深度瘦身——卸载 `@visactor/react-vchart`、`motion`、`node-forge`、`@types/node-forge`、`@fontsource-variable/lora`、`clsx`、`react-top-loading-bar` 共 7 个依赖；图标切换为 `lucide-react` + `@/lib/lobe-icon-assets.ts`（Top 82 静态 SVG），图表统一迁至 `@/lib/vchart-core`（`<VChartCore />`），密码加密迁至纯 WebCrypto，KaTeX 仅保留 `.woff2`；清理死翻译键并将中文拆分为公开页 `zh.json`（≤ 80 KiB）+ 控制台按需包 `zh-console.json`；移除多主题预设/`ConfigDrawer`/`about/`/`home/` 壳/`legacy-route.ts`/`pending-payment.ts` 与长尾渠道表单；斩断全部跨 `features/*` 循环依赖并拆解巨石文件；CI 门禁改直跑 `bun run lint`（0 warnings / 0 errors）、`bun run copyright:check` 与全量 Vitest（具体文件数与用例数以实测门禁输出为准）。
 - **2026-11-29**：完成新一轮依赖瘦身与业务域目录收敛——卸载 `yace`、`@codemirror/lang-markdown`、`yaml` 共 3 个冗余依赖并纳入禁用红线；将 `src/features/` 收敛为 28 个业务域目录（`reseller/`、`referral/` 按角色拆分子目录，`payment-admin/`、`marketing/`、`groups/`、`model-status/`、`notifications/`、`teams/`、`tickets/`、`vouchers/` 独立成域，公共查询键/类型/工具下沉至 `src/lib/` 与 `src/hooks/`）；清理与后端 `controller/ratio_sync.go` 已下线预设对应的前端 `OFFICIAL_CHANNEL_ID = -100` 死预设，仅保留 `models.dev` 虚拟预设；全套门禁（`bun run typecheck`、`bun run lint`、`bun run copyright:check`、`node scripts/adty/i18n-check.mjs`、`bun --bun vitest run`、`bun run build` 含 `prerender-home`）以各门禁命令实测通过为准。
 - **2026-12-03**：明确公开页使用的接口错误文案随公开中文语言包加载，登录和注册时即可显示中文。
-- **2026-12-04**：同步开站用户名校验和站长发码预览使用的金额字段。
+- **2026-12-04**：同步开站用户名校验和站长发码预览使用的金额字段；补齐团队个人邀请资格与历史佣金入口、USDT 按链费用和重试、站长收益成熟时间及渠道探活展示规则。

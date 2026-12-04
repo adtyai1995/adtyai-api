@@ -59,6 +59,7 @@ import {
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   createReferralWithdrawal,
@@ -70,12 +71,18 @@ import {
   availableWithdrawalTargets,
   WITHDRAWAL_TARGET_LABELS,
 } from '../lib/labels'
+import {
+  useWithdrawalDraft,
+  useWithdrawalIntent,
+} from '../shared/use-withdrawal-intent'
+import { WithdrawalRecovery } from '../shared/withdrawal-recovery'
 import type { ActiveWithdrawalAccountType, ReferralProfile } from '../types'
 
 type WithdrawDrawerProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   profile: ReferralProfile
+  onRefreshProfile: () => void
   onDone: () => void
 }
 
@@ -127,12 +134,22 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const profile = props.profile
-  const targets = useMemo(() => availableWithdrawalTargets(profile), [profile])
+  const allowBalance = useAuthStore(
+    (state) => !state.auth.user?.is_team_employee
+  )
+  const targets = useMemo(
+    () => availableWithdrawalTargets(profile, allowBalance),
+    [profile, allowBalance]
+  )
   const enabledNetworks = useMemo(
     () => availableUsdtNetworks(profile.withdraw_usdt_networks),
     [profile.withdraw_usdt_networks]
   )
-  const [target, setTarget] = useState<ActiveWithdrawalAccountType>('balance')
+  const [selectedTarget, setTarget] =
+    useState<ActiveWithdrawalAccountType>('balance')
+  const target = targets.includes(selectedTarget)
+    ? selectedTarget
+    : (targets[0] ?? 'usdt')
   const [amount, setAmount] = useState('')
   const [network, setNetwork] = useState<UsdtNetwork | ''>(() =>
     enabledNetworks.length === 1 ? enabledNetworks[0] : ''
@@ -142,28 +159,50 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const [alipayAccount, setAlipayAccount] = useState('')
   const [qrUrl, setQrUrl] = useState('')
   const [cnyRate, setCnyRate] = useState(profile.cny_rate)
-  const [confirmingUsdt, setConfirmingUsdt] = useState(false)
-  const [confirmingAlipay, setConfirmingAlipay] = useState(false)
-  const [rateChange, setRateChange] = useState<RateChange | null>(null)
-  const intentRef = useRef<{ signature: string; key: string } | null>(null)
+  const [confirmation, setConfirmation] = useState<{
+    draft: () => boolean
+  } | null>(null)
+  const [changedFees, setChangedFees] = useState<{
+    profile: ReferralProfile
+    fees: Record<string, string>
+  } | null>(null)
+  useEffect(() => {
+    if (!props.open) setChangedFees(null)
+  }, [props.open])
+  const [rateChange, setRateChange] = useState<
+    (RateChange & { draft: () => boolean }) | null
+  >(null)
+  const localIntent = useRef<{ signature: string; key: string } | null>(null)
+  const intent = useWithdrawalIntent('/api/user/referral/withdrawals', 0)
   const qrFileRef = useRef<HTMLInputElement | null>(null)
   const safeQrUrl = toSafeAssetOrHttpUrl(qrUrl)
+  const draft = useWithdrawalDraft([
+    props.open,
+    profile.affiliate?.user_id,
+    target,
+    amount,
+    network,
+    address,
+    payee,
+    alipayAccount,
+    safeQrUrl,
+    targets.includes(target),
+    enabledNetworks.includes(network as UsdtNetwork),
+    profile.usdt_network_fees?.[network],
+    profile.min_withdraw_usd,
+    profile.cny_rate,
+  ])
 
   useEffect(() => {
-    if (!targets.includes(target)) {
-      setTarget('balance')
-    }
-  }, [targets, target])
-
-  useEffect(() => {
-    if (rateChange === null) {
+    if (rateChange?.draft !== draft) {
       setCnyRate(profile.cny_rate)
     }
-  }, [profile.cny_rate, rateChange])
+  }, [profile.cny_rate, rateChange, draft])
 
   useEffect(() => {
     if (enabledNetworks.length === 1) {
       if (network !== enabledNetworks[0]) {
+        setAddress('')
         setNetwork(enabledNetworks[0])
       }
     } else if (network !== '' && !enabledNetworks.includes(network)) {
@@ -197,8 +236,11 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     allowNegative: false,
     overflow: 'truncate',
   })
+  const profileFee = profile.usdt_network_fees?.[network] ?? '0'
+  const correction =
+    changedFees?.profile === profile ? changedFees.fees[network] : undefined
   const feeUnits =
-    parseUsdUnits(String(profile.usdt_withdraw_fee ?? 0), {
+    parseUsdUnits(correction ?? profileFee, {
       allowNegative: false,
       overflow: 'truncate',
     }) ?? 0n
@@ -216,7 +258,9 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       ? computeCnyPreview(trimmedAmount, cnyRate)
       : ''
   const netUnits =
-    amountUnits !== null ? maxBigInt(0n, amountUnits - feeUnits) : 0n
+    amountUnits !== null
+      ? ((maxBigInt(0n, amountUnits - feeUnits) + 50n) / 100n) * 100n
+      : 0n
   const feeDisplay = formatUsdUnits(feeUnits, { minFractionDigits: 2 })
   const netDisplay = formatUsdUnits(netUnits, { minFractionDigits: 2 })
 
@@ -260,6 +304,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const error = validate()
 
   const reset = () => {
+    localIntent.current = null
+    setConfirmation(null)
+    setRateChange(null)
+    setChangedFees(null)
     setAmount('')
     setAddress('')
     setPayee('')
@@ -267,11 +315,17 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     setQrUrl('')
     if (qrFileRef.current) qrFileRef.current.value = ''
     setNetwork(enabledNetworks.length === 1 ? enabledNetworks[0] : '')
-    intentRef.current = null
   }
 
   const submit = useMutation({
-    mutationFn: (expectedRate: string) => {
+    mutationFn: async ({
+      expectedRate,
+      draft: submitted,
+    }: {
+      expectedRate: string
+      draft: () => boolean
+    }) => {
+      if (!submitted()) return null
       let accountNo: string | undefined
       if (target === 'usdt') {
         accountNo = address.trim()
@@ -286,36 +340,72 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       const normalizedAccountName = isAlipay ? payee.trim() : undefined
       const normalizedNetwork = target === 'usdt' ? network : undefined
       const normalizedExpectedRate = isAlipay ? expectedRate : undefined
-      const signature = JSON.stringify({
-        amount: normalizedAmount,
-        account_type: target,
-        account_network: normalizedNetwork ?? '',
-        account_no: accountNo ?? '',
-        account_name: normalizedAccountName ?? '',
-        qr_image_url: normalizedQr ?? '',
-        expected_cny_rate: normalizedExpectedRate ?? '',
-      })
-      if (intentRef.current?.signature !== signature) {
-        intentRef.current = {
-          signature,
-          key: createIdempotencyKey(),
-        }
-      }
-      return createReferralWithdrawal({
+      const request = {
         amount: normalizedAmount,
         account_type: target,
         account_network: normalizedNetwork,
         account_no: accountNo,
         account_name: normalizedAccountName,
         qr_image_url: normalizedQr,
+        expected_usdt_fee: target === 'usdt' ? feeDisplay : undefined,
+        expected_usdt_net: target === 'usdt' ? netDisplay : undefined,
         expected_cny_rate: normalizedExpectedRate,
-        idempotency_key: intentRef.current.key,
+      }
+      if (target === 'usdt' || intent.saved) {
+        const key = await intent.prepare({
+          amount: normalizedAmount,
+          method: target,
+        })
+        if (!key) return { kind: 'recovered' as const }
+        if (!submitted()) return null
+        const result = await createReferralWithdrawal({
+          ...request,
+          idempotency_key: key,
+        })
+        if (result.kind === 'ok') intent.accept(key, result.withdrawal.id)
+        return result
+      }
+      const signature = JSON.stringify(request)
+      if (localIntent.current?.signature !== signature) {
+        localIntent.current = { signature, key: createIdempotencyKey() }
+      }
+      return createReferralWithdrawal({
+        ...request,
+        idempotency_key: localIntent.current.key,
       })
     },
-    onSuccess: (result) => {
+    onSuccess: (result, { draft: submitted }) => {
+      if (!result) return
+      if (!submitted()) {
+        if (result.kind === 'ok' || result.kind === 'recovered') props.onDone()
+        return
+      }
+      if (result.kind === 'fee_changed') {
+        setChangedFees((prev) => ({
+          profile,
+          fees: {
+            ...(prev?.profile === profile ? prev.fees : {}),
+            [result.network]: result.fee,
+          },
+        }))
+        props.onRefreshProfile()
+        const payable = (parseUsdUnits(result.net) ?? 0n) > 0n
+        toast.info(
+          payable
+            ? t('The network fee has changed. Confirm the new amount')
+            : t('The amount must be larger than the network fee')
+        )
+        setConfirmation(payable ? { draft: submitted } : null)
+        return
+      }
       if (result.kind === 'rate_changed') {
-        intentRef.current = null
-        setRateChange(result)
+        localIntent.current = null
+        setRateChange({ ...result, draft: submitted })
+        return
+      }
+      if (result.kind === 'recovered') {
+        reset()
+        props.onDone()
         return
       }
       toast.success(
@@ -329,7 +419,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
     },
     onError: (err) => {
       if (isAxiosError(err) && err.response?.status === 409) {
-        intentRef.current = null
+        localIntent.current = null
       }
       handleServerError(err)
     },
@@ -350,15 +440,11 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
 
   const onSubmit = () => {
     if (error) return
-    if (target === 'usdt') {
-      setConfirmingUsdt(true)
+    if (target === 'usdt' || isAlipay) {
+      setConfirmation({ draft })
       return
     }
-    if (isAlipay) {
-      setConfirmingAlipay(true)
-      return
-    }
-    submit.mutate(cnyRate)
+    submit.mutate({ expectedRate: cnyRate, draft })
   }
 
   return (
@@ -379,200 +465,214 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
               : ''}
           </SheetDescription>
         </SheetHeader>
-        <form
-          noValidate
-          className={sideDrawerFormClassName()}
-          onSubmit={(event) => {
-            event.preventDefault()
-            onSubmit()
-          }}
-        >
-          <fieldset className='space-y-2'>
-            <legend className='text-sm font-medium'>{t('Withdraw to')}</legend>
-            <div className='grid grid-cols-2 gap-2 sm:grid-cols-3'>
-              {targets.map((item) => (
-                <Button
-                  key={item}
-                  type='button'
-                  variant='outline'
-                  aria-pressed={target === item}
-                  className={
-                    target === item ? 'border-foreground bg-foreground/5' : ''
-                  }
-                  onClick={() => setTarget(item)}
-                >
-                  {t(WITHDRAWAL_TARGET_LABELS[item])}
-                </Button>
-              ))}
-            </div>
-          </fieldset>
+        <WithdrawalRecovery
+          intent={intent}
+          busy={submit.isPending}
+          onReset={reset}
+          onRecovered={props.onDone}
+        />
+        {targets.length > 0 && !intent.saved?.accepted && (
+          <form
+            noValidate
+            className={sideDrawerFormClassName()}
+            onSubmit={(event) => {
+              event.preventDefault()
+              onSubmit()
+            }}
+          >
+            <fieldset className='space-y-2'>
+              <legend className='text-sm font-medium'>
+                {t('Withdraw to')}
+              </legend>
+              <div className='grid grid-cols-2 gap-2 sm:grid-cols-3'>
+                {targets.map((item) => (
+                  <Button
+                    key={item}
+                    type='button'
+                    variant='outline'
+                    aria-pressed={target === item}
+                    className={
+                      target === item ? 'border-foreground bg-foreground/5' : ''
+                    }
+                    onClick={() => setTarget(item)}
+                  >
+                    {t(WITHDRAWAL_TARGET_LABELS[item])}
+                  </Button>
+                ))}
+              </div>
+            </fieldset>
 
-          <div className='space-y-2'>
-            <Label htmlFor='withdraw-amount'>{t('Amount (USD)')}</Label>
-            <Input
-              id='withdraw-amount'
-              type='number'
-              min={0}
-              step={target === 'usdt' ? '0.000001' : '0.01'}
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-            />
-            {target === 'balance' && (
-              <p className='text-muted-foreground text-xs'>
-                {t('Credited to your balance right away, no fee.')}
+            <div className='space-y-2'>
+              <Label htmlFor='withdraw-amount'>{t('Amount (USD)')}</Label>
+              <Input
+                id='withdraw-amount'
+                type='number'
+                min={0}
+                step={target === 'usdt' ? '0.000001' : '0.01'}
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+              />
+              {target === 'balance' && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('Credited to your balance right away, no fee.')}
+                </p>
+              )}
+            </div>
+
+            {target === 'usdt' && (
+              <>
+                <div className='space-y-2'>
+                  <Label htmlFor='withdraw-network'>{t('Network')}</Label>
+                  <NativeSelect
+                    id='withdraw-network'
+                    value={network}
+                    onChange={(event) => {
+                      setNetwork(event.target.value as UsdtNetwork | '')
+                      setAddress('')
+                    }}
+                  >
+                    {enabledNetworks.length > 1 && (
+                      <NativeSelectOption value=''>
+                        {t('Choose a network')}
+                      </NativeSelectOption>
+                    )}
+                    {enabledNetworks.map((item) => (
+                      <NativeSelectOption key={item} value={item}>
+                        {usdtNetworkLabel(item)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='withdraw-address'>{t('USDT address')}</Label>
+                  <Input
+                    id='withdraw-address'
+                    value={address}
+                    disabled={network === ''}
+                    placeholder={network ? t(ADDRESS_HINTS[network]) : ''}
+                    aria-invalid={
+                      address !== '' &&
+                      network !== '' &&
+                      !isValidUsdtAddress(network, address)
+                    }
+                    onChange={(event) => setAddress(event.target.value)}
+                  />
+                </div>
+                {network && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t('Network fee {{fee}} USDT, you receive {{net}} USDT', {
+                      fee: feeDisplay,
+                      net: netDisplay,
+                    })}
+                  </p>
+                )}
+              </>
+            )}
+
+            {isAlipay && (
+              <>
+                <Alert>
+                  <AlertDescription>
+                    {t(
+                      'Current rate 1 USD = {{rate}} CNY, updated {{time}}. You receive ¥{{cny}}.',
+                      {
+                        rate: cnyRate,
+                        time: formatTimestamp(profile.cny_rate_updated_at),
+                        cny: cnyAmount || '0.00',
+                      }
+                    )}
+                  </AlertDescription>
+                </Alert>
+                <div className='space-y-2'>
+                  <Label htmlFor='withdraw-payee'>{t('Payee real name')}</Label>
+                  <Input
+                    id='withdraw-payee'
+                    maxLength={64}
+                    value={payee}
+                    onChange={(event) => setPayee(event.target.value)}
+                  />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='withdraw-alipay-account'>
+                    {t('Alipay account')}
+                  </Label>
+                  <Input
+                    id='withdraw-alipay-account'
+                    maxLength={128}
+                    value={alipayAccount}
+                    placeholder={t('Phone number or email')}
+                    onChange={(event) => setAlipayAccount(event.target.value)}
+                  />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='withdraw-qr'>
+                    {t('Payment QR code (optional)')}
+                  </Label>
+                  <Input
+                    ref={qrFileRef}
+                    id='withdraw-qr'
+                    type='file'
+                    accept='image/png,image/jpeg,image/webp'
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      if (file) upload.mutate(file)
+                    }}
+                  />
+                  {safeQrUrl && (
+                    <div className='flex items-start gap-2 pt-1'>
+                      <img
+                        src={safeQrUrl}
+                        alt={t('Payment QR code')}
+                        className='h-36 w-36 rounded-lg border object-contain'
+                      />
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={() => {
+                          setQrUrl('')
+                          if (qrFileRef.current) qrFileRef.current.value = ''
+                        }}
+                      >
+                        <X className='size-3.5' aria-hidden='true' />
+                        {t('Remove')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {error && amount !== '' && (
+              <p className='text-destructive text-sm' role='alert'>
+                {error}
               </p>
             )}
-          </div>
-
-          {target === 'usdt' && (
-            <>
-              <div className='space-y-2'>
-                <Label htmlFor='withdraw-network'>{t('Network')}</Label>
-                <NativeSelect
-                  id='withdraw-network'
-                  value={network}
-                  onChange={(event) => {
-                    setNetwork(event.target.value as UsdtNetwork | '')
-                    setAddress('')
-                  }}
-                >
-                  {enabledNetworks.length > 1 && (
-                    <NativeSelectOption value=''>
-                      {t('Choose a network')}
-                    </NativeSelectOption>
-                  )}
-                  {enabledNetworks.map((item) => (
-                    <NativeSelectOption key={item} value={item}>
-                      {usdtNetworkLabel(item)}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='withdraw-address'>{t('USDT address')}</Label>
-                <Input
-                  id='withdraw-address'
-                  value={address}
-                  disabled={network === ''}
-                  placeholder={network ? t(ADDRESS_HINTS[network]) : ''}
-                  aria-invalid={
-                    address !== '' &&
-                    network !== '' &&
-                    !isValidUsdtAddress(network, address)
-                  }
-                  onChange={(event) => setAddress(event.target.value)}
-                />
-              </div>
-              <p className='text-muted-foreground text-sm'>
-                {t('Network fee {{fee}} USDT, you receive {{net}} USDT', {
-                  fee: feeDisplay,
-                  net: netDisplay,
-                })}
-              </p>
-            </>
-          )}
-
-          {isAlipay && (
-            <>
-              <Alert>
-                <AlertDescription>
-                  {t(
-                    'Current rate 1 USD = {{rate}} CNY, updated {{time}}. You receive ¥{{cny}}.',
-                    {
-                      rate: cnyRate,
-                      time: formatTimestamp(profile.cny_rate_updated_at),
-                      cny: cnyAmount || '0.00',
-                    }
-                  )}
-                </AlertDescription>
-              </Alert>
-              <div className='space-y-2'>
-                <Label htmlFor='withdraw-payee'>{t('Payee real name')}</Label>
-                <Input
-                  id='withdraw-payee'
-                  maxLength={64}
-                  value={payee}
-                  onChange={(event) => setPayee(event.target.value)}
-                />
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='withdraw-alipay-account'>
-                  {t('Alipay account')}
-                </Label>
-                <Input
-                  id='withdraw-alipay-account'
-                  maxLength={128}
-                  value={alipayAccount}
-                  placeholder={t('Phone number or email')}
-                  onChange={(event) => setAlipayAccount(event.target.value)}
-                />
-              </div>
-              <div className='space-y-2'>
-                <Label htmlFor='withdraw-qr'>
-                  {t('Payment QR code (optional)')}
-                </Label>
-                <Input
-                  ref={qrFileRef}
-                  id='withdraw-qr'
-                  type='file'
-                  accept='image/png,image/jpeg,image/webp'
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    if (file) upload.mutate(file)
-                  }}
-                />
-                {safeQrUrl && (
-                  <div className='flex items-start gap-2 pt-1'>
-                    <img
-                      src={safeQrUrl}
-                      alt={t('Payment QR code')}
-                      className='h-36 w-36 rounded-lg border object-contain'
-                    />
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant='outline'
-                      onClick={() => {
-                        setQrUrl('')
-                        if (qrFileRef.current) qrFileRef.current.value = ''
-                      }}
-                    >
-                      <X className='size-3.5' aria-hidden='true' />
-                      {t('Remove')}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {error && amount !== '' && (
-            <p className='text-destructive text-sm' role='alert'>
-              {error}
-            </p>
-          )}
-          <div className='flex justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => props.onOpenChange(false)}
-            >
-              {t('Cancel')}
-            </Button>
-            <Button
-              variant='brand'
-              type='submit'
-              disabled={Boolean(error) || submit.isPending || upload.isPending}
-            >
-              {t('Submit')}
-            </Button>
-          </div>
-        </form>
+            <div className='flex justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => props.onOpenChange(false)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                variant='brand'
+                type='submit'
+                disabled={
+                  Boolean(error) || submit.isPending || upload.isPending
+                }
+              >
+                {t('Submit')}
+              </Button>
+            </div>
+          </form>
+        )}
       </SheetContent>
 
       <ConfirmDialog
-        open={confirmingUsdt}
-        onOpenChange={setConfirmingUsdt}
+        open={target === 'usdt' && confirmation?.draft === draft && !error}
+        onOpenChange={(open) => !open && setConfirmation(null)}
         title={t('Confirm the USDT withdrawal')}
         desc={
           <div className='space-y-2 text-sm'>
@@ -581,7 +681,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
               <span className='font-mono break-all'>{address}</span>
             </p>
             <p data-testid='usdt-net'>
-              {t('You receive {{net}} USDT', { net: netDisplay })}
+              {t('Network fee {{fee}} USDT, you receive {{net}} USDT', {
+                fee: feeDisplay,
+                net: netDisplay,
+              })}
             </p>
             <p className='text-destructive'>
               {t('A wrong network or address cannot be recovered.')}
@@ -591,13 +694,16 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         confirmText={t('Confirm')}
         isLoading={submit.isPending}
         handleConfirm={() => {
-          setConfirmingUsdt(false)
-          submit.mutate('')
+          if (confirmation?.draft !== draft || target !== 'usdt' || error) {
+            return
+          }
+          setConfirmation(null)
+          submit.mutate({ expectedRate: '', draft })
         }}
       />
       <ConfirmDialog
-        open={confirmingAlipay}
-        onOpenChange={setConfirmingAlipay}
+        open={isAlipay && confirmation?.draft === draft && !error}
+        onOpenChange={(open) => !open && setConfirmation(null)}
         title={t('Confirm the Alipay withdrawal')}
         desc={
           <div className='space-y-2 text-sm'>
@@ -621,12 +727,13 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         confirmText={t('Confirm')}
         isLoading={submit.isPending}
         handleConfirm={() => {
-          setConfirmingAlipay(false)
-          submit.mutate(cnyRate)
+          if (confirmation?.draft !== draft || !isAlipay || error) return
+          setConfirmation(null)
+          submit.mutate({ expectedRate: cnyRate, draft })
         }}
       />
       <ConfirmDialog
-        open={rateChange !== null}
+        open={isAlipay && rateChange?.draft === draft && !error}
         onOpenChange={(open) => !open && setRateChange(null)}
         title={t('The exchange rate has changed')}
         desc={
@@ -644,10 +751,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         confirmText={t('Submit at the new rate')}
         isLoading={submit.isPending}
         handleConfirm={() => {
-          if (!rateChange) return
+          if (rateChange?.draft !== draft || !isAlipay || error) return
           setCnyRate(rateChange.rate)
           setRateChange(null)
-          submit.mutate(rateChange.rate)
+          submit.mutate({ expectedRate: rateChange.rate, draft })
         }}
       />
     </Sheet>

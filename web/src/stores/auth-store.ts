@@ -51,6 +51,8 @@ export interface AuthUser {
   adty_referral_enabled?: boolean
   /** True when a main-site user migrated from a closed sub-site still has legacy sub-site commissions. */
   adty_has_legacy_site_commissions?: boolean
+  adty_has_legacy_main_commissions?: boolean
+  adty_team_referral_excluded?: boolean
   /** True when the user belongs to an active team or led a closed team. */
   adty_has_team?: boolean
   /** True when the user is an independent team employee without a personal wallet or referral account. */
@@ -66,6 +68,22 @@ export interface AuthUser {
   must_change_password?: boolean
   /** Forced 2FA rebind after break-glass 2FA reset; locks navigation to /security until cleared. */
   twofa_rebind_required?: boolean
+}
+
+export function excludesPersonalReferrals(user?: AuthUser | null) {
+  return (
+    user?.adty_team_referral_excluded === true ||
+    user?.adty_has_team === true ||
+    user?.is_team_employee === true
+  )
+}
+
+export function hasTeamCommissionHistory(user?: AuthUser | null) {
+  return (
+    excludesPersonalReferrals(user) &&
+    (user?.adty_has_legacy_main_commissions === true ||
+      user?.adty_has_legacy_site_commissions === true)
+  )
 }
 
 export interface LoginSession {

@@ -128,9 +128,10 @@ export async function logout(): Promise<{ success: boolean; message: string }> {
 // User APIs
 // ============================================================================
 
-export async function getSelf() {
+export async function getSelf(signal?: AbortSignal) {
   const res = await api.get('/api/user/self', {
     skipErrorHandler: true,
+    signal,
   })
   return res.data
 }

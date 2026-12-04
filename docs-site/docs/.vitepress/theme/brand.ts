@@ -34,7 +34,7 @@ export interface PublicReferralInfo {
   defaultRatePercent: string
   freezeDays: number
   minWithdrawUSD: string
-  usdtWithdrawFeeUSD: string
+  usdtNetworkFees: Record<string, string>
   withdrawMethods: string[]
   withdrawUSDTNetworks: string[]
 }
@@ -74,7 +74,7 @@ export const DEFAULT_REFERRAL: PublicReferralInfo = {
   defaultRatePercent: '',
   freezeDays: 7,
   minWithdrawUSD: '',
-  usdtWithdrawFeeUSD: '',
+  usdtNetworkFees: {},
   withdrawMethods: [],
   withdrawUSDTNetworks: [],
 }
@@ -169,14 +169,23 @@ function parseReferralInfo(data: Record<string, unknown>): PublicReferralInfo {
   const raw = data.adty_referral_public
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>
+    const networks = toStringArray(obj.withdraw_usdt_networks)
+    const fees = obj.usdt_network_fees
+    const usdtNetworkFees: Record<string,string> = {}
+    for (const network of networks) {
+      const amount = fees && typeof fees === 'object'
+        ? (fees as Record<string,unknown>)[network]
+        : obj.usdt_withdraw_fee_usd
+      usdtNetworkFees[network] = String(amount ?? '0')
+    }
     return {
       enabled: Boolean(obj.enabled),
       defaultRatePercent: String(obj.default_rate_percent ?? '').trim(),
       freezeDays: parseFreezeDays(obj.freeze_days, DEFAULT_REFERRAL.freezeDays),
       minWithdrawUSD: String(obj.min_withdraw_usd ?? '').trim(),
-      usdtWithdrawFeeUSD: String(obj.usdt_withdraw_fee_usd ?? '').trim(),
+      usdtNetworkFees,
       withdrawMethods: toStringArray(obj.withdraw_methods),
-      withdrawUSDTNetworks: toStringArray(obj.withdraw_usdt_networks),
+      withdrawUSDTNetworks: networks,
     }
   }
   return {

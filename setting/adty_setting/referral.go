@@ -1,6 +1,7 @@
 package adty_setting
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -13,20 +14,21 @@ import (
 // 提交提现时直接查库，不读这里（任务 6.4）。
 // 和钱有关的三项没有内置值（约定 I）：nil 表示未设置，存成 "null"。0% 和没设是两回事。
 type ReferralSetting struct {
-	Enabled                  bool                  `json:"enabled"`
-	DefaultRate              *common.DecimalNumber `json:"default_rate"` // 没设时不计佣，也不能打开 enabled
-	CookieTTLDays            int                   `json:"cookie_ttl_days"`
-	FreezeDays               int                   `json:"freeze_days"`
-	MinWithdrawUSD           *common.DecimalNumber `json:"min_withdraw_usd"`  // 没设时不能提现到 USDT 和支付宝
-	USDTWithdrawFee          *common.DecimalNumber `json:"usdt_withdraw_fee"` // 没设时不能提现到 USDT
-	CancelWindowMinutes      int                   `json:"cancel_window_minutes"`
-	WithdrawCNYRate          string                `json:"withdraw_cny_rate"`
-	WithdrawCNYRateUpdatedAt int64                 `json:"withdraw_cny_rate_updated_at"`
-	WithdrawMethods          []string              `json:"withdraw_methods"`       // nil 表示历史未显式设置；[] 表示显式关闭所有外部提现方式
-	WithdrawUSDTNetworks     []string              `json:"withdraw_usdt_networks"` // nil 表示历史未显式设置；非 nil 为已启用的 USDT 链
-	SelfInviteWindowDays     int                   `json:"self_invite_window_days"`
-	BatchRegisterThreshold   int                   `json:"batch_register_threshold"`
-	BatchRegisterWindowHours int                   `json:"batch_register_window_hours"`
+	Enabled                  bool                   `json:"enabled"`
+	DefaultRate              *common.DecimalNumber  `json:"default_rate"` // 没设时不计佣，也不能打开 enabled
+	CookieTTLDays            int                    `json:"cookie_ttl_days"`
+	FreezeDays               int                    `json:"freeze_days"`
+	MinWithdrawUSD           *common.DecimalNumber  `json:"min_withdraw_usd"`  // 没设时不能提现到 USDT 和支付宝
+	USDTWithdrawFee          *common.DecimalNumber  `json:"usdt_withdraw_fee"` // pre-network settings
+	USDTNetworkFees          common.USDTNetworkFees `json:"usdt_network_fees"`
+	CancelWindowMinutes      int                    `json:"cancel_window_minutes"`
+	WithdrawCNYRate          string                 `json:"withdraw_cny_rate"`
+	WithdrawCNYRateUpdatedAt int64                  `json:"withdraw_cny_rate_updated_at"`
+	WithdrawMethods          []string               `json:"withdraw_methods"`       // nil 表示历史未显式设置；[] 表示显式关闭所有外部提现方式
+	WithdrawUSDTNetworks     []string               `json:"withdraw_usdt_networks"` // nil 表示历史未显式设置；非 nil 为已启用的 USDT 链
+	SelfInviteWindowDays     int                    `json:"self_invite_window_days"`
+	BatchRegisterThreshold   int                    `json:"batch_register_threshold"`
+	BatchRegisterWindowHours int                    `json:"batch_register_window_hours"`
 }
 
 // 推广设置在 options 表里的键及外部提现方式常量。
@@ -36,6 +38,7 @@ const (
 	ReferralKeyWithdrawCNYRateUpdatedAt = "adty_referral_setting.withdraw_cny_rate_updated_at"
 	ReferralKeyWithdrawMethods          = "adty_referral_setting.withdraw_methods"
 	ReferralKeyWithdrawUSDTNetworks     = "adty_referral_setting.withdraw_usdt_networks"
+	ReferralKeyUSDTNetworkFees          = "adty_referral_setting.usdt_network_fees"
 
 	ReferralWithdrawMethodUSDT   = "usdt"
 	ReferralWithdrawMethodAlipay = "alipay"
@@ -162,7 +165,7 @@ func (s *ReferralSetting) UsableWithdrawConfig(hasPositiveCNYRate bool) (methods
 	rawMethods, rawNetworks := s.EffectiveWithdrawConfig(hasPositiveCNYRate)
 	methods = []string{}
 	usdtNetworks = []string{}
-	if slices.Contains(rawMethods, ReferralWithdrawMethodUSDT) && s.MinWithdrawUSD != nil && s.USDTWithdrawFee != nil && len(rawNetworks) > 0 {
+	if slices.Contains(rawMethods, ReferralWithdrawMethodUSDT) && s.MinWithdrawUSD != nil && len(rawNetworks) > 0 {
 		methods = append(methods, ReferralWithdrawMethodUSDT)
 		usdtNetworks = rawNetworks
 	}
@@ -170,6 +173,19 @@ func (s *ReferralSetting) UsableWithdrawConfig(hasPositiveCNYRate bool) (methods
 		methods = append(methods, ReferralWithdrawMethodAlipay)
 	}
 	return methods, usdtNetworks
+}
+
+// An explicit empty map records that all fees were cleared. Legacy prices
+// apply only to chains enabled before per-network pricing.
+func (s *ReferralSetting) EffectiveUSDTNetworkFees() common.USDTNetworkFees {
+	if s.USDTNetworkFees != nil {
+		return maps.Clone(s.USDTNetworkFees)
+	}
+	methods, networks := s.UsableWithdrawConfig(false)
+	if s.USDTWithdrawFee == nil || !slices.Contains(methods, ReferralWithdrawMethodUSDT) {
+		return common.USDTNetworkFees{}
+	}
+	return common.LegacyUSDTNetworkFees(networks, s.USDTWithdrawFee.Decimal)
 }
 
 var referralSetting = ReferralSetting{
@@ -192,6 +208,7 @@ func GetReferralSetting() *ReferralSetting {
 	snap.DefaultRate = common.CloneDecimalNumberPtr(referralSetting.DefaultRate)
 	snap.MinWithdrawUSD = common.CloneDecimalNumberPtr(referralSetting.MinWithdrawUSD)
 	snap.USDTWithdrawFee = common.CloneDecimalNumberPtr(referralSetting.USDTWithdrawFee)
+	snap.USDTNetworkFees = maps.Clone(referralSetting.USDTNetworkFees)
 	snap.WithdrawMethods = slices.Clone(referralSetting.WithdrawMethods)
 	snap.WithdrawUSDTNetworks = slices.Clone(referralSetting.WithdrawUSDTNetworks)
 	common.OptionMapRWMutex.RUnlock()

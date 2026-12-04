@@ -45,8 +45,10 @@ import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { parseUsdUnits } from '@/lib/money-bigint'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
-import type { UsdtNetwork } from '@/lib/withdrawal-shared'
+import { usdtNetworkLabel, type UsdtNetwork } from '@/lib/withdrawal-shared'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import {
@@ -59,6 +61,7 @@ import {
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
+  changedNetworkFees,
   DEFAULT_FREEZE_DAYS,
   isValidRuleDraft,
   MONEY_KEYS,
@@ -72,12 +75,42 @@ import {
   type RuleKey,
 } from '../lib/settings'
 
+type NetworkFeeEdits = Record<
+  string,
+  { original: string; value: string; needsReview?: boolean }
+>
+
+function isValidNetworkFee(raw: string): boolean {
+  const value = raw.trim()
+  if (!value) return true
+  if (/^[+-]?\d{13}/.test(value)) return false
+  const units = parseUsdUnits(value)
+  return units !== null && units >= 0n
+}
+
+function reconcileNetworkFeeEdits(
+  edits: NetworkFeeEdits,
+  saved: Record<string, string> = {}
+): NetworkFeeEdits {
+  const remaining: NetworkFeeEdits = {}
+  for (const [network, edit] of Object.entries(edits)) {
+    const committed = parseUsdUnits(saved[network] || '0')
+    if (parseUsdUnits(edit.value || '0') === committed) continue
+    remaining[network] = {
+      ...edit,
+      needsReview: parseUsdUnits(edit.original || '0') !== committed,
+    }
+  }
+  return remaining
+}
+
 function buildReferralSettingsUpdate(
   saved: ReferralSettings,
   drafts: Drafts,
   enabled: boolean,
   withdrawMethods: CashWithdrawMethod[],
-  withdrawUsdtNetworks: UsdtNetwork[]
+  withdrawUsdtNetworks: UsdtNetwork[],
+  feeEdits: NetworkFeeEdits
 ): ReferralSettingsUpdate {
   const body: ReferralSettingsUpdate = {}
   const clear: NonNullable<ReferralSettingsUpdate['clear']> = []
@@ -113,6 +146,15 @@ function buildReferralSettingsUpdate(
   }
   if (clear.length > 0) body.clear = clear
   if (enabled !== saved.enabled) body.enabled = enabled
+  if (Object.keys(feeEdits).length > 0) {
+    const edits = Object.entries(feeEdits)
+    body.usdt_network_fee_changes = Object.fromEntries(
+      edits.map(([network, edit]) => [network, edit.value])
+    )
+    body.expected_usdt_network_fees = Object.fromEntries(
+      edits.map(([network, edit]) => [network, edit.original])
+    )
+  }
   const savedMethods = canonicalWithdrawMethods(saved.withdraw_methods)
   const savedNetworks = canonicalWithdrawNetworks(saved.withdraw_usdt_networks)
   const methodsChanged =
@@ -143,6 +185,49 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     UsdtNetwork[]
   >([])
   const saved = query.data
+  const [feeEdits, setFeeEdits] = useState<NetworkFeeEdits>({})
+  const feeConflicts = Object.entries(feeEdits).filter(
+    ([, edit]) => edit.needsReview
+  )
+  const fees = {
+    ...saved?.usdt_network_fees,
+    ...Object.fromEntries(
+      Object.entries(feeEdits)
+        .filter(([, edit]) => !edit.needsReview)
+        .map(([network, edit]) => [network, edit.value])
+    ),
+  }
+  function editFees(next: Record<string, string>) {
+    const edits = { ...feeEdits }
+    for (const [network, value] of Object.entries(
+      changedNetworkFees(next, fees)
+    )) {
+      const committed = saved?.usdt_network_fees?.[network] ?? ''
+      if (value === committed) {
+        delete edits[network]
+      } else {
+        edits[network] = {
+          original: edits[network]?.needsReview
+            ? committed
+            : (edits[network]?.original ?? committed),
+          value,
+        }
+      }
+    }
+    setFeeEdits(edits)
+  }
+  function resolveFeeConflict(network: string, useDraft: boolean) {
+    const edits = { ...feeEdits }
+    if (useDraft) {
+      edits[network] = {
+        value: edits[network].value,
+        original: saved?.usdt_network_fees?.[network] ?? '',
+      }
+    } else {
+      delete edits[network]
+    }
+    setFeeEdits(edits)
+  }
   const previousSaved = useRef<ReferralSettings | null>(null)
 
   useEffect(() => {
@@ -216,6 +301,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     onSuccess: (next) => {
       if (!next) return
       previousSaved.current = next
+      setFeeEdits({})
       setDrafts(toDrafts(next))
       setEnabled(next.enabled)
       setWithdrawMethods(canonicalWithdrawMethods(next.withdraw_methods))
@@ -237,7 +323,17 @@ export function SettingsPanel(props: { canWrite: boolean }) {
         .catch(() => {})
       toast.success(t('Saved successfully'))
     },
-    onError: (err) => handleServerError(err),
+    onError: async (err) => {
+      handleServerError(err)
+      if (getServerErrorStatus(err) === 409) {
+        const latest = await query.refetch()
+        if (latest.isSuccess) {
+          setFeeEdits((edits) =>
+            reconcileNetworkFeeEdits(edits, latest.data.usdt_network_fees)
+          )
+        }
+      }
+    },
   })
 
   const savedMethods = saved
@@ -250,6 +346,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     !!saved &&
       !!drafts &&
       (enabled !== saved.enabled ||
+        Object.keys(feeEdits).length > 0 ||
         JSON.stringify(drafts) !== JSON.stringify(toDrafts(saved)) ||
         JSON.stringify(withdrawMethods) !== JSON.stringify(savedMethods) ||
         JSON.stringify(withdrawUsdtNetworks) !== JSON.stringify(savedNetworks))
@@ -261,7 +358,6 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   const labels: Record<MoneyKey | RuleKey, string> = {
     default_rate: t('Default commission rate (%)'),
     min_withdraw_usd: t('Minimum withdrawal (USD)'),
-    usdt_withdraw_fee: t('USDT withdrawal fee (USDT)'),
     cookie_ttl_days: t('Referral cookie (days)'),
     freeze_days: t('Freeze period (days)'),
     cancel_window_minutes: t('Cancel window (minutes)'),
@@ -293,27 +389,9 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     minMissingError = t('Must be greater than 0')
   }
 
-  const feeRaw = drafts.usdt_withdraw_fee.trim()
-  const feeVal = Number(feeRaw)
-  let feeMissingError = ''
-  let minFeeError = false
-  if (usdtEnabled) {
-    if (feeRaw === '') {
-      feeMissingError = t('Not set')
-    } else if (!Number.isFinite(feeVal) || feeVal < 0) {
-      feeMissingError = t('Invalid parameters')
-    } else if (
-      minRaw !== '' &&
-      Number.isFinite(minVal) &&
-      minVal > 0 &&
-      minVal <= feeVal
-    ) {
-      feeMissingError = t(
-        'Minimum withdrawal must be greater than the USDT fee'
-      )
-      minFeeError = true
-    }
-  }
+  const invalidFeeNetworks = Object.keys(fees).filter(
+    (network) => !isValidNetworkFee(fees[network])
+  )
   const cnyRateNum = Number(drafts.cny_rate)
   const cnyRateMissingError =
     alipayEnabled &&
@@ -335,7 +413,8 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   const hasValidationError = Boolean(
     usdtChainError ||
     minMissingError ||
-    feeMissingError ||
+    invalidFeeNetworks.length ||
+    feeConflicts.length ||
     cnyRateMissingError ||
     hasRuleValidationError
   )
@@ -346,15 +425,6 @@ export function SettingsPanel(props: { canWrite: boolean }) {
         ? [...prev, method]
         : prev.filter((item) => item !== method)
       return canonicalWithdrawMethods(next)
-    })
-  }
-
-  const toggleNetwork = (network: UsdtNetwork, checked: boolean) => {
-    setWithdrawUsdtNetworks((prev) => {
-      const next = checked
-        ? [...prev, network]
-        : prev.filter((item) => item !== network)
-      return canonicalWithdrawNetworks(next)
     })
   }
 
@@ -371,7 +441,8 @@ export function SettingsPanel(props: { canWrite: boolean }) {
               drafts,
               enabled,
               withdrawMethods,
-              withdrawUsdtNetworks
+              withdrawUsdtNetworks,
+              feeEdits
             )
           )
         }}
@@ -440,7 +511,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
                 step='0.01'
                 value={drafts.min_withdraw_usd}
                 placeholder={t('Not set')}
-                aria-invalid={Boolean(minMissingError || minFeeError)}
+                aria-invalid={Boolean(minMissingError)}
                 onChange={(event) =>
                   set('min_withdraw_usd', event.target.value)
                 }
@@ -466,11 +537,9 @@ export function SettingsPanel(props: { canWrite: boolean }) {
               disabled={disabled}
               methods={withdrawMethods}
               networks={withdrawUsdtNetworks}
-              usdtFee={drafts.usdt_withdraw_fee}
+              fees={fees}
               cnyRate={drafts.cny_rate}
-              usdtFeeLabel={labels.usdt_withdraw_fee}
               usdtChainError={usdtChainError}
-              feeMissingError={feeMissingError}
               cnyRateMissingError={cnyRateMissingError}
               cnyRateHint={
                 <p className='text-dim text-xs' data-testid='cny-updated'>
@@ -484,10 +553,56 @@ export function SettingsPanel(props: { canWrite: boolean }) {
                 </p>
               }
               onToggleMethod={toggleMethod}
-              onToggleNetwork={toggleNetwork}
-              onUsdtFeeChange={(value) => set('usdt_withdraw_fee', value)}
+              onNetworksChange={setWithdrawUsdtNetworks}
+              onFeesChange={editFees}
               onCnyRateChange={(value) => set('cny_rate', value)}
             />
+            {invalidFeeNetworks.map((network) => (
+              <p
+                key={network}
+                role='alert'
+                className='text-destructive text-xs'
+              >
+                {usdtNetworkLabel(network)} ·{' '}
+                {t(
+                  'Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 8 decimal places.'
+                )}
+              </p>
+            ))}
+            {feeConflicts.map(([network, edit]) => (
+              <div key={network} className='space-y-2'>
+                <p role='alert' className='text-sm'>
+                  {t(
+                    'The saved {{network}} fee changed to {{saved}} USDT. Your draft is {{draft}} USDT.',
+                    {
+                      network: usdtNetworkLabel(network),
+                      saved: saved.usdt_network_fees?.[network] || '0',
+                      draft: edit.value || '0',
+                    }
+                  )}
+                </p>
+                <div className='flex gap-2'>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={disabled}
+                    onClick={() => resolveFeeConflict(network, true)}
+                  >
+                    {t('Use my fee')}
+                  </Button>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='ghost'
+                    disabled={disabled}
+                    onClick={() => resolveFeeConflict(network, false)}
+                  >
+                    {t('Keep saved fee')}
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
         </SettingsSection>
 

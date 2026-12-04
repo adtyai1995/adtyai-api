@@ -65,7 +65,7 @@
 
 ### 推广返佣
 
-- [ ] 先设默认返佣比例、最低提现、USDT 提现手续费、人民币提现汇率（`adty_referral_setting` 的 `default_rate`、`min_withdraw_usd`、`usdt_withdraw_fee`、`withdraw_cny_rate`），并核对主站返佣冻结期 `freeze_days`（`ReferralSetting.FreezeDays`，默认 `7` 天，可配 `0–90` 天；设 `0` 表示整点入账即刻可用）。
+- [ ] 先设默认返佣比例、最低提现、USDT 各启用链的提现手续费（留空或填 0 免费）、人民币提现汇率（`adty_referral_setting` 的 `default_rate`、`min_withdraw_usd`、`usdt_network_fees`、`withdraw_cny_rate`），并核对主站返佣冻结期 `freeze_days`（`ReferralSetting.FreezeDays`，默认 `7` 天，可配 `0–90` 天；设 `0` 表示整点入账即刻可用）。
 - [ ] 再打开推广开关。没设默认比例时打不开。
 - [ ] 批量注册阈值（`batch_register_threshold`）先设 0，第 9 节真实 IP 验证通过后再改回 3。
 

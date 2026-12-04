@@ -40,6 +40,15 @@ func adtySiteInviteWithdrawScopedKey(siteID, userID int, rawKey string) string {
 	return "s" + strconv.Itoa(siteID) + ":u" + strconv.Itoa(userID) + ":" + common.Sha1([]byte(rawKey))
 }
 
+func LookupMainReferralWithdrawal(userID int, key string) (int64, error) {
+	if userID <= 0 {
+		return 0, common.NewMessage("Invalid parameters")
+	}
+	key = strings.TrimSpace(key)
+	return withdrawalReceiptIDAny(model.DB.Model(&model.AdtyWithdrawal{}).
+		Where("domain = ? AND user_id = ?", model.AdtyWithdrawalDomainMainReferral, userID), key, adtyReferralWithdrawScopedKey(userID, key))
+}
+
 func LookupSiteInviteWithdrawal(userID, siteID int, key string) (int64, error) {
 	if userID <= 0 || siteID <= 0 {
 		return 0, common.NewMessage("Invalid parameters")

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +13,8 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
+
+var errReferralRefundNeedsReview = errors.New("refund needs reconciliation")
 
 type referralRefundSources struct {
 	Sources map[string]int64 `json:"sources"` // original charge -> returned paid quota
@@ -26,14 +30,15 @@ type referralSpendBasis struct {
 }
 
 type referralConsumeBatch struct {
-	ids             []int64
-	base            decimal.Decimal
-	latest          int64
-	byTrade         map[string]decimal.Decimal
-	tradeNo         string
-	existing        bool
-	prior, fraction decimal.Decimal
-	scale           int32
+	ids              []int64
+	base             decimal.Decimal
+	latest           int64
+	latestUnlinkedUS int64
+	byTrade          map[string]decimal.Decimal
+	tradeNo          string
+	existing         bool
+	prior, fraction  decimal.Decimal
+	scale            int32
 }
 
 func (b *referralConsumeBatch) add(e model.AdtyOperatingPrincipalEvent) {
@@ -55,30 +60,31 @@ func saveReferralBasisTx(tx *gorm.DB, id int64, basis referralSpendBasis) error 
 	return tx.Model(&model.AdtyOperatingPrincipalEvent{}).Where("id = ?", id).Update("metadata", string(data)).Error
 }
 
+func refundableReferralCommission(row model.ReferralCommission, want decimal.Decimal) (take, remaining decimal.Decimal) {
+	allowance := row.RefundableCommissionUSD
+	if allowance == nil {
+		// Pre-upgrade rows carry only their current economic balance.
+		available := row.OffsetAppliedUSD
+		if row.Status != model.ReferralCommissionStatusVoid && row.Status != model.ReferralCommissionStatusClawedBack {
+			available = available.Add(row.CommissionAmount.Sub(row.ClawedUSD))
+		}
+		allowance = &available
+	}
+	if row.Status == model.ReferralCommissionStatusVoid {
+		want = decimal.Min(want, row.OffsetAppliedUSD)
+	}
+	take = decimal.Max(decimal.Zero, decimal.Min(want, *allowance))
+	return take, allowance.Sub(take)
+}
+
 // Match the original posting within the locked relationship. Administrative
 // voids and later refunds cannot consume another order's refund allowance.
 func (b *referralConsumeBatch) reversePostedCommissionsTx(tx *gorm.DB, rows []model.ReferralCommission) (decimal.Decimal, error) {
 	var total decimal.Decimal
 	for _, row := range rows {
-		want := b.byTrade[row.SourceTradeNo]
-		if !want.IsPositive() {
-			continue
-		}
-		allowance := row.RefundableCommissionUSD
-		if allowance == nil {
-			// Pre-upgrade rows carry only their current economic balance.
-			available := row.OffsetAppliedUSD
-			if row.Status != model.ReferralCommissionStatusVoid && row.Status != model.ReferralCommissionStatusClawedBack {
-				available = available.Add(row.CommissionAmount.Sub(row.ClawedUSD))
-			}
-			allowance = &available
-		}
-		if row.Status == model.ReferralCommissionStatusVoid {
-			want = decimal.Min(want, row.OffsetAppliedUSD)
-		}
-		take := decimal.Min(want, *allowance)
+		take, remaining := refundableReferralCommission(row, b.byTrade[row.SourceTradeNo])
 		if take.IsPositive() {
-			if err := tx.Model(&row).Update("refundable_commission_usd", allowance.Sub(take)).Error; err != nil {
+			if err := tx.Model(&row).Update("refundable_commission_usd", remaining).Error; err != nil {
 				return decimal.Zero, err
 			}
 			total = total.Add(take)
@@ -87,95 +93,291 @@ func (b *referralConsumeBatch) reversePostedCommissionsTx(tx *gorm.DB, rows []mo
 	return total.Neg(), nil
 }
 
-func settleReferralBatchesTx(tx *gorm.DB, events []model.AdtyOperatingPrincipalEvent, slot string, post func(*referralConsumeBatch) error) error {
-	fresh := make(map[string]*model.AdtyOperatingPrincipalEvent)
-	for i := range events {
-		if events[i].Direction == "spend" {
-			fresh[events[i].OperationKey] = &events[i]
+type referralPostingEffects struct {
+	settled, marginChanged bool
+}
+
+type referralBatchPoster func(*gorm.DB, *referralConsumeBatch, *referralPostingEffects) error
+
+func markReferralBatchTx(tx *gorm.DB, ids []int64, slot string) error {
+	for i := 0; i < len(ids); i += 1000 {
+		if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).Where("id IN ?", ids[i:min(i+1000, len(ids))]).
+			Updates(map[string]any{"settled": true, "hour_slot": slot}).Error; err != nil {
+			return err
 		}
 	}
-	exact := referralConsumeBatch{byTrade: make(map[string]decimal.Decimal)}
-	var legacy, charges referralConsumeBatch
+	return nil
+}
+
+func settleReferralBatchesTx(tx *gorm.DB, delivered []deliveredReferralEvent, slot string, inviterID int, effects *referralPostingEffects, review *error, post referralBatchPoster) error {
+	events, err := eligibleTeamReferralEvents(tx, delivered, slot, inviterID)
+	if err != nil {
+		return err
+	}
+	var pending []model.AdtyOperatingPrincipalEvent
+	hasUnlinked := false
+	returned := make(map[string]int64)
 	for _, e := range events {
 		if e.Direction != "refund" {
+			pending = append(pending, e)
 			continue
 		}
 		sources, err := referralRefundOriginsTx(tx, e)
+		if err == nil && len(sources) == 0 {
+			pending = append(pending, e)
+			hasUnlinked = true
+			continue
+		}
+		if err == nil {
+			// All original charges of one refund move together. A later
+			// reconciliation must not undo another refund already confirmed.
+			err = tx.Transaction(func(inner *gorm.DB) error {
+				exact := referralConsumeBatch{byTrade: make(map[string]decimal.Decimal)}
+				exact.add(e)
+				if err := allocateLinkedRefundTx(inner, e, sources, reverseReferralSpendTx, &exact); err != nil {
+					return err
+				}
+				if len(exact.byTrade) > 0 {
+					if err := post(inner, &exact, effects); err != nil {
+						return err
+					}
+				}
+				return markReferralBatchTx(inner, exact.ids, slot)
+			})
+		}
+		if errors.Is(err, errReferralRefundNeedsReview) {
+			*review = err
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		if len(sources) == 0 {
-			legacy.add(e)
-			continue
+		for key, q := range sources {
+			returned[key] += q
 		}
-		remaining := -e.Quota
-		for _, key := range slices.Sorted(maps.Keys(sources)) {
-			q := sources[key]
-			if q <= 0 || q > remaining {
-				return fmt.Errorf("refund event %d has inconsistent allocation quantities", e.Id)
+	}
+	if *review != nil {
+		return nil
+	}
+	groups, err := referralTimeline(pending, returned)
+	if err != nil {
+		return err
+	}
+	// A positive posting may itself be a source of the unlinked refund.
+	// Commit both together only after the historical rate and origin agree.
+	postRemaining := func(inner *gorm.DB, result *referralPostingEffects) error {
+		for i := range groups {
+			group := &groups[i]
+			if err := postReferralSpendsTx(inner, group.spends, slot, result, post); err != nil {
+				return err
 			}
-			remaining -= q
-			if spend := fresh[key]; spend != nil {
-				if spend.Quota < q {
-					return fmt.Errorf("refund event %d exceeds unsettled charge %d", e.Id, spend.Id)
-				}
-				// Only the retained principal earns commission at delivery.
-				spend.AmountUSD = spend.AmountUSD.Mul(decimal.NewFromInt(spend.Quota-q)).DivRound(decimal.NewFromInt(spend.Quota), 8)
-				spend.Quota -= q
+			if len(group.refunds.ids) == 0 {
 				continue
 			}
-			trade, delta, err := reverseReferralSpendTx(tx, e, key, q)
-			if err != nil {
+			if err := post(inner, &group.refunds, result); err != nil {
 				return err
 			}
-			if delta.IsPositive() {
-				exact.byTrade[trade] = exact.byTrade[trade].Add(delta)
-			}
-		}
-		if remaining != 0 {
-			return fmt.Errorf("refund event %d is missing %d quota of allocation history", e.Id, remaining)
-		}
-		exact.add(e)
-	}
-	for _, e := range events {
-		if e.Direction != "refund" {
-			charges.add(e)
-		}
-	}
-	for _, batch := range []*referralConsumeBatch{&exact, &legacy, &charges} {
-		if len(batch.ids) == 0 {
-			continue
-		}
-		if !batch.base.IsZero() && (batch.byTrade == nil || len(batch.byTrade) > 0) {
-			if err := post(batch); err != nil {
+			if err := markReferralBatchTx(inner, group.refunds.ids, slot); err != nil {
 				return err
 			}
 		}
-		updates := map[string]any{"settled": true, "hour_slot": slot}
-		if batch == &charges && !charges.existing && charges.fraction.IsZero() {
-			updates["metadata"] = `{"gross":"0"}`
+		return nil
+	}
+	if !hasUnlinked {
+		return postRemaining(tx, effects)
+	}
+	tentative := *effects
+	err = tx.Transaction(func(inner *gorm.DB) error { return postRemaining(inner, &tentative) })
+	if errors.Is(err, errReferralRefundNeedsReview) {
+		*review = err
+		return nil
+	}
+	*effects = tentative
+	return err
+}
+
+func postReferralSpendsTx(tx *gorm.DB, spends []model.AdtyOperatingPrincipalEvent, slot string, result *referralPostingEffects, post referralBatchPoster) error {
+	if len(spends) == 0 {
+		return nil
+	}
+	var charges referralConsumeBatch
+	for _, e := range spends {
+		charges.add(e)
+	}
+	if charges.base.IsPositive() {
+		if err := post(tx, &charges, result); err != nil {
+			return err
 		}
-		for i := 0; i < len(batch.ids); i += 1000 {
-			if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).Where("id IN ?", batch.ids[i:min(i+1000, len(batch.ids))]).
-				Updates(updates).Error; err != nil {
+	}
+	if err := markReferralBatchTx(tx, charges.ids, slot); err != nil || charges.existing {
+		return err
+	}
+	if charges.fraction.IsZero() {
+		for i := 0; i < len(charges.ids); i += 1000 {
+			if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).Where("id IN ?", charges.ids[i:min(i+1000, len(charges.ids))]).
+				Update("metadata", `{"gross":"0"}`).Error; err != nil {
 				return err
 			}
 		}
-	}
-	if charges.existing || charges.fraction.IsZero() {
 		return nil
 	}
 	prior := charges.prior
-	for _, e := range events {
-		if e.Direction != "spend" {
-			continue
-		}
+	for _, e := range spends {
 		next := prior.Add(e.AmountUSD)
 		gross := next.Mul(charges.fraction).Round(charges.scale).Sub(prior.Mul(charges.fraction).Round(charges.scale))
 		if err := saveReferralBasisTx(tx, e.Id, referralSpendBasis{TradeNo: charges.tradeNo, Quota: e.Quota, Gross: gross}); err != nil {
 			return err
 		}
 		prior = next
+	}
+	return nil
+}
+
+type allocatedReferralBatches struct {
+	exact, charges *referralConsumeBatch
+	timeline       []referralTimelineGroup
+}
+
+// Each group's charges were already reserved when its unlinked refunds arrived.
+// When legacy timestamps tie, include the spend as a possible source.
+type referralTimelineGroup struct {
+	spends  []model.AdtyOperatingPrincipalEvent
+	refunds referralConsumeBatch
+}
+
+func referralTimeline(events []model.AdtyOperatingPrincipalEvent, returned map[string]int64) ([]referralTimelineGroup, error) {
+	slices.SortStableFunc(events, func(a, b model.AdtyOperatingPrincipalEvent) int {
+		if order := cmp.Compare(principalEventClock(a), principalEventClock(b)); order != 0 {
+			return order
+		}
+		if a.Direction != b.Direction {
+			if a.Direction == "refund" {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Id, b.Id)
+	})
+	var groups []referralTimelineGroup
+	for _, e := range events {
+		if len(groups) == 0 || e.Direction != "refund" && len(groups[len(groups)-1].refunds.ids) > 0 {
+			groups = append(groups, referralTimelineGroup{})
+		}
+		group := &groups[len(groups)-1]
+		if e.Direction == "refund" {
+			group.refunds.addUnlinked(e)
+			continue
+		}
+		if err := netPendingReferralSpend(&e, returned[e.OperationKey]); err != nil {
+			return nil, err
+		}
+		group.spends = append(group.spends, e)
+	}
+	return groups, nil
+}
+
+func (b *referralConsumeBatch) addUnlinked(e model.AdtyOperatingPrincipalEvent) {
+	b.add(e)
+	b.latestUnlinkedUS = max(b.latestUnlinkedUS, principalEventClock(e))
+}
+
+func principalEventClock(e model.AdtyOperatingPrincipalEvent) int64 {
+	if e.ReferralClockUS > 0 {
+		return e.ReferralClockUS
+	}
+	return e.CreatedAt * 1_000_000
+}
+
+// Before posting, the metadata records confirmed principal already returned.
+// A held charge keeps its original audit amounts until its net basis is posted.
+func netPendingReferralSpend(e *model.AdtyOperatingPrincipalEvent, extra int64) error {
+	if e.Metadata != "" {
+		var basis referralSpendBasis
+		if err := common.UnmarshalJsonStr(e.Metadata, &basis); err != nil {
+			return err
+		}
+		extra += basis.Returned
+	}
+	if extra == 0 {
+		return nil
+	}
+	if extra < 0 || extra > e.Quota {
+		return fmt.Errorf("refund exceeds outstanding principal of charge %d", e.Id)
+	}
+	e.AmountUSD = e.AmountUSD.Mul(decimal.NewFromInt(e.Quota-extra)).DivRound(decimal.NewFromInt(e.Quota), 8)
+	e.Quota -= extra
+	return nil
+}
+
+// Estimate and settlement both net unposted charges first. Posted charges are
+// reversed using their own commission basis, regardless of the current rate.
+func allocateReferralBatchesTx(tx *gorm.DB, events []model.AdtyOperatingPrincipalEvent,
+	reverse func(*gorm.DB, model.AdtyOperatingPrincipalEvent, string, int64) (string, decimal.Decimal, error),
+) (*allocatedReferralBatches, error) {
+	pendingReturns := make(map[string]int64)
+	for _, e := range events {
+		if e.Direction == "spend" {
+			pendingReturns[e.OperationKey] = 0
+		}
+	}
+	estimateReturn := func(tx *gorm.DB, e model.AdtyOperatingPrincipalEvent, key string, q int64) (string, decimal.Decimal, error) {
+		if _, pending := pendingReturns[key]; pending {
+			pendingReturns[key] += q
+			return "", decimal.Zero, nil
+		}
+		return reverse(tx, e, key, q)
+	}
+	exact := referralConsumeBatch{byTrade: make(map[string]decimal.Decimal)}
+	var pending []model.AdtyOperatingPrincipalEvent
+	for _, e := range events {
+		if e.Direction != "refund" {
+			pending = append(pending, e)
+			continue
+		}
+		sources, err := referralRefundOriginsTx(tx, e)
+		if err != nil {
+			return nil, err
+		}
+		if len(sources) == 0 {
+			pending = append(pending, e)
+			continue
+		}
+		if err := allocateLinkedRefundTx(tx, e, sources, estimateReturn, &exact); err != nil {
+			return nil, err
+		}
+		exact.add(e)
+	}
+	timeline, err := referralTimeline(pending, pendingReturns)
+	if err != nil {
+		return nil, err
+	}
+	var charges referralConsumeBatch
+	for _, group := range timeline {
+		for _, e := range group.spends {
+			charges.add(e)
+		}
+	}
+	return &allocatedReferralBatches{exact: &exact, charges: &charges, timeline: timeline}, nil
+}
+
+func allocateLinkedRefundTx(tx *gorm.DB, e model.AdtyOperatingPrincipalEvent, sources map[string]int64, reverse func(*gorm.DB, model.AdtyOperatingPrincipalEvent, string, int64) (string, decimal.Decimal, error), exact *referralConsumeBatch) error {
+	remaining := -e.Quota
+	for _, key := range slices.Sorted(maps.Keys(sources)) {
+		q := sources[key]
+		if q <= 0 || q > remaining {
+			return fmt.Errorf("refund event %d has inconsistent allocation quantities", e.Id)
+		}
+		remaining -= q
+		trade, delta, err := reverse(tx, e, key, q)
+		if err != nil {
+			return err
+		}
+		if delta.IsPositive() {
+			exact.byTrade[trade] = exact.byTrade[trade].Add(delta)
+		}
+	}
+	if remaining != 0 {
+		return fmt.Errorf("%w: event %d is missing %d quota of allocation history", errReferralRefundNeedsReview, e.Id, remaining)
 	}
 	return nil
 }
@@ -207,38 +409,67 @@ func referralRefundOriginsTx(tx *gorm.DB, e model.AdtyOperatingPrincipalEvent) (
 		return nil, err
 	}
 	if len(keys) != 1 {
-		return nil, fmt.Errorf("refund event %d needs reconciliation: multiple possible original charges", e.Id)
+		return nil, fmt.Errorf("%w: refund event %d has multiple possible original charges", errReferralRefundNeedsReview, e.Id)
 	}
 	return map[string]int64{keys[0]: -e.Quota}, nil
 }
 
 func reverseReferralSpendTx(tx *gorm.DB, refund model.AdtyOperatingPrincipalEvent, key string, quota int64) (string, decimal.Decimal, error) {
-	if strings.HasPrefix(key, "violation:") {
-		return "", decimal.Zero, nil // moderation fees never earned commission
-	}
-	var spend model.AdtyOperatingPrincipalEvent
-	res := model.AdtyLockForUpdate(tx).Where("event_type = ? AND operation_key = ? AND direction = 'spend' AND user_id = ? AND site_id = ?", model.AdtyPrincipalEventTypeConsume, key, refund.UserId, refund.SiteId).Take(&spend)
-	if res.Error != nil {
-		return "", decimal.Zero, fmt.Errorf("refund event %d original charge %s: %w", refund.Id, key, res.Error)
+	spend, err := referralRefundSpendTx(model.AdtyLockForUpdate(tx), refund, key)
+	if err != nil || spend == nil {
+		return "", decimal.Zero, err
 	}
 	if !spend.Settled {
-		return "", decimal.Zero, fmt.Errorf("refund event %d awaiting original charge %d", refund.Id, spend.Id)
+		basis := referralSpendBasis{Quota: spend.Quota}
+		if spend.Metadata != "" {
+			if err := common.UnmarshalJsonStr(spend.Metadata, &basis); err != nil {
+				return "", decimal.Zero, err
+			}
+		}
+		if quota > spend.Quota-basis.Returned {
+			return "", decimal.Zero, fmt.Errorf("refund event %d exceeds unsettled charge %d", refund.Id, spend.Id)
+		}
+		basis.Returned += quota
+		return "", decimal.Zero, saveReferralBasisTx(tx, spend.Id, basis)
 	}
-	if spend.Metadata == failedTaskCommission {
-		return "", decimal.Zero, nil
-	}
-	var basis referralSpendBasis
-	var err error
-	if spend.Metadata == "" {
-		basis, err = historicalReferralBasisTx(tx, spend)
-	} else {
-		err = common.UnmarshalJsonStr(spend.Metadata, &basis)
-	}
+	basis, err := loadReferralSpendBasisTx(tx, *spend)
 	if err != nil || !basis.Gross.IsPositive() {
 		return "", decimal.Zero, err
 	}
-	if basis.Quota <= 0 || basis.Returned < 0 || quota > basis.Quota-basis.Returned {
-		return "", decimal.Zero, fmt.Errorf("refund event %d exceeds commission basis of charge %d", refund.Id, spend.Id)
+	delta, err := basis.refund(*spend, quota)
+	if err != nil {
+		return "", decimal.Zero, err
+	}
+	return basis.TradeNo, delta, saveReferralBasisTx(tx, spend.Id, basis)
+}
+
+func referralRefundSpendTx(tx *gorm.DB, refund model.AdtyOperatingPrincipalEvent, key string) (*model.AdtyOperatingPrincipalEvent, error) {
+	if strings.HasPrefix(key, "violation:") {
+		return nil, nil // moderation fees never earned commission
+	}
+	var spend model.AdtyOperatingPrincipalEvent
+	res := tx.Where("event_type = ? AND operation_key = ? AND direction = 'spend' AND user_id = ? AND site_id = ?", model.AdtyPrincipalEventTypeConsume, key, refund.UserId, refund.SiteId).Take(&spend)
+	if errors.Is(res.Error, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("%w: refund event %d original charge %s: %w", errReferralRefundNeedsReview, refund.Id, key, res.Error)
+	}
+	if res.Error != nil {
+		return nil, fmt.Errorf("refund event %d original charge %s: %w", refund.Id, key, res.Error)
+	}
+	return &spend, nil
+}
+
+func loadReferralSpendBasisTx(tx *gorm.DB, spend model.AdtyOperatingPrincipalEvent) (referralSpendBasis, error) {
+	if spend.Metadata == "" {
+		return historicalReferralBasisTx(tx, spend)
+	}
+	var basis referralSpendBasis
+	err := common.UnmarshalJsonStr(spend.Metadata, &basis)
+	return basis, err
+}
+
+func (basis *referralSpendBasis) refund(spend model.AdtyOperatingPrincipalEvent, quota int64) (decimal.Decimal, error) {
+	if basis.Quota <= 0 || basis.Returned < 0 || quota <= 0 || quota > basis.Quota-basis.Returned {
+		return decimal.Zero, fmt.Errorf("refund exceeds commission basis of charge %d", spend.Id)
 	}
 	scale := int32(8)
 	if spend.SiteId == 0 {
@@ -249,7 +480,7 @@ func reverseReferralSpendTx(tx *gorm.DB, refund model.AdtyOperatingPrincipalEven
 	}
 	delta := total(basis.Returned + quota).Sub(total(basis.Returned))
 	basis.Returned += quota
-	return basis.TradeNo, delta, saveReferralBasisTx(tx, spend.Id, basis)
+	return delta, nil
 }
 
 // Old postings encode their sorted event IDs in the trade number. Accept an
@@ -291,7 +522,7 @@ func historicalReferralBasisTx(tx *gorm.DB, spend model.AdtyOperatingPrincipalEv
 				continue
 			}
 			if mixed {
-				return basis, fmt.Errorf("original charge %d needs reconciliation: historical posting includes unallocated refunds", spend.Id)
+				return basis, fmt.Errorf("%w: original charge %d historical posting includes unallocated refunds", errReferralRefundNeedsReview, spend.Id)
 			}
 			basis.TradeNo = trade
 			if row.Status == model.ReferralCommissionStatusVoid && !row.OffsetAppliedUSD.IsPositive() {
@@ -313,5 +544,145 @@ func historicalReferralBasisTx(tx *gorm.DB, spend model.AdtyOperatingPrincipalEv
 			return basis, nil
 		}
 	}
-	return basis, fmt.Errorf("original charge %d needs reconciliation: no matching commission batch", spend.Id)
+	return basis, fmt.Errorf("%w: original charge %d has no matching commission batch", errReferralRefundNeedsReview, spend.Id)
+}
+
+// owner is the main affiliate ID or the subsite inviter user ID.
+func referralRefundHistoryTx(tx *gorm.DB, siteID, owner, invitee int) ([]model.ReferralCommission, error) {
+	q := tx.Where("invitee_user_id = ? AND (status <> ? OR offset_applied_usd > 0)", invitee, model.ReferralCommissionStatusVoid)
+	if siteID == 0 {
+		q = q.Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ?", model.ReferralProgramMain, model.ReferralSourceConsume, owner)
+	} else {
+		q = q.Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ?", model.ReferralProgramSiteInvite, siteID, owner)
+	}
+	var rows []model.ReferralCommission
+	err := q.Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
+func referralRefundCap(rows []model.ReferralCommission, siteID int) decimal.Decimal {
+	var cap decimal.Decimal
+	for _, row := range rows {
+		if row.Status != model.ReferralCommissionStatusVoid && row.Status != model.ReferralCommissionStatusClawedBack {
+			net := row.CommissionAmount
+			if siteID != 0 {
+				net = net.Sub(row.ClawedUSD)
+			}
+			cap = cap.Add(decimal.Max(decimal.Zero, net))
+		}
+		cap = cap.Add(decimal.Max(decimal.Zero, row.OffsetAppliedUSD))
+	}
+	return cap
+}
+
+// Resolve an unlinked refund's rate only after prior and precisely attributable
+// returns have been deducted. A fully exhausted relationship needs no rate.
+func unlinkedReferralRefundRate(rows []model.ReferralCommission, rate decimal.Decimal, ids []int64) (decimal.Decimal, error) {
+	for _, row := range rows {
+		if row.Rate.IsPositive() {
+			if rate.IsPositive() && !rate.Equal(row.Rate) {
+				return decimal.Zero, fmt.Errorf("%w: refund batch %v has multiple historical commission rates and no allocation evidence", errReferralRefundNeedsReview, ids)
+			}
+			rate = row.Rate
+		}
+	}
+	if !rate.IsPositive() {
+		return decimal.Zero, fmt.Errorf("%w: refund batch %v missing historical commission rate", errReferralRefundNeedsReview, ids)
+	}
+	return rate, nil
+}
+
+// Collect only fully accounted source allocations. Zero-commission spends may
+// have no stored return counter, including those settled before this upgrade.
+func returnedTeamReferralQuotaTx(tx *gorm.DB, siteID, userID int, allocated []int64) (map[string]decimal.Decimal, error) {
+	query := tx.Where("event_type = ? AND site_id = ? AND user_id = ? AND direction = 'refund' AND quota < 0",
+		model.AdtyPrincipalEventTypeConsume, siteID, userID)
+	pending := make(map[int64]bool, len(allocated))
+	for _, id := range allocated {
+		pending[id] = true
+	}
+	if len(pending) == 0 {
+		query = query.Where("settled = ?", true)
+	}
+	returned := make(map[string]decimal.Decimal)
+	var refunds []model.AdtyOperatingPrincipalEvent
+	err := query.FindInBatches(&refunds, 100, func(_ *gorm.DB, _ int) error {
+		for _, refund := range refunds {
+			if !refund.Settled && !pending[refund.Id] {
+				continue
+			}
+			sources, err := referralRefundOriginsTx(tx, refund)
+			if errors.Is(err, errReferralRefundNeedsReview) {
+				continue // An ambiguous historical refund proves no charge was returned.
+			}
+			if err != nil {
+				return err
+			}
+			unallocated := refund.Quota
+			for _, quota := range sources {
+				if quota <= 0 || unallocated > -quota {
+					return fmt.Errorf("%w: inconsistent source quantities for refund %d", errReferralRefundNeedsReview, refund.Id)
+				}
+				unallocated += quota
+			}
+			if unallocated != 0 {
+				continue
+			}
+			for key, quota := range sources {
+				returned[key] = returned[key].Add(decimal.NewFromInt(quota))
+			}
+		}
+		return nil
+	}).Error
+	return returned, err
+}
+
+// An unlinked refund may use the historical rate only if none of its possible
+// original charges lost commission eligibility at team entry.
+func checkTeamRefundOriginsTx(tx *gorm.DB, siteID, inviterID, inviteeID int, batch *referralConsumeBatch, allocated ...int64) error {
+	if batch.latestUnlinkedUS == 0 {
+		return nil
+	}
+	cutoff, err := teamReferralCutoff(tx, inviterID, inviteeID)
+	if err != nil || cutoff == 0 || batch.latestUnlinkedUS < cutoff {
+		return err
+	}
+	delivery, err := referralDeliveryTimeTx(tx)
+	if err != nil {
+		return err
+	}
+	// A later reservation cannot be the original charge. An earlier reservation
+	// that had no successful delivery before entry can be, even for async work.
+	candidates := tx.Table("adty_operating_principal_events AS e").
+		Where("e.event_type = ? AND e.site_id = ? AND e.user_id = ? AND e.direction = 'spend' AND e.quota > 0", model.AdtyPrincipalEventTypeConsume, siteID, inviteeID).
+		Where(referralPrincipalClock+" <= ?", batch.latestUnlinkedUS).
+		Where("? NOT BETWEEN 1 AND ?", delivery, cutoff-1)
+	var spends []model.AdtyOperatingPrincipalEvent
+	var returned map[string]decimal.Decimal
+	return candidates.FindInBatches(&spends, 100, func(_ *gorm.DB, _ int) error {
+		if returned == nil {
+			returned, err = returnedTeamReferralQuotaTx(tx, siteID, inviteeID, allocated)
+			if err != nil {
+				return err
+			}
+		}
+		for _, spend := range spends {
+			if returned[spend.OperationKey].Equal(decimal.NewFromInt(spend.Quota)) {
+				continue
+			}
+			if spend.Settled {
+				// A legacy posting may prove that this charge actually earned
+				// the same historical rate despite its effective delivery date.
+				basis, err := loadReferralSpendBasisTx(tx, spend)
+				if err != nil {
+					return err
+				}
+				if basis.Gross.IsPositive() {
+					continue
+				}
+			}
+			return fmt.Errorf("%w: refund batch %v may return charge %d excluded by team entry", errReferralRefundNeedsReview, batch.ids, spend.Id)
+		}
+		return nil
+	}).Error
 }

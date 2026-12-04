@@ -23,7 +23,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { formatUsd } from '@/lib/money-bigint'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { availableWithdrawalTargets } from '../lib/labels'
+import { useWithdrawalIntent } from '../shared/use-withdrawal-intent'
 import type { ReferralProfile } from '../types'
 
 type StatItem = {
@@ -71,8 +74,13 @@ function StatGrid(props: { items: StatItem[]; testId: string }) {
 /** Funnel (clicks, sign-ups, paying, earned) and the commission account balances. */
 export function ReferralStats(props: {
   profile: ReferralProfile
+  historical?: boolean
   onWithdraw: () => void
 }) {
+  const { saved } = useWithdrawalIntent('/api/user/referral/withdrawals', 0)
+  const allowBalance = useAuthStore(
+    (state) => !state.auth.user?.is_team_employee
+  )
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n?.resolvedLanguage || i18n?.language)
   const funnel = props.profile.funnel
@@ -92,28 +100,34 @@ export function ReferralStats(props: {
       ? parsedPendingNegative
       : 0
   const canWithdraw =
-    props.profile.enabled &&
+    (props.historical || props.profile.enabled) &&
     props.profile.affiliate.status !== 'disabled' &&
     props.profile.affiliate.withdrawal_enabled &&
+    availableWithdrawalTargets(props.profile, allowBalance).length > 0 &&
     withdrawableAmount > 0
 
   return (
     <div className='flex flex-col gap-4'>
-      <StatGrid
-        testId='referral-funnel'
-        items={[
-          { label: t('Clicks'), value: formatNumber(funnel.clicks, locale) },
-          { label: t('Sign-ups'), value: formatNumber(funnel.signups, locale) },
-          {
-            label: t('Paying users'),
-            value: formatNumber(funnel.paying, locale),
-          },
-          {
-            label: t('Total commission'),
-            value: formatUsd(Number(funnel.earned), locale),
-          },
-        ]}
-      />
+      {!props.historical && (
+        <StatGrid
+          testId='referral-funnel'
+          items={[
+            { label: t('Clicks'), value: formatNumber(funnel.clicks, locale) },
+            {
+              label: t('Sign-ups'),
+              value: formatNumber(funnel.signups, locale),
+            },
+            {
+              label: t('Paying users'),
+              value: formatNumber(funnel.paying, locale),
+            },
+            {
+              label: t('Total commission'),
+              value: formatUsd(Number(funnel.earned), locale),
+            },
+          ]}
+        />
+      )}
       <div className='flex items-center justify-between'>
         <h2 className='text-[15px] font-semibold tracking-tight'>
           {t('Commission account')}
@@ -121,10 +135,10 @@ export function ReferralStats(props: {
         <Button
           variant='brand'
           size='sm'
-          disabled={!canWithdraw}
+          disabled={!canWithdraw && !saved}
           onClick={props.onWithdraw}
         >
-          {t('Withdraw')}
+          {!canWithdraw && saved ? t('Check previous request') : t('Withdraw')}
         </Button>
       </div>
       <StatGrid
@@ -132,8 +146,12 @@ export function ReferralStats(props: {
         items={[
           {
             label: t('Current hour estimate'),
-            value: formatUsd(pendingHourUsd, locale),
-            hint: t('Settled hourly on the hour'),
+            value: props.profile.pending_hour_needs_review
+              ? t('Needs review')
+              : formatUsd(pendingHourUsd, locale),
+            hint: props.profile.pending_hour_needs_review
+              ? undefined
+              : t('Settled hourly on the hour'),
           },
           {
             label: t('Pending / Held'),

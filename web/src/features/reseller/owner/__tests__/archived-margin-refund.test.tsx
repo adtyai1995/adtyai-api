@@ -58,6 +58,9 @@ vi.mock('../api', async () => {
     getArchivedOwnerWallets: vi.fn(),
     getSiteWithdrawRules: vi.fn(),
     getSiteMarginRefunds: vi.fn(),
+    getSiteWithdrawalQuote: vi.fn(),
+    getSiteWithdrawals: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    createSiteWithdrawal: vi.fn(),
     createSiteMarginRefund: vi.fn(),
     cancelSiteMarginRefund: vi.fn(),
   }
@@ -102,10 +105,11 @@ function renderWithQuery(ui: ReactNode) {
       mutations: { retry: false },
     },
   })
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+  render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+  return client
 }
 
-describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refresh', () => {
+describe('ArchivedAccountsPanel margin refund idempotency and quote_changed refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useAuthStore.setState((prev) => ({
@@ -134,6 +138,8 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
     vi.mocked(getOwnerEarnings).mockResolvedValue({
       balances: {
         pending_usd: '0',
+        maturing_usd: '18.75',
+        next_unlock_at: 1_900_000_000,
         available_usd: '0',
         frozen_usd: '0',
         withdrawn_usd: '0',
@@ -176,8 +182,8 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
     vi.mocked(getSiteWithdrawRules).mockResolvedValue({
       configured: true,
       min_usd: '10',
-      fee_usd: '1',
-      usdt_usd_rate: '1.00',
+      networks: ['TRC20', 'BEP20'],
+      usdt_network_fees: { TRC20: '1' },
       methods: ['usdt'],
     })
     vi.mocked(getSiteMarginRefunds).mockResolvedValue({
@@ -188,10 +194,11 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     useAuthStore.getState().auth.reset()
   })
 
-  it('caches draft idempotency key across retries, rotates on 409, and refreshes rules on rate_changed', async () => {
+  it('caches draft idempotency key across retries, rotates on 409, and refreshes rules on quote_changed', async () => {
     const validTrc20 = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'
     renderWithQuery(<ArchivedAccountsPanel />)
 
@@ -201,9 +208,13 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
       await screen.findByText('Post-close arbitration deduction')
     ).toBeTruthy()
     fireEvent.change(addressInput, { target: { value: validTrc20 } })
+    const confirm = screen.getByRole('checkbox')
+    fireEvent.click(confirm)
     const submitBtn = screen.getByRole('button', {
       name: 'Request full USDT margin refund',
     })
+
+    expect(await screen.findByText('499 USDT')).toBeTruthy()
 
     // 1. User cancels verification -> retrying with same inputs must reuse idempotency key
     verifyMock.mockResolvedValueOnce(null)
@@ -235,21 +246,24 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
       vi.mocked(createSiteMarginRefund).mock.calls[0][0].idempotencyKey
     ).toBe(key1)
 
-    // 3. After 409, key rotates; server responds with rate_changed -> rules refetched & key rotates again
+    // 3. After 409, key rotates; server responds with quote_changed -> rules refetched & key rotates again
     const rulesCallsBefore = vi.mocked(getSiteWithdrawRules).mock.calls.length
+    vi.mocked(getArchivedOwnerWallets).mockResolvedValueOnce([
+      { id: 702, kind: 'margin', balance: '510', frozen_usd: '0' },
+    ])
     vi.mocked(getSiteWithdrawRules).mockResolvedValueOnce({
       configured: true,
       min_usd: '10',
-      fee_usd: '1',
-      usdt_usd_rate: '0.99',
+      networks: ['TRC20'],
+      usdt_network_fees: { TRC20: '2' },
       methods: ['usdt'],
     })
     verifyMock.mockResolvedValueOnce('proof-2')
     vi.mocked(createSiteMarginRefund).mockRejectedValueOnce(
       createServerError({
         success: false,
-        code: 'rate_changed',
-        message: 'The exchange rate has changed. Confirm the new amount',
+        code: 'quote_changed',
+        message: 'Withdrawal quote changed. Confirm the updated amount.',
       })
     )
     fireEvent.click(submitBtn)
@@ -262,13 +276,20 @@ describe('ArchivedAccountsPanel margin refund idempotency and rate_changed refre
       expect(getSiteWithdrawRules).toHaveBeenCalledTimes(rulesCallsBefore + 1)
     )
 
-    // 4. Submit again after rate refresh -> uses new rate 0.99 and a fresh idempotency key
+    // Confirm the revised fee and payout with a fresh idempotency key.
+    await screen.findByText('508 USDT')
+    expect((submitBtn as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(confirm)
     verifyMock.mockResolvedValueOnce('proof-3')
-    vi.mocked(createSiteMarginRefund).mockResolvedValueOnce({ id: 99 } as never)
+    vi.mocked(createSiteMarginRefund).mockResolvedValueOnce({
+      id: 99,
+    } as never)
     fireEvent.click(submitBtn)
     await waitFor(() => expect(createSiteMarginRefund).toHaveBeenCalledTimes(3))
     const finalCall = vi.mocked(createSiteMarginRefund).mock.calls[2][0]
-    expect(finalCall.expected_rate).toBe('0.99')
+    expect(finalCall.expected_fee).toBe('2')
+    expect(finalCall.expected_payout).toBe('508')
+    expect(verifyMock.mock.calls.at(-1)?.[2].expected_payout).toBe('508')
     expect(finalCall.idempotencyKey).not.toBe(key2)
   })
 })

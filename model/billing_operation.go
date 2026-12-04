@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -153,8 +154,12 @@ type AdtySiteEarningEvent struct {
 	Day                  string  `json:"day" gorm:"type:varchar(16);index"`
 	HourSlot             string  `json:"hour_slot" gorm:"type:varchar(48);index"`
 	Projected            bool    `json:"projected"`
-	SettledAt            int64   `json:"settled_at" gorm:"not null;default:0;index"`
-	CreatedAt            int64   `json:"created_at" gorm:"autoCreateTime;index"`
+	// The actual wallet posting determines the unlock date. Refunds can trace
+	// only the credited part of this sale which has not already been reversed.
+	SpreadUnlockAt      int64           `json:"-" gorm:"not null;default:0"`
+	SpreadRefundableUSD decimal.Decimal `json:"-" gorm:"type:decimal(28,8);not null;default:0"`
+	SettledAt           int64           `json:"settled_at" gorm:"not null;default:0;index"`
+	CreatedAt           int64           `json:"created_at" gorm:"autoCreateTime;index"`
 }
 
 func (AdtySiteEarningEvent) TableName() string { return "adty_site_earning_events" }

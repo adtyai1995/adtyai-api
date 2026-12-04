@@ -82,7 +82,7 @@ describe('channel-status helpers', () => {
     expect(card.status).toBe('unknown')
   })
 
-  it('computes aggregate health priority as disrupted > degraded > operational > unknown', () => {
+  it('computes aggregate health from the latest probe results', () => {
     const makeCard = (
       groupId: string,
       statusLabel: 'up' | 'degraded' | 'down' | 'unknown'
@@ -96,7 +96,13 @@ describe('channel-status helpers', () => {
           heartbeats:
             statusLabel === 'unknown'
               ? []
-              : [{ status: 1, time: '2026-11-25 03:00:00', ping: 200 }],
+              : [
+                  {
+                    status: statusLabel === 'up' ? 1 : 0,
+                    time: '2026-11-25 03:00:00',
+                    ping: 200,
+                  },
+                ],
         },
         0,
         (id) => id
@@ -106,12 +112,12 @@ describe('channel-status helpers', () => {
     expect(computeAggregateHealth([makeCard('a', 'unknown')])).toBe('unknown')
     expect(
       computeAggregateHealth([makeCard('a', 'up'), makeCard('b', 'unknown')])
-    ).toBe('operational')
+    ).toBe('unknown')
     expect(
-      computeAggregateHealth([makeCard('a', 'up'), makeCard('b', 'degraded')])
-    ).toBe('degraded')
+      computeAggregateHealth([makeCard('a', 'up'), makeCard('b', 'down')])
+    ).toBe('partial')
     expect(
-      computeAggregateHealth([makeCard('a', 'degraded'), makeCard('b', 'down')])
+      computeAggregateHealth([makeCard('a', 'down'), makeCard('b', 'down')])
     ).toBe('disrupted')
   })
 
@@ -134,10 +140,10 @@ describe('channel-status helpers', () => {
         platform: 'openai',
         groupRatio: 0.04,
         uptime: 0.85,
-        avgPingMs: 1200,
+        avgPingMs: null,
         cacheHitRate: 72.5,
         statusLabel: 'degraded',
-        heartbeats: [{ status: 2, time: '2026-11-25 03:00:00', ping: 1200 }],
+        heartbeats: [],
       },
       {
         groupId: 'c',
@@ -145,7 +151,7 @@ describe('channel-status helpers', () => {
         platform: 'openai',
         groupRatio: null,
         uptime: 0.5,
-        avgPingMs: null,
+        avgPingMs: 1200,
         cacheHitRate: 40,
         statusLabel: 'down',
         heartbeats: [{ status: 0, time: '2026-11-25 03:00:00', ping: null }],
@@ -161,15 +167,15 @@ describe('channel-status helpers', () => {
     ).toEqual(['a', 'b', 'c'])
     expect(
       sortChannelCards(cards, 'avgPingMs', 'asc').map((c) => c.groupId)
-    ).toEqual(['b', 'a', 'c'])
+    ).toEqual(['c', 'a', 'b'])
     expect(
       sortChannelCards(cards, 'avgPingMs', 'desc').map((c) => c.groupId)
-    ).toEqual(['a', 'b', 'c'])
+    ).toEqual(['a', 'c', 'b'])
     expect(
       sortChannelCards(cards, 'status', 'asc').map((c) => c.groupId)
-    ).toEqual(['a', 'b', 'c'])
+    ).toEqual(['a', 'c', 'b'])
     expect(
       sortChannelCards(cards, 'status', 'desc').map((c) => c.groupId)
-    ).toEqual(['c', 'b', 'a'])
+    ).toEqual(['c', 'a', 'b'])
   })
 })

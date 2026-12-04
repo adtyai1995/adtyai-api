@@ -1046,7 +1046,7 @@ func TestPartnerV2RootMarginDebitWithdrawFloorAndCrossSiteRisk(t *testing.T) {
 	assert.True(t, siteBAfter.TierCostFactor.Equal(decimal.RequireFromString("0.9")))
 
 	// 2. Active-site withdrawal margin floor check & partner_payout_overlap anomaly detection.
-	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", FeeUSD: "1", USDTUSDRate: "1"}, 1)
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"}}, 1)
 	require.NoError(t, err)
 
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
@@ -1060,7 +1060,7 @@ func TestPartnerV2RootMarginDebitWithdrawFloorAndCrossSiteRisk(t *testing.T) {
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteC.Id, OwnerID: 503, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "wd-c-low-margin",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(49)), IdempotencyKey: "wd-c-low-margin",
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Margin balance is below your current site level requirement")
@@ -1072,7 +1072,7 @@ func TestPartnerV2RootMarginDebitWithdrawFloorAndCrossSiteRisk(t *testing.T) {
 	wdC, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteC.Id, OwnerID: 503, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "wd-c-ok",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(49)), IdempotencyKey: "wd-c-ok",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, wdC)
@@ -1084,7 +1084,7 @@ func TestPartnerV2RootMarginDebitWithdrawFloorAndCrossSiteRisk(t *testing.T) {
 	wdA, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteA.Id, OwnerID: 501, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "wd-a-overlap",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(49)), IdempotencyKey: "wd-a-overlap",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, wdA)
@@ -1180,9 +1180,8 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	require.NoError(t, db.Create(&refOwner).Error)
 
 	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
-		MinUSD:      "10",
-		FeeUSD:      "1",
-		USDTUSDRate: "1",
+		MinUSD:   "10",
+		Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"},
 	}, root.Id)
 	require.NoError(t, err)
 
@@ -1281,13 +1280,15 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	// 4. Tiered partner referral rate (Starlight = 2%), 7-day freeze & idempotent release on PG18.
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	h1Start := time.Now().In(loc).Add(time.Hour).Truncate(time.Hour)
+	postingTime := h1Start.Add(65 * time.Minute)
+	db.Config.NowFunc = func() time.Time { return postingTime }
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey: "pg18-b-h1", RootOperationKey: "pg18-b-h1",
 		SiteId: siteB.Id, SiteOwnerUserId: siteB.OwnerUserId, UserId: custB.Id,
 		Day: h1Start.Format("2006-01-02"), Quota: int(1200 * oneUSD), Markup: 1.2, CostFactor: 0.8,
 		CreatedAt: h1Start.Add(15 * time.Minute).Unix(),
 	}).Error)
-	_, err = RunAdtyHourlySettlement(h1Start.Add(65 * time.Minute))
+	_, err = RunAdtyHourlySettlement(postingTime)
 	require.NoError(t, err)
 
 	var pRow model.ReferralCommission
@@ -1297,10 +1298,11 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	assert.True(t, pRow.CommissionAmount.Equal(decimal.NewFromInt(20)), "2%% of 1000 supply cost = 20, got %s", pRow.CommissionAmount)
 
 	// Release after 7 days credits site A earnings wallet idempotently on PG18.
-	relCount, err := ReleaseAdtySitePartnerCommissions(h1Start.Add(65*time.Minute + 7*24*time.Hour + time.Minute).Unix())
+	postingTime = postingTime.Add(7*24*time.Hour + time.Minute)
+	relCount, err := ReleaseAdtySitePartnerCommissions(postingTime.Unix())
 	require.NoError(t, err)
 	assert.Equal(t, 1, relCount)
-	relCountAgain, err := ReleaseAdtySitePartnerCommissions(h1Start.Add(65*time.Minute + 7*24*time.Hour + 2*time.Minute).Unix())
+	relCountAgain, err := ReleaseAdtySitePartnerCommissions(postingTime.Add(time.Minute).Unix())
 	require.NoError(t, err)
 	assert.Equal(t, 0, relCountAgain)
 
@@ -1326,13 +1328,11 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	}).Error)
 	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletMargin).
 		Update("required_balance", decimal.NewFromInt(300)).Error)
-	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletEarnings).
-		Update("balance", decimal.NewFromInt(100)).Error)
 	sharedAddr := "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteB.Id, OwnerID: siteB.OwnerUserId, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "pg18-wd-blocked",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(49)), IdempotencyKey: "pg18-wd-blocked",
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Margin balance is below your current site level requirement")
@@ -1343,13 +1343,13 @@ func TestPartnerV2PG18RealDatabaseEndToEndAcceptance(t *testing.T) {
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteB.Id, OwnerID: siteB.OwnerUserId, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "pg18-wd-b-ok",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(49)), IdempotencyKey: "pg18-wd-b-ok",
 	})
 	require.NoError(t, err)
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: siteA.Id, OwnerID: siteA.OwnerUserId, AmountUSD: decimal.NewFromInt(16),
 		Method: "usdt", Network: "TRC20", AccountNo: sharedAddr,
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "pg18-wd-a-overlap",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(15)), IdempotencyKey: "pg18-wd-a-overlap",
 	})
 	require.NoError(t, err)
 	var overlap model.AdtyAnomalyDisposition

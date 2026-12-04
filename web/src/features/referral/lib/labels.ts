@@ -115,17 +115,17 @@ export function withdrawTargetAvailable(
   }
   if (profile.min_withdraw_usd === null) return false
   if (target === 'usdt') {
-    if (profile.usdt_withdraw_fee === null) return false
     return availableUsdtNetworks(profile.withdraw_usdt_networks).length > 0
   }
   return profile.cny_rate !== ''
 }
 
-/** Active targets shown to the promoter (balance is always first; external methods only if enabled). */
+/** Active targets for this account, including its personal wallet when usable. */
 export function availableWithdrawalTargets(
-  profile: ReferralProfile
+  profile: ReferralProfile,
+  allowBalance = true
 ): ActiveWithdrawalAccountType[] {
-  const targets: ActiveWithdrawalAccountType[] = ['balance']
+  const targets: ActiveWithdrawalAccountType[] = allowBalance ? ['balance'] : []
   if (withdrawTargetAvailable(profile, 'usdt')) targets.push('usdt')
   if (withdrawTargetAvailable(profile, 'alipay')) targets.push('alipay')
   return targets

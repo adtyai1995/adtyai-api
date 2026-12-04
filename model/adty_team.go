@@ -21,6 +21,8 @@ const (
 
 // AdtyTeam is one shared-balance team on the main site or a subsite.
 type AdtyTeam struct {
+	ReferralClockUS   int64           `json:"-" gorm:"->;column:referral_clock_us;not null;default:0"`
+	ReferralCutoffAt  int64           `json:"-" gorm:"autoCreateTime"`
 	CreateKey         *string         `json:"-" gorm:"uniqueIndex;type:varchar(64)"`
 	CreateFingerprint string          `json:"-" gorm:"type:varchar(64)"`
 	Id                int64           `json:"id"`
@@ -42,6 +44,8 @@ func (AdtyTeam) TableName() string { return "adty_teams" }
 // ux_adty_team_members_one_active_user additionally guarantees at most one active
 // row per user across teams. Left history is outside that index.
 type AdtyTeamMember struct {
+	ReferralClockUS     int64  `json:"-" gorm:"->;column:referral_clock_us;not null;default:0"`
+	ReferralCutoffAt    int64  `json:"-" gorm:"autoCreateTime"`
 	Id                  int64  `json:"id"`
 	TeamId              int64  `json:"team_id" gorm:"uniqueIndex:idx_adty_team_member,priority:1"`
 	UserId              int    `json:"user_id" gorm:"uniqueIndex:idx_adty_team_member,priority:2;index"`
@@ -54,6 +58,31 @@ type AdtyTeamMember struct {
 }
 
 func (AdtyTeamMember) TableName() string { return "adty_team_members" }
+
+// Existing team identities stop earning at rollout. New rows store their own
+// first participation time; closing or reactivating a team leaves it intact.
+func backfillTeamReferralCutoffs(db *gorm.DB, at int64) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		cutoffUS := at * 1_000_000
+		if db.Dialector.Name() == "postgres" {
+			if err := installReferralInsertClocks(tx); err != nil {
+				return err
+			}
+			if err := tx.Raw("SELECT adty_referral_clock_us()").Scan(&cutoffUS).Error; err != nil {
+				return err
+			}
+		}
+		for _, table := range []string{(AdtyTeam{}).TableName(), (AdtyTeamMember{}).TableName()} {
+			// Rollout applies only to identities already present. The insert
+			// triggers also timestamp old writers before they can join this set.
+			if err := tx.Table(table).Where("referral_cutoff_at IS NULL OR referral_cutoff_at = 0").
+				Updates(map[string]any{"referral_cutoff_at": cutoffUS / 1_000_000, "referral_clock_us": cutoffUS}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 // AdtyTeamLedger records shared-balance credits and spends
 // (stored in unified adty_balance_ledgers with owner_type='team', owner_id=team_id).

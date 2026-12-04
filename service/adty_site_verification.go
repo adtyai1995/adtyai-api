@@ -27,19 +27,19 @@ const (
 
 // 站长敏感操作的种类。
 const (
-	AdtySiteOwnerActionPricing          = "pricing"       // target：0 是全站定价，否则是客户 id
-	AdtySiteOwnerActionBonus            = "bonus"         // target：站点 id
-	AdtySiteOwnerActionDomain           = "domain.delete" // target：自定义域名 id
-	AdtySiteOwnerActionSender           = "sender.delete" // target：站点 id
-	AdtySiteOwnerActionMailConfig       = "mail.config"   // target：站点 id
-	AdtySiteOwnerActionAuthConfig       = "auth.config"   // target：站点 id
-	AdtySiteOwnerActionStaffCreate      = "staff.create"  // target: site ID
-	AdtySiteOwnerActionStaffUpdate      = "staff.update"  // target: membership ID
-	AdtySiteOwnerActionStaffPassword    = "staff.password"
-	AdtySiteOwnerActionStaffDelete      = "staff.delete"
-	AdtySiteOwnerActionVoucherIssue     = "voucher.issue"     // target: site ID
-	AdtySiteOwnerActionVoucherFreeze    = "voucher.freeze"    // target: voucher ID
-	AdtySiteOwnerActionVoucherCancel    = "voucher.cancel"    // target: voucher ID
+	AdtySiteOwnerActionPricing                  = "pricing"       // target：0 是全站定价，否则是客户 id
+	AdtySiteOwnerActionBonus                    = "bonus"         // target：站点 id
+	AdtySiteOwnerActionDomain                   = "domain.delete" // target：自定义域名 id
+	AdtySiteOwnerActionSender                   = "sender.delete" // target：站点 id
+	AdtySiteOwnerActionMailConfig               = "mail.config"   // target：站点 id
+	AdtySiteOwnerActionAuthConfig               = "auth.config"   // target：站点 id
+	AdtySiteOwnerActionStaffCreate              = "staff.create"  // target: site ID
+	AdtySiteOwnerActionStaffUpdate              = "staff.update"  // target: membership ID
+	AdtySiteOwnerActionStaffPassword            = "staff.password"
+	AdtySiteOwnerActionStaffDelete              = "staff.delete"
+	AdtySiteOwnerActionVoucherIssue             = "voucher.issue"                // target: site ID
+	AdtySiteOwnerActionVoucherFreeze            = "voucher.freeze"               // target: voucher ID
+	AdtySiteOwnerActionVoucherCancel            = "voucher.cancel"               // target: voucher ID
 	AdtySiteOwnerActionCustomerPassword         = "customer.password"            // target: customer user ID
 	AdtySiteOwnerActionWithdrawalCreate         = "withdrawal.create"            // target: site ID
 	AdtySiteOwnerActionMarginRefundCreate       = "margin_refund.create"         // target: site ID
@@ -90,7 +90,9 @@ type AdtyOwnerWithdrawalDigestInput struct {
 	AccountNo      string `json:"account_no"`
 	AccountName    string `json:"account_name"`
 	QRImageURL     string `json:"qr_image_url,omitempty"`
-	ExpectedRate   string `json:"expected_rate"`
+	ExpectedRate   string `json:"expected_rate,omitempty"`
+	ExpectedPayout string `json:"expected_payout,omitempty"`
+	ExpectedFee    string `json:"expected_fee,omitempty"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
@@ -156,6 +158,18 @@ func normalizeAdtyOwnerWithdrawalDigestInput(in AdtyOwnerWithdrawalDigestInput) 
 	if d, err := common.ParseBoundedDecimalString(rate, 12, 8); err == nil {
 		rate = d.String()
 	}
+	// Legacy proofs included the expected rate alone, even when the request also carried a payout.
+	fee := strings.TrimSpace(in.ExpectedFee)
+	if d, err := common.ParseBoundedDecimalString(fee, 12, 8); err == nil {
+		fee = d.String()
+	}
+	payout := ""
+	if rate == "" || fee != "" {
+		payout = strings.TrimSpace(in.ExpectedPayout)
+		if d, err := common.ParseBoundedDecimalString(payout, 12, 8); err == nil {
+			payout = d.String()
+		}
+	}
 	method := strings.ToLower(strings.TrimSpace(in.Method))
 	network := ""
 	if method == "usdt" {
@@ -176,6 +190,7 @@ func normalizeAdtyOwnerWithdrawalDigestInput(in AdtyOwnerWithdrawalDigestInput) 
 		AccountName:    strings.TrimSpace(in.AccountName),
 		QRImageURL:     qrImageURL,
 		ExpectedRate:   rate,
+		ExpectedPayout: payout, ExpectedFee: fee,
 		IdempotencyKey: strings.TrimSpace(in.IdempotencyKey),
 	}
 }

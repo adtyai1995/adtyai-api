@@ -41,8 +41,8 @@ import {
 type SiteWithdrawRules = {
   configured: boolean
   min_usd?: string
-  fee_usd?: string
-  usdt_usd_rate?: string
+  networks: string[]
+  usdt_network_fees: Record<string, string>
   methods: string[]
 }
 
@@ -76,13 +76,15 @@ export async function getSiteWithdrawRules(
 export async function getSiteWithdrawalQuote(
   amount: string,
   method: string,
+  network: string,
   siteId?: number
 ) {
-  const res = await api.get<ApiResponse<{ payout_amount: string }>>(
-    `${BASE}/withdrawals/rules`,
-    { params: { ...archivedQuery(siteId), amount_usd: amount, method } }
-  )
-  return requireServerSuccess(res.data).data.payout_amount
+  const res = await api.get<
+    ApiResponse<{ network: string; fee_usd: string; payout_amount: string }>
+  >(`${BASE}/withdrawals/rules`, {
+    params: { ...archivedQuery(siteId), amount_usd: amount, method, network },
+  })
+  return requireServerSuccess(res.data).data
 }
 
 export async function getSiteWithdrawals(
@@ -114,8 +116,8 @@ export async function createSiteWithdrawal(
     account_no: string
     account_name: string
     qr_image_url?: string
-    expected_payout?: string
-    expected_rate: string
+    expected_fee: string
+    expected_payout: string
     idempotencyKey: string
   },
   siteId?: number,
@@ -131,7 +133,7 @@ export async function createSiteWithdrawal(
       account_no: body.account_no,
       account_name: body.account_name,
       qr_image_url: body.qr_image_url ?? '',
-      expected_rate: body.expected_rate,
+      expected_fee: body.expected_fee,
       expected_payout: body.expected_payout,
     },
     {
@@ -206,8 +208,8 @@ export async function createSiteMarginRefund(
     method: string
     network: string
     account_no: string
-    expected_rate: string
-    expected_payout?: string
+    expected_fee: string
+    expected_payout: string
     idempotencyKey: string
   },
   siteId?: number,
@@ -221,7 +223,7 @@ export async function createSiteMarginRefund(
       method: body.method,
       network: body.network,
       account_no: body.account_no,
-      expected_rate: body.expected_rate,
+      expected_fee: body.expected_fee,
       expected_payout: body.expected_payout,
     },
     {

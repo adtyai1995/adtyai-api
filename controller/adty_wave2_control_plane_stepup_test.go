@@ -524,7 +524,7 @@ func TestWave2ControlPlaneStepUp_ResellerAndWithdrawSettings(t *testing.T) {
 	}
 
 	// 5. PUT /api/adty/admin/site-withdrawals/rules
-	withdrawBody := `{"min_usd":"20","fee_usd":"1.5","usdt_usd_rate":"1"}`
+	withdrawBody := `{"min_usd":"20","networks":["TRC20"],"usdt_network_fees":{"TRC20":"1.5"}}`
 	{
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -548,9 +548,30 @@ func TestWave2ControlPlaneStepUp_ResellerAndWithdrawSettings(t *testing.T) {
 		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 		assert.Contains(t, recOK.Body.String(), `"saved":true`)
 
+		stale := httptest.NewRecorder()
+		cStale, _ := gin.CreateTestContext(stale)
+		cStale.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/site-withdrawals/rules",
+			strings.NewReader(`{"min_usd":"30","networks":["TRC20"],"expected_revision":0}`))
+		rootAuth.apply(cStale, rootAuth.issueProof(t, service.AdtyAdminWithdrawSettingsOperation()))
+		PutAdtySiteWithdrawRules(cStale)
+		require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+
 		var optCount int64
-		require.NoError(t, db.Model(&model.Option{}).Where("key LIKE ?", "adty_site_withdraw%").Count(&optCount).Error)
+		require.NoError(t, db.Model(&model.Option{}).Where("key = ?", model.AdtyStoreOptionPrefix+"site_withdraw.rules").Count(&optCount).Error)
 		assert.Greater(t, optCount, int64(0))
+
+		legacy := httptest.NewRecorder()
+		cLegacy, _ := gin.CreateTestContext(legacy)
+		cLegacy.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/site-withdrawals/rules",
+			strings.NewReader(`{"min_usd":"99","fee_usd":"3","usdt_usd_rate":"0.98"}`))
+		rootAuth.apply(cLegacy, rootAuth.issueProof(t, service.AdtyAdminWithdrawSettingsOperation()))
+		PutAdtySiteWithdrawRules(cLegacy)
+		require.Equal(t, http.StatusBadRequest, legacy.Code, legacy.Body.String())
+		assert.Contains(t, legacy.Body.String(), "1 USD = 1 USDT")
+		rules, err := service.LoadAdtySiteWithdrawRules()
+		require.NoError(t, err)
+		assert.Equal(t, "20", rules.MinUSD)
+		assert.Equal(t, "1.5", rules.USDTNetworkFees["TRC20"])
 	}
 }
 

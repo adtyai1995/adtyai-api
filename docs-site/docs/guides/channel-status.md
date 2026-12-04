@@ -6,18 +6,13 @@ Sign in to the console and open **Channel Status** in the left navigation menu (
 
 ## Reading the Channel Status Dashboard
 
-Each tracked model and channel entry displays three core health signals:
+Each group card shows the latest result for its configured primary probe in the past 24 hours. A successful probe displays **Healthy**, a failed probe displays **Abnormal**, and a dash means the group has no result.
+
+The summary in the top right includes all monitored groups visible to you, even when you filter by platform. It shows **All operational** when every group succeeds, **Partial outage** when there are both successes and failures, and **Service disruption** when every group fails. If the available results cannot establish one of those states, it shows **Insufficient probe data**.
 
 ### 1. 24-Hour Heartbeat Bars
 
-A sequence of vertical time-slice bars summarizes automated probe checks over the past 24 hours from left (oldest) to right (most recent):
-
-- **Green**: Probes succeeded within normal latency bounds.
-- **Amber / Yellow**: Partial degradation, intermittent retries, or elevated response time during that interval.
-- **Red**: Consecutive probe failures or upstream outage in that window.
-- **Gray / Empty**: No probe data recorded for that slice (for example, a newly added route).
-
-Hovering over any bar reveals the timestamp window and detailed probe metrics.
+The strip shows up to 24 recent probes in chronological order. A green bar marks a successful probe and a red bar marks a failure. Gray bars fill unused slots. Hover over a recorded probe to see its time and latency when available.
 
 ### 2. Latency Metrics
 
@@ -25,7 +20,7 @@ Latency reflects how quickly the upstream route responds during health checks. C
 
 ### 3. Success Rate
 
-Rolling success rate indicates the percentage of recent health checks that completed cleanly without upstream `5xx` errors or timeouts. For production automation and long-running agent sessions, prioritize groups with consistently high 24-hour success rates.
+Success rate is the percentage of valid probes that succeeded in the past 24 hours. A group can have a high success rate and still show **Abnormal** if its latest probe failed.
 
 ## Choosing a Concrete Model Group for Your API Key
 
@@ -46,7 +41,7 @@ On ADTY AI, every `sk-...` API key is bound to a **concrete model group** that y
 If your workload needs shift—for example, moving from a budget group to a high-throughput priority group—simply create a new API key bound to the target concrete model group (or update the key's group in the console if permitted) and update your client configuration.
 :::
 
-## Troubleshooting Degraded Routes
+## Troubleshooting Route Failures
 
 If you notice elevated latency or `502`/`503`/`504` responses in your client:
 

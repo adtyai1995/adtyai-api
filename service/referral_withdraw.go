@@ -37,9 +37,19 @@ type ReferralWithdrawalCreateInput struct {
 	AccountNo       string // USDT 地址或支付宝账号
 	AccountName     string // 收款人真实姓名（支付宝必填）
 	QRImageURL      string // 支付宝收款码（选填）
+	ExpectedUSDTFee *common.BoundedDecimal
+	ExpectedUSDTNet *common.BoundedDecimal
 	ExpectedCNYRate decimal.Decimal
 	IdempotencyKey  string
 }
+
+type ReferralUSDTFeeChanged struct {
+	Network string `json:"network"`
+	Fee     string `json:"fee"`
+	Net     string `json:"net"`
+}
+
+func (*ReferralUSDTFeeChanged) Error() string { return "fee_changed" }
 
 // ReferralRateChange 是 rate_changed 时返回给前端的新汇率。
 type ReferralRateChange struct {
@@ -156,6 +166,15 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 				return rateErr
 			}
 		}
+		if input.AccountType == model.ReferralWithdrawToUSDT {
+			// Coordinate with first insertion as well as updates of the schedule.
+			if err := lockReferralSettingsTx(tx, true); err != nil {
+				return err
+			}
+			if err := LoadMainReferralWithdrawalOptions(tx, cfg); err != nil {
+				return err
+			}
+		}
 		// R3-08: Acquire users(UserId) BEFORE referral affiliate/commission/account locks
 		// to match canonical global User -> Affiliate -> Commission -> Withdrawal -> Account order.
 		var lockedOwner model.User
@@ -204,6 +223,12 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 					sameDest = false
 				}
 			}
+			if sameDest && input.AccountType == model.ReferralWithdrawToUSDT && input.ExpectedUSDTNet != nil {
+				sameDest = requestedAmount.Sub(existingRow.FeeAmount).Round(6).Equal(input.ExpectedUSDTNet.Decimal)
+			}
+			if sameDest && input.AccountType == model.ReferralWithdrawToUSDT && input.ExpectedUSDTFee != nil {
+				sameDest = existingRow.FeeAmount.Equal(input.ExpectedUSDTFee.Decimal)
+			}
 			if !sameDest {
 				return model.ErrAdtyIdempotencyConflict
 			}
@@ -218,11 +243,14 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		}
 		switch input.AccountType {
 		case model.ReferralWithdrawToBalance:
+			if err := requirePersonalCommissionBalance(tx, input.UserId); err != nil {
+				return err
+			}
 			withdrawal.Status = model.ReferralWithdrawalStatusPaid
 			withdrawal.PaidAt = withdrawal.SubmittedAt
 		case model.ReferralWithdrawToUSDT:
 			usableMethods, usdtNetworks := cfg.UsableWithdrawConfig(false)
-			if cfg.MinWithdrawUSD == nil || cfg.USDTWithdrawFee == nil || !slices.Contains(usableMethods, adty_setting.ReferralWithdrawMethodUSDT) {
+			if cfg.MinWithdrawUSD == nil || !slices.Contains(usableMethods, adty_setting.ReferralWithdrawMethodUSDT) {
 				return ErrReferralWithdrawUnavailable
 			}
 			if !slices.Contains(usdtNetworks, normalizedNetwork) {
@@ -235,8 +263,11 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			if err != nil {
 				return err
 			}
-			fee := cfg.USDTWithdrawFee.Decimal.Round(6)
-			net := amount.Sub(fee).Round(6)
+			fee := cfg.EffectiveUSDTNetworkFees().Fee(validNetwork)
+			net := decimal.Max(amount.Sub(fee).Round(6), decimal.Zero)
+			if input.ExpectedUSDTFee == nil || !input.ExpectedUSDTFee.Equal(fee) || input.ExpectedUSDTNet == nil || !input.ExpectedUSDTNet.Equal(net) {
+				return &ReferralUSDTFeeChanged{Network: validNetwork, Fee: fee.String(), Net: net.String()}
+			}
 			if !net.IsPositive() {
 				return common.NewMessage("The amount must be larger than the network fee")
 			}

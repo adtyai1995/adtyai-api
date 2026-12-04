@@ -27,6 +27,10 @@ func writeAdtySiteWithdrawError(c *gin.Context, err error, forReview bool) {
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
 	case errors.Is(err, service.ErrAdtySiteWalletInsufficient):
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Insufficient available funds"))
+	case errors.Is(err, service.ErrAdtyWithdrawPolicyChanged):
+		common.ApiErrorStatus(c, http.StatusConflict, err)
+	case errors.Is(err, service.ErrAdtySiteWithdrawQuoteChanged):
+		common.ApiErrorStatus(c, http.StatusConflict, err, gin.H{"code": "quote_changed"})
 	case errors.Is(err, service.ErrAdtySiteWithdrawUnset):
 		common.ApiErrorT(c, "Withdrawal rules are not set")
 	case errors.Is(err, service.ErrAdtySiteWithdrawLocked):
@@ -64,12 +68,12 @@ func GetAdtySiteWithdrawRules(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Only USDT withdrawal is supported"))
 			return
 		}
-		payout, err := service.QuoteSiteWithdrawal(amount, method)
+		payout, err := service.QuoteSiteWithdrawal(amount, method, c.Query("network"))
 		if err != nil {
 			writeAdtySiteWithdrawError(c, err, false)
 			return
 		}
-		common.ApiSuccess(c, gin.H{"payout_amount": payout.String()})
+		common.ApiSuccess(c, payout)
 		return
 	}
 	GetAdtyAdminWithdrawRules(c)
@@ -175,6 +179,25 @@ func PostAdtySiteWithdrawalQR(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"url": link})
 }
 
+// Older clients bind their proof to expected_rate; newer clients bind the confirmed payout instead.
+func adtyOwnerWithdrawalConfirmation(rawRate string, payout *common.BoundedDecimal) (decimal.Decimal, *decimal.Decimal, error) {
+	var expectedPayout *decimal.Decimal
+	if payout != nil {
+		expectedPayout = &payout.Decimal
+	}
+	if rawRate != "" {
+		rate, err := common.ParseBoundedDecimalString(rawRate, 12, 8)
+		if err != nil || !rate.IsPositive() {
+			return decimal.Zero, nil, common.NewMessage("Invalid parameters")
+		}
+		return rate, expectedPayout, nil
+	}
+	if expectedPayout == nil || !expectedPayout.IsPositive() {
+		return decimal.Zero, nil, common.NewMessage("Invalid parameters")
+	}
+	return decimal.Zero, expectedPayout, nil
+}
+
 func PostAdtySiteWithdrawal(c *gin.Context) {
 	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
@@ -190,6 +213,7 @@ func PostAdtySiteWithdrawal(c *gin.Context) {
 		QRImageURL     string                 `json:"qr_image_url"`
 		ExpectedRate   string                 `json:"expected_rate"`
 		ExpectedPayout *common.BoundedDecimal `json:"expected_payout"`
+		ExpectedFee    *common.BoundedDecimal `json:"expected_fee"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -212,15 +236,10 @@ func PostAdtySiteWithdrawal(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	expected, err := common.ParseBoundedDecimalString(body.ExpectedRate, 12, 8)
+	expected, expectedPayout, err := adtyOwnerWithdrawalConfirmation(body.ExpectedRate, body.ExpectedPayout)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
-	}
-	var expectedPayout *decimal.Decimal
-	if body.ExpectedPayout != nil {
-		d := body.ExpectedPayout.Decimal
-		expectedPayout = &d
 	}
 	network := strings.ToUpper(strings.TrimSpace(body.Network))
 	accountNo := strings.TrimSpace(body.AccountNo)
@@ -232,14 +251,20 @@ func PostAdtySiteWithdrawal(c *gin.Context) {
 		"account_no":      accountNo,
 		"account_name":    "",
 		"qr_image_url":    "",
-		"expected_rate":   expected.String(),
+		"expected_rate":   body.ExpectedRate,
+		"expected_payout": expectedPayout,
+		"expected_fee":    body.ExpectedFee,
 		"idempotency_key": idempotencyKey,
 	}) {
 		return
 	}
+	var expectedFee *decimal.Decimal
+	if body.ExpectedFee != nil {
+		expectedFee = &body.ExpectedFee.Decimal
+	}
 	row, err := service.CreateAdtySiteWithdrawal(service.AdtySiteWithdrawInput{
 		SiteID: site.Id, OwnerID: c.GetInt("id"), AmountUSD: amount, Method: method, Network: network,
-		AccountNo: accountNo, AccountName: "", QRImageURL: "", ExpectedRate: expected, ExpectedPayout: expectedPayout,
+		AccountNo: accountNo, AccountName: "", QRImageURL: "", ExpectedRate: expected, ExpectedPayout: expectedPayout, ExpectedFee: expectedFee,
 		IdempotencyKey: idempotencyKey, ClientIP: c.ClientIP(),
 	})
 	if err != nil {
@@ -301,6 +326,7 @@ func PostAdtySiteMarginRefund(c *gin.Context) {
 		AccountNo      string                 `json:"account_no"`
 		ExpectedRate   string                 `json:"expected_rate"`
 		ExpectedPayout *common.BoundedDecimal `json:"expected_payout"`
+		ExpectedFee    *common.BoundedDecimal `json:"expected_fee"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -327,15 +353,10 @@ func PostAdtySiteMarginRefund(c *gin.Context) {
 		}
 		amount = parsed
 	}
-	expected, err := common.ParseBoundedDecimalString(body.ExpectedRate, 12, 8)
+	expected, expectedPayout, err := adtyOwnerWithdrawalConfirmation(body.ExpectedRate, body.ExpectedPayout)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
-	}
-	var expectedPayout *decimal.Decimal
-	if body.ExpectedPayout != nil {
-		d := body.ExpectedPayout.Decimal
-		expectedPayout = &d
 	}
 	network := strings.ToUpper(strings.TrimSpace(body.Network))
 	accountNo := strings.TrimSpace(body.AccountNo)
@@ -347,14 +368,20 @@ func PostAdtySiteMarginRefund(c *gin.Context) {
 		"account_no":      accountNo,
 		"account_name":    "",
 		"qr_image_url":    "",
-		"expected_rate":   expected.String(),
+		"expected_rate":   body.ExpectedRate,
+		"expected_payout": expectedPayout,
+		"expected_fee":    body.ExpectedFee,
 		"idempotency_key": idempotencyKey,
 	}) {
 		return
 	}
+	var expectedFee *decimal.Decimal
+	if body.ExpectedFee != nil {
+		expectedFee = &body.ExpectedFee.Decimal
+	}
 	row, err := service.CreateAdtySiteMarginRefund(service.AdtySiteWithdrawInput{
 		SiteID: site.Id, OwnerID: c.GetInt("id"), AmountUSD: amount, Method: method, Network: network,
-		AccountNo: accountNo, ExpectedRate: expected, ExpectedPayout: expectedPayout,
+		AccountNo: accountNo, ExpectedRate: expected, ExpectedPayout: expectedPayout, ExpectedFee: expectedFee,
 		IdempotencyKey: idempotencyKey, ClientIP: c.ClientIP(),
 	})
 	if err != nil {
@@ -386,15 +413,22 @@ func PutAdtySiteWithdrawRules(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
-	var body service.AdtySiteWithdrawRules
+	var body struct {
+		service.AdtySiteWithdrawRules
+		LegacyRate *common.BoundedDecimal `json:"usdt_usd_rate"`
+	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if body.LegacyRate != nil && !body.LegacyRate.Equal(decimal.NewFromInt(1)) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The site withdrawal rate is fixed at 1 USD = 1 USDT."))
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminWithdrawSettingsOperation()) == nil {
 		return
 	}
-	eventID, err := service.SaveAdtySiteWithdrawRulesWithAudit(body, c.GetInt("id"), c.ClientIP())
+	eventID, err := service.SaveAdtySiteWithdrawRulesWithAudit(body.AdtySiteWithdrawRules, c.GetInt("id"), c.ClientIP())
 	if err != nil {
 		writeAdtySiteWithdrawError(c, err, true)
 		return

@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useMemo, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -82,6 +88,21 @@ function subscribe(listener: () => void) {
   }
 }
 
+// An asynchronous quote belongs to one mounted revision of the form, even when
+// the user later reopens it or switches back to identical values.
+export function useWithdrawalDraft(fields: readonly unknown[]) {
+  const signature = JSON.stringify(fields)
+  const revision = useMemo(() => ({ signature }), [signature])
+  const current = useRef<typeof revision | null>(null)
+  useLayoutEffect(() => {
+    current.current = revision
+    return () => {
+      current.current = null
+    }
+  }, [revision])
+  return useCallback(() => current.current === revision, [revision])
+}
+
 export function useWithdrawalIntent(
   path: string,
   siteId: number,
@@ -108,6 +129,12 @@ export function useWithdrawalIntent(
   }
   const raw = useSyncExternalStore(subscribe, readRaw, () => null)
   const saved = useMemo(() => parseSavedIntent(raw), [raw])
+  const storageError = () =>
+    new Error(
+      i18next.t(
+        'This withdrawal attempt was not sent. Enable browser storage or free up space, then retry.'
+      )
+    )
   const current = (): SavedWithdrawalIntent | null =>
     parseSavedIntent(readRaw())
   const write = (value: SavedWithdrawalIntent | null) => {
@@ -115,19 +142,21 @@ export function useWithdrawalIntent(
       if (value) localStorage.setItem(slot, JSON.stringify(value))
       else localStorage.removeItem(slot)
     } catch {
-      // Ignore storage write/delete errors.
+      return false
     }
     try {
       window.dispatchEvent(new Event('withdrawal-intent'))
     } catch {
       // Ignore dispatch failures outside browser environments.
     }
+    return true
   }
   function requireScope() {
     if (
       !userId ||
       userId !== useAuthStore.getState().auth.user?.id ||
-      siteId <= 0
+      (siteId <= 0 &&
+        !(siteId === 0 && path === '/api/user/referral/withdrawals'))
     ) {
       throw new Error(i18next.t('Invalid parameters'))
     }
@@ -160,10 +189,25 @@ export function useWithdrawalIntent(
     requireScope()
     // Reserve before sending. Two tabs opening the same form share the reservation.
     const reserve = () => {
-      const previous = current()
+      let previous
+      try {
+        previous = parseSavedIntent(localStorage.getItem(slot))
+      } catch {
+        // An unreadable slot may already hold the key of a submitted withdrawal.
+        throw new Error(
+          i18next.t(
+            'Cannot check previous withdrawals. Allow storage in this browser and retry without clearing site data.'
+          )
+        )
+      }
       if (previous) return { previous, key: previous.key }
       const key = crypto.randomUUID().replaceAll('-', '').slice(0, 28)
-      write({ ...draft, key })
+      if (!write({ ...draft, key })) throw storageError()
+      const reserved = parseSavedIntent(readRaw())
+      if (!reserved) throw storageError()
+      if (reserved.key !== key) {
+        throw new Error(i18next.t('Check previous request'))
+      }
       return { previous: null, key }
     }
     const { previous, key } = navigator.locks

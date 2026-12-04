@@ -346,6 +346,7 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 		"adty_referral_setting.freeze_days":            "7",
 		"adty_referral_setting.min_withdraw_usd":       "20",
 		"adty_referral_setting.usdt_withdraw_fee":      "1.5",
+		"adty_referral_setting.usdt_network_fees":      "null",
 		"adty_referral_setting.withdraw_cny_rate":      "7.2",
 		"adty_referral_setting.withdraw_methods":       `["usdt","alipay"]`,
 		"adty_referral_setting.withdraw_usdt_networks": `["TRC20","BEP20"]`,
@@ -354,7 +355,7 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 	assert.True(t, mainOn.Enabled)
 	assert.Equal(t, "12.5", mainOn.DefaultRatePercent)
 	assert.Equal(t, "20", mainOn.MinWithdrawUSD)
-	assert.Equal(t, "1.5", mainOn.USDTWithdrawFeeUSD)
+	assert.Equal(t, common.USDTNetworkFees{"TRC20": "1.5", "BEP20": "1.5"}, mainOn.USDTNetworkFees)
 	assert.Equal(t, []string{"usdt", "alipay"}, mainOn.WithdrawMethods)
 	assert.Equal(t, []string{"TRC20", "BEP20"}, mainOn.WithdrawUSDTNetworks)
 
@@ -386,7 +387,7 @@ func TestAdtyPublicReferralInfoForSite(t *testing.T) {
 	assert.True(t, subOn.Enabled)
 	assert.Equal(t, "15", subOn.DefaultRatePercent)
 	assert.Equal(t, "10", subOn.MinWithdrawUSD)
-	assert.Equal(t, "1", subOn.USDTWithdrawFeeUSD)
+	assert.Equal(t, "1", subOn.USDTNetworkFees["XLAYER"])
 	assert.Equal(t, []string{"usdt"}, subOn.WithdrawMethods)
 	assert.Equal(t, []string{"TRC20", "XLAYER"}, subOn.WithdrawUSDTNetworks)
 

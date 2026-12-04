@@ -26,6 +26,8 @@ import {
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useAuthStore } from '@/stores/auth-store'
+
 import { LandingSections } from '..'
 import type { LandingData } from '../hooks/use-landing-data'
 import { MODEL_VENDORS } from '../model-vendors'
@@ -43,6 +45,7 @@ vi.mock('react-i18next', () => ({
 const CLOSED: LandingData = { affiliate: { open: false, rate: null } }
 
 function renderLanding(baseUrl: string, data = CLOSED) {
+  useAuthStore.getState().auth.reset('complete')
   return render(
     <LandingSections signedIn={false} baseUrl={baseUrl} data={data} />
   )

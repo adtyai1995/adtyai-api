@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import type { TopNavLink } from '@/components/layout/types'
 import { resolveDocsLink } from '@/hooks/use-docs-link'
+import { usePublicReferralEntry } from '@/hooks/use-public-referral-entry'
 import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { isPureSiteOwnerAccount, ROLE } from '@/lib/roles'
@@ -65,7 +66,6 @@ export function useTopNavLinks(): TopNavLink[] {
     user?.adty_site_owner === true || user?.adty_archived_site_owner === true
   const isPureSiteOwner = isPureSiteOwnerAccount(user)
   const isStaff = (user?.staff_site_id ?? 0) > 0
-  const isTeamEmployee = user?.is_team_employee === true
 
   const links: TopNavLink[] = []
 
@@ -134,14 +134,14 @@ export function useTopNavLinks(): TopNavLink[] {
   const isSubsite = Boolean(status?.adty_site || subsiteDocument())
   const referralEnabled =
     readReferralEnabledFromStatus(status) ?? user?.adty_referral_enabled
-  if (
+  const showReferral = usePublicReferralEntry(
     !isSubsite &&
-    !isAdmin &&
-    !isSiteOwner &&
-    !isTeamEmployee &&
-    referralEnabled === true &&
-    modules?.affiliate !== false
-  ) {
+      !isAdmin &&
+      !isSiteOwner &&
+      referralEnabled === true &&
+      modules?.affiliate !== false
+  )
+  if (showReferral) {
     links.push({
       id: 'affiliate',
       title: t('Affiliate Program'),

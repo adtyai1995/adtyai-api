@@ -117,20 +117,22 @@ func (s *AdtySite) BeforeCreate(tx *gorm.DB) error {
 }
 
 type AdtySiteMarketingPolicy struct {
-	PendingCoverageCap       *decimal.Decimal `json:"pending_coverage_cap" gorm:"type:decimal(20,8)"`
-	CancelWindowMinutes      *int64           `json:"cancel_window_minutes" gorm:"column:invite_cancel_window_minutes"`
-	ObservationDays          *int64           `json:"observation_days"`
-	CookieTTLDays            *int64           `json:"cookie_ttl_days" gorm:"column:invite_cookie_ttl_days"`
-	SelfInviteWindowDays     *int64           `json:"self_invite_window_days" gorm:"column:invite_self_invite_window_days"`
-	BatchRegisterThreshold   *int64           `json:"batch_register_threshold" gorm:"column:invite_batch_register_threshold"`
-	BatchRegisterWindowHours *int64           `json:"batch_register_window_hours" gorm:"column:invite_batch_register_window_hours"`
-	MinUSD                   *decimal.Decimal `json:"min_usd" gorm:"column:invite_withdraw_min;type:decimal(20,8)"`
-	FeeUSD                   *decimal.Decimal `json:"fee_usd" gorm:"column:invite_withdraw_fee;type:decimal(20,8)"`
-	CNYRate                  *decimal.Decimal `json:"cny_rate" gorm:"column:invite_withdraw_cny_rate;type:decimal(20,8)"`
-	WithdrawMethods          *string          `json:"-" gorm:"column:invite_withdraw_methods;type:varchar(64)"`
-	WithdrawUSDTNetworks     *string          `json:"-" gorm:"column:invite_withdraw_usdt_networks;type:varchar(128)"`
-	TrialGrantMaxUSD         *decimal.Decimal `json:"trial_grant_max_usd" gorm:"type:decimal(20,8)"`
-	TrialGrantDailyUSD       *decimal.Decimal `json:"trial_grant_daily_usd" gorm:"type:decimal(20,8)"`
+	WithdrawRevision         int64                  `json:"revision" gorm:"column:invite_withdraw_revision;not null;default:0"`
+	PendingCoverageCap       *decimal.Decimal       `json:"pending_coverage_cap" gorm:"type:decimal(20,8)"`
+	CancelWindowMinutes      *int64                 `json:"cancel_window_minutes" gorm:"column:invite_cancel_window_minutes"`
+	ObservationDays          *int64                 `json:"observation_days"`
+	CookieTTLDays            *int64                 `json:"cookie_ttl_days" gorm:"column:invite_cookie_ttl_days"`
+	SelfInviteWindowDays     *int64                 `json:"self_invite_window_days" gorm:"column:invite_self_invite_window_days"`
+	BatchRegisterThreshold   *int64                 `json:"batch_register_threshold" gorm:"column:invite_batch_register_threshold"`
+	BatchRegisterWindowHours *int64                 `json:"batch_register_window_hours" gorm:"column:invite_batch_register_window_hours"`
+	MinUSD                   *decimal.Decimal       `json:"min_usd" gorm:"column:invite_withdraw_min;type:decimal(20,8)"`
+	FeeUSD                   *decimal.Decimal       `json:"fee_usd" gorm:"column:invite_withdraw_fee;type:decimal(20,8)"`
+	CNYRate                  *decimal.Decimal       `json:"cny_rate" gorm:"column:invite_withdraw_cny_rate;type:decimal(20,8)"`
+	WithdrawMethods          *string                `json:"-" gorm:"column:invite_withdraw_methods;type:varchar(64)"`
+	USDTNetworkFees          common.USDTNetworkFees `json:"usdt_network_fees" gorm:"column:invite_usdt_network_fees;serializer:json;type:text"`
+	WithdrawUSDTNetworks     *string                `json:"-" gorm:"column:invite_withdraw_usdt_networks;type:varchar(128)"`
+	TrialGrantMaxUSD         *decimal.Decimal       `json:"trial_grant_max_usd" gorm:"type:decimal(20,8)"`
+	TrialGrantDailyUSD       *decimal.Decimal       `json:"trial_grant_daily_usd" gorm:"type:decimal(20,8)"`
 }
 
 const (

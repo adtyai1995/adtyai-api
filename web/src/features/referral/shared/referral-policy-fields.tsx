@@ -19,13 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { USDTNetworkFeeFields } from '@/components/settings/usdt-network-fee-fields'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   CASH_WITHDRAW_METHODS,
-  USDT_NETWORKS,
-  usdtNetworkLabel,
+  canonicalWithdrawNetworks,
   WITHDRAWAL_TARGET_LABELS,
   type CashWithdrawMethod,
   type UsdtNetwork,
@@ -36,18 +36,16 @@ type ReferralWithdrawMethodsFieldsProps = {
   disabled: boolean
   methods: CashWithdrawMethod[]
   networks: UsdtNetwork[]
-  usdtFee: string
+  fees: Record<string, string>
   cnyRate: string
-  usdtFeeLabel: string
   usdtChainError?: string
-  feeMissingError?: string
   cnyRateMissingError?: string
   cnyRateHint?: ReactNode
   subsectionClassName?: string
   inputClassName?: string
   onToggleMethod: (method: CashWithdrawMethod, checked: boolean) => void
-  onToggleNetwork: (network: UsdtNetwork, checked: boolean) => void
-  onUsdtFeeChange: (value: string) => void
+  onNetworksChange: (networks: UsdtNetwork[]) => void
+  onFeesChange: (fees: Record<string, string>) => void
   onCnyRateChange: (value: string) => void
 }
 
@@ -56,18 +54,16 @@ export function ReferralWithdrawMethodsFields({
   disabled,
   methods,
   networks,
-  usdtFee,
+  fees,
   cnyRate,
-  usdtFeeLabel,
   usdtChainError,
-  feeMissingError,
   cnyRateMissingError,
   cnyRateHint,
   subsectionClassName = 'border-border space-y-4 border-t pt-4',
   inputClassName = 'w-44',
   onToggleMethod,
-  onToggleNetwork,
-  onUsdtFeeChange,
+  onNetworksChange,
+  onFeesChange,
   onCnyRateChange,
 }: ReferralWithdrawMethodsFieldsProps) {
   const { t } = useTranslation()
@@ -99,49 +95,27 @@ export function ReferralWithdrawMethodsFields({
 
       {usdtEnabled && (
         <div className={subsectionClassName}>
-          <fieldset className='space-y-2'>
-            <legend className='text-sm font-medium'>
-              {t('Enabled chains')}
-            </legend>
-            <div className='flex flex-wrap gap-4'>
-              {USDT_NETWORKS.map((network) => (
-                <label
-                  key={network}
-                  className='flex items-center gap-2 text-sm'
-                >
-                  <Checkbox
-                    disabled={disabled}
-                    checked={networks.includes(network)}
-                    onCheckedChange={(checked) =>
-                      onToggleNetwork(network, checked === true)
-                    }
-                  />
-                  {usdtNetworkLabel(network)}
-                </label>
-              ))}
-            </div>
-            {usdtChainError && (
-              <p className='text-destructive text-xs'>{usdtChainError}</p>
-            )}
-          </fieldset>
-          <div className='space-y-2'>
-            <Label htmlFor={`${idPrefix}-usdt-fee`}>{usdtFeeLabel}</Label>
-            <Input
-              id={`${idPrefix}-usdt-fee`}
-              className={inputClassName}
-              disabled={disabled}
-              type='number'
-              min={0}
-              step='0.000001'
-              value={usdtFee}
-              placeholder={t('Not set')}
-              aria-invalid={Boolean(feeMissingError)}
-              onChange={(event) => onUsdtFeeChange(event.target.value)}
-            />
-            {feeMissingError && (
-              <p className='text-destructive text-xs'>{feeMissingError}</p>
-            )}
-          </div>
+          <USDTNetworkFeeFields
+            idPrefix={idPrefix}
+            networks={networks}
+            fees={fees}
+            disabled={disabled}
+            onToggleNetwork={(network, checked) =>
+              onNetworksChange(
+                canonicalWithdrawNetworks(
+                  checked
+                    ? [...networks, network]
+                    : networks.filter((item) => item !== network)
+                )
+              )
+            }
+            onFeeChange={(network, value) =>
+              onFeesChange({ ...fees, [network]: value })
+            }
+          />
+          {usdtChainError && (
+            <p className='text-destructive text-xs'>{usdtChainError}</p>
+          )}
         </div>
       )}
 

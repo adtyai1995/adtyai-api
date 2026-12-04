@@ -87,7 +87,7 @@ function renderPanel() {
   )
 }
 
-describe('WithdrawRulesPanel USDT/USD rate bounds [0.95, 1.05]', () => {
+describe('WithdrawRulesPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useAuthStore.setState((prev) => ({
@@ -102,9 +102,10 @@ describe('WithdrawRulesPanel USDT/USD rate bounds [0.95, 1.05]', () => {
       },
     }))
     getAdminWithdrawRulesMock.mockResolvedValue({
+      revision: 14,
       min_usd: '20',
-      fee_usd: '1',
-      usdt_usd_rate: '1',
+      networks: ['TRC20'],
+      usdt_network_fees: { TRC20: '1' },
     })
   })
 
@@ -113,29 +114,30 @@ describe('WithdrawRulesPanel USDT/USD rate bounds [0.95, 1.05]', () => {
     useAuthStore.getState().auth.reset()
   })
 
-  it('rejects USDT/USD rates outside [0.95, 1.05] and accepts inclusive boundary values', async () => {
+  it('saves minimum and fee without an exchange rate', async () => {
     renderPanel()
-
-    const rateInput = await screen.findByLabelText('USDT/USD rate')
-    await waitFor(() => {
-      expect((rateInput as HTMLInputElement).value).toBe('1')
-    })
-    const saveBtn = screen.getByRole('button', {
+    const min = await screen.findByLabelText('Minimum withdrawal (USD)')
+    await waitFor(() => expect((min as HTMLInputElement).value).toBe('20'))
+    expect(screen.queryByLabelText('USDT/USD rate')).toBeNull()
+    const fee = screen.getAllByRole('spinbutton')[0]
+    const save = screen.getByRole('button', {
       name: 'Save',
     }) as HTMLButtonElement
-
-    for (const invalid of ['0.9499', '1.0501', '7.2', '0']) {
-      fireEvent.change(rateInput, { target: { value: invalid } })
-      expect(saveBtn.disabled).toBe(true)
-      expect(rateInput.getAttribute('aria-invalid')).toBe('true')
-      expect(screen.getByText('Must be between 0.95 and 1.05')).toBeTruthy()
-    }
-
-    for (const valid of ['0.95', '1.0000', '1.05']) {
-      fireEvent.change(rateInput, { target: { value: valid } })
-      expect(saveBtn.disabled).toBe(false)
-      expect(rateInput.getAttribute('aria-invalid')).toBe('false')
-      expect(screen.queryByText('Must be between 0.95 and 1.05')).toBeNull()
-    }
+    fireEvent.change(fee, { target: { value: '-1' } })
+    expect(save.disabled).toBe(true)
+    fireEvent.change(fee, { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'BEP20' }))
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(saveAdminWithdrawRulesMock).toHaveBeenCalledWith(
+        {
+          expected_revision: 14,
+          min_usd: '20',
+          networks: ['TRC20', 'BEP20'],
+          usdt_network_fees: { TRC20: '0' },
+        },
+        'proof-1'
+      )
+    )
   })
 })

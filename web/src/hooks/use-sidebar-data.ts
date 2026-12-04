@@ -50,7 +50,7 @@ import {
   UsersRound,
   Wallet,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useContext, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type {
@@ -59,6 +59,7 @@ import type {
   SidebarData,
 } from '@/components/layout/types'
 import { getFirstAccessibleSiteAdminSection } from '@/features/reseller/admin/sections'
+import { ReferralEntryConfirmed } from '@/hooks/use-public-referral-entry'
 import {
   ORDER_MANAGEMENT_BADGE_KINDS,
   OWNER_TICKET_BADGE_KINDS,
@@ -74,7 +75,11 @@ import { useStatus } from '@/hooks/use-status'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { ROLE } from '@/lib/roles'
 import { readReferralEnabledFromStatus } from '@/lib/status-query'
-import { useAuthStore } from '@/stores/auth-store'
+import {
+  excludesPersonalReferrals,
+  hasTeamCommissionHistory,
+  useAuthStore,
+} from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -179,15 +184,21 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const isTeamEmployee = useAuthStore(
     (state) => state.auth.user?.is_team_employee === true
   )
+  const teamReferralExcluded = useAuthStore((state) =>
+    excludesPersonalReferrals(state.auth.user)
+  )
   const showReferral =
+    useContext(ReferralEntryConfirmed) &&
     !isAdmin &&
     !isSiteOwner &&
     !isArchivedOnlySiteOwner &&
     !isStaff &&
-    !isTeamEmployee &&
+    !teamReferralExcluded &&
     (referralEnabled || hasLegacySiteCommissions)
   const hasTeam = useAuthStore(
-    (state) => state.auth.user?.adty_has_team === true
+    (state) =>
+      state.auth.user?.adty_has_team === true ||
+      hasTeamCommissionHistory(state.auth.user)
   )
 
   return useMemo(() => {

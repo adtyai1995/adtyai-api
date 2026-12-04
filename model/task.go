@@ -74,6 +74,10 @@ type Task struct {
 	Data                  json.RawMessage `json:"data" gorm:"type:json"`
 	BillingPending        bool            `json:"-" gorm:"not null"`
 	BillingInitialPending bool            `json:"-" gorm:"not null"`
+	// PostgreSQL records the first terminal, financially confirmed transition.
+	// An unrelated update to a completed task must not change its commission eligibility.
+	ReferralFinalizedAt int64 `json:"-" gorm:"->;not null;default:0"`
+	ReferralClockUS     int64 `json:"-" gorm:"->;column:referral_clock_us;not null;default:0"`
 	// PerfSampledAt is the unix time this terminal task was counted in
 	// performance metrics. Zero means not sampled. The field can be stored on
 	// create, but GORM will not update it, so a later Select("*") update
