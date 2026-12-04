@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,4 +141,24 @@ func TestRechargeAuditRetiresManualRefundsAndKeepsTheOriginalOrder(t *testing.T)
 		w := request(GetRechargeAuditOrder, "", "RF-HISTORY")
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
+}
+
+// rules/03 §1.1: site owners and customers see an Epay order in USD only, while
+// USDT orders keep their real payable amount.
+func TestRechargeAuditOrderHidesEpayCNYFromOwnersAndCustomers(t *testing.T) {
+	epay := rechargeAuditOrder{FaceUSD: decimal.NewFromInt(10), Money: 72, HasExt: true,
+		PayAmount: decimal.NewFromInt(72), PayCurrency: "CNY", PaidAmount: decimal.NewFromInt(72), PaidCurrency: "CNY"}
+	epay.hideEpayCNY()
+	raw, err := common.Marshal(epay)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "CNY")
+	assert.NotContains(t, string(raw), "72")
+	assert.Equal(t, "10", epay.PayAmount.String())
+	assert.Equal(t, "10", epay.PaidAmount.String())
+	assert.Equal(t, 10.0, epay.Money)
+
+	usdt := rechargeAuditOrder{FaceUSD: decimal.NewFromInt(10), PayAmount: decimal.RequireFromString("10.0123"), PayCurrency: "USDT"}
+	usdt.hideEpayCNY()
+	assert.Equal(t, "10.0123", usdt.PayAmount.String())
+	assert.Equal(t, "USDT", usdt.PayCurrency)
 }

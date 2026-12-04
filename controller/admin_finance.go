@@ -464,6 +464,9 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 		if (ownerSiteID != nil || selfUserID != nil) && order.PaidSource == model.AdtyPaymentSourceManual {
 			order.PaidTxHash = ""
 		}
+		if ownerSiteID != nil || selfUserID != nil {
+			order.hideEpayCNY()
+		}
 	}
 	page.SetTotal(int(total))
 	page.SetItems(orders)
@@ -476,6 +479,22 @@ func GetAdtySelfOrders(c *gin.Context) {
 }
 
 // 充值对账（任务 3.5）：直接基于统一权威表 payment_orders，金额一律美元。
+
+// hideEpayCNY shows an Epay order to its site owner or customer in USD only.
+// rules/03 §1.1: the console hides CNY amounts and the exchange rate; finance
+// views keep them for reconciliation.
+func (o *rechargeAuditOrder) hideEpayCNY() {
+	if strings.EqualFold(o.PayCurrency, "CNY") {
+		o.PayAmount, o.PayCurrency = o.FaceUSD, "USD"
+		o.Money = o.FaceUSD.InexactFloat64()
+	}
+	if strings.EqualFold(o.PaidCurrency, "CNY") {
+		if o.PaidAmount.IsPositive() {
+			o.PaidAmount = o.FaceUSD
+		}
+		o.PaidCurrency = "USD"
+	}
+}
 
 type rechargeAuditOrder struct {
 	Business            string               `json:"business"`

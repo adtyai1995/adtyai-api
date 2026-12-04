@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -382,9 +383,18 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 				continue
 			}
 			var amt *decimal.Decimal
+			currency := ev.PaidCurrency
 			if ev.Outcome == "credited" || ev.Outcome == "replayed" {
 				v := ev.PaidAmount
 				amt = &v
+			}
+			if !isAdmin && strings.EqualFold(currency, "CNY") {
+				// rules/03 §1.1: owners and customers see the credited face value in USD only.
+				if amt != nil {
+					v := order.FaceUSD
+					amt = &v
+				}
+				currency = "USD"
 			}
 			all = append(all, adtyOrderTraceEntry{
 				Id:         ev.Id,
@@ -393,7 +403,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 				Status:     ev.Outcome,
 				Reference:  ev.EventType,
 				Amount:     amt,
-				Currency:   ev.PaidCurrency,
+				Currency:   currency,
 				CreatedAt:  ev.CreatedAt,
 				OperatorId: ev.OperatorId,
 			})
@@ -486,6 +496,9 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		}
 	}
 	enrichAdtyOrderTraceEntries(entries)
+	if !isAdmin {
+		order.hideEpayCNY()
+	}
 	common.ApiSuccess(c, gin.H{"order": order,
 		"section": section, "sections": sections, "items": entries, "total": total, "page": page.GetPage(), "page_size": page.GetPageSize()})
 }
