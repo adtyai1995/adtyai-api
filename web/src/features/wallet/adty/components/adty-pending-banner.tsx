@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsdUnits, parseUsdUnitsOrZero } from '@/lib/money-bigint'
 
 import { cancelAdtyOrder } from '../api'
 import { useNowSeconds } from '../lib/countdown'
@@ -73,7 +74,9 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
               method:
                 single.ext.method_label ||
                 t(methodLabel(single.payment_method)),
-              amount: single.ext.face_usd,
+              amount: formatUsdUnits(parseUsdUnitsOrZero(single.ext.face_usd), {
+                minFractionDigits: 2,
+              }),
               tradeNo: single.trade_no,
             })}
           </span>
@@ -118,7 +121,12 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
                 method:
                   order.ext.method_label ||
                   t(methodLabel(order.payment_method)),
-                amount: order.ext.face_usd,
+                amount: formatUsdUnits(
+                  parseUsdUnitsOrZero(order.ext.face_usd),
+                  {
+                    minFractionDigits: 2,
+                  }
+                ),
                 tradeNo: order.trade_no,
               })}
             </span>

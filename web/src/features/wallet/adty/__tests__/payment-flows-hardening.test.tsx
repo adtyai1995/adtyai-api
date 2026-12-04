@@ -361,6 +361,9 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
     expect(
       screen.getByText('You have 2 orders waiting for payment')
     ).toBeTruthy()
+    // rules/03 §1.1: front-end amounts always show two decimals.
+    expect(screen.getByText(/\$10\.00, order ORD-A/)).toBeTruthy()
+    expect(screen.getByText(/\$50\.00, order ORD-B/)).toBeTruthy()
     const resumeButtons = screen.getAllByRole('button', {
       name: 'Continue payment',
     })
@@ -380,24 +383,27 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
     })
   })
 
-  it('keeps the original order and general support link for a closed top-up', async () => {
-    getAdtyTopupHistoryMock.mockResolvedValue({
-      page: 1,
-      page_size: 10,
-      total: 1,
-      items: [makeOrder({ trade_no: 'ORD-CLOSED', status: 'refunded' })],
-    })
-    renderWithQuery(<AdtyTopupHistory />)
+  it.each(['refunded', 'closed'] as const)(
+    'keeps the original order and general support link for a top-up with status %s',
+    async (status) => {
+      getAdtyTopupHistoryMock.mockResolvedValue({
+        page: 1,
+        page_size: 10,
+        total: 1,
+        items: [makeOrder({ trade_no: 'ORD-CLOSED', status })],
+      })
+      renderWithQuery(<AdtyTopupHistory />)
 
-    expect(await screen.findByText('ORD-CLOSED')).toBeTruthy()
-    expect(screen.getByText('Order closed')).toBeTruthy()
-    expect(screen.getByText('Submit ticket')).toBeTruthy()
-    expect(screen.queryByRole('option', { name: /refund/i })).toBeNull()
-    expect(document.body.textContent).not.toMatch(/refund/i)
-    expect(
-      screen.queryByRole('button', { name: 'Continue payment' })
-    ).toBeNull()
-  })
+      expect(await screen.findByText('ORD-CLOSED')).toBeTruthy()
+      expect(screen.getByText('Order closed')).toBeTruthy()
+      expect(screen.getByText('Submit ticket')).toBeTruthy()
+      expect(screen.queryByRole('option', { name: /refund/i })).toBeNull()
+      expect(document.body.textContent).not.toMatch(/refund/i)
+      expect(
+        screen.queryByRole('button', { name: 'Continue payment' })
+      ).toBeNull()
+    }
+  )
 
   it('renders replaced filter and unexpired pending Continue/Cancel actions in AdtyTopupHistory', async () => {
     const activePending = makeOrder({ trade_no: 'ORD-OPEN' })

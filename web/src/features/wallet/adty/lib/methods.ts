@@ -52,6 +52,8 @@ export const ORDER_STATUS_LABELS: Record<AdtyOrderStatus, string> = {
   canceled: 'Canceled',
   failed: 'Failed',
   refunded: 'Order closed',
+  // Customer views receive a refunded order as the neutral closed status.
+  closed: 'Order closed',
   replaced: 'Replaced',
 }
 
@@ -65,5 +67,6 @@ export const ORDER_STATUS_VARIANTS: Record<
   canceled: 'neutral',
   failed: 'danger',
   refunded: 'neutral',
+  closed: 'neutral',
   replaced: 'neutral',
 }

@@ -61,7 +61,7 @@ import type {
 const PAGE_SIZE = 10
 const STATUS_OPTIONS = (
   Object.keys(ORDER_STATUS_LABELS) as AdtyOrderStatus[]
-).filter((status) => status !== 'refunded')
+).filter((status) => status !== 'refunded' && status !== 'closed')
 const METHOD_OPTIONS = Object.keys(METHOD_LABELS)
 
 function dateInputToUnixSeconds(

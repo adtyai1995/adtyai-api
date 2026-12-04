@@ -105,7 +105,7 @@ export function PaymentOrderStatusViews(props: PaymentOrderStatusViewsProps) {
           {t('This payment failed. Please create a new order.')}
         </p>
       )}
-      {ext && status === 'refunded' && (
+      {ext && (status === 'refunded' || status === 'closed') && (
         <p className='text-muted-foreground text-center' role='status'>
           {t('Order closed')}
         </p>

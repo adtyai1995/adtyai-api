@@ -51,6 +51,7 @@ export type AdtyOrderStatus =
   | 'canceled'
   | 'failed'
   | 'refunded'
+  | 'closed'
   | 'replaced'
 
 export type AdtyEpaySubmitForm = {

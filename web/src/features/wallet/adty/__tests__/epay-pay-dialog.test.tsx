@@ -209,6 +209,7 @@ describe('EpayPayDialog official payment logos', () => {
     ['canceled', 'This order was canceled.'],
     ['failed', 'This payment failed. Please create a new order.'],
     ['refunded', 'Order closed'],
+    ['closed', 'Order closed'],
     ['replaced', 'This order was replaced by a newer order.'],
   ] as const)(
     'renders clear status view for terminal status %s',
