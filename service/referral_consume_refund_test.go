@@ -109,6 +109,67 @@ func TestReferralRefundRoundsCumulativeOriginalCommission(t *testing.T) {
 	}
 }
 
+func TestRefundOnlyUsesConsumptionBeforeEachReturn(t *testing.T) {
+	for _, site := range []int{0, 22} {
+		t.Run(fmt.Sprint(site), func(t *testing.T) {
+			r := newReferralConsumeFixture(t, site)
+			end := time.Now().Unix()
+			r.event(t, "early-refund", -100, end-3)
+			r.event(t, "new-spend", 100, end-2)
+			r.event(t, "later-refund", -10, end-1)
+			var amount decimal.Decimal
+			var err error
+			if site == 0 {
+				amount, err = GetAdtyMainReferralPendingHourUSD(3)
+			} else {
+				amount, err = GetAdtySiteInvitePendingHourUSD(site, 11)
+			}
+			require.NoError(t, err)
+			require.Equal(t, "9", amount.String())
+			r.settle(t, end)
+			r.settle(t, end)
+			r.assertCommissions(t, 10)
+			var debt decimal.Decimal
+			require.NoError(t, r.db.Model(&model.AdtyCommissionOffset{}).Select("COALESCE(SUM(total_negative_usd),0)").Scan(&debt).Error)
+			require.Equal(t, "1", debt.String())
+		})
+	}
+}
+
+func TestReferralEstimateRoundsSameBatchUnlinkedRefundLikePosting(t *testing.T) {
+	for _, site := range []int{0, 22} {
+		t.Run(fmt.Sprint(site), func(t *testing.T) {
+			r := newReferralConsumeFixture(t, site)
+			want := decimal.New(1, -6)
+			if site != 0 {
+				require.NoError(t, model.SaveAdtySiteReferralRateTx(r.db, model.AdtySiteReferralRate{SiteId: site, Enabled: true, Rate: decimal.New(1, -3)}))
+				want = decimal.New(1, -8)
+			}
+			at := time.Now().Unix()
+			for i, e := range []struct {
+				direction string
+				quota     int64
+			}{{"spend", 3}, {"refund", -1}} {
+				require.NoError(t, r.db.Create(&model.AdtyOperatingPrincipalEvent{EventType: model.AdtyPrincipalEventTypeConsume,
+					Direction: e.direction, OperationKey: e.direction, UserId: 12, SiteId: site, Quota: e.quota, AmountUSD: decimal.New(e.quota*2, -6), CreatedAt: at - 2 + int64(i)}).Error)
+			}
+			var amount decimal.Decimal
+			var err error
+			if site == 0 {
+				amount, err = GetAdtyMainReferralPendingHourUSD(3)
+			} else {
+				amount, err = GetAdtySiteInvitePendingHourUSD(site, 11)
+			}
+			require.NoError(t, err)
+			require.True(t, amount.IsZero(), "estimated %s", amount)
+			r.settle(t, at)
+			var debt decimal.Decimal
+			require.NoError(t, r.db.Model(&model.AdtyCommissionOffset{}).Select("COALESCE(SUM(total_negative_usd),0)").Scan(&debt).Error)
+			require.True(t, want.Equal(debt), "posted clawback %s", debt)
+		})
+	}
+}
+
 func TestReferralUnlinkedRefundWithMixedHistoricalRatesStaysPending(t *testing.T) {
 	r := newReferralConsumeFixture(t, 0)
 	now := time.Now().Unix()
@@ -123,6 +184,91 @@ func TestReferralUnlinkedRefundWithMixedHistoricalRatesStaysPending(t *testing.T
 	var outstanding int64
 	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Where("operation_key = ? AND settled = ?", "old-unlinked-refund", false).Count(&outstanding).Error)
 	require.EqualValues(t, 1, outstanding)
+}
+
+func TestReferralLegacyRefundIncludesSameBatchChargeRate(t *testing.T) {
+	for _, site := range []int{0, 22} {
+		t.Run(fmt.Sprintf("site%d", site), func(t *testing.T) {
+			r := newReferralConsumeFixture(t, site)
+			at := time.Now().Unix()
+			r.event(t, "paid-at-ten", 100, at-4000)
+			r.settle(t, at-3600)
+			r.rate(t, 20)
+			r.event(t, "pending-at-twenty", 100, at-20)
+			r.event(t, "unlinked", -50, at-10)
+			var err error
+			if site == 0 {
+				_, err = GetAdtyMainReferralPendingHourUSD(3)
+			} else {
+				_, err = GetAdtySiteInvitePendingHourUSD(site, 11)
+			}
+			require.ErrorIs(t, err, errReferralRefundNeedsReview)
+			if site == 0 {
+				_, err = settleMainReferralConsumeHourTx("mixed", at, at)
+			} else {
+				_, err = settleSiteInviteConsumeHourTx("mixed", at, at, site)
+			}
+			require.ErrorIs(t, err, errReferralRefundNeedsReview)
+			r.assertCommissions(t, 10)
+		})
+	}
+}
+
+func TestReferralExactReturnCannotSpendSameBatchNewCommission(t *testing.T) {
+	for _, site := range []int{0, 22} {
+		t.Run(fmt.Sprintf("site%d", site), func(t *testing.T) {
+			r := newReferralConsumeFixture(t, site)
+			at := time.Now().Unix()
+			r.event(t, "original", 100, at-8000)
+			r.settle(t, at-7200)
+			r.event(t, "legacy-exhausts-original", -100, at-4000)
+			r.settle(t, at-3600)
+			r.event(t, "new-spend", 300, at-30)
+			r.event(t, "exact-original", -100, at-20)
+			require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Where("operation_key = ?", "exact-original").
+				Update("metadata", `{"sources":{"original":50000000}}`).Error)
+			r.event(t, "smaller-unlinked-return", -10, at-10)
+			var amount decimal.Decimal
+			var err error
+			if site == 0 {
+				amount, err = GetAdtyMainReferralPendingHourUSD(3)
+			} else {
+				amount, err = GetAdtySiteInvitePendingHourUSD(site, 11)
+			}
+			require.NoError(t, err)
+			// New gross 30, previously outstanding debt 10, new unlinked clawback 1.
+			require.Equal(t, "19", amount.String())
+			r.settle(t, at)
+			var total decimal.Decimal
+			require.NoError(t, r.db.Model(&model.AdtyCommissionOffset{}).Select("COALESCE(SUM(total_negative_usd), 0)").Scan(&total).Error)
+			require.Equal(t, "11", total.String())
+		})
+	}
+}
+
+func TestPG18SiteReferralProfileShowsUnresolvedRefundWithoutHidingAccount(t *testing.T) {
+	r := seedReferralConsumeFixture(t, openIsolatedServicePG18DB(t), 22)
+	now := time.Now().Unix()
+	r.event(t, "first", 100, now-9000)
+	r.settle(t, now-8000)
+	r.rate(t, 20)
+	r.event(t, "second", 100, now-7000)
+	r.settle(t, now-6000)
+	r.event(t, "unlinked-refund", -50, now-10)
+
+	profile, err := GetAdtySiteCustomerReferralProfile(11)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, profile.InvitedCount)
+	data, err := common.Marshal(profile)
+	require.NoError(t, err)
+	var response map[string]any
+	require.NoError(t, common.Unmarshal(data, &response))
+	require.Equal(t, true, response["pending_hour_needs_review"])
+	require.NotContains(t, response, "pending_hour_usd")
+	r.assertCommissions(t, 30)
+	var refund model.AdtyOperatingPrincipalEvent
+	require.NoError(t, r.db.Where("operation_key = ?", "unlinked-refund").Take(&refund).Error)
+	require.False(t, refund.Settled)
 }
 
 func TestPG18ReferralConcurrentDeliveryAndRefund(t *testing.T) {
@@ -187,5 +333,59 @@ func TestSplitTinyReferralSpendsRetainRoundingBasis(t *testing.T) {
 			require.NotNil(t, rows[0].RefundableCommissionUSD)
 			require.True(t, rows[0].RefundableCommissionUSD.IsZero())
 		})
+	}
+}
+
+func TestRefundEstimateUsesPostedCommission(t *testing.T) {
+	for _, database := range []string{"offline", "postgres18"} {
+		for _, site := range []int{0, 22} {
+			t.Run(fmt.Sprintf("%s/site%d", database, site), func(t *testing.T) {
+				var r referralConsumeFixture
+				if database == "postgres18" {
+					r = seedReferralConsumeFixture(t, openIsolatedServicePG18DB(t), site)
+				} else {
+					r = newReferralConsumeFixture(t, site)
+				}
+				at := time.Now().Truncate(time.Hour).Unix()
+				r.event(t, "posted-at-ten-percent", 100, at-7200)
+				r.settle(t, at-3600)
+				r.rate(t, 20)
+				// One invitee's refund reduces the same inviter's pending
+				// commissions even if all new spending belongs to someone else.
+				require.NoError(t, r.db.Create(&model.User{Id: 14, SiteId: site, Username: "ref14", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+				require.NoError(t, r.db.Create(&model.ReferralBinding{SiteId: site, AffiliateId: 3, InviterUserId: 11, InviteeUserId: 14}).Error)
+				require.NoError(t, r.db.Create(&model.AdtyOperatingPrincipalEvent{EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "new-at-twenty-percent", Direction: "spend", UserId: 14, SiteId: site, AmountUSD: decimal.NewFromInt(100), Quota: 100 * common.FixedQuotaPerUnit, CreatedAt: at - 10}).Error)
+				assertEstimate := func(expected string) {
+					t.Helper()
+					var estimate decimal.Decimal
+					var err error
+					if site == 0 {
+						estimate, err = GetAdtyMainReferralPendingHourUSD(3)
+					} else {
+						estimate, err = GetAdtySiteInvitePendingHourUSD(site, 11)
+					}
+					require.NoError(t, err)
+					require.Equal(t, expected, estimate.String())
+				}
+				refund := func(name string, when int64) {
+					r.event(t, name, -25, when)
+					require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Where("operation_key = ?", name).
+						Update("metadata", `{"sources":{"posted-at-ten-percent":12500000}}`).Error)
+				}
+				refund("before-joining", at-2)
+				assertEstimate("17.5")
+				require.NoError(t, r.db.AutoMigrate(&model.AdtyTeamMember{}))
+				require.NoError(t, r.db.Create(&model.AdtyTeamMember{TeamId: 1, UserId: 12, ReferralCutoffAt: at}).Error)
+				refund("after-joining", at+2)
+				assertEstimate("15")
+				assertEstimate("15") // Previews must not consume the original refund allowance.
+				r.settle(t, at+3600)
+				assertEstimate("0")
+				var original model.ReferralCommission
+				require.NoError(t, r.db.Where("invitee_user_id = ?", 12).First(&original).Error)
+				require.NotNil(t, original.RefundableCommissionUSD)
+				require.Equal(t, "5", original.RefundableCommissionUSD.String())
+			})
+		}
 	}
 }

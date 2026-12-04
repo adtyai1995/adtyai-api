@@ -62,6 +62,7 @@ export type SiteWallet = {
   required_balance?: string
   funding_available_usd?: string
   funding_floor_usd?: string
+  full_refund_available_at?: number
   cycle_tier_usd?: string
   cycle_used_usd?: string
 }

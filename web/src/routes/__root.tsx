@@ -33,6 +33,10 @@ import { NotFoundError } from '@/features/errors/not-found-error'
 import { GroupDisplaySync } from '@/features/groups/components/group-display-sync'
 import { useReferralCapture } from '@/features/referral/lib/click'
 import { getSetupStatus } from '@/features/setup/public-api'
+import {
+  ReferralEntryConfirmed,
+  useReferralEntryConfirmation,
+} from '@/hooks/use-public-referral-entry'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { loadConsoleLanguagePack } from '@/i18n/config'
 import {
@@ -108,6 +112,10 @@ function RootComponent() {
   useSystemConfig({ autoLoad: true })
   // adty: ?ref= clicks and the device cookie for referral risk checks
   useReferralCapture()
+  const referralEntryConfirmed = useReferralEntryConfirmation(
+    queryClient,
+    pathname
+  )
   // adty task 9.3: drop the prerendered home page on any other page
   useAdtyPrerenderCleanup()
   // adty task 12.5: first-visit UTM, landing page and referrer for sign-up stats
@@ -166,7 +174,9 @@ function RootComponent() {
     <>
       <NavigationProgress />
       <GroupDisplaySync />
-      <Outlet />
+      <ReferralEntryConfirmed.Provider value={referralEntryConfirmed}>
+        <Outlet />
+      </ReferralEntryConfirmed.Provider>
       <Toaster closeButton duration={5000} position='top-center' richColors />
       {allowTawkWidget ? <TawkWidget pathname={pathname} /> : <TawkChatLink />}
       {import.meta.env.DEV &&

@@ -61,7 +61,8 @@ export type ReferralSettings = {
   cookie_ttl_days: number
   freeze_days: number
   min_withdraw_usd: number | null
-  usdt_withdraw_fee: number | null
+  usdt_withdraw_fee?: number | null
+  usdt_network_fees?: Record<string, string>
   withdraw_methods: string[]
   withdraw_usdt_networks: string[]
   cancel_window_minutes: number
@@ -78,6 +79,8 @@ export type ReferralSettingsUpdate = Partial<
     'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
   >
 > & {
+  usdt_network_fee_changes?: Record<string, string>
+  expected_usdt_network_fees?: Record<string, string>
   default_rate?: number
   min_withdraw_usd?: number
   usdt_withdraw_fee?: number

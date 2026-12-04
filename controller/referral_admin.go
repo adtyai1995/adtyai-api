@@ -190,6 +190,10 @@ func GetReferralOverview(c *gin.Context) {
 // GetReferralSettings 返回推广设置；提现汇率直接查库。
 func GetReferralSettings(c *gin.Context) {
 	cfg := *adty_setting.GetReferralSetting()
+	if err := service.LoadMainReferralWithdrawalOptions(model.DB, &cfg); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	hasRate := false
 	if rate, updatedAt, err := service.CurrentWithdrawCNYRate(); err == nil {
 		cfg.WithdrawCNYRate, cfg.WithdrawCNYRateUpdatedAt = rate.String(), updatedAt
@@ -201,6 +205,7 @@ func GetReferralSettings(c *gin.Context) {
 		cfg.WithdrawCNYRate, cfg.WithdrawCNYRateUpdatedAt = "", 0
 	}
 	cfg.FreezeDays = adty_setting.EffectiveReferralFreezeDays()
+	cfg.USDTNetworkFees = cfg.EffectiveUSDTNetworkFees()
 	cfg.WithdrawMethods, cfg.WithdrawUSDTNetworks = cfg.EffectiveWithdrawConfig(hasRate)
 	common.ApiSuccess(c, cfg)
 }
@@ -208,19 +213,22 @@ func GetReferralSettings(c *gin.Context) {
 // UpdateReferralSettings 保存推广设置。提现汇率和这些设置同一次提交，汇率不合法或写库失败时一起回滚。
 func UpdateReferralSettings(c *gin.Context) {
 	var body struct {
-		DefaultRate              *common.DecimalNumber `json:"default_rate"`
-		CookieTTLDays            *int                  `json:"cookie_ttl_days"`
-		FreezeDays               *int                  `json:"freeze_days"`
-		MinWithdrawUSD           *common.DecimalNumber `json:"min_withdraw_usd"`
-		USDTWithdrawFee          *common.DecimalNumber `json:"usdt_withdraw_fee"`
-		CancelWindowMinutes      *int                  `json:"cancel_window_minutes"`
-		SelfInviteWindowDays     *int                  `json:"self_invite_window_days"`
-		BatchRegisterThreshold   *int                  `json:"batch_register_threshold"`
-		BatchRegisterWindowHours *int                  `json:"batch_register_window_hours"`
-		Enabled                  *bool                 `json:"enabled"`
-		WithdrawCNYRate          string                `json:"withdraw_cny_rate"`
-		WithdrawMethods          *[]string             `json:"withdraw_methods"`
-		WithdrawUSDTNetworks     *[]string             `json:"withdraw_usdt_networks"`
+		DefaultRate              *common.DecimalNumber  `json:"default_rate"`
+		CookieTTLDays            *int                   `json:"cookie_ttl_days"`
+		FreezeDays               *int                   `json:"freeze_days"`
+		MinWithdrawUSD           *common.DecimalNumber  `json:"min_withdraw_usd"`
+		USDTNetworkFeeChanges    common.USDTNetworkFees `json:"usdt_network_fee_changes"`
+		ExpectedUSDTNetworkFees  common.USDTNetworkFees `json:"expected_usdt_network_fees"`
+		USDTNetworkFees          common.USDTNetworkFees `json:"usdt_network_fees"`
+		USDTWithdrawFee          *common.DecimalNumber  `json:"usdt_withdraw_fee"`
+		CancelWindowMinutes      *int                   `json:"cancel_window_minutes"`
+		SelfInviteWindowDays     *int                   `json:"self_invite_window_days"`
+		BatchRegisterThreshold   *int                   `json:"batch_register_threshold"`
+		BatchRegisterWindowHours *int                   `json:"batch_register_window_hours"`
+		Enabled                  *bool                  `json:"enabled"`
+		WithdrawCNYRate          string                 `json:"withdraw_cny_rate"`
+		WithdrawMethods          *[]string              `json:"withdraw_methods"`
+		WithdrawUSDTNetworks     *[]string              `json:"withdraw_usdt_networks"`
 		// Clear 列出要改回「未设置」的钱款项：default_rate、min_withdraw_usd、usdt_withdraw_fee、withdraw_cny_rate（约定 I）。
 		Clear []string `json:"clear"`
 	}
@@ -277,6 +285,14 @@ func UpdateReferralSettings(c *gin.Context) {
 		!putInt("batch_register_window_hours", body.BatchRegisterWindowHours, 1) {
 		return
 	}
+	if body.USDTNetworkFees != nil {
+		raw, err := common.Marshal(body.USDTNetworkFees)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		values[adty_setting.ReferralKeyUSDTNetworkFees] = string(raw)
+	}
 	if body.WithdrawMethods != nil {
 		methods, ok := adty_setting.NormalizeReferralWithdrawMethods(*body.WithdrawMethods)
 		if !ok {
@@ -320,7 +336,11 @@ func UpdateReferralSettings(c *gin.Context) {
 	if body.Enabled != nil {
 		values["adty_referral_setting.enabled"] = strconv.FormatBool(*body.Enabled)
 	}
-	if err := service.Referral.SaveReferralSettings(values, body.WithdrawCNYRate, c.GetInt("id"), c.ClientIP(), c.Request.UserAgent()); err != nil {
+	if err := service.Referral.SaveReferralSettingsWithFeeChanges(values, body.USDTNetworkFeeChanges, body.ExpectedUSDTNetworkFees, body.WithdrawCNYRate, c.GetInt("id"), c.ClientIP(), c.Request.UserAgent()); err != nil {
+		if errors.Is(err, service.ErrAdtyWithdrawPolicyChanged) {
+			common.ApiErrorStatus(c, http.StatusConflict, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}

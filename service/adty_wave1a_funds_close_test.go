@@ -71,7 +71,7 @@ func TestWave1ACrossBucketPendingNegativeBlocksAllOwnerAndGiftExits(t *testing.T
 
 	// Configure site withdrawal rules.
 	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
-		MinUSD: "10", FeeUSD: "1", USDTUSDRate: "1",
+		MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"},
 	}, 1)
 	require.NoError(t, err)
 
@@ -79,7 +79,7 @@ func TestWave1ACrossBucketPendingNegativeBlocksAllOwnerAndGiftExits(t *testing.T
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: 11, OwnerID: 101, AmountUSD: decimal.RequireFromString("35"),
 		Method: "usdt", Network: "TRC20", AccountNo: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
-		ExpectedRate: decimal.RequireFromString("1"), IdempotencyKey: "wd-over-1",
+		ExpectedFee: new(decimal.NewFromInt(1)), ExpectedPayout: new(decimal.NewFromInt(34)), IdempotencyKey: "wd-over-1",
 	})
 	require.ErrorIs(t, err, ErrAdtySiteWalletInsufficient)
 
@@ -105,14 +105,32 @@ func TestWave1ACrossBucketPendingNegativeBlocksAllOwnerAndGiftExits(t *testing.T
 	require.NoError(t, err)
 	assert.True(t, avail.Equal(decimal.RequireFromString("30")), "expected 30 available, got %s", avail)
 
-	// 6) Positive withdrawal of $30 succeeds.
-	wd, err := CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
-		SiteID: 11, OwnerID: 101, AmountUSD: decimal.RequireFromString("30"),
+	// A stale quote must not freeze the $30 that can still be withdrawn.
+	input := AdtySiteWithdrawInput{
+		SiteID: 11, OwnerID: 101, AmountUSD: decimal.NewFromInt(30),
 		Method: "usdt", Network: "TRC20", AccountNo: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
-		ExpectedRate: decimal.RequireFromString("1"), IdempotencyKey: "wd-ok-1",
-	})
+		ExpectedRate: decimal.RequireFromString("0.99"), IdempotencyKey: "wd-ok-1",
+	}
+	var rateChanged *RateChangedError
+	_, err = CreateAdtySiteWithdrawal(input)
+	require.ErrorAs(t, err, &rateChanged)
+	assert.Equal(t, "1", rateChanged.Change.Rate)
+
+	input.ExpectedRate = decimal.Zero
+	input.ExpectedFee = new(decimal.NewFromInt(1))
+	expectedPayout := decimal.NewFromInt(28)
+	input.ExpectedPayout = &expectedPayout
+	_, err = CreateAdtySiteWithdrawal(input)
+	require.ErrorIs(t, err, ErrAdtySiteWithdrawQuoteChanged)
+	expectedPayout = decimal.NewFromInt(29)
+	input.ExpectedFee = new(decimal.RequireFromString("1.00000001"))
+	_, err = CreateAdtySiteWithdrawal(input)
+	require.ErrorIs(t, err, ErrAdtySiteWithdrawQuoteChanged)
+	input.ExpectedFee = new(decimal.NewFromInt(1))
+	wd, err := CreateAdtySiteWithdrawal(input)
 	require.NoError(t, err)
-	require.NotNil(t, wd)
+	assert.Equal(t, "29", wd.PayoutAmount)
+	assert.Equal(t, "1", wd.Rate)
 }
 
 func TestWave1APendingNegativeBlocksReferralAndSiteInviteConvert(t *testing.T) {
@@ -277,7 +295,7 @@ func TestWave1AOperatingShortfallCircuitBreakerAndPartnerHold(t *testing.T) {
 	assert.False(t, evA.Projected, "positive spread event must stay unprojected while held")
 
 	// All 3 owner exits must reject with ErrAdtySiteSettlementHeld.
-	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", FeeUSD: "1", USDTUSDRate: "1"}, 1)
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1"}}, 1)
 	require.NoError(t, err)
 	_, err = CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
 		SiteID: 31, OwnerID: 301, AmountUSD: decimal.RequireFromString("20"),

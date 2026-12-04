@@ -30,16 +30,16 @@ type AdtySiteCustomerReferralInvitee struct {
 }
 
 type AdtySiteCustomerReferralProfile struct {
-	SiteId             int                               `json:"site_id"`
-	SiteName           string                            `json:"site_name"`
-	SiteStatus         string                            `json:"site_status"`
-	Enabled            bool                              `json:"enabled"`
-	AffiliateDisabled  bool                              `json:"affiliate_disabled,omitempty"`
-	RateConfigured     bool                              `json:"rate_configured"`
-	Rate               string                            `json:"rate,omitempty"`
-	RatePercent        string                            `json:"rate_percent,omitempty"`
-	ObservationDays    *int64                            `json:"observation_days,omitempty"`
-	PendingHourUSD     string                            `json:"pending_hour_usd"`
+	SiteId            int    `json:"site_id"`
+	SiteName          string `json:"site_name"`
+	SiteStatus        string `json:"site_status"`
+	Enabled           bool   `json:"enabled"`
+	AffiliateDisabled bool   `json:"affiliate_disabled,omitempty"`
+	RateConfigured    bool   `json:"rate_configured"`
+	Rate              string `json:"rate,omitempty"`
+	RatePercent       string `json:"rate_percent,omitempty"`
+	ObservationDays   *int64 `json:"observation_days,omitempty"`
+	ReferralHourEstimate
 	PendingNegativeUSD string                            `json:"pending_negative_usd"`
 	InviteCode         string                            `json:"invite_code"`
 	InviteURL          string                            `json:"invite_url"`
@@ -67,6 +67,9 @@ func ensureAdtySiteCustomerInviteCode(userID, siteID int) (string, error) {
 		var code string
 		retry := false
 		err := model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockPersonalReferralUsers(tx, userID); err != nil {
+				return err
+			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.AdtySiteCustomer{
 				UserId:   userID,
 				SiteId:   siteID,
@@ -140,11 +143,6 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 		return nil, err
 	}
 	if user.SiteId <= 0 || user.StaffSiteId > 0 || user.Role >= common.RoleAdminUser || user.Status != common.UserStatusEnabled {
-		return nil, common.NewMessage("This invitation feature is only available to eligible accounts on this site")
-	}
-	if isEmp, empErr := AdtyIsIndependentTeamEmployee(userID); empErr != nil {
-		return nil, empErr
-	} else if isEmp {
 		return nil, common.NewMessage("This invitation feature is only available to eligible accounts on this site")
 	}
 	var site model.AdtySite
@@ -239,12 +237,9 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 			effectiveRate = *aff.RateOverride
 		}
 	}
-	pendingHourUSD, err := GetAdtySiteInvitePendingHourUSD(site.Id, user.Id)
+	estimate, err := ReferralProfileEstimate(GetAdtySiteInvitePendingHourUSD(site.Id, user.Id))
 	if err != nil {
 		return nil, err
-	}
-	if pendingHourUSD.IsNegative() {
-		pendingHourUSD = decimal.Zero
 	}
 	pendingNegUSD, negErr := GetAdtySiteInvitePendingNegativeUSD(site.Id, user.Id)
 	if negErr != nil {
@@ -254,22 +249,22 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 	siteOpen := site.Status != model.AdtySiteStatusClosed && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusDeleting
 	obsDays := effectiveSiteInviteObservationDays(site.MarketingPolicy)
 	profile := &AdtySiteCustomerReferralProfile{
-		SiteId:             site.Id,
-		SiteName:           siteName,
-		SiteStatus:         site.Status,
-		Enabled:            enabled,
-		AffiliateDisabled:  affiliateDisabled,
-		RateConfigured:     rateConfigured,
-		ObservationDays:    &obsDays,
-		PendingHourUSD:     pendingHourUSD.Round(8).String(),
-		PendingNegativeUSD: pendingNegUSD.Round(8).String(),
-		InviteCode:         code,
-		InviteURL:          inviteURL,
-		InvitedCount:       invitedCount,
-		Invites:            invites,
-		HasInviter:         hasInviter,
-		InviterUsername:    inviterUsername,
-		CanBind:            !hasInviter && paid == 0 && IsAdtyReferralEnabledForSite(site.Id) && siteOpen,
+		SiteId:               site.Id,
+		SiteName:             siteName,
+		SiteStatus:           site.Status,
+		Enabled:              enabled,
+		AffiliateDisabled:    affiliateDisabled,
+		RateConfigured:       rateConfigured,
+		ObservationDays:      &obsDays,
+		ReferralHourEstimate: estimate,
+		PendingNegativeUSD:   pendingNegUSD.Round(8).String(),
+		InviteCode:           code,
+		InviteURL:            inviteURL,
+		InvitedCount:         invitedCount,
+		Invites:              invites,
+		HasInviter:           hasInviter,
+		InviterUsername:      inviterUsername,
+		CanBind:              !hasInviter && paid == 0 && IsAdtyReferralEnabledForSite(site.Id) && siteOpen,
 	}
 	if rateConfigured {
 		profile.Rate = effectiveRate.String()
@@ -384,6 +379,9 @@ func ValidateAdtySiteInviteCode(siteID int, code string) (string, error) {
 	if lookup.RowsAffected == 0 || cust.UserId <= 0 {
 		return "", common.NewMessage("Invalid invite code")
 	}
+	if err := rejectTeamReferralTx(model.DB, cust.UserId); err != nil {
+		return "", err
+	}
 	activeReferrer, userErr := isActiveSiteReferrerUserTx(model.DB, siteID, cust.UserId)
 	if userErr != nil {
 		return "", userErr
@@ -497,11 +495,6 @@ func BindAdtySiteInviteByCodeForUser(userID int, code, ipHash string) error {
 		return err
 	}
 	if user.SiteId <= 0 || user.StaffSiteId > 0 || user.Role >= common.RoleAdminUser || user.Status != common.UserStatusEnabled {
-		return common.NewMessage("This invitation feature is only available to eligible accounts on this site")
-	}
-	if isEmp, empErr := AdtyIsIndependentTeamEmployee(userID); empErr != nil {
-		return empErr
-	} else if isEmp {
 		return common.NewMessage("This invitation feature is only available to eligible accounts on this site")
 	}
 	return BindSiteInviteByCodeFromIP(user.SiteId, code, user.Id, ipHash)

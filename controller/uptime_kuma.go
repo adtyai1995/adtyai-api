@@ -28,16 +28,13 @@ import (
 var modelProbeRunRunning atomic.Bool
 
 const (
-	uptimeCacheTTL          = 10 * time.Second
-	uptimeWindowSeconds     = 24 * 3600
-	manualProbeTimeout      = 120 * time.Second
-	maxRecentHeartbeats     = 24
-	UptimeStatusUnknown     = -1
-	UptimeStatusDown        = 0
-	UptimeStatusUp          = 1
-	UptimeStatusDegraded    = 2
-	UptimeStatusPending     = 2
-	UptimeStatusMaintenance = 3
+	uptimeCacheTTL      = 10 * time.Second
+	uptimeWindowSeconds = 24 * 3600
+	manualProbeTimeout  = 120 * time.Second
+	maxRecentHeartbeats = 24
+	UptimeStatusUnknown = -1
+	UptimeStatusDown    = 0
+	UptimeStatusUp      = 1
 )
 
 type UptimeHeartbeat struct {
@@ -116,22 +113,6 @@ func InvalidateUptimeStatusCache() {
 	publicUptimeStatusCache.Unlock()
 }
 
-func deriveUptimeStatus(hasProbes, latestUp bool, uptime float64) (int, string) {
-	if !hasProbes {
-		return UptimeStatusUnknown, "unknown"
-	}
-	if latestUp {
-		if uptime >= 0.95 {
-			return UptimeStatusUp, "up"
-		}
-		return UptimeStatusDegraded, "degraded"
-	}
-	if uptime >= 0.50 {
-		return UptimeStatusDegraded, "degraded"
-	}
-	return UptimeStatusDown, "down"
-}
-
 type uptimeProbeSummary struct {
 	status           int
 	statusLabel      string
@@ -145,10 +126,9 @@ type uptimeProbeSummary struct {
 
 func summarizeUptimeProbeRows(rows []model.AdtyModelProbe) uptimeProbeSummary {
 	if len(rows) == 0 {
-		status, label := deriveUptimeStatus(false, false, 0)
 		return uptimeProbeSummary{
-			status:      status,
-			statusLabel: label,
+			status:      UptimeStatusUnknown,
+			statusLabel: "unknown",
 			heartbeats:  []UptimeHeartbeat{},
 		}
 	}
@@ -172,20 +152,18 @@ func summarizeUptimeProbeRows(rows []model.AdtyModelProbe) uptimeProbeSummary {
 	}
 
 	latest := rows[len(rows)-1]
-	latestUp := latest.Status == model.AdtyModelProbeStatusUp
-	status, label := deriveUptimeStatus(true, latestUp, uptimeVal)
+	label := "down"
+	if latest.Status == model.AdtyModelProbeStatusUp {
+		label = "up"
+	}
 
 	startIdx := max(0, len(rows)-maxRecentHeartbeats)
 	recentRows := rows[startIdx:]
 	heartbeats := make([]UptimeHeartbeat, 0, len(recentRows))
 	for _, row := range recentRows {
 		ping := row.PingMs
-		hbStatus := UptimeStatusDown
-		if row.Status == model.AdtyModelProbeStatusUp {
-			hbStatus = UptimeStatusUp
-		}
 		heartbeats = append(heartbeats, UptimeHeartbeat{
-			Status: hbStatus,
+			Status: row.Status,
 			Time:   time.Unix(row.CheckedAt, 0).UTC().Format(time.RFC3339),
 			Ping:   &ping,
 		})
@@ -197,7 +175,7 @@ func summarizeUptimeProbeRows(rows []model.AdtyModelProbe) uptimeProbeSummary {
 	}
 
 	return uptimeProbeSummary{
-		status:           status,
+		status:           latest.Status,
 		statusLabel:      label,
 		uptime:           &uptimeVal,
 		avgPingMs:        avgPingPtr,
@@ -257,6 +235,9 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 	}
 	grouped := make(map[probeKey][]model.AdtyModelProbe)
 	for _, p := range probes {
+		if p.Status != model.AdtyModelProbeStatusUp && p.Status != model.AdtyModelProbeStatusDown {
+			continue
+		}
 		key := probeKey{
 			groupID:   strings.TrimSpace(p.GroupId),
 			modelName: strings.TrimSpace(p.ModelName),

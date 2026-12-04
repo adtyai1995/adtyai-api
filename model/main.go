@@ -360,6 +360,9 @@ func migrateDB() error {
 	if err := EnsureTaskPluginOneActiveIndex(DB); err != nil {
 		return err
 	}
+	if err := EnsureTaskReferralFinalizationClock(DB); err != nil {
+		return err
+	}
 	if err := EnsureLiveModelNameIndex(DB); err != nil {
 		return err
 	}

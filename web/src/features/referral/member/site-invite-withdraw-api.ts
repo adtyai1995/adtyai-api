@@ -33,6 +33,7 @@ import type { SiteCommission } from './site-commission-panel'
 export type SiteInviteWithdrawRules = {
   configured: boolean
   min_usd?: string
+  usdt_network_fees?: Record<string, string>
   fee_usd?: string
   cny_rate?: string
   methods: string[]
@@ -61,6 +62,7 @@ export type SiteInviteWithdrawal = {
 }
 
 export type SiteInviteWithdrawQuote = {
+  network?: string
   quote_id: string
   rate: string
   fee_usd: string
@@ -100,14 +102,23 @@ export async function loadSiteInviteWithdrawals(): Promise<
 export async function fetchSiteInviteWithdrawQuote(
   siteId: number,
   amountUsd: string,
-  method: SiteInviteMethod
+  method: SiteInviteMethod,
+  network: string
 ): Promise<SiteInviteWithdrawQuote> {
   const res = await api.get<ApiResponse<SiteInviteWithdrawQuote>>(
     '/api/adty/site-commissions/withdrawals/quote',
     {
-      params: { site_id: siteId, amount_usd: amountUsd, method },
+      params: {
+        site_id: siteId,
+        amount_usd: amountUsd,
+        method,
+        network: method === 'usdt' ? network : undefined,
+      },
     }
   )
+  if (res.data.success === false && res.data.code === 'quote_changed') {
+    return res.data.data
+  }
   return requireServerSuccess(res.data).data
 }
 

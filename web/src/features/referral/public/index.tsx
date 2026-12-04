@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { publicReferralSettingsQueryOptions } from '@/features/referral/api'
 import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
+import { excludesPersonalReferrals, useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateDetails } from './components/affiliate-details'
 
@@ -39,7 +39,7 @@ export function AffiliateProgram() {
   const isSiteOwner =
     user?.adty_site_owner === true || user?.adty_archived_site_owner === true
   const isStaff = (user?.staff_site_id ?? 0) > 0
-  const isTeamEmployee = user?.is_team_employee === true
+  const isTeamEmployee = excludesPersonalReferrals(user)
   const settings = useQuery(publicReferralSettingsQueryOptions())
   const data = settings.data
   // A program without a rate pays nothing yet, so it is shown as not open (adty convention I).

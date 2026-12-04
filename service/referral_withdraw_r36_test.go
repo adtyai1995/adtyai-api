@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/stretchr/testify/require"
 	"slices"
 	"strings"
 	"testing"
@@ -133,7 +134,9 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	usdtWd, err := Referral.CreateWithdrawal(ReferralWithdrawalCreateInput{
 		UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToUSDT,
 		AccountNetwork: "POLYGON", AccountNo: "0x1234567890abcdef1234567890abcdef12345678",
-		IdempotencyKey: "wd-usdt-polygon-ok",
+		ExpectedUSDTFee: &common.BoundedDecimal{Decimal: decimal.NewFromInt(1)},
+		ExpectedUSDTNet: &common.BoundedDecimal{Decimal: decimal.RequireFromString("19")},
+		IdempotencyKey:  "wd-usdt-polygon-ok",
 	})
 	if err != nil || usdtWd.AccountNetwork != "POLYGON" {
 		t.Fatalf("expected POLYGON withdrawal to succeed, got %v, err=%v", usdtWd, err)
@@ -227,6 +230,116 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	}
 }
 
+func TestMainReferralNetworkFees(t *testing.T) {
+	t.Run("offline", func(t *testing.T) { checkMainReferralNetworkFees(t, setupR36TestDB(t)) })
+	t.Run("postgres18", func(t *testing.T) { checkMainReferralNetworkFees(t, openIsolatedServicePG18DB(t)) })
+}
+
+func checkMainReferralNetworkFees(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	legacy := map[string]string{
+		"adty_referral_setting.min_withdraw_usd":     "1",
+		"adty_referral_setting.usdt_withdraw_fee":    "1.23456789",
+		adty_setting.ReferralKeyWithdrawMethods:      `["usdt"]`,
+		adty_setting.ReferralKeyWithdrawUSDTNetworks: `["TRC20"]`,
+	}
+	require.NoError(t, model.SaveOptionsTx(db, legacy))
+	save := func(k, v string) error {
+		if k == adty_setting.ReferralKeyUSDTNetworkFees {
+			expected := adty_setting.GetReferralSetting().EffectiveUSDTNetworkFees()
+			return Referral.SaveReferralSettingsWithFeeChanges(map[string]string{k: v}, nil, expected, "", 1, "", "")
+		}
+		return Referral.SaveReferralSettings(map[string]string{k: v}, "", 1, "127.0.0.1", "test")
+	}
+	legacyFeeKey := adty_setting.ReferralKeyPrefix + "usdt_withdraw_fee"
+	minKey := adty_setting.ReferralKeyPrefix + "min_withdraw_usd"
+	require.EqualError(t, Referral.SaveReferralSettings(map[string]string{
+		legacyFeeKey: "0", minKey: "30",
+	}, "", 1, "127.0.0.1", "test"), "Refresh the settings page to edit fees by network.")
+	for _, key := range []string{legacyFeeKey, minKey, adty_setting.ReferralKeyUSDTNetworkFees} {
+		value, found, err := model.ReadOptionInTx(db, key)
+		require.NoError(t, err)
+		want, existed := legacy[key]
+		require.Equal(t, existed, found)
+		require.Equal(t, want, value)
+	}
+	require.NoError(t, save(adty_setting.ReferralKeyWithdrawUSDTNetworks, `["TRC20","BEP20","XLAYER","POLYGON"]`))
+	cfg := adty_setting.GetReferralSetting()
+	require.Equal(t, common.USDTNetworkFees{"TRC20": "1.23456789"}, cfg.USDTNetworkFees)
+	require.EqualError(t, save(legacyFeeKey, "2"), "Refresh the settings page to edit fees by network.")
+	require.NoError(t, Referral.SaveReferralSettings(map[string]string{
+		legacyFeeKey: "1.23456789",
+		adty_setting.ReferralKeyPrefix + "cookie_ttl_days": "45",
+	}, "", 1, "127.0.0.1", "test"))
+	require.Equal(t, 45, adty_setting.GetReferralSetting().CookieTTLDays)
+	user := model.User{Username: "networkfees", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	aff := model.ReferralAffiliate{UserId: user.Id, InviteCode: "CHAINFEES", Status: model.ReferralAffiliateStatusApproved, WithdrawalEnabled: true}
+	require.NoError(t, db.Create(&aff).Error)
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(100)}))
+	req := ReferralWithdrawalCreateInput{UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToUSDT,
+		AccountNetwork: "TRC20", AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", IdempotencyKey: "network-replay"}
+	var changed *ReferralUSDTFeeChanged
+	_, err := Referral.CreateWithdrawal(req)
+	require.ErrorAs(t, err, &changed)
+	require.Equal(t, "18.765432", changed.Net)
+	bounded := func(v string) *common.BoundedDecimal {
+		return &common.BoundedDecimal{Decimal: decimal.RequireFromString(v)}
+	}
+	req.ExpectedUSDTNet, req.ExpectedUSDTFee = bounded(changed.Net), bounded(changed.Fee)
+	require.NoError(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"TRC20":"1.23456788","BEP20":"2.00000050","XLAYER":"","POLYGON":"21"}`))
+	_, err = Referral.CreateWithdrawal(req)
+	require.ErrorAs(t, err, &changed)
+	require.Equal(t, "1.23456788", changed.Fee)
+	require.Equal(t, "18.765432", changed.Net)
+	req.ExpectedUSDTFee = bounded(changed.Fee)
+	wd, err := Referral.CreateWithdrawal(req)
+	require.NoError(t, err)
+	receipt, err := LookupMainReferralWithdrawal(user.Id, req.IdempotencyKey)
+	require.NoError(t, err)
+	require.Equal(t, int64(wd.Id), receipt)
+	receipt, err = LookupMainReferralWithdrawal(user.Id+1, req.IdempotencyKey)
+	require.NoError(t, err)
+	require.Zero(t, receipt)
+	require.Equal(t, "1.23456788", wd.FeeAmount.String())
+	require.Equal(t, "18.765432", wd.NetAmount.String())
+	require.NoError(t, save(adty_setting.ReferralKeyWithdrawUSDTNetworks, `["BEP20","XLAYER","POLYGON"]`))
+	replay, err := Referral.CreateWithdrawal(req)
+	require.NoError(t, err)
+	require.Equal(t, wd.Id, replay.Id)
+	req.ExpectedUSDTFee = bounded("1.23456789")
+	_, err = Referral.CreateWithdrawal(req)
+	require.ErrorIs(t, err, model.ErrAdtyIdempotencyConflict)
+	req.AccountNo = "0x1234567890abcdef1234567890abcdef12345678"
+	for _, test := range []struct{ network, fee, net string }{{"BEP20", "2.0000005", "18"}, {"XLAYER", "0", "20"}} {
+		req.AccountNetwork, req.IdempotencyKey = test.network, test.network
+		req.ExpectedUSDTFee, req.ExpectedUSDTNet = bounded(test.fee), bounded(test.net)
+		wd, err = Referral.CreateWithdrawal(req)
+		require.NoError(t, err)
+		require.Equal(t, test.net, wd.NetAmount.String())
+	}
+	req.AccountNetwork, req.IdempotencyKey = "POLYGON", "non-positive"
+	_, err = Referral.CreateWithdrawal(req)
+	require.ErrorAs(t, err, &changed)
+	require.Equal(t, "21", changed.Fee)
+	require.Equal(t, "0", changed.Net)
+	req.ExpectedUSDTFee, req.ExpectedUSDTNet = bounded("21"), bounded("0")
+	_, err = Referral.CreateWithdrawal(req)
+	require.ErrorContains(t, err, "larger than")
+	require.Error(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"BEP20":"-1"}`))
+	require.Equal(t, "2.0000005", adty_setting.GetReferralSetting().USDTNetworkFees.Fee("BEP20").String())
+	require.NoError(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{}`))
+	require.NoError(t, save(adty_setting.ReferralKeyWithdrawUSDTNetworks, `["TRC20"]`))
+	require.Empty(t, adty_setting.GetReferralSetting().EffectiveUSDTNetworkFees())
+	req.AccountNo = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE"
+	req.AccountNetwork, req.IdempotencyKey = "TRC20", "cleared-trc-fee"
+	req.ExpectedUSDTFee, req.ExpectedUSDTNet = bounded("0"), bounded("20")
+	wd, err = Referral.CreateWithdrawal(req)
+	require.NoError(t, err)
+	require.True(t, wd.FeeAmount.IsZero())
+	require.Equal(t, "20", wd.NetAmount.String())
+}
+
 func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	db := setupR36TestDB(t)
 
@@ -280,6 +393,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 2. Decoupled USDT-only: clear CNYRate, restrict chains to ["TRC20"].
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     1,
 		MinUSD:               strPtr("10"),
 		FeeUSD:               strPtr("1"),
 		CNYRate:              strPtr(""),
@@ -297,10 +411,10 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	}
 
 	// Quote for alipay must fail; quote for usdt must succeed.
-	if _, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay"); err == nil {
+	if _, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay", ""); err == nil {
 		t.Fatalf("expected alipay quote to fail when alipay disabled")
 	}
-	usdtQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "usdt")
+	usdtQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "usdt", "TRC20")
 	if err != nil {
 		t.Fatalf("expected usdt quote to succeed, got: %v", err)
 	}
@@ -316,6 +430,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 3. Decoupled Alipay-only: clear FeeUSD and chains.
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     2,
 		MinUSD:               strPtr("10"),
 		FeeUSD:               strPtr(""),
 		CNYRate:              strPtr("7.1"),
@@ -332,7 +447,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected alipay-only rules: %+v", rules)
 	}
 
-	alipayQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay")
+	alipayQuote, err := QuoteAdtySiteInviteWithdrawal(customer.Id, site.Id, decimal.NewFromInt(20), "alipay", "")
 	if err != nil {
 		t.Fatalf("expected alipay quote to succeed, got: %v", err)
 	}
@@ -380,6 +495,7 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 
 	// 4. Disable all external methods -> rules only returns balance, and balance withdrawal works.
 	if err := SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+		ExpectedRevision:     3,
 		WithdrawMethods:      strSlicePtr([]string{}),
 		WithdrawUSDTNetworks: strSlicePtr([]string{}),
 	}); err != nil {
@@ -406,4 +522,150 @@ func TestSubsiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	if err != nil || subBal.Status != model.AdtySiteInviteWithdrawPaid {
 		t.Fatalf("expected subsite balance transfer to succeed when external methods disabled, got %v err=%v", subBal, err)
 	}
+}
+
+func TestMainReferralFirstNetworkFeesAreAtomicPG18(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	const prefix = adty_setting.ReferralKeyPrefix
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{
+		prefix + "min_withdraw_usd": "10", prefix + "usdt_withdraw_fee": "1",
+		prefix + "withdraw_methods": "[\"usdt\"]", prefix + "withdraw_usdt_networks": "[\"TRC20\"]",
+	}))
+	user := model.User{Username: "atomicnetworkfees", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	aff := model.ReferralAffiliate{UserId: user.Id, InviteCode: "ATOMICFEES", Status: model.ReferralAffiliateStatusApproved, WithdrawalEnabled: true}
+	require.NoError(t, db.Create(&aff).Error)
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(100)}))
+	one := &common.BoundedDecimal{Decimal: decimal.NewFromInt(1)}
+	req := ReferralWithdrawalCreateInput{UserId: user.Id, Amount: decimal.NewFromInt(2), AccountType: "usdt", AccountNetwork: "TRC20", AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", IdempotencyKey: "atomic-fees", ExpectedUSDTNet: one, ExpectedUSDTFee: one}
+	_, err := Referral.CreateWithdrawal(req)
+	require.ErrorContains(t, err, "minimum")
+	writerPID := make(chan int, 1)
+	resume := make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:block_first_fee_insert", func(tx *gorm.DB) {
+		opt, ok := tx.Statement.Dest.(*model.Option)
+		if !ok || opt.Key != adty_setting.ReferralKeyUSDTNetworkFees {
+			return
+		}
+		var pid int
+		if err := tx.Session(&gorm.Session{NewDB: true}).Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+			tx.AddError(err)
+			return
+		}
+		writerPID <- pid
+		<-resume
+	}))
+	saved := make(chan error, 1)
+	go func() {
+		saved <- Referral.SaveReferralSettingsWithFeeChanges(map[string]string{prefix + "min_withdraw_usd": "1", adty_setting.ReferralKeyUSDTNetworkFees: "{\"TRC20\":\"5\"}"}, nil, common.USDTNetworkFees{"TRC20": "1"}, "", 1, "", "")
+	}()
+	var pid int
+	select {
+	case pid = <-writerPID:
+	case err := <-saved:
+		t.Fatalf("settings did not reach first fee insert: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("settings did not reach first fee insert")
+	}
+	created := make(chan error, 1)
+	go func() { _, err := Referral.CreateWithdrawal(req); created <- err }()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked).Error == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond)
+	close(resume)
+	require.NoError(t, <-saved)
+	var changed *ReferralUSDTFeeChanged
+	require.ErrorAs(t, <-created, &changed)
+	require.Equal(t, "5", changed.Fee)
+	require.Equal(t, "0", changed.Net)
+	var count int64
+	require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestMainReferralUnguardedFeeWritesCannotReplaceAnExistingPrice(t *testing.T) {
+	db := setupR36TestDB(t)
+	const key = adty_setting.ReferralKeyUSDTNetworkFees
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{key: `{"TRC20":"3"}`}))
+	require.ErrorIs(t, Referral.SaveReferralSettingsWithFeeChanges(nil, common.USDTNetworkFees{"TRC20": "2"}, nil, "", 1, "", ""), ErrAdtyWithdrawPolicyChanged)
+	require.ErrorIs(t, Referral.SaveReferralSettings(map[string]string{key: `{}`}, "", 1, "", ""), ErrAdtyWithdrawPolicyChanged)
+	raw, found, err := model.ReadOptionInTx(db, key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.JSONEq(t, `{"TRC20":"3"}`, raw)
+}
+
+func TestMainReferralConcurrentAdminFeeWritesPG18(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	const key = adty_setting.ReferralKeyUSDTNetworkFees
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{key: `{"TRC20":"1"}`}))
+
+	// Hold another instance's settings transaction open until the stale writer waits on it.
+	first := db.Begin()
+	require.NoError(t, first.Error)
+	defer first.Rollback()
+	require.NoError(t, lockReferralSettingsTx(first, false))
+	var pid int
+	require.NoError(t, first.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+	require.NoError(t, model.SaveOptionsTx(first, map[string]string{key: `{"TRC20":"2"}`}))
+	second := make(chan error, 1)
+	go func() {
+		second <- Referral.SaveReferralSettingsWithFeeChanges(nil,
+			common.USDTNetworkFees{"TRC20": "3", "BEP20": "4"},
+			common.USDTNetworkFees{"TRC20": "1", "BEP20": ""}, "", 1, "", "")
+	}()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked).Error == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, first.Commit().Error)
+	require.ErrorIs(t, <-second, ErrAdtyWithdrawPolicyChanged)
+	raw, found, err := model.ReadOptionInTx(db, key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.JSONEq(t, `{"TRC20":"2"}`, raw)
+}
+
+func TestMainReferralMergesNetworkFeeChanges(t *testing.T) {
+	t.Run("offline", func(t *testing.T) { checkMainReferralFeeConflict(t, setupR36TestDB(t)) })
+	t.Run("postgres18", func(t *testing.T) { checkMainReferralFeeConflict(t, openIsolatedServicePG18DB(t)) })
+}
+
+func checkMainReferralFeeConflict(t *testing.T, db *gorm.DB) {
+	const key = adty_setting.ReferralKeyUSDTNetworkFees
+	// The first writer sees the pre-migration flat fee only on the legacy chains.
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{
+		adty_setting.ReferralKeyPrefix + "min_withdraw_usd": "10", adty_setting.ReferralKeyPrefix + "usdt_withdraw_fee": "2",
+		adty_setting.ReferralKeyWithdrawMethods: `["usdt"]`, adty_setting.ReferralKeyWithdrawUSDTNetworks: `["TRC20"]`,
+	}))
+	patch := func(network, original, desired string) error {
+		return Referral.SaveReferralSettingsWithFeeChanges(nil, common.USDTNetworkFees{network: desired}, common.USDTNetworkFees{network: original}, "", 1, "", "")
+	}
+	replace := func(desired string, original common.USDTNetworkFees) error {
+		return Referral.SaveReferralSettingsWithFeeChanges(map[string]string{key: desired}, nil, original, "", 1, "", "")
+	}
+	require.NoError(t, patch("TRC20", "2", "3"))
+	require.NoError(t, patch("BEP20", "", "5"))
+	require.ErrorIs(t, patch("TRC20", "2", "4"), ErrAdtyWithdrawPolicyChanged)
+	require.ErrorIs(t, replace(`{"TRC20":"4"}`, common.USDTNetworkFees{"TRC20": "3"}), ErrAdtyWithdrawPolicyChanged)
+	// Replaying the committed edit, including from an older form, is harmless.
+	require.NoError(t, patch("TRC20", "2", "3"))
+	require.NoError(t, replace(`{"BEP20":"5","TRC20":"3"}`, nil))
+	raw, found, err := model.ReadOptionInTx(db, key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.JSONEq(t, "{\"BEP20\":\"5\",\"TRC20\":\"3\"}", raw)
+	require.NoError(t, replace(`{}`, common.USDTNetworkFees{"BEP20": "5.00", "TRC20": "3"}))
+	// Another instance's cache still contains the previous fees when it reloads the page.
+	stale := adty_setting.ReferralSetting{USDTNetworkFees: common.USDTNetworkFees{"TRC20": "3"}}
+	require.NoError(t, LoadMainReferralWithdrawalOptions(db, &stale))
+	require.Empty(t, stale.EffectiveUSDTNetworkFees())
 }

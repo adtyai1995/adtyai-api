@@ -31,6 +31,10 @@ import { Label } from '@/components/ui/label'
 import type { ReferralPublicSettings } from '@/features/referral/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUsd } from '@/lib/money-bigint'
+import {
+  availableUsdtNetworks,
+  usdtNetworkLabel,
+} from '@/lib/withdrawal-shared'
 
 import { estimateCommission } from '../lib/estimate'
 
@@ -54,13 +58,13 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
     {
       title: t('Share your link'),
       body: t(
-        'Every account gets a referral link and QR code on the Referrals page.'
+        'Eligible individual customers can find their referral link and QR code on the Referrals page.'
       ),
     },
     {
       title: t('Friends sign up and use the API'),
       body: t(
-        'Anyone who signs up within {{days}} days of opening your link becomes your referral.',
+        'Eligible customers who sign up within {{days}} days of opening your link can be credited to you.',
         { days: settings.cookie_ttl_days }
       ),
     },
@@ -112,12 +116,18 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
       })
     )
   }
-  if (enabledMethods.includes('usdt') && settings.usdt_withdraw_fee !== null) {
-    rules.push(
-      t('USDT withdrawals have a network fee of {{fee}} USDT.', {
-        fee: settings.usdt_withdraw_fee,
-      })
-    )
+  if (enabledMethods.includes('usdt')) {
+    for (const network of availableUsdtNetworks(
+      settings.withdraw_usdt_networks
+    )) {
+      const fee = settings.usdt_network_fees?.[network] ?? '0'
+      rules.push(
+        t('{{network}} withdrawal fee: {{fee}} USDT', {
+          network: usdtNetworkLabel(network),
+          fee,
+        })
+      )
+    }
   }
   rules.push(
     t(
@@ -129,13 +139,13 @@ export function AffiliateDetails(props: AffiliateDetailsProps) {
     {
       q: t('Who can join?'),
       a: t(
-        'Everyone with an account. You are enrolled automatically when you sign up.'
+        'Only eligible individual customers can participate. Team leaders and members cannot participate as referrers or referred customers.'
       ),
     },
     {
       q: t('How long do I earn from someone I invite?'),
       a: t(
-        'For as long as their account exists. Each person can only be invited once, and the link they opened last before signing up counts.'
+        'You earn on eligible consumption while both accounts qualify. Each customer can be referred once, through the last referral link they open before signing up.'
       ),
     },
   ]

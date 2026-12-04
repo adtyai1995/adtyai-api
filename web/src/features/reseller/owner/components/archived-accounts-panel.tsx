@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -28,7 +28,6 @@ import { ErrorState } from '@/components/error-state'
 import { ContentSection, SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { SettingsSection } from '@/components/settings/settings-section'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -37,6 +36,7 @@ import { RechargeAudit } from '@/features/payment-admin/audit'
 import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
 import { useAuthQuery } from '@/hooks/use-auth-query'
+import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
@@ -47,7 +47,6 @@ import {
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
-  USDT_NETWORKS,
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
@@ -58,7 +57,6 @@ import {
   getArchivedOwnerWallets,
   getArchivedSites,
   getArchivedWebsiteDomains,
-  getOwnerEarnings,
   getOwnerWalletLedger,
   getSiteMarginRefunds,
   getSiteWithdrawRules,
@@ -66,8 +64,11 @@ import {
   removeArchivedDomain,
   siteOwnerKeys,
 } from '../api'
+import { useOwnerEarnings } from '../hooks/use-owner-earnings'
+import { useOwnerWithdrawalRecipient } from '../hooks/use-owner-withdrawal-recipient'
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
 import { earningKindLabel } from '../lib/site-owner'
+import { EarningsBalanceSummary } from './earnings-balance-summary'
 import { useOwnerVerification } from './owner-verification-context'
 import { SettlementSheetPanel } from './settlement-sheet-panel'
 import { WithdrawalPanel } from './withdrawal-panel'
@@ -75,10 +76,7 @@ import { WithdrawalPanel } from './withdrawal-panel'
 function ArchiveLedger({ siteId }: { siteId: number }) {
   const { t } = useTranslation()
   const [page, setPage] = useState(1)
-  const earnings = useAuthQuery({
-    queryKey: siteOwnerKeys.list('archived-earnings', { siteId, page }),
-    queryFn: () => getOwnerEarnings(page, '', siteId),
-  })
+  const earnings = useOwnerEarnings(siteId, page)
   const data = earnings.data
   if (!data) {
     return earnings.isError ? (
@@ -87,49 +85,21 @@ function ArchiveLedger({ siteId }: { siteId: number }) {
       <LoadingState />
     )
   }
-  const summaryItems = [
-    {
-      label: t('Pending settlement'),
-      value: data.balances.pending_usd,
-    },
-    {
-      label: t('Withdrawable'),
-      value: data.balances.requires_review ? '—' : data.balances.available_usd,
-    },
-    {
-      label: t('Frozen'),
-      value: data.balances.requires_review ? '—' : data.balances.frozen_usd,
-    },
-    {
-      label: t('Withdrawn'),
-      value: data.balances.withdrawn_usd,
-    },
-  ]
   return (
     <ContentSection title={`${t('Earnings')} (USD)`}>
       <div className='space-y-4'>
-        {data.balances.requires_review && (
-          <Alert>
-            <AlertDescription>
-              {t(
-                'Contact the platform to reconcile this historical site account'
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
-        <dl className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-          {summaryItems.map(({ label, value }) => (
-            <div
-              key={label}
-              className='bg-muted/40 rounded-lg border px-4 py-3'
-            >
-              <dt className='text-muted-foreground text-xs'>{label}</dt>
-              <dd className='mt-1 text-base font-semibold tabular-nums'>
-                {value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <EarningsBalanceSummary
+          balances={data.balances}
+          extraItems={[
+            {
+              label: t('Frozen'),
+              value: data.balances.requires_review
+                ? '—'
+                : data.balances.frozen_usd,
+            },
+            { label: t('Withdrawn'), value: data.balances.withdrawn_usd },
+          ]}
+        />
         <StaticDataTable
           data={data.page.items ?? []}
           getRowKey={(row) => row.id}
@@ -212,8 +182,7 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const owner = useOwnerVerification()
-  const [network, setNetwork] = useState<UsdtNetwork>('TRC20')
-  const [accountNo, setAccountNo] = useState('')
+  const [confirmedQuote, setConfirmedQuote] = useState('')
   const [page, setPage] = useState(1)
   const refundIntentRef = useRef<{ signature: string; key: string } | null>(
     null
@@ -222,6 +191,14 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const wallets = useAuthQuery({
     queryKey: siteOwnerKeys.list('archived-wallets', { siteId }),
     queryFn: () => getArchivedOwnerWallets(siteId),
+    refetchInterval: (query) => {
+      const release = query.state.data?.find(
+        (wallet) => wallet.kind === 'margin'
+      )?.full_refund_available_at
+      if (!release) return false
+      const remaining = release * 1000 - Date.now()
+      return remaining > 0 && remaining <= 86_400_000 ? remaining : 30_000
+    },
   })
   const rules = useAuthQuery({
     queryKey: siteOwnerKeys.list('withdraw-rules', { siteId }),
@@ -238,25 +215,65 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const excessFrozenUnits =
     parseUsdUnits(marginWallet?.excess_frozen_usd ?? '0') ?? 0n
   const totalFrozenUnits = frozenUnits + excessFrozenUnits
-  const hasRefundableMargin = balanceUnits > 0n && totalFrozenUnits === 0n
-  const rate = rules.data?.usdt_usd_rate ?? ''
+  const refundAt = marginWallet?.full_refund_available_at
+  const hasRefundableMargin =
+    balanceUnits > 0n && totalFrozenUnits === 0n && !refundAt
+  const { networks, network, selectNetwork, accountNo, setAccountNo } =
+    useOwnerWithdrawalRecipient(rules.data?.networks)
+  const fee = (network && rules.data?.usdt_network_fees?.[network]) || '0'
+  const feeUnits = parseUsdUnits(fee, { allowNegative: false })
+  // Wallets use eight decimals; a USDT payout rounds half up to six.
+  const payoutUnits =
+    feeUnits === null ? 0n : ((balanceUnits - feeUnits + 50n) / 100n) * 100n
+  const payout =
+    rules.data?.configured && network && payoutUnits > 0n
+      ? formatUsdUnits(payoutUnits)
+      : ''
+  const canUseAnotherNetwork =
+    !payout &&
+    networks.some((alternative) => {
+      const alternativeFee = parseUsdUnits(
+        rules.data?.usdt_network_fees?.[alternative] || '0'
+      )
+      // Half a micro-USDT is the smallest net amount that rounds to a positive payout.
+      return alternativeFee !== null && balanceUnits - alternativeFee >= 50n
+    })
   const trimmedAddress = accountNo.trim()
   const addressValid =
-    trimmedAddress !== '' && isValidUsdtAddress(network, trimmedAddress)
+    !!network &&
+    trimmedAddress !== '' &&
+    isValidUsdtAddress(network, trimmedAddress)
   const addressInvalid = trimmedAddress !== '' && !addressValid
+  const amountUsd = marginWallet?.balance ?? '0'
+  const signature = JSON.stringify([
+    siteId,
+    amountUsd,
+    network,
+    trimmedAddress,
+    fee,
+    payout,
+  ])
+  const confirmed = addressValid && !!payout && confirmedQuote === signature
+  // A verification dialog may finish after its quote or site has changed.
+  useLayoutEffect(() => {
+    return () => {
+      refundIntentRef.current = null
+    }
+  }, [signature, hasRefundableMargin, wallets.isError, rules.isError])
 
   const submitRefund = useMutation({
     mutationFn: async () => {
-      if (!rate) throw new Error(t('Withdrawal rules are not set'))
-      const amountUsd = marginWallet?.balance ?? '0'
-      const signature = JSON.stringify({
-        site_id: siteId,
-        amount_usd: amountUsd,
-        method: 'usdt',
-        network,
-        account_no: trimmedAddress,
-        expected_rate: rate,
-      })
+      if (
+        !network ||
+        !confirmed ||
+        !hasRefundableMargin ||
+        rules.isError ||
+        wallets.isError
+      ) {
+        throw new Error(
+          t('Withdrawal quote changed. Confirm the updated amount.')
+        )
+      }
       if (refundIntentRef.current?.signature !== signature) {
         refundIntentRef.current = {
           signature,
@@ -271,10 +288,13 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
         account_no: trimmedAddress,
         account_name: '',
         qr_image_url: '',
-        expected_rate: rate,
+        expected_payout: payout,
+        expected_fee: fee,
         idempotency_key: idempotencyKey,
       })
-      if (!proof) return false
+      if (!proof || refundIntentRef.current?.key !== idempotencyKey) {
+        return false
+      }
       await createSiteMarginRefund(
         {
           site_id: siteId,
@@ -282,7 +302,8 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
           method: 'usdt',
           network,
           account_no: trimmedAddress,
-          expected_rate: rate,
+          expected_payout: payout,
+          expected_fee: fee,
           idempotencyKey,
         },
         siteId,
@@ -294,18 +315,20 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
       if (!submitted) return
       refundIntentRef.current = null
       setAccountNo('')
+      setConfirmedQuote('')
       toast.success(t('Margin refund request submitted'))
       void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
     },
-    onError: (err) => {
-      const isRateChanged = getServerErrorSources(err).some(
-        (source) => source.code === 'rate_changed'
+    onError: async (err) => {
+      const isQuoteChanged = getServerErrorSources(err).some(
+        (source) => source.code === 'quote_changed'
       )
-      if (isRateChanged || getServerErrorStatus(err) === 409) {
+      if (isQuoteChanged || getServerErrorStatus(err) === 409) {
         refundIntentRef.current = null
       }
-      if (isRateChanged) {
-        void rules.refetch()
+      if (isQuoteChanged) {
+        setConfirmedQuote('')
+        await Promise.all([wallets.refetch(), rules.refetch()])
       }
       handleServerError(err)
     },
@@ -352,20 +375,50 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
           )}
         </p>
       )}
+      {!!refundAt && balanceUnits > 0n && (
+        <p className='text-muted-foreground text-sm'>
+          {t('Full margin refund available after {{time}}.', {
+            time: formatTimestamp(refundAt),
+          })}
+        </p>
+      )}
+      {(wallets.isError || rules.isError) && (
+        <ErrorState
+          onRetry={() => {
+            void wallets.refetch()
+            void rules.refetch()
+          }}
+        />
+      )}
 
-      {hasRefundableMargin && (
+      {hasRefundableMargin &&
+        rules.data &&
+        (!rules.data.configured || networks.length === 0) && (
+          <p className='text-muted-foreground text-sm'>
+            {rules.data.configured
+              ? t('No USDT withdrawal networks are enabled.')
+              : t('Withdrawal rules are not set')}
+          </p>
+        )}
+      {hasRefundableMargin && rules.data?.configured && networks.length > 0 && (
         <div className='grid max-w-2xl gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]'>
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='margin-refund-network'>{t('USDT network')}</Label>
             <NativeSelect
               id='margin-refund-network'
-              value={network}
+              value={network ?? ''}
               disabled={submitRefund.isPending}
-              onChange={(event) =>
-                setNetwork(event.target.value as UsdtNetwork)
-              }
+              onChange={(event) => {
+                setConfirmedQuote('')
+                selectNetwork(event.target.value as UsdtNetwork)
+              }}
             >
-              {USDT_NETWORKS.map((net) => (
+              {!network && (
+                <NativeSelectOption value='' disabled>
+                  {t('Choose a network')}
+                </NativeSelectOption>
+              )}
+              {networks.map((net) => (
                 <NativeSelectOption key={net} value={net}>
                   {usdtNetworkLabel(net)}
                 </NativeSelectOption>
@@ -377,10 +430,13 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
             <Input
               id='margin-refund-address'
               value={accountNo}
-              placeholder={t(ADDRESS_HINTS[network])}
+              placeholder={network ? t(ADDRESS_HINTS[network]) : undefined}
               aria-invalid={addressInvalid}
-              disabled={submitRefund.isPending}
-              onChange={(event) => setAccountNo(event.target.value)}
+              disabled={submitRefund.isPending || !network}
+              onChange={(event) => {
+                setConfirmedQuote('')
+                setAccountNo(event.target.value)
+              }}
             />
             {addressInvalid && (
               <p role='alert' className='text-destructive text-xs'>
@@ -388,14 +444,59 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
               </p>
             )}
           </div>
+          {network && (
+            <p className='text-sm tabular-nums sm:col-span-2'>
+              {t('Withdrawal fee')} {fee} USDT
+              {payout && (
+                <>
+                  {' '}
+                  · {t('Payout amount')} <strong>{payout} USDT</strong>
+                </>
+              )}
+            </p>
+          )}
+          {network && !payout && (
+            <div
+              role='status'
+              className='text-muted-foreground text-sm sm:col-span-2'
+            >
+              <p>
+                {feeUnits !== null && balanceUnits <= feeUnits
+                  ? t('The amount must be larger than the withdrawal fee')
+                  : t('The payout amount is too small')}
+              </p>
+              {canUseAnotherNetwork && (
+                <p>{t('Choose a network with a lower fee.')}</p>
+              )}
+            </div>
+          )}
+          <label className='flex items-start gap-2 text-sm sm:col-span-2'>
+            <input
+              type='checkbox'
+              className='mt-1'
+              checked={confirmed}
+              disabled={
+                !addressValid ||
+                !payout ||
+                submitRefund.isPending ||
+                wallets.isError ||
+                rules.isError
+              }
+              onChange={(event) =>
+                setConfirmedQuote(event.target.checked ? signature : '')
+              }
+            />
+            {t('I confirm the payee details before this request is frozen.')}
+          </label>
           <div className='sm:col-span-2'>
             <Button
               type='button'
               variant='brand'
               disabled={
                 submitRefund.isPending ||
-                !rules.data?.configured ||
-                !addressValid
+                !confirmed ||
+                wallets.isError ||
+                rules.isError
               }
               onClick={() => submitRefund.mutate()}
             >

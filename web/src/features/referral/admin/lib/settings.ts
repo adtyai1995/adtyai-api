@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { USDT_NETWORKS } from '@/lib/withdrawal-shared'
+
 import type { ReferralSettings } from '../api'
 
 export {
@@ -24,7 +26,7 @@ export {
   type CashWithdrawMethod,
 } from '@/lib/withdrawal-shared'
 
-export type MoneyKey = 'default_rate' | 'min_withdraw_usd' | 'usdt_withdraw_fee'
+export type MoneyKey = 'default_rate' | 'min_withdraw_usd'
 export type RuleKey =
   | 'cookie_ttl_days'
   | 'freeze_days'
@@ -35,11 +37,7 @@ export type RuleKey =
 
 export const DEFAULT_FREEZE_DAYS = 7
 
-export const MONEY_KEYS: MoneyKey[] = [
-  'default_rate',
-  'min_withdraw_usd',
-  'usdt_withdraw_fee',
-]
+export const MONEY_KEYS: MoneyKey[] = ['default_rate', 'min_withdraw_usd']
 export const RULE_KEYS: RuleKey[] = [
   'cookie_ttl_days',
   'freeze_days',
@@ -93,4 +91,15 @@ export function toDrafts(settings: ReferralSettings): Drafts {
     }
   }
   return drafts
+}
+
+export function changedNetworkFees(
+  current: Record<string, string>,
+  baseline?: Record<string, string>
+): Record<string, string> {
+  return Object.fromEntries(
+    USDT_NETWORKS.filter(
+      (network) => (current[network] ?? '') !== (baseline?.[network] ?? '')
+    ).map((network) => [network, current[network] ?? ''])
+  )
 }

@@ -456,8 +456,9 @@ func ListAdtySiteTierPrincipalAdjustments(siteID, offset, limit int) ([]model.Ad
 
 type AdtyOwnerFundingWallet struct {
 	model.AdtySiteWallet
-	FundingAvailableUSD decimal.Decimal  `json:"funding_available_usd"`
-	FundingFloorUSD     *decimal.Decimal `json:"funding_floor_usd,omitempty"`
+	FundingAvailableUSD   decimal.Decimal  `json:"funding_available_usd"`
+	FundingFloorUSD       *decimal.Decimal `json:"funding_floor_usd,omitempty"`
+	FullRefundAvailableAt int64            `json:"full_refund_available_at,omitempty"`
 }
 
 func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
@@ -483,6 +484,7 @@ func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
 	}
 	return []AdtyOwnerFundingWallet{
 		{AdtySiteWallet: earnWallet, FundingAvailableUSD: earnings},
-		{AdtySiteWallet: marginWallet, FundingAvailableUSD: margin, FundingFloorUSD: &floor},
+		{AdtySiteWallet: marginWallet, FundingAvailableUSD: margin, FundingFloorUSD: &floor,
+			FullRefundAvailableAt: fullMarginRefundAvailableAt(&marginWallet, model.DB.NowFunc().Unix())},
 	}, nil
 }

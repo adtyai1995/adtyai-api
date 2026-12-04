@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -45,7 +45,6 @@ import { isPositiveDecimalUsd } from '@/lib/money-bigint'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
-  USDT_NETWORKS,
   usdtNetworkLabel,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
@@ -60,6 +59,9 @@ import {
   siteOwnerKeys,
   type SiteWithdrawal,
 } from '../api'
+import { useOwnerEarnings } from '../hooks/use-owner-earnings'
+import { useOwnerWithdrawalRecipient } from '../hooks/use-owner-withdrawal-recipient'
+import { EarningsBalanceSummary } from './earnings-balance-summary'
 import { useOwnerVerification } from './owner-verification-context'
 
 const WITHDRAWAL_METHOD = 'usdt' as const
@@ -91,6 +93,7 @@ export function WithdrawalPanel({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const owner = useOwnerVerification()
+  const earnings = useOwnerEarnings(siteId)
   const rules = useAuthQuery({
     queryKey: siteOwnerKeys.list('withdraw-rules', { siteId }),
     queryFn: () => getSiteWithdrawRules(siteId),
@@ -108,8 +111,9 @@ export function WithdrawalPanel({
     queryFn: () => getSiteWithdrawals(siteId, page, status, number),
   })
   const [amount, setAmount] = useState('')
-  const [network, setNetwork] = useState<UsdtNetwork>('TRC20')
-  const [accountNo, setAccountNo] = useState('')
+  const { networks, network, selectNetwork, accountNo, setAccountNo } =
+    useOwnerWithdrawalRecipient(rules.data?.networks)
+  const fee = (network && rules.data?.usdt_network_fees?.[network]) || '0'
   const [confirmedQuote, setConfirmedQuote] = useState('')
   const [previewQrUrl, setPreviewQrUrl] = useState<string | null>(null)
   const originalSite = siteId ?? activeSiteId ?? 0
@@ -126,25 +130,32 @@ export function WithdrawalPanel({
       siteId,
       amount: trimmedAmount,
       method: WITHDRAWAL_METHOD,
-      fee: rules.data?.fee_usd,
-      rate: rules.data?.usdt_usd_rate,
+      network,
+      fee,
     }),
-    enabled: Boolean(rules.data?.configured) && amountValid,
+    enabled: Boolean(rules.data?.configured) && !!network && amountValid,
     retry: false,
     queryFn: () =>
-      getSiteWithdrawalQuote(trimmedAmount, WITHDRAWAL_METHOD, siteId),
+      getSiteWithdrawalQuote(trimmedAmount, WITHDRAWAL_METHOD, network, siteId),
   })
   const quoteSignature = quote.data
     ? JSON.stringify([
         originalSite,
         trimmedAmount,
         WITHDRAWAL_METHOD,
-        rules.data?.fee_usd,
-        rules.data?.usdt_usd_rate,
-        quote.data,
+        network,
+        quote.data.fee_usd,
+        quote.data.payout_amount,
       ])
     : ''
-  const confirmed = Boolean(quoteSignature) && confirmedQuote === quoteSignature
+  const confirmed =
+    !!network && !!quoteSignature && confirmedQuote === quoteSignature
+  const confirmationSignal = useRef<AbortSignal | null>(null)
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    confirmationSignal.current = controller.signal
+    return () => controller.abort()
+  }, [quoteSignature, accountNo, confirmed])
   const reset = () => {
     setConfirmedQuote('')
     setAmount('')
@@ -157,8 +168,11 @@ export function WithdrawalPanel({
 
   const submit = useMutation({
     mutationFn: async () => {
-      const rate = rules.data?.usdt_usd_rate
-      if (!rate) throw new Error(t('Withdrawal rules are not set'))
+      if (!network || !confirmed || !quote.data) {
+        throw new Error(
+          t('Withdrawal quote changed. Confirm the updated amount.')
+        )
+      }
       if (!isPositiveDecimalUsd(trimmedAmount, 8)) {
         throw new Error(t('Enter a positive USD amount'))
       }
@@ -169,16 +183,17 @@ export function WithdrawalPanel({
         account_no: accountNo.trim(),
         account_name: '',
         qr_image_url: '',
-        expected_rate: rate,
-        expected_payout: quote.data,
+        expected_payout: quote.data.payout_amount,
+        expected_fee: quote.data.fee_usd,
       }
       const hadSaved = Boolean(intent.saved)
+      const signal = confirmationSignal.current
       const key = await intent.prepare({
         amount: trimmedAmount,
         method: WITHDRAWAL_METHOD,
         quote: quoteSignature,
       })
-      if (!key) return false
+      if (!key || signal?.aborted) return false
       const proof = await owner.verify('withdrawal.create', originalSite, {
         amount_usd: payload.amount_usd,
         method: payload.method,
@@ -186,9 +201,11 @@ export function WithdrawalPanel({
         account_no: payload.account_no,
         account_name: payload.account_name,
         qr_image_url: '',
-        expected_rate: payload.expected_rate,
+        expected_payout: payload.expected_payout,
+        expected_fee: payload.expected_fee,
         idempotency_key: key,
       })
+      if (signal?.aborted) return false
       if (!proof) {
         if (!hadSaved) intent.clear(key)
         return false
@@ -223,11 +240,12 @@ export function WithdrawalPanel({
     onError: (err) => handleServerError(err),
   })
 
-  const configured = rules.data?.configured === true
-  const rate = rules.data?.usdt_usd_rate
+  const configured = rules.data?.configured === true && networks.length > 0
   const trimmedAddress = accountNo.trim()
   const addressValid =
-    trimmedAddress !== '' && isValidUsdtAddress(network, trimmedAddress)
+    !!network &&
+    trimmedAddress !== '' &&
+    isValidUsdtAddress(network, trimmedAddress)
   const addressInvalid = trimmedAddress !== '' && !addressValid
   const payeeReady = addressValid
   const historyRows = list.data?.items ?? []
@@ -247,6 +265,12 @@ export function WithdrawalPanel({
         ].join(' ')}
         bodyClassName='flex flex-col gap-4'
       >
+        {earnings.data && (
+          <EarningsBalanceSummary balances={earnings.data.balances} />
+        )}
+        {earnings.isError && (
+          <ErrorState onRetry={() => void earnings.refetch()} />
+        )}
         {!siteId && (
           <p className='text-muted-foreground text-xs'>
             <Link
@@ -265,9 +289,9 @@ export function WithdrawalPanel({
         )}
         {rules.data && !configured && (
           <p className='text-muted-foreground text-sm'>
-            {t(
-              'Root has not set the withdrawal minimum, fee, or exchange rate.'
-            )}
+            {rules.data.configured
+              ? t('No USDT withdrawal networks are enabled.')
+              : t('Withdrawal rules are not set')}
           </p>
         )}
         <WithdrawalRecovery
@@ -296,11 +320,13 @@ export function WithdrawalPanel({
             }}
           >
             <p className='text-muted-foreground text-sm tabular-nums'>
-              {t('Minimum {{min}} USD. Fee {{fee}} USD. Rate {{rate}}.', {
-                min: rules.data?.min_usd,
-                fee: rules.data?.fee_usd,
-                rate,
-              })}
+              {network
+                ? t('Minimum {{min}} USD. Network fee {{fee}} USDT.', {
+                    min: rules.data?.min_usd,
+                    fee: quote.data?.fee_usd ?? fee,
+                  })
+                : t('Minimum {{min}} USD', { min: rules.data?.min_usd })}{' '}
+              {t('Each USD after fees pays 1 USDT.')}
             </p>
             <div className='grid max-w-2xl gap-4 sm:grid-cols-2'>
               <div className='flex flex-col gap-2'>
@@ -319,10 +345,15 @@ export function WithdrawalPanel({
                   id='withdraw-network'
                   value={network}
                   onChange={(event) =>
-                    setNetwork(event.target.value as UsdtNetwork)
+                    selectNetwork(event.target.value as UsdtNetwork)
                   }
                 >
-                  {USDT_NETWORKS.map((item) => (
+                  {!network && (
+                    <NativeSelectOption value='' disabled>
+                      {t('Choose a network')}
+                    </NativeSelectOption>
+                  )}
+                  {networks.map((item) => (
                     <NativeSelectOption key={item} value={item}>
                       {`USDT (${usdtNetworkLabel(item)})`}
                     </NativeSelectOption>
@@ -335,12 +366,13 @@ export function WithdrawalPanel({
                   id='withdraw-account'
                   className='font-mono'
                   value={accountNo}
-                  placeholder={t(ADDRESS_HINTS[network])}
+                  disabled={!network}
+                  placeholder={network ? t(ADDRESS_HINTS[network]) : undefined}
                   aria-invalid={addressInvalid}
                   onChange={(event) => setAccountNo(event.target.value)}
                   required
                 />
-                {addressInvalid ? (
+                {addressInvalid && network ? (
                   <p className='text-destructive text-xs' role='alert'>
                     {t('The address does not match the {{network}} network', {
                       network: usdtNetworkLabel(network),
@@ -359,7 +391,7 @@ export function WithdrawalPanel({
               <p className='text-sm tabular-nums'>
                 <span className='text-dim'>{t('Payout amount')}</span>{' '}
                 <span className='font-display text-lg font-extrabold tracking-[-0.02em]'>
-                  {quote.data} USDT
+                  {quote.data.payout_amount} USDT
                 </span>
               </p>
             )}
@@ -371,6 +403,7 @@ export function WithdrawalPanel({
                 type='checkbox'
                 className='mt-1'
                 checked={confirmed}
+                disabled={!payeeReady || !quote.data || submit.isPending}
                 onChange={(event) =>
                   setConfirmedQuote(event.target.checked ? quoteSignature : '')
                 }

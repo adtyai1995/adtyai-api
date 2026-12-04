@@ -137,10 +137,8 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 	if users[0].SiteId > 0 {
 		return nil, ErrReferralSiteCustomer
 	}
-	if isEmp, empErr := AdtyIsIndependentTeamEmployee(userId); empErr != nil {
-		return nil, empErr
-	} else if isEmp {
-		return nil, common.NewMessage("Team employee accounts cannot participate in referral programs")
+	if err := rejectTeamReferralTx(model.DB, userId); err != nil {
+		return nil, err
 	}
 	var existing []model.ReferralAffiliate
 	if err := model.DB.Where("site_id = 0 AND user_id = ?", userId).Limit(1).Find(&existing).Error; err != nil {
@@ -156,6 +154,9 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 			return nil, err
 		}
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := lockPersonalReferralUsers(tx, userId); err != nil {
+				return err
+			}
 			affiliate := &model.ReferralAffiliate{
 				SiteId: 0, UserId: userId, InviteCode: code, Status: model.ReferralAffiliateStatusApproved, SourceType: "register",
 				AcquisitionEnabled: true, SettlementEnabled: true, WithdrawalEnabled: true, ApprovedAt: time.Now().Unix(),
@@ -185,12 +186,16 @@ func (s *ReferralService) EnsureAffiliate(userId int) (*model.ReferralAffiliate,
 
 // AffiliateByCode 取一个有效的推广员（未停用、允许拉新）。
 func (s *ReferralService) AffiliateByCode(code string) (*model.ReferralAffiliate, error) {
+	return affiliateByCodeTx(model.DB, code)
+}
+
+func affiliateByCodeTx(tx *gorm.DB, code string) (*model.ReferralAffiliate, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if code == "" {
 		return nil, ErrReferralCodeInvalid
 	}
 	var rows []model.ReferralAffiliate
-	if err := model.DB.Where("site_id = 0 AND invite_code = ?", code).Limit(1).Find(&rows).Error; err != nil {
+	if err := tx.Where("site_id = 0 AND invite_code = ?", code).Limit(1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	// 开了分站的推广员不再拉新（执行层决定 27）：链接照常能打开，但点击和绑定都当作码无效。
@@ -198,11 +203,17 @@ func (s *ReferralService) AffiliateByCode(code string) (*model.ReferralAffiliate
 		return nil, ErrReferralCodeInvalid
 	}
 	var owners []model.User
-	if err := model.DB.Select("id", "site_id", "status", "role").Where("id = ?", rows[0].UserId).Limit(1).Find(&owners).Error; err != nil {
+	if err := tx.Select("id", "site_id", "status", "role").Where("id = ?", rows[0].UserId).Limit(1).Find(&owners).Error; err != nil {
 		return nil, err
 	}
 	if len(owners) == 0 || owners[0].SiteId > 0 || owners[0].Status != common.UserStatusEnabled || owners[0].Role >= common.RoleAdminUser {
 		return nil, ErrReferralCodeInvalid
+	}
+	if err := rejectTeamReferralTx(tx, rows[0].UserId); err != nil {
+		if errors.Is(err, errTeamReferral) {
+			return nil, ErrReferralCodeInvalid
+		}
+		return nil, err
 	}
 	return &rows[0], nil
 }
@@ -255,12 +266,15 @@ func (s *ReferralService) BindInvitee(inviteeId int, code, ipHash string) (*mode
 }
 
 func (s *ReferralService) bindInviteeTx(tx *gorm.DB, inviteeId int, code, ipHash string) (*model.ReferralBinding, error) {
-	affiliate, err := s.AffiliateByCode(code)
+	affiliate, err := affiliateByCodeTx(tx, code)
 	if err != nil {
 		return nil, err
 	}
 	if affiliate.UserId == inviteeId {
 		return nil, ErrReferralSelfOrCycle
+	}
+	if err := lockPersonalReferralUsers(tx, affiliate.UserId, inviteeId); err != nil {
+		return nil, err
 	}
 	// Walk upstream up to 64 hops to block multi-hop referral cycles (P1-07).
 	cursor := affiliate.UserId

@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -51,115 +52,38 @@ type AdtySiteReferralView struct {
 }
 
 type AdtySiteMarketingUpdate struct {
-	Rate                     *string   `json:"rate"`
-	Enabled                  *bool     `json:"enabled"`
-	PendingCoverageCap       *string   `json:"pending_coverage_cap"`
-	CancelWindowMinutes      *string   `json:"cancel_window_minutes"`
-	ObservationDays          *string   `json:"observation_days"`
-	CookieTTLDays            *string   `json:"cookie_ttl_days"`
-	SelfInviteWindowDays     *string   `json:"self_invite_window_days"`
-	BatchRegisterThreshold   *string   `json:"batch_register_threshold"`
-	BatchRegisterWindowHours *string   `json:"batch_register_window_hours"`
-	MinUSD                   *string   `json:"min_usd"`
-	FeeUSD                   *string   `json:"fee_usd"`
-	CNYRate                  *string   `json:"cny_rate"`
-	WithdrawMethods          *[]string `json:"withdraw_methods"`
-	WithdrawUSDTNetworks     *[]string `json:"withdraw_usdt_networks"`
-	TrialGrantMaxUSD         *string   `json:"trial_grant_max_usd"`
-	TrialGrantDailyUSD       *string   `json:"trial_grant_daily_usd"`
+	ExpectedRevision         int64                   `json:"expected_revision"`
+	USDTNetworkFees          *common.USDTNetworkFees `json:"usdt_network_fees"`
+	Rate                     *string                 `json:"rate"`
+	Enabled                  *bool                   `json:"enabled"`
+	PendingCoverageCap       *string                 `json:"pending_coverage_cap"`
+	CancelWindowMinutes      *string                 `json:"cancel_window_minutes"`
+	ObservationDays          *string                 `json:"observation_days"`
+	CookieTTLDays            *string                 `json:"cookie_ttl_days"`
+	SelfInviteWindowDays     *string                 `json:"self_invite_window_days"`
+	BatchRegisterThreshold   *string                 `json:"batch_register_threshold"`
+	BatchRegisterWindowHours *string                 `json:"batch_register_window_hours"`
+	MinUSD                   *string                 `json:"min_usd"`
+	FeeUSD                   *string                 `json:"fee_usd"`
+	CNYRate                  *string                 `json:"cny_rate"`
+	WithdrawMethods          *[]string               `json:"withdraw_methods"`
+	WithdrawUSDTNetworks     *[]string               `json:"withdraw_usdt_networks"`
+	TrialGrantMaxUSD         *string                 `json:"trial_grant_max_usd"`
+	TrialGrantDailyUSD       *string                 `json:"trial_grant_daily_usd"`
 }
 
-func parseSiteWithdrawList(raw *string) ([]string, bool) {
-	if raw == nil {
-		return nil, false
+func equalOptionalWithdrawAmount(a, b *decimal.Decimal) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" || trimmed == "[]" {
-		return []string{}, true
-	}
-	if strings.HasPrefix(trimmed, "[") {
-		var items []string
-		if err := common.UnmarshalJsonStr(trimmed, &items); err == nil {
-			if items == nil {
-				return []string{}, true
-			}
-			return items, true
-		}
-		return []string{}, true
-	}
-	parts := strings.Split(trimmed, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if item := strings.TrimSpace(part); item != "" {
-			out = append(out, item)
-		}
-	}
-	return out, true
-}
-
-func effectiveSiteInviteWithdrawConfig(policy model.AdtySiteMarketingPolicy) (methods []string, networks []string) {
-	if policy.WithdrawMethods == nil {
-		if policy.MinUSD != nil && policy.FeeUSD != nil && policy.CNYRate != nil {
-			methods = []string{adty_setting.ReferralWithdrawMethodUSDT, adty_setting.ReferralWithdrawMethodAlipay}
-			if rawNets, ok := parseSiteWithdrawList(policy.WithdrawUSDTNetworks); ok {
-				if normNets, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(rawNets); valid {
-					networks = normNets
-				} else {
-					networks = []string{}
-				}
-			} else {
-				networks = adty_setting.AllReferralWithdrawUSDTNetworks()
-			}
-			return methods, networks
-		}
-		return []string{}, []string{}
-	}
-	rawMethods, _ := parseSiteWithdrawList(policy.WithdrawMethods)
-	methods = []string{}
-	if normMethods, ok := adty_setting.NormalizeReferralWithdrawMethods(rawMethods); ok {
-		methods = normMethods
-	} else {
-		seen := map[string]struct{}{}
-		for _, raw := range rawMethods {
-			m := strings.ToLower(strings.TrimSpace(raw))
-			if m == adty_setting.ReferralWithdrawMethodUSDT || m == adty_setting.ReferralWithdrawMethodAlipay {
-				seen[m] = struct{}{}
-			}
-		}
-		for _, m := range []string{adty_setting.ReferralWithdrawMethodUSDT, adty_setting.ReferralWithdrawMethodAlipay} {
-			if _, ok := seen[m]; ok {
-				methods = append(methods, m)
-			}
-		}
-	}
-	networks = []string{}
-	if rawNets, ok := parseSiteWithdrawList(policy.WithdrawUSDTNetworks); ok {
-		if normNets, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(rawNets); valid {
-			networks = normNets
-		} else {
-			allowed := adty_setting.AllReferralWithdrawUSDTNetworks()
-			seen := map[string]struct{}{}
-			for _, raw := range rawNets {
-				n := strings.ToUpper(strings.TrimSpace(raw))
-				if slices.Contains(allowed, n) {
-					seen[n] = struct{}{}
-				}
-			}
-			for _, n := range allowed {
-				if _, ok := seen[n]; ok {
-					networks = append(networks, n)
-				}
-			}
-		}
-	}
-	return methods, networks
+	return a.Equal(*b)
 }
 
 func usableSiteInviteWithdrawConfig(policy model.AdtySiteMarketingPolicy) (methods []string, networks []string) {
-	rawMethods, rawNetworks := effectiveSiteInviteWithdrawConfig(policy)
+	rawMethods, rawNetworks := policy.InviteWithdrawConfig()
 	methods = []string{}
 	networks = []string{}
-	if slices.Contains(rawMethods, adty_setting.ReferralWithdrawMethodUSDT) && policy.MinUSD != nil && policy.FeeUSD != nil && len(rawNetworks) > 0 {
+	if slices.Contains(rawMethods, adty_setting.ReferralWithdrawMethodUSDT) && policy.MinUSD != nil && len(rawNetworks) > 0 {
 		methods = append(methods, adty_setting.ReferralWithdrawMethodUSDT)
 		networks = rawNetworks
 	}
@@ -271,7 +195,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		site := *sitePtr
 		lockedSite = site
 		policy := site.MarketingPolicy
-		oldMethods, oldNetworks := effectiveSiteInviteWithdrawConfig(policy)
+		oldMethods, oldNetworks := policy.InviteWithdrawConfig()
 		oldSnap := map[string]any{
 			"pending_coverage_cap":        policy.PendingCoverageCap,
 			"observation_days":            policy.ObservationDays,
@@ -280,6 +204,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			"self_invite_window_days":     policy.SelfInviteWindowDays,
 			"batch_register_threshold":    policy.BatchRegisterThreshold,
 			"batch_register_window_hours": policy.BatchRegisterWindowHours,
+			"usdt_network_fees":           policy.InviteNetworkFees(),
 			"min_usd":                     policy.MinUSD,
 			"fee_usd":                     policy.FeeUSD,
 			"cny_rate":                    policy.CNYRate,
@@ -383,14 +308,53 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			policy.WithdrawUSDTNetworks = &raw
 			updates["invite_withdraw_usdt_networks"] = raw
 		}
-		if input.MinUSD != nil || input.FeeUSD != nil || input.CNYRate != nil || input.WithdrawMethods != nil || input.WithdrawUSDTNetworks != nil {
+		if input.USDTNetworkFees == nil && site.MarketingPolicy.USDTNetworkFees != nil && input.FeeUSD != nil {
+			methods, _ := policy.InviteWithdrawConfig()
+			previous := site.MarketingPolicy.FeeUSD
+			changed := (previous == nil) != (policy.FeeUSD == nil) || (previous != nil && policy.FeeUSD != nil && !previous.Equal(*policy.FeeUSD))
+			if changed && slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) {
+				return common.NewMessage("Refresh the settings page to edit fees by network.")
+			}
+		}
+		if input.USDTNetworkFees != nil {
+			fees, err := input.USDTNetworkFees.Normalize()
+			if err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
+			policy.USDTNetworkFees = fees
+		} else if policy.USDTNetworkFees == nil && input.FeeUSD != nil {
+			// A legacy form can initialize a site before it has a network fee schedule.
+			policy.USDTNetworkFees = policy.InviteNetworkFees()
+		} else if policy.USDTNetworkFees == nil {
+			policy.USDTNetworkFees = site.MarketingPolicy.InviteNetworkFees()
+		}
+		if input.USDTNetworkFees != nil || site.MarketingPolicy.USDTNetworkFees == nil {
+			encoded, err := common.Marshal(policy.USDTNetworkFees)
+			if err != nil {
+				return err
+			}
+			updates["invite_usdt_network_fees"] = string(encoded)
+		}
+		if input.USDTNetworkFees != nil || input.MinUSD != nil || input.FeeUSD != nil || input.CNYRate != nil || input.WithdrawMethods != nil || input.WithdrawUSDTNetworks != nil {
+			methods, networks := policy.InviteWithdrawConfig()
+			prev := site.MarketingPolicy
+			if !slices.Equal(methods, oldMethods) || !slices.Equal(networks, oldNetworks) ||
+				!maps.Equal(policy.InviteNetworkFees(), prev.InviteNetworkFees()) ||
+				!equalOptionalWithdrawAmount(prev.MinUSD, policy.MinUSD) ||
+				!equalOptionalWithdrawAmount(prev.CNYRate, policy.CNYRate) ||
+				!equalOptionalWithdrawAmount(prev.FeeUSD, policy.FeeUSD) {
+				if input.ExpectedRevision != prev.WithdrawRevision {
+					return ErrAdtyWithdrawPolicyChanged
+				}
+				updates["invite_withdraw_revision"] = prev.WithdrawRevision + 1
+			}
 			if policy.WithdrawMethods != nil {
-				methods, networks := effectiveSiteInviteWithdrawConfig(policy)
+				methods, networks := policy.InviteWithdrawConfig()
 				if slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) {
-					if policy.MinUSD == nil || policy.FeeUSD == nil {
-						return common.NewMessage("Set the minimum withdrawal and USDT fee before enabling USDT withdrawals")
+					if policy.MinUSD == nil {
+						return common.NewMessage("Set the minimum withdrawal before enabling USDT withdrawals")
 					}
-					if !policy.MinUSD.GreaterThan(*policy.FeeUSD) {
+					if site.MarketingPolicy.USDTNetworkFees == nil && input.USDTNetworkFees == nil && input.FeeUSD != nil && policy.FeeUSD != nil && !policy.MinUSD.GreaterThan(*policy.FeeUSD) {
 						return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
 					}
 					if len(networks) == 0 {
@@ -410,7 +374,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 					return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
 				}
 				if input.WithdrawUSDTNetworks != nil && policy.MinUSD != nil && policy.FeeUSD != nil && policy.CNYRate != nil {
-					_, networks := effectiveSiteInviteWithdrawConfig(policy)
+					_, networks := policy.InviteWithdrawConfig()
 					if len(networks) == 0 {
 						return common.NewMessage("Select at least one USDT network")
 					}
@@ -559,10 +523,11 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 	if err != nil {
 		return AdtySiteReferralView{}, err
 	}
-	methods, networks := effectiveSiteInviteWithdrawConfig(site.MarketingPolicy)
+	methods, networks := site.MarketingPolicy.InviteWithdrawConfig()
 	policy := site.MarketingPolicy
 	effectiveDays := effectiveSiteInviteObservationDays(policy)
 	policy.ObservationDays = &effectiveDays
+	policy.USDTNetworkFees = policy.InviteNetworkFees()
 	view := AdtySiteReferralView{
 		AdtySiteMarketingPolicy: policy,
 		WithdrawMethods:         methods,

@@ -37,6 +37,10 @@ import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatUsd } from '@/lib/money-bigint'
 import { readReferralEnabledFromStatus } from '@/lib/status-query'
+import {
+  availableUsdtNetworks,
+  usdtNetworkLabel,
+} from '@/lib/withdrawal-shared'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getReferralProfile, referralQueryKeys } from './api'
@@ -81,12 +85,18 @@ function ReferralRules(props: { profile: ReferralProfile }) {
       )
     )
   }
-  if (usdtAvailable && profile.usdt_withdraw_fee !== null) {
-    rules.push(
-      t('USDT withdrawals pay a network fee of {{fee}} USDT.', {
-        fee: profile.usdt_withdraw_fee,
-      })
-    )
+  if (usdtAvailable) {
+    for (const network of availableUsdtNetworks(
+      profile.withdraw_usdt_networks
+    )) {
+      const fee = profile.usdt_network_fees?.[network] ?? '0'
+      rules.push(
+        t('{{network}} withdrawal fee: {{fee}} USDT', {
+          network: usdtNetworkLabel(network),
+          fee,
+        })
+      )
+    }
   }
   return (
     <Card>
@@ -120,6 +130,8 @@ export function Referral() {
   const profileQuery = useAuthQuery({
     queryKey: referralQueryKeys.profile,
     queryFn: getReferralProfile,
+    // Each successful read supersedes any provisional fee in the open drawer.
+    structuralSharing: false,
     enabled: !isSubsiteCustomer && mainReferralEnabled,
   })
   const refresh = () => {
@@ -193,7 +205,7 @@ export function Referral() {
           {mainReferralEnabled && profileQuery.isError && (
             <ErrorState onRetry={() => void profileQuery.refetch()} />
           )}
-          {mainReferralEnabled && profile && (
+          {mainReferralEnabled && !profileQuery.isError && profile && (
             <>
               <ReferralLinkCard profile={profile} />
               <ReferralStats
@@ -227,6 +239,7 @@ export function Referral() {
                 onOpenChange={setWithdrawing}
                 profile={profile}
                 onDone={refresh}
+                onRefreshProfile={() => void profileQuery.refetch()}
               />
             </>
           )}

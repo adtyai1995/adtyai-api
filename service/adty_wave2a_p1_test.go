@@ -93,23 +93,16 @@ func TestWave2AAntiBruteForceAndSiteWithdrawRulesAndPublishedAudienceLock(t *tes
 	_, bErr := model.CompleteEmailBinding(sessID, tok, "bind@example.com", "123456", "")
 	require.Error(t, bErr)
 
-	// GAP-P1-15: Site withdraw rules allow fee=0, enforce fee < min, and enforce usdt_usd_rate in [0.95, 1.05] on read & write.
+	// GAP-P1-15: Site withdrawal rules allow a zero fee and reject negative fees.
 	common.OptionMapRWMutex.Lock()
 	if common.OptionMap == nil {
 		common.OptionMap = map[string]string{}
 	}
 	common.OptionMapRWMutex.Unlock()
-	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", FeeUSD: "0", USDTUSDRate: "1.00"}, root.Id)
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "0"}}, root.Id)
 	require.NoError(t, err)
-	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", FeeUSD: "10", USDTUSDRate: "1.00"}, root.Id)
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "-1"}}, root.Id)
 	require.Error(t, err)
-	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", FeeUSD: "1", USDTUSDRate: "0.80"}, root.Id)
-	require.Error(t, err)
-	// Corrupt rate in DB -> read path must also reject as ErrAdtySiteWithdrawUnset.
-	require.NoError(t, db.Model(&model.Option{}).Where("key = ?", adtySiteWithdrawUSDTKey).Update("value", "0.50").Error)
-	_, err = loadAdtySiteWithdrawConfigTx(db, false)
-	require.ErrorIs(t, err, ErrAdtySiteWithdrawUnset)
-
 	// GAP-P1-16: Published announcement audience cannot be changed.
 	existing := &model.AdtyNotificationPublication{
 		Id:              10,
@@ -165,7 +158,7 @@ func TestWave2AArchivedMarginRefundOwnerPasswordResetAndDeleteWaiver(t *testing.
 
 	root := &model.User{Username: "w2a_root2", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(root).Error)
-	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "20", FeeUSD: "0", USDTUSDRate: "1.00"}, root.Id)
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "20", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "0"}}, root.Id)
 	require.NoError(t, err)
 
 	// GAP-P1-12: Closed site one-shot full USDT margin refund exempt from 0.1T floor.
@@ -198,15 +191,34 @@ func TestWave2AArchivedMarginRefundOwnerPasswordResetAndDeleteWaiver(t *testing.
 	require.Error(t, err)
 
 	// Full one-shot refund of $50 succeeds despite 0.1T floor ($10).
-	refundRow, err := CreateAdtySiteMarginRefund(AdtySiteWithdrawInput{
+	expectedPayout := decimal.NewFromInt(50)
+	refundInput := AdtySiteWithdrawInput{
 		SiteID: closedSite.Id, OwnerID: owner.Id, AmountUSD: decimal.NewFromInt(50),
 		Method: "usdt", Network: "TRC20", AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-		ExpectedRate: decimal.NewFromInt(1), IdempotencyKey: "mr-full-1",
-	})
+		ExpectedFee: &decimal.Zero, ExpectedPayout: &expectedPayout, IdempotencyKey: "mr-full-1",
+	}
+	refundInput.ExpectedFee = new(decimal.RequireFromString("0.00000001"))
+	_, err = CreateAdtySiteMarginRefund(refundInput)
+	require.ErrorIs(t, err, ErrAdtySiteWithdrawQuoteChanged)
+	refundInput.ExpectedFee = &decimal.Zero
+	refundRow, err := CreateAdtySiteMarginRefund(refundInput)
 	require.NoError(t, err)
+	assert.Equal(t, "50", refundRow.PayoutAmount)
+	assert.Equal(t, "1", refundRow.Rate)
 	assert.Equal(t, model.AdtyWithdrawalDomainSiteOwnerMarginRefund, refundRow.Domain)
 	assert.True(t, refundRow.AmountUSD.Equal(decimal.NewFromInt(50)))
 
+	// Disabling the chain affects new requests only. A retry still resolves to the
+	// original row, and Root pays its recorded amount and fee.
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{ExpectedRevision: 1, MinUSD: "100", Networks: []string{}}, root.Id)
+	require.NoError(t, err)
+	replayed, err := CreateAdtySiteMarginRefund(refundInput)
+	require.NoError(t, err)
+	assert.Equal(t, refundRow.Id, replayed.Id)
+	assert.Equal(t, "50", replayed.PayoutAmount)
+	refundInput.IdempotencyKey = "disabled-chain"
+	_, err = CreateAdtySiteMarginRefund(refundInput)
+	require.ErrorIs(t, err, ErrAdtySiteWithdrawQuoteChanged)
 	// Root paying -> paid drains margin wallet to 0 cleanly.
 	_, _, err = MarkAdtySiteWithdrawalPayingWithAudit(refundRow.Id, root.Id, 0)
 	require.NoError(t, err)

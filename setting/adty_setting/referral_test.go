@@ -37,6 +37,10 @@ func TestNormalizeReferralWithdrawUSDTNetworks(t *testing.T) {
 }
 
 func TestReferralSettingEffectiveAndUsableWithdrawConfig(t *testing.T) {
+	free := &ReferralSetting{MinWithdrawUSD: decPtr(10), WithdrawMethods: []string{"usdt"}, WithdrawUSDTNetworks: []string{"BEP20"}}
+	if methods, networks := free.UsableWithdrawConfig(false); !slices.Equal(methods, []string{"usdt"}) || !slices.Equal(networks, []string{"BEP20"}) {
+		t.Fatalf("explicitly enabled network without a fee should be usable: %v, %v", methods, networks)
+	}
 	// Legacy unset: derives from configured params.
 	legacyBoth := &ReferralSetting{
 		MinWithdrawUSD:  decPtr(10),

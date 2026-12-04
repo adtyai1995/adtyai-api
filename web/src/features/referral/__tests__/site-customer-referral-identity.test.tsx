@@ -70,7 +70,10 @@ describe('SiteCustomerReferral invitee identity display', () => {
     apiGetMock.mockReset()
   })
 
-  it('formats invitees as ID / username instead of username (#ID)', async () => {
+  it.each([
+    { estimate: { pending_hour_usd: '2.50' }, display: '$2.50' },
+    { estimate: { pending_hour_needs_review: true }, display: 'Needs review' },
+  ])('shows $display with account details', async ({ estimate, display }) => {
     apiGetMock.mockImplementation(async (url: string) => {
       if (url === '/api/adty/site-commissions') {
         return {
@@ -111,7 +114,7 @@ describe('SiteCustomerReferral invitee identity display', () => {
             rate: '0.1',
             rate_percent: '10',
             observation_days: 0,
-            pending_hour_usd: '2.50',
+            ...estimate,
             invite_code: 'INV123',
             invite_url: 'https://sub.example.com/register?ref=INV123',
             invited_count: 2,
@@ -146,8 +149,10 @@ describe('SiteCustomerReferral invitee identity display', () => {
     })
 
     expect(screen.getByText('Current hour estimate')).toBeTruthy()
-    expect(screen.getByText('$2.50')).toBeTruthy()
-    expect(screen.getByText('Settled hourly on the hour')).toBeTruthy()
+    expect(screen.getByText(display)).toBeTruthy()
+    expect(Boolean(screen.queryByText('Settled hourly on the hour'))).toBe(
+      'pending_hour_usd' in estimate
+    )
     await waitFor(() => {
       expect(screen.getByText('Risk held')).toBeTruthy()
     })

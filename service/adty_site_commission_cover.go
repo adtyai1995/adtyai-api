@@ -172,9 +172,8 @@ func SiteInviteCommissionWithdrawableAmount(row *model.AdtySiteInviteCommission,
 	return siteInviteCommissionFree(row)
 }
 
-// RequireAdtySiteCommissionCustomerTx enforces that only regular customer accounts
-// (never admins, subsite staff, or independent team employees) can access subsite
-// customer commission lists, quotes, withdrawals, or conversions (R1-036).
+// RequireAdtySiteCommissionCustomerTx permits customer accounting and the
+// settlement of an employee's existing customer commission claims.
 func RequireAdtySiteCommissionCustomerTx(tx *gorm.DB, userID int) (*model.User, error) {
 	if tx == nil || userID <= 0 {
 		return nil, common.NewMessage("No permission to perform this action")
@@ -186,10 +185,8 @@ func RequireAdtySiteCommissionCustomerTx(tx *gorm.DB, userID int) (*model.User, 
 	if user.Role >= common.RoleAdminUser || user.StaffSiteId > 0 {
 		return nil, common.NewMessage("This feature is only available to regular customer accounts")
 	}
-	if isEmp, err := adtyIsIndependentTeamEmployeeTx(tx, userID); err != nil {
+	if err := checkSiteReferralAccounting(tx, userID); err != nil {
 		return nil, err
-	} else if isEmp {
-		return nil, common.NewMessage("This feature is only available to regular customer accounts")
 	}
 	return &user, nil
 }

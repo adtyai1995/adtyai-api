@@ -34,6 +34,7 @@ import { OwnerVerificationProvider } from '@/features/reseller/owner/components/
 import type { OwnerSite } from '@/features/reseller/owner/types'
 import { RechargeBonusSection } from '@/features/system-settings/billing/recharge-bonus-section'
 import { BILLING_SECTION_IDS } from '@/features/system-settings/billing/section-registry'
+import { ReferralEntryConfirmed } from '@/hooks/use-public-referral-entry'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
@@ -614,28 +615,40 @@ describe('R-36 Items 2, 3, and 4', () => {
     ).toBeTruthy()
   })
 
-  it('shows Referral sidebar entry for migrated main-site user with adty_has_legacy_site_commissions even when referral is off (R1-12)', () => {
-    useAuthStore.getState().auth.setUser({
-      id: 99,
-      username: 'migrated',
-      role: ROLE.USER,
-      site_id: 0,
-      adty_referral_enabled: false,
-      adty_has_legacy_site_commissions: true,
-    })
+  it.each([
+    { team: false, destination: '/referral' },
+    { team: true, destination: '/my-team' },
+  ])(
+    'shows the historical commission destination $destination when referral is off',
+    ({ team, destination }) => {
+      useAuthStore.getState().auth.setUser({
+        id: 99,
+        username: 'migrated',
+        role: ROLE.USER,
+        site_id: 0,
+        adty_referral_enabled: false,
+        adty_has_legacy_site_commissions: true,
+        adty_team_referral_excluded: team,
+      })
 
-    let personalUrls: string[] = []
-    function Probe() {
-      const data = useSidebarData()
-      const personal = data.navGroups.find((group) => group.id === 'personal')
-      personalUrls = (personal?.items ?? []).map((item) =>
-        'url' in item && item.url ? String(item.url) : ''
+      let personalUrls: string[] = []
+      function Probe() {
+        const data = useSidebarData()
+        const personal = data.navGroups.find((group) => group.id === 'personal')
+        personalUrls = (personal?.items ?? []).map((item) =>
+          'url' in item && item.url ? String(item.url) : ''
+        )
+        return null
+      }
+      render(
+        <ReferralEntryConfirmed.Provider value>
+          <Probe />
+        </ReferralEntryConfirmed.Provider>
       )
-      return null
+      expect(personalUrls).toContain(destination)
+      if (team) expect(personalUrls).not.toContain('/referral')
     }
-    render(<Probe />)
-    expect(personalUrls).toContain('/referral')
-  })
+  )
 
   it('omits expiring bonus rows in WalletLotProjectionLines (R-44)', () => {
     const projection = {

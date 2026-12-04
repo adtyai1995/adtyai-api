@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
@@ -75,6 +76,9 @@ func migrateAdtyTablesOn(db *gorm.DB, coreTablesMigrated bool) error {
 	if err := migrateAdtySiteTablesOnWithPreMigrated(db, true); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
+	if err := backfillTeamReferralCutoffs(db, time.Now().Unix()); err != nil {
+		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
+	}
 	return errors.Join(voucherIndexErr, teamMemberIndexErr, EnsureAdtyHotPathIndexes(db), EnsureAdtyPartnerAndWithdrawalExprIndexes(db))
 }
 
@@ -122,6 +126,9 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
 	// AutoMigrate creates the new owner-aware unique index before we remove
 	// the old constraint. A failed migration therefore never loses uniqueness.
 	if err := db.AutoMigrate(AdtySiteTables()...); err != nil {
+		return err
+	}
+	if err := migrateSiteInviteNetworkFees(db); err != nil {
 		return err
 	}
 	if err := db.Model(&AdtySiteStaff{}).Where("role = ?", "manager").Update("role", "finance").Error; err != nil {

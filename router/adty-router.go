@@ -423,8 +423,10 @@ func registerAdtyReferralRoutes(apiRouter *gin.RouterGroup) {
 		handlers            []gin.HandlerFunc
 	}{
 		{http.MethodGet, "/profile", "wallet:read", []gin.HandlerFunc{controller.GetReferralProfile}},
+		{http.MethodGet, "/history/profile", "wallet:read", []gin.HandlerFunc{controller.GetHistoricalReferralProfile}},
 		{http.MethodGet, "/commissions", "wallet:read", []gin.HandlerFunc{controller.GetReferralCommissions}},
 		{http.MethodGet, "/withdrawals", "wallet:read", []gin.HandlerFunc{controller.GetReferralWithdrawals}},
+		{http.MethodGet, "/withdrawals/by-key", "wallet:read", []gin.HandlerFunc{controller.GetMainReferralWithdrawalByKey}},
 		{http.MethodPost, "/withdrawals", "wallet:write", []gin.HandlerFunc{controller.CreateReferralWithdrawal}},
 		{http.MethodPost, "/withdrawals/:id/cancel", "wallet:write", []gin.HandlerFunc{controller.CancelReferralWithdrawal}},
 		{http.MethodPost, "/upload", "wallet:write", []gin.HandlerFunc{controller.UploadReferralAsset}},

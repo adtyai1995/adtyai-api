@@ -82,37 +82,80 @@ describe('channel-status helpers', () => {
     expect(card.status).toBe('unknown')
   })
 
-  it('computes aggregate health priority as disrupted > degraded > operational > unknown', () => {
-    const makeCard = (
-      groupId: string,
-      statusLabel: 'up' | 'degraded' | 'down' | 'unknown'
-    ) =>
+  it('uses the latest binary result from the primary probe in older responses', () => {
+    const secondary = {
+      name: 'secondary',
+      uptime: 1,
+      status: 1,
+      heartbeats: [{ status: 1, time: '2026-11-25T03:03:00Z', ping: 20 }],
+    }
+    const primary = {
+      name: 'primary',
+      uptime: 0.99,
+      status: 2,
+      heartbeats: [
+        { status: 1, time: '2026-11-25T03:00:00Z', ping: 20 },
+        { status: 0, time: '2026-11-25T03:01:00Z', ping: null },
+        { status: 2, time: '2026-11-25T03:02:00Z', ping: null },
+      ],
+    }
+    const group: ModelProbeGroupResult = {
+      categoryName: 'Group',
+      probeModel: 'primary',
+      statusLabel: 'degraded',
+      monitors: [secondary, primary],
+    }
+    expect(resolveChannelCard(group, 0, (id) => id)).toMatchObject({
+      status: 'down',
+      uptime: 0.99,
+      lastCheckedAt: '2026-11-25T03:01:00Z',
+    })
+    expect(
+      resolveChannelCard({ ...group, monitors: [secondary] }, 0, (id) => id)
+    ).toMatchObject({
+      status: 'unknown',
+      uptime: null,
+    })
+    expect(
       resolveChannelCard(
         {
-          groupId,
-          categoryName: groupId,
-          statusLabel,
-          uptime: statusLabel === 'unknown' ? null : 0.99,
-          heartbeats:
-            statusLabel === 'unknown'
-              ? []
-              : [{ status: 1, time: '2026-11-25 03:00:00', ping: 200 }],
+          categoryName: 'Group',
+          status: -1,
+          statusLabel: 'unknown',
+          uptime: null,
+          monitors: [secondary],
         },
         0,
         (id) => id
       )
+    ).toMatchObject({
+      status: 'unknown',
+      uptime: null,
+      heartbeats: [],
+    })
+  })
 
-    expect(computeAggregateHealth([])).toBe('unknown')
-    expect(computeAggregateHealth([makeCard('a', 'unknown')])).toBe('unknown')
-    expect(
-      computeAggregateHealth([makeCard('a', 'up'), makeCard('b', 'unknown')])
-    ).toBe('operational')
-    expect(
-      computeAggregateHealth([makeCard('a', 'up'), makeCard('b', 'degraded')])
-    ).toBe('degraded')
-    expect(
-      computeAggregateHealth([makeCard('a', 'degraded'), makeCard('b', 'down')])
-    ).toBe('disrupted')
+  it.each([
+    [[], 'unknown'],
+    [[-1], 'unknown'],
+    [[1, -1], 'unknown'],
+    [[0, -1], 'unknown'],
+    [[1, 1], 'operational'],
+    [[0, 0], 'disrupted'],
+    [[1, 0], 'partial'],
+    [[1, 0, -1], 'partial'],
+  ] as const)('summarizes probe results %j as %s', (results, expected) => {
+    const cards = results.map((status, index) =>
+      resolveChannelCard(
+        {
+          categoryName: String(index),
+          heartbeats: [{ status, time: '2026-11-25T03:00:00Z', ping: null }],
+        },
+        index,
+        (id) => id
+      )
+    )
+    expect(computeAggregateHealth(cards)).toBe(expected)
   })
 
   it('sorts channel cards with nulls placed last in both directions', () => {
@@ -134,10 +177,10 @@ describe('channel-status helpers', () => {
         platform: 'openai',
         groupRatio: 0.04,
         uptime: 0.85,
-        avgPingMs: 1200,
+        avgPingMs: null,
         cacheHitRate: 72.5,
         statusLabel: 'degraded',
-        heartbeats: [{ status: 2, time: '2026-11-25 03:00:00', ping: 1200 }],
+        heartbeats: [],
       },
       {
         groupId: 'c',
@@ -145,7 +188,7 @@ describe('channel-status helpers', () => {
         platform: 'openai',
         groupRatio: null,
         uptime: 0.5,
-        avgPingMs: null,
+        avgPingMs: 1200,
         cacheHitRate: 40,
         statusLabel: 'down',
         heartbeats: [{ status: 0, time: '2026-11-25 03:00:00', ping: null }],
@@ -161,15 +204,15 @@ describe('channel-status helpers', () => {
     ).toEqual(['a', 'b', 'c'])
     expect(
       sortChannelCards(cards, 'avgPingMs', 'asc').map((c) => c.groupId)
-    ).toEqual(['b', 'a', 'c'])
+    ).toEqual(['c', 'a', 'b'])
     expect(
       sortChannelCards(cards, 'avgPingMs', 'desc').map((c) => c.groupId)
-    ).toEqual(['a', 'b', 'c'])
+    ).toEqual(['a', 'c', 'b'])
     expect(
       sortChannelCards(cards, 'status', 'asc').map((c) => c.groupId)
-    ).toEqual(['a', 'b', 'c'])
+    ).toEqual(['a', 'c', 'b'])
     expect(
       sortChannelCards(cards, 'status', 'desc').map((c) => c.groupId)
-    ).toEqual(['c', 'b', 'a'])
+    ).toEqual(['c', 'a', 'b'])
   })
 })

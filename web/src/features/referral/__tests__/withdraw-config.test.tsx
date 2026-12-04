@@ -19,24 +19,30 @@ For commercial licensing, please contact support@quantumnous.com
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from '@testing-library/react'
+import i18next from 'i18next'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WithdrawalPanel } from '@/features/referral/admin/components/withdrawal-panel'
 import { payoutText } from '@/features/referral/admin/lib/payout'
 import {
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
+  changedNetworkFees,
 } from '@/features/referral/admin/lib/settings'
 import { SiteInviteWithdrawPanel } from '@/features/referral/member/site-invite-withdraw-panel'
+import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { formatUsdtAmount, usdtNetAmount } from '@/lib/withdrawal-shared'
+import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import { WithdrawDrawer } from '../components/withdraw-drawer'
 import {
@@ -68,6 +74,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
+    info: vi.fn(),
     error: vi.fn(),
   },
 }))
@@ -185,9 +192,30 @@ function createClient() {
 }
 
 describe('referral withdraw config helpers (R-36 #1)', () => {
+  const initialAuth = useAuthStore.getState().auth
+  beforeEach(() => {
+    localStorage.clear()
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: { id: 0 } },
+    })
+    useAuthStore.setState({
+      auth: { ...initialAuth, user: { id: 10 } as AuthUser },
+    })
+  })
   afterEach(() => {
+    useAuthStore.setState({ auth: initialAuth })
+    localStorage.clear()
     cleanup()
     vi.clearAllMocks()
+  })
+
+  it('keeps a refreshed price on an untouched chain when saving a fee edit', () => {
+    const initial = { TRC20: '1', BEP20: '2' }
+    const draft = { ...initial, TRC20: '' }
+    const refreshed = { ...initial, BEP20: '5' }
+    const merged = { ...refreshed, ...changedNetworkFees(draft, initial) }
+    expect(merged).toEqual({ TRC20: '', BEP20: '5' })
+    expect(changedNetworkFees(merged, refreshed)).toEqual({ TRC20: '' })
   })
 
   it('normalizes canonical methods and networks and rejects wechat', () => {
@@ -244,6 +272,32 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     expect(availableWithdrawalTargets(usdtNoChains)).toEqual(['balance'])
   })
 
+  it('offers an independent employee external payout without personal balance conversion', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({
+        id: 10,
+        role: 1,
+        username: 'employee',
+        is_team_employee: true,
+      })
+    render(
+      <QueryClientProvider client={createClient()}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={makeProfile()}
+          onRefreshProfile={vi.fn()}
+          onDone={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByRole('button', { name: 'Account balance' })).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'USDT' }).getAttribute('aria-pressed')
+    ).toBe('true')
+  })
+
   it('WithdrawDrawer renders only enabled methods, auto-selects single USDT chain, and supports optional Alipay QR', async () => {
     const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: { id: 42 } },
@@ -260,6 +314,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
           open
           onOpenChange={vi.fn()}
           profile={profile}
+          onRefreshProfile={vi.fn()}
           onDone={vi.fn()}
         />
       </QueryClientProvider>
@@ -306,8 +361,285 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     })
   })
 
+  it('reconfirms a changed network fee even when the six-decimal payout stays the same', async () => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: {
+          success: false,
+          code: 'fee_changed',
+          data: { network: 'POLYGON', fee: '1.23456788', net: '18.765432' },
+        },
+      })
+      .mockResolvedValueOnce({ data: { success: true, data: { id: 123 } } })
+    const profile = makeProfile({
+      withdraw_methods: ['usdt'],
+      withdraw_usdt_networks: ['POLYGON', 'XLAYER'],
+      usdt_network_fees: { POLYGON: '1.23456789', XLAYER: '0.00000050' },
+    })
+    render(
+      <QueryClientProvider client={createClient()}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={profile}
+          onRefreshProfile={vi.fn()}
+          onDone={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'USDT' }))
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), {
+      target: { value: '20' },
+    })
+    const network = screen.getByLabelText('Network')
+    fireEvent.change(network, { target: { value: 'XLAYER' } })
+    expect(
+      screen.getByText('Network fee 0.0000005 USDT, you receive 20.00 USDT')
+    ).toBeTruthy()
+    fireEvent.change(network, { target: { value: 'POLYGON' } })
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: '0x1234567890abcdef1234567890abcdef12345678' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(screen.getByTestId('usdt-net').textContent).toContain('1.23456789')
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('usdt-net').textContent).toContain('1.23456788')
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post.mock.calls[0][1]).toMatchObject({
+      expected_usdt_net: '18.765432',
+      expected_usdt_fee: '1.23456789',
+    })
+    expect(post.mock.calls[1][1]).toMatchObject({
+      expected_usdt_net: '18.765432',
+      expected_usdt_fee: '1.23456788',
+    })
+  })
+
+  const exampleAddress = '0x1234567890abcdef1234567890abcdef12345678'
+  function fillMainUsdt() {
+    fireEvent.click(screen.getByRole('button', { name: 'USDT' }))
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), {
+      target: { value: '20' },
+    })
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: exampleAddress },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+  }
+
+  function mainDrawer(onRefreshProfile = vi.fn()) {
+    const client = createClient()
+    const renderDrawer = (open: boolean, network: string, fee: string) => (
+      <QueryClientProvider client={client}>
+        <WithdrawDrawer
+          open={open}
+          onRefreshProfile={onRefreshProfile}
+          onOpenChange={vi.fn()}
+          onDone={vi.fn()}
+          profile={makeProfile({
+            withdraw_methods: ['usdt'],
+            withdraw_usdt_networks: [network],
+            usdt_network_fees: { [network]: fee },
+          })}
+        />
+      </QueryClientProvider>
+    )
+    const view = render(renderDrawer(true, 'POLYGON', '1'))
+    return (open: boolean, network = 'POLYGON', fee = '1') =>
+      view.rerender(renderDrawer(open, network, fee))
+  }
+
+  it.each(['switch method', 'close and reopen'])(
+    'discards a delayed fee confirmation after %s',
+    async (change) => {
+      let respond!: (response: { data: unknown }) => void
+      const post = vi.spyOn(api, 'post').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            respond = resolve
+          })
+      )
+      const rerender = mainDrawer()
+      fillMainUsdt()
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+      if (change === 'switch method') {
+        fireEvent.click(screen.getByRole('button', { name: 'Account balance' }))
+      } else {
+        rerender(false)
+        rerender(true)
+      }
+      await act(async () =>
+        respond({
+          data: {
+            success: false,
+            code: 'fee_changed',
+            data: { network: 'POLYGON', fee: '2', net: '18' },
+          },
+        })
+      )
+      expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+      expect(post).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('shows the updated fee without offering to confirm a zero payout', async () => {
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: {
+        success: false,
+        code: 'fee_changed',
+        data: { network: 'POLYGON', fee: '21', net: '0' },
+      },
+    })
+    const refresh = vi.fn()
+    const rerender = mainDrawer(refresh)
+    fillMainUsdt()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await screen.findByText('The amount must be larger than the network fee')
+    expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+    expect(
+      screen.getByText('Network fee 21.00 USDT, you receive 0.00 USDT')
+    ).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), {
+      target: { value: '25' },
+    })
+    expect(
+      screen.getByText('Network fee 21.00 USDT, you receive 4.00 USDT')
+    ).toBeTruthy()
+    // The next successful profile read can already be back at the original fee.
+    rerender(true, 'POLYGON', '1')
+    expect(
+      screen.getByText('Network fee 1.00 USDT, you receive 24.00 USDT')
+    ).toBeTruthy()
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
+  it('sends nothing when reservation storage is full and permits a safe retry', async () => {
+    await i18next.init({ lng: 'en', resources: { en: { translation: {} } } })
+    const post = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { success: true, data: { id: 73 } },
+    })
+    mainDrawer()
+    fillMainUsdt()
+    const store = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementationOnce(() => {
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          'This withdrawal attempt was not sent. Enable browser storage or free up space, then retry.'
+        )
+      )
+      expect(post).not.toHaveBeenCalled()
+      expect(
+        screen.queryByRole('button', { name: 'Check previous request' })
+      ).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(post).toHaveBeenCalledOnce())
+      expect(api.get).not.toHaveBeenCalled()
+    } finally {
+      store.mockRestore()
+    }
+  })
+
+  it('clears the main-site address and confirmation when the selected chain is replaced', () => {
+    const rerender = mainDrawer()
+    fillMainUsdt()
+    expect(screen.getByRole('button', { name: 'Confirm' })).toBeTruthy()
+    rerender(true, 'BEP20')
+    expect(
+      (screen.getByLabelText('USDT address') as HTMLInputElement).value
+    ).toBe('')
+    expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+  })
+
+  it('recovers the original withdrawal after a lost response and fee refresh', async () => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('Connection lost'))
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue({ data: { success: true, data: { id: 70 } } })
+    const profile = makeProfile({
+      withdraw_methods: ['usdt'],
+      withdraw_usdt_networks: ['POLYGON'],
+      usdt_network_fees: { POLYGON: '1' },
+    })
+    const client = createClient()
+    const done = vi.fn()
+    const drawer = (data: ReferralProfile) => (
+      <QueryClientProvider client={client}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={data}
+          onRefreshProfile={vi.fn()}
+          onDone={done}
+        />
+      </QueryClientProvider>
+    )
+    const view = render(drawer(profile))
+    fireEvent.click(screen.getByRole('button', { name: 'USDT' }))
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), {
+      target: { value: '20' },
+    })
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: '0x1234567890abcdef1234567890abcdef12345678' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    view.unmount()
+    render(drawer({ ...profile, usdt_network_fees: { POLYGON: '2' } }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Check previous request' })
+    )
+    await waitFor(() => expect(done).toHaveBeenCalled())
+    expect(get).toHaveBeenCalledWith(
+      '/api/user/referral/withdrawals/by-key',
+      expect.objectContaining({
+        headers: {
+          'Idempotency-Key': (
+            post.mock.calls[0][1] as { idempotency_key: string }
+          ).idempotency_key,
+        },
+      })
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('SiteInviteWithdrawPanel hides disabled methods, auto-selects single chain, and formats rules conditionally', async () => {
-    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+    const client = createClient()
+    let releaseQuote!: () => void
+    const quoteReady = new Promise<void>((resolve) => {
+      releaseQuote = resolve
+    })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/api/adty/site-commissions/withdrawals/quote') {
+        await quoteReady
+        return {
+          data: {
+            success: true,
+            data: {
+              quote_id: 'polygon',
+              network: 'POLYGON',
+              fee_usd: '1',
+              rate: '1',
+              payout_amount: '19.000000',
+              payout_currency: 'USDT',
+            },
+          },
+        }
+      }
       if (url === '/api/adty/site-commissions/withdrawals/rules') {
         return {
           data: {
@@ -315,7 +647,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
             data: {
               configured: true,
               min_usd: '10',
-              fee_usd: '1',
+              usdt_network_fees: { POLYGON: '1' },
               methods: ['balance', 'usdt'],
               usdt_networks: ['POLYGON'],
             },
@@ -352,7 +684,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     })
 
     render(
-      <QueryClientProvider client={createClient()}>
+      <QueryClientProvider client={client}>
         <SiteInviteWithdrawPanel
           rows={[
             {
@@ -380,8 +712,8 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     )
     // Alipay is disabled -> button must not be rendered at all.
     expect(screen.queryByRole('button', { name: 'Alipay' })).toBeNull()
-    // Rules summary shows min & USDT fee, NOT CNY rate.
-    expect(screen.getByText('Minimum 10 USD · USDT fee 1 USD')).toBeTruthy()
+    // The minimum applies across the enabled networks.
+    expect(screen.getByText('Minimum 10 USD')).toBeTruthy()
     // History shows Alipay account_name + account_no cleanly.
     expect(screen.getByText(/Alice · alice@example\.com/)).toBeTruthy()
 
@@ -389,7 +721,129 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'USDT' }))
     const netSelect = screen.getByLabelText('Network') as HTMLSelectElement
     expect(netSelect.value).toBe('POLYGON')
+    expect(screen.getByText('Polygon withdrawal fee: 1 USDT')).toBeTruthy()
     expect([...netSelect.options].map((o) => o.value)).toEqual(['POLYGON'])
+    fireEvent.change(screen.getByLabelText('Amount USD'), {
+      target: { value: '20' },
+    })
+    expect(screen.getByText(/Payout amount 19 USDT/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: '0x1234567890abcdef1234567890abcdef12345678' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit withdrawal' }))
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith(
+        '/api/adty/site-commissions/withdrawals/quote',
+        {
+          params: {
+            site_id: 3,
+            amount_usd: '20',
+            method: 'usdt',
+            network: 'POLYGON',
+          },
+        }
+      )
+    )
+    await act(async () => {
+      setAuthQueryData(client, ['adty-site-invite-withdraw-rules', 3], {
+        min_usd: '10',
+        methods: ['usdt'],
+        usdt_networks: ['BEP20'],
+      })
+    })
+    await waitFor(() => expect(netSelect.value).toBe('BEP20'))
+    await act(async () => {
+      releaseQuote()
+    })
+    expect(
+      (screen.getByLabelText('USDT address') as HTMLInputElement).value
+    ).toBe('')
+    expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+  })
+
+  it('dismisses an unpayable site quote and refreshes the selected network fee', async () => {
+    let fee = '1'
+    const previousQuote = {
+      network: 'POLYGON',
+      quote_id: 'previous',
+      rate: '1',
+      fee_usd: fee,
+      payout_amount: '19.000000',
+      payout_currency: 'USDT',
+    }
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/quote')) {
+        return { data: { success: true, data: previousQuote } }
+      }
+      if (url.endsWith('/rules')) {
+        return {
+          data: {
+            success: true,
+            data: {
+              configured: true,
+              min_usd: '10',
+              methods: ['usdt'],
+              usdt_networks: ['POLYGON'],
+              usdt_network_fees: { POLYGON: fee },
+            },
+          },
+        }
+      }
+      return { data: { success: true, data: { items: [] } } }
+    })
+    vi.spyOn(api, 'post').mockImplementationOnce(async () => {
+      fee = '21'
+      return {
+        data: {
+          success: false,
+          code: 'quote_changed',
+          data: {
+            ...previousQuote,
+            quote_id: '',
+            fee_usd: fee,
+            payout_amount: '0.000000',
+          },
+        },
+      }
+    })
+    render(
+      <QueryClientProvider client={createClient()}>
+        <SiteInviteWithdrawPanel
+          rows={[
+            {
+              site_id: 3,
+              id: 1,
+              trade_no: 'T-1',
+              status: 'available',
+              amount_usd: '50',
+              rate: '0.1',
+              converted_usd: '0',
+              clawed_usd: '0',
+              withdrawn_usd: '0',
+              withdrawable_usd: '50',
+              available_at: 1000,
+            },
+          ]}
+          onChanged={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'USDT' }))
+    fireEvent.change(screen.getByLabelText('Amount USD'), {
+      target: { value: '20' },
+    })
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: exampleAddress },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit withdrawal' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+    await screen.findByText(/Polygon withdrawal fee: 21 USDT/)
+    expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+    expect(
+      screen
+        .getByRole('button', { name: 'Submit withdrawal' })
+        .hasAttribute('disabled')
+    ).toBe(true)
   })
 
   it('Admin WithdrawalPanel displays Alipay name, account, QR lightbox, and Mark-as-Paid payee summary', async () => {

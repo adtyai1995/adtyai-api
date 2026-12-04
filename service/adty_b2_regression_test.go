@@ -393,12 +393,14 @@ func TestB2P008MainReferralExactDecimalFullWithdraw(t *testing.T) {
 	}
 
 	wd, err := Referral.CreateWithdrawal(ReferralWithdrawalCreateInput{
-		UserId:         user.Id,
-		Amount:         total,
-		AccountType:    model.ReferralWithdrawToUSDT,
-		AccountNetwork: "TRC20",
-		AccountNo:      "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
-		IdempotencyKey: "wd-dec-exact-full",
+		UserId:          user.Id,
+		Amount:          total,
+		AccountType:     model.ReferralWithdrawToUSDT,
+		AccountNetwork:  "TRC20",
+		AccountNo:       "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+		ExpectedUSDTFee: &common.BoundedDecimal{Decimal: decimal.NewFromInt(0)},
+		ExpectedUSDTNet: &common.BoundedDecimal{Decimal: decimal.RequireFromString("0.300003")},
+		IdempotencyKey:  "wd-dec-exact-full",
 	})
 	require.NoError(t, err)
 	assert.True(t, wd.Amount.Equal(decimal.RequireFromString("0.300003")))
@@ -779,58 +781,132 @@ func TestB2P113TelegramDisabledBotWebhookRejectedAndSecretNoticeBlocked(t *testi
 	assert.Contains(t, err.Error(), "sensitive credentials or secrets")
 }
 
-func TestSaveAdtySiteWithdrawRulesUSDTRateBounds(t *testing.T) {
-	db := setupB2ServiceTestDB(t,
-		&model.Option{},
-		&model.User{},
-		&model.AuditLog{},
-		&model.AuditIntent{},
-	)
-	require.NoError(t, db.Create(&model.User{
-		Id: 9601, Username: "root9601", Role: common.RoleRootUser, Status: common.UserStatusEnabled,
-	}).Error)
+func TestAdtySiteWithdrawRulesOnlyRequireMinimumAndFee(t *testing.T) {
+	db := setupB2ServiceTestDB(t, &model.Option{}, &model.User{}, &model.AuditLog{}, &model.AuditIntent{})
+	initWave1ATestOptionMap(t)
+	require.NoError(t, db.Create(&model.User{Id: 9601, Username: "root9601", Role: common.RoleRootUser, Status: common.UserStatusEnabled}).Error)
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "20", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1.005"}}, 9601)
+	require.NoError(t, err)
 
-	oldOptionMap := common.OptionMap
-	common.OptionMapRWMutex.Lock()
-	common.OptionMap = map[string]string{}
-	common.OptionMapRWMutex.Unlock()
-	t.Cleanup(func() {
-		common.OptionMapRWMutex.Lock()
-		common.OptionMap = oldOptionMap
-		common.OptionMapRWMutex.Unlock()
-	})
-
-	cases := []struct {
-		rate    string
-		wantOK  bool
-		wantMsg string
-	}{
-		{rate: "0.5", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
-		{rate: "0.94", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
-		{rate: "0.95", wantOK: true},
-		{rate: "1.0000", wantOK: true},
-		{rate: "1.05", wantOK: true},
-		{rate: "1.06", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
-		{rate: "7.2", wantOK: false, wantMsg: "USDT/USD rate must be between 0.95 and 1.05"},
+	for _, legacyRate := range []string{"", "0.95", "invalid"} {
+		if legacyRate != "" {
+			require.NoError(t, db.Save(&model.Option{Key: "adty_site_withdraw.usdt_usd_rate", Value: legacyRate}).Error)
+		}
+		view, err := LoadAdtySiteWithdrawRules()
+		require.NoError(t, err)
+		require.True(t, view.Configured)
+		assert.Equal(t, "1", view.USDTUSDRate)
+		payout, err := QuoteSiteWithdrawal(decimal.RequireFromString("21.12345678"), "usdt", "TRC20")
+		require.NoError(t, err)
+		assert.Equal(t, "20.118457", payout.PayoutAmount.String())
 	}
+}
 
-	for _, tc := range cases {
-		t.Run("rate_"+tc.rate, func(t *testing.T) {
-			_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
-				MinUSD:      "20",
-				FeeUSD:      "1",
-				USDTUSDRate: tc.rate,
-			}, 9601)
-			if tc.wantOK {
-				require.NoError(t, err)
-				view, loadErr := LoadAdtySiteWithdrawRules()
-				require.NoError(t, loadErr)
-				assert.True(t, view.Configured)
-				assert.Equal(t, tc.rate, view.USDTUSDRate)
-			} else {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.wantMsg)
+func TestAdtySiteNetworkFeesAndMigration(t *testing.T) {
+	t.Run("offline", func(t *testing.T) {
+		checkSiteNetworkFeesAndMigration(t, setupB2ServiceTestDB(t, &model.Option{}, &model.User{}, &model.AuditLog{}, &model.AuditIntent{}))
+	})
+	t.Run("postgres18", func(t *testing.T) {
+		checkSiteNetworkFeesAndMigration(t, openIsolatedServicePG18DB(t))
+	})
+}
+
+func checkSiteNetworkFeesAndMigration(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "root_netfee", Role: common.RoleRootUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawMinKey: "10"}))
+	for _, tc := range []struct {
+		name       string
+		fee        *string
+		configured bool
+	}{
+		{"missing", nil, true},
+		{"blank", new("  "), true},
+		{"negative", new("-1"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, db.Where("key = ?", adtySiteWithdrawConfigKey).Delete(&model.Option{}).Error)
+			if tc.fee != nil {
+				require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawFeeKey: *tc.fee}))
 			}
+			view, err := LoadAdtySiteWithdrawRules()
+			require.NoError(t, err)
+			require.Equal(t, tc.configured, view.Configured)
+			if tc.configured {
+				require.ElementsMatch(t, []string{"TRC20", "BEP20", "POLYGON", "XLAYER"}, view.Networks)
+				for _, network := range view.Networks {
+					quote, err := QuoteSiteWithdrawal(decimal.NewFromInt(15), "usdt", network)
+					require.NoError(t, err)
+					assert.True(t, quote.FeeUSD.IsZero())
+					assert.Equal(t, "15", quote.PayoutAmount.String())
+				}
+			}
+		})
+	}
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawMinKey: "10", adtySiteWithdrawFeeKey: "1"}))
+	legacy, err := LoadAdtySiteWithdrawRules()
+	require.NoError(t, err)
+	require.Equal(t, "1", legacy.USDTNetworkFees["XLAYER"])
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawFeeKey: "2"}))
+	legacy, err = LoadAdtySiteWithdrawRules()
+	require.NoError(t, err)
+	require.Equal(t, "1", legacy.USDTNetworkFees["XLAYER"])
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{MinUSD: "10", Networks: []string{"TRC20", "BEP20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "12", "BEP20": ""}}, 1)
+	require.NoError(t, err)
+	amount := decimal.NewFromInt(20)
+	trc, err := QuoteSiteWithdrawal(amount, "usdt", "TRC20")
+	require.NoError(t, err)
+	assert.Equal(t, "8", trc.PayoutAmount.String())
+	bep, err := QuoteSiteWithdrawal(amount, "usdt", "BEP20")
+	require.NoError(t, err)
+	assert.Equal(t, "20", bep.PayoutAmount.String())
+	_, err = QuoteSiteWithdrawal(amount, "usdt", "XLAYER")
+	require.Error(t, err)
+	_, err = QuoteSiteWithdrawal(decimal.NewFromInt(12), "usdt", "TRC20")
+	require.Error(t, err)
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{ExpectedRevision: 1, MinUSD: "10", Networks: []string{}}, 1)
+	require.NoError(t, err)
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawFeeKey: ""}))
+	disabled, err := LoadAdtySiteWithdrawRules()
+	require.NoError(t, err)
+	require.Empty(t, disabled.Networks)
+	_, err = QuoteSiteWithdrawal(amount, "usdt", "TRC20")
+	require.Error(t, err)
+}
+
+func TestAdtySiteWithdrawReplaysHistoricalRateAndPayoutWithoutCurrentRules(t *testing.T) {
+	db := setupB2ServiceTestDB(t, &model.Option{}, &model.AdtySite{}, &model.AdtyWithdrawal{})
+	site := model.AdtySite{Id: 96, OwnerUserId: 97, Status: model.AdtySiteStatusClosed, Subdomain: "history96"}
+	require.NoError(t, db.Create(&site).Error)
+	for _, tc := range []struct {
+		domain string
+		create func(AdtySiteWithdrawInput) (*model.AdtySiteWithdrawal, error)
+	}{
+		{model.AdtyWithdrawalDomainSiteOwner, CreateAdtySiteWithdrawal},
+		{model.AdtyWithdrawalDomainSiteOwnerMarginRefund, CreateAdtySiteMarginRefund},
+	} {
+		t.Run(tc.domain, func(t *testing.T) {
+			key := "legacy"
+			payout := decimal.RequireFromString("94.05")
+			input := AdtySiteWithdrawInput{
+				SiteID: site.Id, OwnerID: site.OwnerUserId, AmountUSD: decimal.NewFromInt(100),
+				Method: "usdt", Network: "TRC20", AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE",
+				ExpectedRate: decimal.RequireFromString("0.95"), ExpectedPayout: &payout, IdempotencyKey: key,
+			}
+			row := model.AdtyWithdrawal{Domain: tc.domain, SiteId: site.Id, UserId: site.OwnerUserId,
+				Method: input.Method, Network: input.Network, AccountNo: input.AccountNo,
+				AmountUSD: input.AmountUSD, FeeUSD: decimal.NewFromInt(1), NetUSD: decimal.NewFromInt(99),
+				Rate: "0.9500", PayoutAmount: "94.0500", PayoutCurrency: "USDT", IdempotencyKey: &key,
+				Status: model.AdtyWithdrawalStatusPaid}
+			require.NoError(t, db.Create(&row).Error)
+			replayed, err := tc.create(input)
+			require.NoError(t, err)
+			assert.Equal(t, row.Id, replayed.Id)
+			assert.Equal(t, "0.9500", replayed.Rate)
+			assert.Equal(t, "94.0500", replayed.PayoutAmount)
+			input.ExpectedRate = decimal.NewFromInt(1)
+			_, err = tc.create(input)
+			require.ErrorIs(t, err, model.ErrAdtyIdempotencyConflict)
 		})
 	}
 }

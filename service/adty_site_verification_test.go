@@ -39,3 +39,28 @@ func TestAdtyOwnerWithdrawalDigestNormalizes8DecimalExpectedRate(t *testing.T) {
 	})
 	assert.NotEqual(t, d1, d3)
 }
+
+func TestAdtyOwnerWithdrawalProofBindsConfirmedPayout(t *testing.T) {
+	for _, action := range []string{AdtySiteOwnerActionWithdrawalCreate, AdtySiteOwnerActionMarginRefundCreate} {
+		input := map[string]string{"amount_usd": "100", "method": "usdt", "network": "TRC20", "account_no": "TAddr123", "idempotency_key": "key", "expected_payout": "99.000000", "expected_fee": "1.00000000"}
+		confirmed := AdtyOwnerActionRequestDigest(action, input)
+		input["expected_payout"] = "99"
+		assert.Equal(t, confirmed, AdtyOwnerActionRequestDigest(action, input))
+		input["expected_fee"] = "1"
+		assert.Equal(t, confirmed, AdtyOwnerActionRequestDigest(action, input))
+		input["expected_fee"] = "1.00000001"
+		assert.NotEqual(t, confirmed, AdtyOwnerActionRequestDigest(action, input))
+		input["expected_fee"] = "1"
+		input["expected_payout"] = "98"
+		assert.NotEqual(t, confirmed, AdtyOwnerActionRequestDigest(action, input))
+	}
+}
+
+func TestLegacyOwnerWithdrawalProofAcceptsOriginalPayoutField(t *testing.T) {
+	for _, action := range []string{AdtySiteOwnerActionWithdrawalCreate, AdtySiteOwnerActionMarginRefundCreate} {
+		input := map[string]string{"amount_usd": "100", "method": "usdt", "network": "TRC20", "account_no": "TAddr123", "idempotency_key": "key", "expected_rate": "0.95"}
+		original := AdtyOwnerActionRequestDigest(action, input)
+		input["expected_payout"] = "94.05"
+		assert.Equal(t, original, AdtyOwnerActionRequestDigest(action, input))
+	}
+}

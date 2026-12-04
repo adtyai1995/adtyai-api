@@ -20,9 +20,11 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { TeamCommissionHistory } from '@/features/referral/components/team-commission-history'
+import { refreshReferralEligibility } from '@/features/referral/lib/eligibility'
 import { TeamPanel } from '@/features/teams/workspace/team-panel'
 import { asOptionalString } from '@/lib/route-search'
-import { useAuthStore } from '@/stores/auth-store'
+import { hasTeamCommissionHistory, useAuthStore } from '@/stores/auth-store'
 
 interface MyTeamSearch {
   trade_no?: string
@@ -32,8 +34,9 @@ export const Route = createFileRoute('/_authenticated/my-team')({
   validateSearch: (search: Record<string, unknown>): MyTeamSearch => ({
     trade_no: asOptionalString(search.trade_no),
   }),
-  beforeLoad: () => {
-    if (useAuthStore.getState().auth.user?.adty_has_team !== true) {
+  beforeLoad: async ({ context }) => {
+    const user = await refreshReferralEligibility(context.queryClient)
+    if (user?.adty_has_team !== true && !hasTeamCommissionHistory(user)) {
       throw redirect({
         to: '/dashboard/$section',
         params: { section: 'overview' },
@@ -48,19 +51,23 @@ function MyTeam() {
   const { t } = useTranslation()
   const { trade_no } = Route.useSearch()
   const navigate = Route.useNavigate()
+  const user = useAuthStore((state) => state.auth.user)
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('My team')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
-        <TeamPanel
-          returnTradeNo={trade_no}
-          onReturnClosed={() => {
-            void navigate({
-              search: (prev) => ({ ...prev, trade_no: undefined }),
-              replace: true,
-            })
-          }}
-        />
+        {user?.adty_has_team && (
+          <TeamPanel
+            returnTradeNo={trade_no}
+            onReturnClosed={() => {
+              void navigate({
+                search: (prev) => ({ ...prev, trade_no: undefined }),
+                replace: true,
+              })
+            }}
+          />
+        )}
+        {hasTeamCommissionHistory(user) && <TeamCommissionHistory />}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

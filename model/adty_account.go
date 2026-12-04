@@ -15,11 +15,19 @@ const (
 	AdtyAccountKindCommission = "commission"
 )
 
+// AdtySpreadMaturity records the remaining part of a site spread credit with a
+// common withdrawal date. Ledger entries store signed changes to these amounts.
+type AdtySpreadMaturity struct {
+	UnlockAt  int64           `json:"unlock_at"`
+	AmountUSD decimal.Decimal `json:"amount_usd"`
+}
+
 // AdtyAccount is the Layer-A unified fund account table (`adty_accounts`) with
 // strict physical row-domain isolation on (domain, site_id, owner_id, kind):
 //   - site_owner:    (domain='site_owner',    site_id=S, owner_id=S,           kind IN ('earnings','margin','operating'))
 //   - main_referral: (domain='main_referral', site_id=0, owner_id=affiliate_id, kind='commission')
 type AdtyAccount struct {
+	SpreadMaturities AdtyJSONSlice[AdtySpreadMaturity] `json:"-" gorm:"default:null"`
 	Id                  int64            `json:"id" gorm:"primaryKey"`
 	Domain              string           `json:"-" gorm:"type:varchar(24);not null;default:'site_owner';uniqueIndex:ux_adty_account_domain_key,priority:1"`
 	SiteId              int              `json:"site_id" gorm:"not null;default:0;uniqueIndex:ux_adty_account_domain_key,priority:2;index"`
@@ -157,6 +165,7 @@ func LockReferralCommissionAccountTx(tx *gorm.DB, affiliateID int) (*ReferralCom
 // AdtyAccountLedger is the Layer-A unified immutable ledger table (`adty_account_ledgers`),
 // storing append-only movements for site_owner wallets and main_referral commission accounts.
 type AdtyAccountLedger struct {
+	SpreadMaturities AdtyJSONSlice[AdtySpreadMaturity] `json:"-" gorm:"default:null"`
 	Id                int64           `json:"id" gorm:"primaryKey"`
 	Domain            string          `json:"-" gorm:"type:varchar(24);not null;default:'site_owner';index:idx_adty_acc_ledger_domain,priority:1"`
 	SiteId            int             `json:"site_id" gorm:"not null;default:0;index:idx_adty_acc_ledger_domain,priority:2;index"`

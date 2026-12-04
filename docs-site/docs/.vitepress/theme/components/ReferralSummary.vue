@@ -83,12 +83,11 @@ const cashThresholdSub = computed(() => {
         : `Min $${refInfo.value.minWithdrawUSD}`
     )
   }
-  if (refInfo.value.usdtWithdrawFeeUSD) {
-    parts.push(
-      isZh.value
-        ? `USDT 手续费 $${refInfo.value.usdtWithdrawFeeUSD}`
-        : `USDT fee $${refInfo.value.usdtWithdrawFeeUSD}`
-    )
+  if (refInfo.value.withdrawMethods.includes('usdt')) {
+    for (const network of refInfo.value.withdrawUSDTNetworks) {
+      const fee = refInfo.value.usdtNetworkFees[network] ?? '0'
+      parts.push(isZh.value ? `${network} 手续费 ${fee} USDT` : `${network} fee ${fee} USDT`)
+    }
   }
   if (parts.length === 0) {
     return isZh.value

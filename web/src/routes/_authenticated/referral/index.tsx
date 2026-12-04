@@ -20,19 +20,20 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 
 import { Referral } from '@/features/referral'
+import { refreshReferralEligibility } from '@/features/referral/lib/eligibility'
 import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 import {
   readReferralEnabledFromStatus,
   statusQueryOptions,
 } from '@/lib/status-query'
-import { useAuthStore } from '@/stores/auth-store'
+import { excludesPersonalReferrals, useAuthStore } from '@/stores/auth-store'
 
 function ReferralRoutePage() {
   const navigate = useNavigate()
   const { status } = useStatus()
   const user = useAuthStore((state) => state.auth.user)
-  const isTeamEmployee = user?.is_team_employee === true
+  const isTeamEmployee = excludesPersonalReferrals(user)
   const userReferralEnabled = user?.adty_referral_enabled
   const hasLegacySiteCommissions =
     user?.adty_has_legacy_site_commissions === true &&
@@ -61,9 +62,11 @@ function ReferralRoutePage() {
 // R-32 #21 & R-35 #15: Admins, site owners, staff, team employees, and sites with
 // referral disabled (without legacy sub-site commissions) do not use the personal referral page.
 export const Route = createFileRoute('/_authenticated/referral/')({
-  beforeLoad: async ({ context }) => {
-    const user = useAuthStore.getState().auth.user
-    if (!user) return
+  beforeLoad: async ({ context, location }) => {
+    const user = await refreshReferralEligibility(context.queryClient)
+    if (!user) {
+      throw redirect({ to: '/sign-in', search: { redirect: location.href } })
+    }
     if ((user.staff_site_id ?? 0) > 0) {
       throw redirect({ to: '/site-staff' })
     }
@@ -79,7 +82,7 @@ export const Route = createFileRoute('/_authenticated/referral/')({
         params: { section: 'overview' },
       })
     }
-    if (user.is_team_employee === true) {
+    if (excludesPersonalReferrals(user)) {
       throw redirect({ to: '/my-team', replace: true })
     }
 

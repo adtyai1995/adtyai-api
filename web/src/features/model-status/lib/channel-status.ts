@@ -21,7 +21,6 @@ import type {
   ModelProbeHeartbeat,
   ModelProbePlatform,
   ModelProbeType,
-  ModelProbeStatusLabel,
 } from '@/features/model-status/api'
 import dayjs, { formatShanghai } from '@/lib/dayjs'
 
@@ -33,7 +32,7 @@ export type ChannelSortDirection = 'asc' | 'desc'
 
 export type AggregateHealthState =
   | 'operational'
-  | 'degraded'
+  | 'partial'
   | 'disrupted'
   | 'unknown'
 
@@ -89,7 +88,7 @@ export interface ChannelStatusCardItem {
   probeType: ModelProbeType
   probeModel: string
   groupRatio: number | null
-  status: ModelProbeStatusLabel
+  status: 'up' | 'down' | 'unknown'
   uptime: number | null
   avgPingMs: number | null
   lastCheckedAt: string | number | null
@@ -159,40 +158,18 @@ function computeAvgPingFromHeartbeats(
   let sum = 0
   let count = 0
   for (const hb of heartbeats) {
-    if (hb.ping != null && Number.isFinite(hb.ping) && hb.ping >= 0) {
+    if (
+      hb.status === 1 &&
+      hb.ping != null &&
+      Number.isFinite(hb.ping) &&
+      hb.ping >= 0
+    ) {
       sum += hb.ping
       count++
     }
   }
   if (count === 0) return null
   return sum / count
-}
-
-function resolveStatusLabel(
-  statusLabel: ModelProbeStatusLabel | undefined,
-  statusCode: number | undefined,
-  uptime: number | null,
-  hasSamples: boolean
-): ModelProbeStatusLabel {
-  if (
-    statusLabel === 'up' ||
-    statusLabel === 'degraded' ||
-    statusLabel === 'down' ||
-    statusLabel === 'unknown'
-  ) {
-    if (statusLabel === 'up' && !hasSamples && uptime === null) {
-      return 'unknown'
-    }
-    return statusLabel
-  }
-  if (statusCode === 0) return 'down'
-  if (statusCode === 2) return 'degraded'
-  if (statusCode === 1) {
-    if (!hasSamples && uptime === null) return 'unknown'
-    if (uptime !== null && uptime < 0.95) return 'degraded'
-    return 'up'
-  }
-  return 'unknown'
 }
 
 function normalizeFiniteNumber(
@@ -207,8 +184,17 @@ export function resolveChannelCard(
   index: number,
   resolveGroupName: (id: string) => string
 ): ChannelStatusCardItem {
-  const primaryModel = group.models?.[0]
-  const primaryMonitor = group.monitors?.[0]
+  // Older responses only identified the primary model by its position.
+  // A current response without a probe model can still list secondary models.
+  const legacyModelName =
+    group.status === undefined && group.statusLabel === undefined
+      ? (group.models?.[0]?.model ?? group.monitors?.[0]?.name)
+      : undefined
+  const probeModel = group.probeModel?.trim() || legacyModelName?.trim() || ''
+  const primaryModel = group.models?.find((item) => item.model === probeModel)
+  const primaryMonitor = group.monitors?.find(
+    (item) => item.name === probeModel
+  )
 
   const groupId = group.groupId?.trim() || undefined
   const localizedName = groupId ? resolveGroupName(groupId) : ''
@@ -217,12 +203,6 @@ export function resolveChannelCard(
   if (groupId && localizedName && localizedName !== groupId) {
     displayName = localizedName
   }
-
-  const probeModel =
-    group.probeModel?.trim() ||
-    primaryModel?.model?.trim() ||
-    primaryMonitor?.name?.trim() ||
-    ''
 
   const platform: ModelProbePlatform = isKnownPlatform(group.platform)
     ? group.platform
@@ -234,54 +214,40 @@ export function resolveChannelCard(
   const rawRatio = normalizeFiniteNumber(group.groupRatio)
   const groupRatio = rawRatio !== null && rawRatio >= 0 ? rawRatio : null
 
+  const history =
+    group.heartbeats ?? primaryModel?.heartbeats ?? primaryMonitor?.heartbeats
   const heartbeats =
-    group.heartbeats ??
-    primaryModel?.heartbeats ??
-    primaryMonitor?.heartbeats ??
-    []
-
-  const statusCode =
+    history?.filter((hb) => hb.status === 0 || hb.status === 1) ?? []
+  const latest = heartbeats.at(-1)
+  const checkedAt = group.lastCheckedAt ?? primaryModel?.lastCheckedAt
+  const lastCheckedAt =
+    latest?.time || (history === undefined ? checkedAt : null) || null
+  const summaryCode =
     group.status ?? primaryModel?.status ?? primaryMonitor?.status
-  const hasSamples = heartbeats.length > 0
-
-  const explicitUptime = normalizeFiniteNumber(
-    group.uptime ?? primaryModel?.uptime
-  )
-  const fallbackMonitorUptime =
-    explicitUptime === null &&
-    hasSamples &&
-    statusCode !== -1 &&
-    primaryMonitor?.status !== -1 &&
-    group.statusLabel !== 'unknown'
-      ? normalizeFiniteNumber(primaryMonitor?.uptime)
-      : null
+  const summaryLabel = group.statusLabel ?? primaryModel?.statusLabel
+  const result =
+    latest?.status ??
+    (lastCheckedAt ? (summaryCode ?? summaryLabel) : undefined)
+  let status: ChannelStatusCardItem['status'] = 'unknown'
+  if (result === 1 || result === 'up') status = 'up'
+  if (result === 0 || result === 'down') status = 'down'
 
   const rawUptime =
-    !hasSamples && (statusCode === -1 || group.statusLabel === 'unknown')
+    status === 'unknown'
       ? null
-      : (explicitUptime ?? fallbackMonitorUptime)
+      : normalizeFiniteNumber(
+          group.uptime ?? primaryModel?.uptime ?? primaryMonitor?.uptime
+        )
   const uptime = rawUptime !== null ? Math.min(1, Math.max(0, rawUptime)) : null
 
-  const rawPing = normalizeFiniteNumber(
-    group.avgPingMs ?? primaryModel?.avgPingMs
-  )
+  const rawPing =
+    status === 'unknown'
+      ? null
+      : normalizeFiniteNumber(group.avgPingMs ?? primaryModel?.avgPingMs)
   const avgPingMs =
     rawPing !== null && rawPing >= 0
       ? rawPing
       : computeAvgPingFromHeartbeats(heartbeats)
-
-  const lastCheckedAt =
-    group.lastCheckedAt ??
-    primaryModel?.lastCheckedAt ??
-    heartbeats.at(-1)?.time ??
-    null
-
-  const status = resolveStatusLabel(
-    group.statusLabel,
-    statusCode,
-    uptime,
-    hasSamples
-  )
 
   return {
     key: groupId || group.categoryName || `group-${index}`,
@@ -305,17 +271,15 @@ export function computeAggregateHealth(
   items: ChannelStatusCardItem[]
 ): AggregateHealthState {
   if (items.length === 0) return 'unknown'
-  let hasDown = false
-  let hasDegraded = false
-  let hasUp = false
+  let down = 0
+  let up = 0
   for (const item of items) {
-    if (item.status === 'down') hasDown = true
-    else if (item.status === 'degraded') hasDegraded = true
-    else if (item.status === 'up') hasUp = true
+    if (item.status === 'down') down++
+    if (item.status === 'up') up++
   }
-  if (hasDown) return 'disrupted'
-  if (hasDegraded) return 'degraded'
-  if (hasUp) return 'operational'
+  if (down === items.length) return 'disrupted'
+  if (up === items.length) return 'operational'
+  if (up > 0 && down > 0) return 'partial'
   return 'unknown'
 }
 
@@ -365,67 +329,13 @@ export function getSuccessRateToneClass(
   return 'text-destructive'
 }
 
-export function getChannelStatusMeta(status: ModelProbeStatusLabel): {
-  labelKey: string
-  dotClass: string
-  textClass: string
-} {
-  switch (status) {
-    case 'up':
-      return {
-        labelKey: 'Healthy',
-        dotClass: 'bg-success',
-        textClass: 'text-success',
-      }
-    case 'degraded':
-      return {
-        labelKey: 'Channel degraded',
-        dotClass: 'bg-warning',
-        textClass: 'text-warning',
-      }
-    case 'down':
-      return {
-        labelKey: 'Abnormal',
-        dotClass: 'bg-destructive',
-        textClass: 'text-destructive',
-      }
-    default:
-      return {
-        labelKey: 'Unknown',
-        dotClass: 'bg-muted-foreground/50',
-        textClass: 'text-muted-foreground',
-      }
-  }
-}
-
 function getStatusSortRank(
-  status: ModelProbeStatusLabel,
+  status: ChannelStatusCardItem['status'],
   direction: ChannelSortDirection
 ): number {
-  if (direction === 'asc') {
-    // Healthy first
-    switch (status) {
-      case 'up':
-        return 0
-      case 'degraded':
-        return 1
-      case 'down':
-        return 2
-      default:
-        return 3
-    }
-  }
-  // Issues first
-  switch (status) {
-    case 'down':
-      return 0
-    case 'degraded':
-      return 1
-    case 'unknown':
-      return 2
-    default:
-      return 3
-  }
+  if (status === 'unknown') return 2
+  const first = direction === 'asc' ? 'up' : 'down'
+  return status === first ? 0 : 1
 }
 
 function compareNullableNumbers(

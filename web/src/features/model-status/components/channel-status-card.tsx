@@ -20,6 +20,7 @@ import { Activity, Clock, KeyRound, Layers } from 'lucide-react'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -30,7 +31,6 @@ import {
   formatGroupRatio,
   formatLatency,
   formatSuccessRate,
-  getChannelStatusMeta,
   getPlatformMeta,
   getSuccessRateToneClass,
   type ChannelStatusCardItem,
@@ -49,7 +49,6 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
   const { t } = useTranslation()
   const item = props.item
   const platformMeta = getPlatformMeta(item.platform)
-  const statusMeta = getChannelStatusMeta(item.status)
   const checkedAt = formatCheckedTimestamp(item.lastCheckedAt)
   const successRateTone = getSuccessRateToneClass(item.uptime)
 
@@ -76,18 +75,23 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
             >
               {item.displayName}
             </h3>
-            <span
-              className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 text-xs font-medium',
-                statusMeta.textClass
-              )}
-            >
+            {item.status === 'unknown' ? (
               <span
-                className={cn('size-1.5 rounded-full', statusMeta.dotClass)}
-                aria-hidden='true'
+                className='text-muted-foreground text-xs'
+                title={t('No data')}
+              >
+                —
+              </span>
+            ) : (
+              <StatusBadge
+                type='text'
+                variant={item.status === 'up' ? 'success' : 'danger'}
+                label={item.status === 'up' ? t('Healthy') : t('Abnormal')}
+                copyable={false}
+                showDot
+                className='shrink-0 text-xs'
               />
-              <span>{t(statusMeta.labelKey)}</span>
-            </span>
+            )}
           </div>
 
           <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>

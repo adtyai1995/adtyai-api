@@ -48,7 +48,7 @@ func setupSiteWithdrawControllerTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func TestPostAdtySiteWithdrawalAccepts8DecimalExpectedRate(t *testing.T) {
+func TestPostAdtySiteWithdrawalValidatesQuoteAndLegacyRate(t *testing.T) {
 	db := setupSiteWithdrawControllerTestDB(t)
 
 	owner := model.User{Id: 31, Username: "wd_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
@@ -56,13 +56,13 @@ func TestPostAdtySiteWithdrawalAccepts8DecimalExpectedRate(t *testing.T) {
 	site := model.AdtySite{Id: 31, OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive, Subdomain: "wd31"}
 	require.NoError(t, db.Create(&site).Error)
 
-	postWithdrawal := func(rate string) (int, map[string]any) {
-		payload := `{"amount_usd":"50","method":"usdt","network":"TRC20","account_no":"TAddr123","expected_rate":"` + rate + `"}`
+	postWithdrawal := func(confirmation string) (int, map[string]any) {
+		payload := `{"amount_usd":"50","method":"usdt","network":"TRC20","account_no":"TAddr123",` + confirmation + `}`
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/site/withdrawals", bytes.NewBufferString(payload))
 		c.Request.Header.Set("Content-Type", "application/json")
-		c.Request.Header.Set("Idempotency-Key", "wd-key-"+rate)
+		c.Request.Header.Set("Idempotency-Key", "wd-key")
 		c.Set("id", owner.Id)
 		c.Set("role", owner.Role)
 		PostAdtySiteWithdrawal(c)
@@ -72,12 +72,19 @@ func TestPostAdtySiteWithdrawalAccepts8DecimalExpectedRate(t *testing.T) {
 	}
 
 	// 8-decimal expected_rate passes decimal validation and proceeds to step-up security proof check (403/428/non-Invalid-parameters).
-	_, resp8 := postWithdrawal("0.99876543")
+	_, resp8 := postWithdrawal(`"expected_rate":"0.99876543"`)
 	assert.Equal(t, false, resp8["success"])
 	assert.NotEqual(t, "Invalid parameters", resp8["message"], "8-decimal expected_rate must pass ParseBoundedDecimalString(12, 8)")
 
 	// 9-decimal expected_rate is rejected immediately as Invalid parameters.
-	_, resp9 := postWithdrawal("0.998765432")
+	_, resp9 := postWithdrawal(`"expected_rate":"0.998765432"`)
 	assert.Equal(t, false, resp9["success"])
 	assert.Equal(t, "Invalid parameters", resp9["message"], "9-decimal expected_rate must be rejected")
+
+	// A payout-only request reaches the same proof gate as older rate-confirming clients.
+	code, response := postWithdrawal(`"expected_payout":"49.00"`)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.NotEqual(t, "Invalid parameters", response["message"])
+	_, missing := postWithdrawal(`"expected_payout":null`)
+	assert.Equal(t, "Invalid parameters", missing["message"])
 }

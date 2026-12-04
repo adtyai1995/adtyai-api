@@ -204,14 +204,17 @@ func TestWave2BTimezoneRoundingBonusCapAndCancelDeadline(t *testing.T) {
 		common.OptionMap = map[string]string{}
 	}
 	common.OptionMapRWMutex.Unlock()
-	require.NoError(t, model.ApplyOptionValues(map[string]string{
+	withdrawalOptions := map[string]string{
 		"adty_referral_setting.enabled":                "true",
 		"adty_referral_setting.cancel_window_minutes":  "30",
 		"adty_referral_setting.min_withdraw_usd":       "10",
 		"adty_referral_setting.usdt_withdraw_fee":      "1",
+		adty_setting.ReferralKeyUSDTNetworkFees:        "null",
 		"adty_referral_setting.withdraw_methods":       `["usdt"]`,
 		"adty_referral_setting.withdraw_usdt_networks": `["TRC20"]`,
-	}))
+	}
+	require.NoError(t, model.SaveOptionsTx(db, withdrawalOptions))
+	require.NoError(t, model.ApplyOptionValues(withdrawalOptions))
 	inviter := &model.User{Username: "w2b_inviter", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	invitee := &model.User{Username: "w2b_invitee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(inviter).Error)
@@ -268,12 +271,14 @@ func TestWave2BTimezoneRoundingBonusCapAndCancelDeadline(t *testing.T) {
 	}).Error)
 	rs := &ReferralService{}
 	wd, err := rs.CreateWithdrawal(ReferralWithdrawalCreateInput{
-		UserId:         inviter.Id,
-		Amount:         decimal.RequireFromString("20"),
-		AccountType:    model.ReferralWithdrawToUSDT,
-		AccountNetwork: "TRC20",
-		AccountNo:      "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
-		IdempotencyKey: "w2b-freeze-cancel-1",
+		UserId:          inviter.Id,
+		Amount:          decimal.RequireFromString("20"),
+		AccountType:     model.ReferralWithdrawToUSDT,
+		AccountNetwork:  "TRC20",
+		AccountNo:       "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+		ExpectedUSDTFee: &common.BoundedDecimal{Decimal: decimal.NewFromInt(1)},
+		ExpectedUSDTNet: &common.BoundedDecimal{Decimal: decimal.RequireFromString("19")},
+		IdempotencyKey:  "w2b-freeze-cancel-1",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, wd.SubmittedAt+30*60, wd.CancelDeadline)

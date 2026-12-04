@@ -17,9 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
+import i18next from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -96,5 +98,35 @@ describe('parseSavedIntent & useWithdrawalIntent corrupt storage handling', () =
 
     expect(screen.getByTestId('saved').textContent).toBe('none')
     expect(localStorage.getItem(slot)).toBeNull()
+  })
+
+  it('preserves a previously submitted key while browser storage is unreadable', async () => {
+    await i18next.init({ lng: 'en', resources: { en: { translation: {} } } })
+    const path = '/api/user/referral/withdrawals'
+    const slot = `adty-withdrawal:7:0:${path}`
+    const draft = { amount: '20', method: 'usdt' }
+    localStorage.setItem(slot, JSON.stringify({ ...draft, key: 'original' }))
+    const read = vi
+      .spyOn(Storage.prototype, 'getItem')
+      .mockImplementation(() => {
+        throw new DOMException('Storage blocked', 'SecurityError')
+      })
+    const lookup = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { id: 71 } },
+    })
+    const { result } = renderHook(() => useWithdrawalIntent(path, 0))
+    await expect(result.current.prepare(draft)).rejects.toThrow(
+      'Cannot check previous withdrawals. Allow storage in this browser and retry without clearing site data.'
+    )
+    expect(lookup).not.toHaveBeenCalled()
+    read.mockRestore()
+    await act(async () => {
+      expect(await result.current.prepare(draft)).toBeNull()
+    })
+    expect(lookup).toHaveBeenCalledWith(
+      `${path}/by-key`,
+      expect.objectContaining({ headers: { 'Idempotency-Key': 'original' } })
+    )
+    expect(result.current.saved?.receipt).toBe(71)
   })
 })

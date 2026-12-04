@@ -42,9 +42,9 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
         dotClass: 'bg-success',
         textClass: 'text-success',
       }
-    case 'degraded':
+    case 'partial':
       return {
-        labelKey: 'Partial degradation',
+        labelKey: 'Partial outage',
         dotClass: 'bg-warning',
         textClass: 'text-warning',
       }
@@ -56,7 +56,7 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
       }
     default:
       return {
-        labelKey: 'No data',
+        labelKey: 'Insufficient probe data',
         dotClass: 'bg-muted-foreground/50',
         textClass: 'text-muted-foreground',
       }

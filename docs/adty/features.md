@@ -165,7 +165,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **每小时结算、冻结期释放与风控暂扣（`risk_held`）**：主节点每小时整点自动运行统一小时结算引擎。当 `ReferralSetting.FreezeDays > 0`（默认 7 天，可配 0–90 天）时，正常结出的佣金先落库为 `pending` 并记入 `pending_usd` 冻结中余额（`settle_at = now + freeze_days * 86400`），冻结期内发生跨小时冲正/退费仍计入扣回抵扣，到期后由整点 `RunReferralSettlementOnce` 自动释放为 `available` 可用余额；当 `FreezeDays = 0` 时整点入账即刻可用（转入余额与外部提现自动扣减未结待抵扣负额）。若推广员处于风控停止结算状态（`settlement_enabled = false`），每小时仍照常落库状态为 `risk_held`（计入待审挂账，不可提现），管理员核查后可在后台「佣金明细」中执行**释放**（`POST /api/user/admin/referral/commissions/:id/release`）或**作废**（`POST .../void`）。
 - **提现**（`/referral` 页的提现抽屉；仅支持 `balance`、`usdt`、`alipay` 三种方式，已移除微信提现，外部提现方式与 USDT 链受 `withdraw_methods` / `withdraw_usdt_networks` 配置控制）：
   - **转入余额（`balance`）**：冻结期满释放为可用后（0 天冻结期时入账即可用）免费、免审、立即到账（主站受 `scale=2` 精度约束实际最低 `$0.01`），额度 = 金额 × QuotaPerUnit（向下取整），写余额流水 `commission_transfer`。
-  - **USDT（`usdt`）**：在 `withdraw_methods` 启用 `usdt` 且选定 `withdraw_usdt_networks` 中已启用的链（TRC20、BEP20、Polygon、X Layer）后填地址，按链校验地址；TRC20使用T开头的34位base58格式，其余三网使用0x开头的40位十六进制地址。X Layer接口及存储代码为`XLAYER`，选择器、二次确认、本人记录及后台审核显示X Layer。实到 = 金额 − `usdt_withdraw_fee`；要达到 `min_withdraw_usd`；人工审核，打款时填交易哈希。格式校验不代表已确认链上地址归属，不会自动发起转账。
+  - **USDT（`usdt`）**：在 `withdraw_methods` 启用 `usdt` 且选定 `withdraw_usdt_networks` 中已启用的链（TRC20、BEP20、Polygon、X Layer）后填地址，按链校验地址；TRC20使用T开头的34位base58格式，其余三网使用0x开头的40位十六进制地址。X Layer接口及存储代码为`XLAYER`，选择器、二次确认、本人记录及后台审核显示X Layer。实到 = 金额 − 所选链的 `usdt_network_fees` 手续费（留空或 0 即免费）；要达到 `min_withdraw_usd`；人工审核，打款时填交易哈希。格式校验不代表已确认链上地址归属，不会自动发起转账。
   - **支付宝（`alipay`）**：在 `withdraw_methods` 启用 `alipay` 后填写支付宝账号和收款人真实姓名，支付宝收款码为选填，免手续费，要达到 `min_withdraw_usd`；汇率 `withdraw_cny_rate` 由管理员实时改，提交时直接查库，和用户看到的不一样就让用户确认新汇率，一样就锁进提现单；人工审核（微信提现已移除）。
   - 防并发多提：条件更新 `可提现 ≥ 金额`，加幂等键。提交后 `cancel_window_minutes`（默认 30 分钟）内待审核的单可以撤回。驳回要填原因，会解冻并发邮件。
 - **防刷**：被邀请人注册时的 IP 或设备和推广人 `self_invite_window_days`（默认 30 天）内用过的相同，照样绑定但标成自邀、不计佣；同一个推广员 `batch_register_window_hours`（默认 24 小时）内同一个 IP 的绑定达到 `batch_register_threshold`（默认 3）个，停这个推广员的结算（后续小时佣金进入 `risk_held` 待审）。IP 和 UA 只存哈希。
@@ -176,7 +176,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 **后台**：推广管理（`/admin-referral`）：提供「提现审核」（含关站后分站邀请佣金提现）、「推广员」（调比例、停结算、停提现、恢复邀请返佣、查看佣金明细）、「佣金明细」（支持筛选 `risk_held` 并执行释放/作废）、「后台操作记录」、「设置」五个页签，以及「立即结算」按钮。用户侧：`/referral`（推广页含当小时预估、冻结中与提现）、公开页 `/affiliate`、落地 `/r/$code`。
 
-**默认**：总开关 `adty_referral_setting.enabled` 默认关；`freeze_days`（`ReferralSetting.FreezeDays`）默认 `7`（可配 `0–90` 天）。没有内置值的四项：`default_rate`（没设不能打开总开关）、`min_withdraw_usd`、`usdt_withdraw_fee`、`withdraw_cny_rate`。
+**默认**：总开关 `adty_referral_setting.enabled` 默认关；`freeze_days`（`ReferralSetting.FreezeDays`）默认 `7`（可配 `0–90` 天）。没有内置值的三项：`default_rate`（没设不能打开总开关）、`min_withdraw_usd`、`withdraw_cny_rate`。
 
 **表和接口**：`referral_*` 12 张表 + `adty_principal_consume_events`、`adty_commission_offsets`、`adty_hourly_settlement_runs`、`adty_user_fingerprints`。新增管理员放行/作废接口 `POST /api/user/admin/referral/commissions/:id/release|void`。
 
@@ -191,7 +191,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **现金提现（无 72 小时冷却期）**：冻结期满释放后可转入余额或申请外部打款（由站长决定是否开启支付宝或 USDT）。只提交申请不释放冻结；待审驳回、申请人在撤销时限内取消、审核通过后打款失败，站长保障冻结均继续保留。**营业中分站站长线下打款并上传打款凭证（`TxID` 或凭证图）标记已打款后，即按原冻结来源释放对应冻结回站长收益或保证金钱包**（不设 72 小时异议冷却期）；若推广员反馈未到账，通过客服工单由平台人工核查凭证，核实站长违规未付的由 Root 追责并从保证金处理。站点关闭后，存量分站客户邀请佣金提现由具备主站推广读取、审核与打款权限的主站推广财务席位（含 Root）承接审核与线下代付（`/api/user/admin/referral/closed-site-withdrawals`），代付时实扣原站长对应冻结抵偿平台（不退还站长）。
 - **拆开用**：转余额的部分实扣冻结，营业中站长线下打款并上传凭证确认的部分释放冻结，关站后主站代付的部分实扣冻结抵偿平台，各路径按金额分别记账。
 - **冲正、拒付与待抵扣**：客户站内充值退款已退役；异步任务失败不生成返佣；跨小时模型消费结算冲正或 Root 核实的外部支付商拒付按原单消费分摊比例扣回并计入 `adty_commission_offsets` 自动抵扣该邀请人的后续正佣金。
-- **未设参数**：站长未配置本站最低提现额、USDT 手续费及人民币汇率时，现金方式拒绝。
+- **未设参数**：USDT 提现需要最低额和已启用的链，手续费按链设置，留空或填 0 即免费。支付宝另需人民币汇率。
 
 **后台**：站长在站长中心「推广管理」（`/site-owner/commissions`）设置本站规则（开启且售价倍率为 `1.0x` 时展示资金提示），筛选/放行/作废 `risk_held` 佣金，审核本站客户的提现申请。客户在推广页（`/referral`）查看当小时实时预估并申请提现/转余额。
 
@@ -207,7 +207,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **自助提交账密与单次邮箱 OTP**：访客打开 `/partner`（带 `?ref=<code>` 时静默写入 30 天 HMAC 签名 HttpOnly Cookie `adty_partner_ref`，页面不暴露任何推荐分站信息），查看公开分站等级政策后自助填写未来独立站长账号密码（`owner_username`/`owner_password`，服务端即时采用 Argon2id 哈希存入 `adty_partner_leads.owner_password_hash`，字段 `json:"-"`，列表与接口响应绝不回传哈希）、邮箱、显示名、意向站名/子域名、联系方式与预计规模；主站开启邮箱验证（`EmailVerificationEnabled`）时，须先通过 `POST /api/adty/partner/send-email-code` 获取并校验单次邮箱 OTP（防枚举：已注册或已有待审意向邮箱发送提醒信并返回相同成功响应）；通过 Turnstile 校验提交 `adty_partner_leads` 后直接展示配置的官方招商 Telegram（`partner_contact_telegram`），并向 Root 发送站内通知、邮件与管理员 Telegram 机器人告警。
 - **Root 一键审核自动开站、同源风控、直开与 7 天补绑**：Root 在「分站管理 → 开站申请」（`/site-admin/partner-leads`）查看申请单、锁定推荐站及自动标注的跨站防套利信号 `SameSourceRisk` / `SameSourceReasons`（`same_ip` / `same_device` / `same_email` / `same_contact`，比对推荐站长指纹、邮箱与联系方式）。对含自助凭据的申请单，Root 可执行**一键审核自动开站** `POST /api/adty/admin/partner-leads/:id/approve`（`session-only` + `adty.admin.partner_lead_approve` 二次验证，绑定 13 个字段含 `review_note` + `Idempotency-Key` 幂等键）：单事务创建独立纯站长账号（复用已存 Argon2id 哈希）、开通 `active` 分站（支持调整子域名/根域名/等级/供货折扣/推荐比例）、绑定 `referrer_site_id`、可选入账初始保证金（`initial_margin_usd`），并异步发送双语审核通过邮件（不含明文密码；驳回亦发送双语驳回通知邮件）。历史无凭据意向单仍兼容旧「通过并手动开站（预填 `OpenSiteDialog`，走 `POST /api/adty/admin/sites` 与 `adty.admin.site_create` 全参数二次验证不含明文密码）」流程；直接开站亦支持手动填推荐码/选推荐站与自定义比例（0–50%）。新站开通 7 天内允许 Root 在分站详情页执行**一次性补绑**（不溯及既往），随时可调整单站比例、查询推荐返佣流水 `GET /api/adty/admin/sites/:id/partner-earnings`（`role=referrer|referred|all`，PAT `option:read`）、对冻结期内单笔 `pending` 佣金附理由作废 `POST /api/adty/admin/partner-commissions/:id/void`（`session-only` + `adty.admin.pricing_policy` `action=partner_commission_void` 二次验证），或在附理由停发推荐返佣时可选 `void_pending: true` 一并作废该站未释放的冻结返佣（均写审计）。
 - **计佣基数、单级不穿透与脱敏**：基数 = B 分站每小时个人消费 + 团队消费 + 站长出资兑换码/USDT 赠金消费对应的净平台供货成本，仅排除主站官方免费赠送的补偿/体验额度（`adjust:*` 与 `expiring_bonus`）。仅一级推荐（不嵌套二级分站，不穿透三级），A 与 B 的分站等级考核 100% 独立。A 在「站长中心 → 推荐开站」（`/site-owner/partner`）仅见脱敏标识（`Site #ID`）、状态、生效比例、开站/停止时间、当小时预估、冻结中金额（`frozen_usd`）与累计已入账收益，绝不泄露 B 的域名、客户、订单或加价倍数。
-- **统一每小时整点结算顺序、到期释放与关站结清**：主节点每小时整点按序原子结算并带 `adty_hourly_settlement_runs` 幂等与重启补跑：① 分站经营钱包本金与收益钱包差价聚合入账（入账即可用、0 冻结期；实时 API 请求不再逐笔行锁 `adty_site_wallets`，改为追加不可变 `adty_operating_principal_events` 与 `adty_site_earning_events`）→ ② 老站长推荐返佣（按 `PartnerReferralFreezeDays` 落库 `pending` 冻结或即时入账，释放入账流水类型 `site_referral_earning`，同步计入日结单 `partner_referral_earning_usd`）→ ③ 主站推广按消费结（按 `FreezeDays` 落库 `pending` 或即时入账）→ ④ 分站客户邀请按消费结（覆盖后按 `ObservationDays` 进入 `covered` 冻结或即时可用）；随后执行三条返佣的到期自动释放（`ReleaseAdtySiteInviteCommissions`、`RunReferralSettlementOnce`、`ReleaseAdtySitePartnerCommissions`）。进入关站公示期（`closing`）立即停用推荐链接但保留已绑定分站继续计佣；正式关站执行瞬间先调用 `FlushAdtySiteBeforeClose` 立即结清当小时未结全部流水，再写入 `referrer_stopped_at` 停止后续计佣（A 关站不影响 B 正常营业，历史已结及到期释放收益仍可正常提现）。
+- **统一每小时整点结算顺序、到期释放与关站结清**：主节点每小时整点按序原子结算并带 `adty_hourly_settlement_runs` 幂等与重启补跑：① 分站经营钱包本金与收益钱包差价聚合入账（入账可用于站内经营，每批差价满 24 小时可提现；实时 API 请求不再逐笔行锁 `adty_site_wallets`，改为追加不可变 `adty_operating_principal_events` 与 `adty_site_earning_events`）→ ② 老站长推荐返佣（按 `PartnerReferralFreezeDays` 落库 `pending` 冻结或即时入账，释放入账流水类型 `site_referral_earning`，同步计入日结单 `partner_referral_earning_usd`）→ ③ 主站推广按消费结（按 `FreezeDays` 落库 `pending` 或即时入账）→ ④ 分站客户邀请按消费结（覆盖后按 `ObservationDays` 进入 `covered` 冻结或即时可用）；随后执行三条返佣的到期自动释放（`ReleaseAdtySiteInviteCommissions`、`RunReferralSettlementOnce`、`ReleaseAdtySitePartnerCommissions`）。进入关站公示期（`closing`）立即停用推荐链接但保留已绑定分站继续计佣；正式关站执行瞬间先调用 `FlushAdtySiteBeforeClose` 立即结清当小时未结全部流水，再写入 `referrer_stopped_at` 停止后续计佣（A 关站不影响 B 正常营业，历史已结及到期释放收益仍可正常提现）。
 
 **表和接口**：`adty_partner_leads`、`adty_site_partner_earnings`（存储于 `referral_commissions` `program_kind=site_partner`）、`adty_operating_principal_events`、`adty_principal_consume_events`、`adty_commission_offsets`、`adty_hourly_settlement_runs`。公开主站：`GET /api/adty/partner/public`、`POST /api/adty/partner/click`、`POST /api/adty/partner/send-email-code`、`POST /api/adty/partner/apply`；站长：`GET /api/adty/site/partner/overview|sites|earnings`；Root：`GET /api/adty/admin/partner-leads`、`POST /api/adty/admin/partner-leads/:id/approve`、`POST /api/adty/admin/partner-leads/:id/reject`、`PUT /api/adty/admin/sites/:id/partner-referral`、`GET /api/adty/admin/sites/:id/partner-earnings`、`POST /api/adty/admin/partner-commissions/:id/void`、`POST /api/adty/admin/hourly-settlement/run`。
 
@@ -227,7 +227,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 已有交接记录仍按原财务归属解释：新请求、异步任务和充值冻结实际接受时的财务站长；后续调整、到账、加赠及退款沿原单归属。旧记录未记归属时仅归首份交接记录的原站长，不按秒级时间推断。当前产品不再产生新的站长交接。站长端不返回经营钱包和充值汇总；后台三钱包记账保留。站长收益钱包、结算和独立提现见「收益、冻结、结算、提现」和「新规范实施状态」。
 
-**做什么**：用户可以开一个分站（白标），用自己的站名和 Logo 拉客户。客户付「供货价 × (1 + 加价比例)」，平台按供货价收，站长赚差价，收益按终态消费每小时整点批量结算入账即可提现（0 冻结期）。客户是平台的用户，钱由平台收。
+**做什么**：用户可以开一个分站（白标），用自己的站名和 Logo 拉客户。客户付「供货价 × (1 + 加价比例)」，平台按供货价收，站长赚差价，收益按终态消费每小时整点批量结算，每批净收益从实际入账起满 24 小时可提现。客户是平台的用户，钱由平台收。
 
 **设置总则**：模块 `adty_reseller_setting`，只能在「分站管理 → 设置」（`/site-admin/settings`）或 `PUT /api/adty/admin/reseller/settings` 改（通用的 `PUT /api/option/` 拒绝这个前缀，防止绕过校验）。至少配置一个已启用且含正数供货折扣的分站等级和至少一个根域名后即可启用分站。已退役的全局 `cost_factor`、`min_cost_factor`、`cost_factor_tiers`、`invite_code_enabled`、`max_site_bonus_extra` 与旧版 `trial_grant_*` 预算均不再显示且拒绝写入。
 
@@ -276,18 +276,18 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 - **记账**：确认消费与对应收益钱包入账同事务提交，任一步失败均回滚；按原业务操作键幂等，恢复和日结不会再次加钱。完整请求价格快照存在时，平台供货成本按冻结的分组倍率、供货倍率和实际计费倍率从实扣额度拆出，收益为实扣美元减供货成本；团队折扣和供货价下限均保留原供货成本。旧记录无完整快照时沿原 k 拆分，k 小于 1 可产生负收益。退款按原快照冲回。日汇总记录 usage、refund、bonus、bonus_reversal、trial、skipped；关闭消费日志不影响持久化记账。
 - **风控**：注册时可按 IP 或设备标记「疑似自用」（`self_use`）、「疑似主站迁移」（`migration`）以及**跨站防套利重叠**（`partner_overlap` / `AdtySiteRiskPartnerOverlap`：被推荐分站新注册客户在指纹窗口内与推荐分站站长共享 IP/设备，或与推荐分站已有付费客户共享设备哈希，见 `service/adty_site_risk.go`）；开关与标记保留用于后台复核，但启发式标记不自动取消已确认消费价差。客户复核不会重复增加已入账收益；可转换历史启发式 skipped 挂账，不能覆盖财务对原任务明确作出的不计收益决定。
-- **结算与日结（分站差价小时聚合 0 冻结；返佣按冻结期释放）**：实时 API 消费不再逐笔行锁 `adty_site_wallets`，而是追加不可变 `adty_operating_principal_events` 与 `adty_site_earning_events`，由主节点统一每小时整点结算引擎聚合入账至本站经营钱包与收益钱包（分站自身供货差价入账即可用、0 冻结期，无 24 小时成熟锁，立即可用于站长 USDT 提现、发 `site_customer` 兑换码与收益划转保证金，前端同步展示当小时实时预估；老站长推荐、主站推广与分站客户邀请三条返佣链路则按各自可配置冻结期默认 7 天到期释放，详见「老站长推荐开新分站与统一每小时结算引擎（`[R-49]`）」），不再记推广佣金账户 `referral_*`。每日任务继续对账、处理历史 pending 和补做未投影事件，已入账行只校验、不重复加钱；日结单汇总消费、供货成本、老站长推荐佣金和任务冲正。缺少原始事实的历史任务仍由财务填理由、重新验证后按原任务复核；不能用客户风控复核绕过。bonus / bonus_reversal 只更新报表，赠金原来源冻结和实际支出沿独立流水处理。
+- **结算与日结（分站差价每小时入账，满 24 小时可提现；返佣按冻结期释放）**：实时 API 消费不再逐笔行锁 `adty_site_wallets`，而是追加不可变 `adty_operating_principal_events` 与 `adty_site_earning_events`，由主节点统一每小时整点结算引擎聚合入账至本站经营钱包与收益钱包（分站自身供货差价实际入账满 24 小时可申请站长 USDT 提现，入账即可用于发 `site_customer` 兑换码与收益划转保证金，前端同步展示当小时实时预估；老站长推荐、主站推广与分站客户邀请三条返佣链路则按各自可配置冻结期默认 7 天到期释放，详见「老站长推荐开新分站与统一每小时结算引擎（`[R-49]`）」），不再记推广佣金账户 `referral_*`。每日任务继续对账、处理历史 pending 和补做未投影事件，已入账行只校验、不重复加钱；日结单汇总消费、供货成本、老站长推荐佣金和任务冲正。缺少原始事实的历史任务仍由财务填理由、重新验证后按原任务复核；不能用客户风控复核绕过。bonus / bonus_reversal 只更新报表，赠金原来源冻结和实际支出沿独立流水处理。
 - **算例**：供货成本 $100、分站团队倍率 1.2x，实扣 $120 → 平台 $100、站长即时 +$20；倍率为 1.0x 时按供货价 $100 实扣，价差为 0（低于 1.0x 的配置直接拒绝）。异步任务失败退回 $60 时沿原快照冲回供货成本 $50、收益 $10，重复恢复和日结不改变净额。
 
 #### 站长收益提现
 
 - **独立链路**：不走 `/referral` 的推广佣金账户，直接从站点收益钱包提（`service/adty_site_withdraw.go`）。
-- **配置**：Root 必须先设 `adty_site_withdraw.min_usd`（正数）、`fee_usd`（非负且小于 `min_usd`）、`usdt_usd_rate`（显式必填、无默认值，合法区间 `[0.95, 1.05]`）三项，缺一项或越界就拒绝（`service/adty_site_withdraw.go`）；历史 `alipay_cny_rate` 不再强制必填，仅保留历史兼容读取。接口 `PUT /api/adty/admin/site-withdrawals/rules`（Root）。
-- **方式与保证金底线校验**：现行**仅支持 USDT**（按所选链 TRC20/BEP20/Polygon/X Layer 校验地址），分站自身差价收益整点入账即可提（0 冻结期；处于 `SettleHoldReason` 挂起状态时暂停提现）。金额不低于 `min_usd`，且必须大于 `fee_usd`。**活跃分站提现保证金底线**：`status = active` 的分站申请收益提现时，事务内锁收益与保证金钱包并要求 `margin.Balance >= required_balance`（不足时拒绝并提示先补足保证金；`closing`/`closed` 站放行，0 保证金档位自然免卡）。**跨站提现防套利检测**：非重放提现提交成功后异步检查同推荐关系的上下游站点（推荐站或被推荐站）是否使用过相同站长提现/退保证金收款账号，命中时自动向 `adty_anomaly_dispositions` 写入 `partner_payout_overlap` 异常告警供 Root 复核。站长支付宝提现已退役，`POST /api/adty/site/withdrawals/qr` 在 `purpose=""` 或 `"withdrawal_qr"` 时返回 `410 Gone`（仅放行 `purpose="payment_proof"` 上传推广员打款凭证），历史支付宝提现单仅保留只读与收尾兼容。
-- **实付**：`(申请金额 − fee_usd) × usdt_usd_rate` 出 USDT。提交时携带看到的汇率，汇率变了会要求确认新汇率。
+- **配置**：Root 通过 `PUT /api/adty/admin/site-withdrawals/rules` 设置最低提现额 `min_usd`（正数）、启用链 `networks` 和各链手续费 `usdt_network_fees`。收益提现和保证金清退共用此规则，已启用的链留空或填 0 即免费。
+- **方式与保证金底线校验**：现行**仅支持 USDT**（按所选链 TRC20/BEP20/Polygon/X Layer 校验地址），分站自身差价收益每小时结算，各批实际入账满 24 小时可提（处于 `SettleHoldReason` 挂起状态时暂停提现）。金额不低于 `min_usd`，且必须大于所选链的手续费。**活跃分站提现保证金底线**：`status = active` 的分站申请收益提现时，事务内锁收益与保证金钱包并要求 `margin.Balance >= required_balance`（不足时拒绝并提示先补足保证金；`closing`/`closed` 站放行，0 保证金档位自然免卡）。**跨站提现防套利检测**：非重放提现提交成功后异步检查同推荐关系的上下游站点（推荐站或被推荐站）是否使用过相同站长提现/退保证金收款账号，命中时自动向 `adty_anomaly_dispositions` 写入 `partner_payout_overlap` 异常告警供 Root 复核。站长支付宝提现已退役，`POST /api/adty/site/withdrawals/qr` 在 `purpose=""` 或 `"withdrawal_qr"` 时返回 `410 Gone`（仅放行 `purpose="payment_proof"` 上传推广员打款凭证），历史支付宝提现单仅保留只读与收尾兼容。
+- **实付**：新申请每 1 USD 净额支付 1 USDT，净额为申请金额减所选链手续费；已提交订单按原单快照打款。
 - **资金**：申请时先冻结 earnings 钱包的 `hold`（不立即扣减 `balance`），写流水 `earning_withdraw_freeze`，标记 `paid` 时才正式扣减 `balance` 与 `hold`；幂等键重复提交返回原单。
 - **状态机**：`pending` →（Root 标记打款中）`paying`（可经 `POST /api/adty/admin/site-withdrawals/:id/recall` 撤回至 `pending`）→（Root 记录打款）`paid`；`pending` 可由站长 `POST /api/adty/site/withdrawals/:id/cancel` 撤销，或由 Root `reject` 驳回，两条都把金额从 `hold` 释放回可用 earnings（`earning_withdraw_release`）。USDT 标记 `paid` 必须填交易哈希（`service/adty_site_withdraw.go`）。
-- **算例**：申请 $150、`fee_usd` = 2、`usdt_usd_rate` = 1：实付 148 USDT。
+- **算例**：申请 $150、所选链收费 2 USDT：实付 148 USDT。
 - **接口**：站长 `GET /api/adty/site/withdrawals`、`GET /api/adty/site/withdrawals/rules`、`POST /api/adty/site/withdrawals`、`POST /api/adty/site/withdrawals/:id/cancel`；Root `GET /api/adty/admin/site-withdrawals`（全部站点，可按 `status` 筛选，带站点子域名）、`POST /api/adty/admin/site-withdrawals/:id/paying|recall|reject|paid`。界面：分站后台「提现」分区（只有 Root 看得到），按状态筛选，标记打款中、撤回至待处理、记录打款（USDT 必须填交易哈希）、驳回（必须填理由）；站长在「收益提现」页（`/site-owner/withdrawals`）看到的状态改成文字。
 
 ### 站长中心

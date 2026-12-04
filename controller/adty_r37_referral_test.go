@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -19,6 +20,34 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestMainReferralSettingsConflictReloadsCommittedFees(t *testing.T) {
+	db, root := setupWave2ControlPlaneTestDB(t)
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{
+		adty_setting.ReferralKeyUSDTNetworkFees: `{"TRC20":"3","BEP20":"5"}`,
+	}))
+	const url = "/api/user/admin/referral/settings"
+	stale := httptest.NewRecorder()
+	put, _ := gin.CreateTestContext(stale)
+	put.Request = httptest.NewRequest(http.MethodPut, url, strings.NewReader(`{"usdt_network_fee_changes":{"TRC20":"4"},"expected_usdt_network_fees":{"TRC20":"2"}}`))
+	root.apply(put, root.issueProof(t, service.AdtyReferralAdminWriteOperation("settings.update", 0)))
+	UpdateReferralSettings(put)
+	require.Equal(t, http.StatusConflict, stale.Code, stale.Body.String())
+
+	current := httptest.NewRecorder()
+	get, _ := gin.CreateTestContext(current)
+	get.Request = httptest.NewRequest(http.MethodGet, url, nil)
+	root.apply(get, "")
+	GetReferralSettings(get)
+	require.Equal(t, http.StatusOK, current.Code, current.Body.String())
+	var response struct {
+		Success bool                         `json:"success"`
+		Data    adty_setting.ReferralSetting `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(current.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	require.Equal(t, common.USDTNetworkFees{"TRC20": "3", "BEP20": "5"}, response.Data.USDTNetworkFees)
+}
 
 type r37APIResponse struct {
 	Success bool   `json:"success"`
@@ -133,6 +162,92 @@ func setupR37ControllerTestDB(t *testing.T) (*gorm.DB, model.User, model.User, m
 	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &acc))
 
 	return db, admin, target, aff
+}
+
+func TestMainReferralProfilesKeepBalanceWhenHistoricalRefundNeedsReview(t *testing.T) {
+	db, _, user, affiliate := setupR37ControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyOperatingPrincipalEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyCommissionOffset{}))
+	enabledKey := "adty_referral_setting.enabled"
+	enabledBefore := adty_setting.GetReferralSetting().Enabled
+	t.Cleanup(func() {
+		require.NoError(t, model.ApplyOptionValues(map[string]string{enabledKey: strconv.FormatBool(enabledBefore)}))
+	})
+	require.NoError(t, model.ApplyOptionValues(map[string]string{enabledKey: "true"}))
+	require.NoError(t, db.Model(&affiliate).Update("rate_override", 10).Error)
+	invitee := model.User{Username: "legacy_invitee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&invitee).Error)
+	require.NoError(t, db.Create(&model.ReferralBinding{AffiliateId: affiliate.Id, InviterUserId: user.Id, InviteeUserId: invitee.Id}).Error)
+	for _, rate := range []int64{10, 20} {
+		require.NoError(t, db.Create(&model.ReferralCommission{
+			AffiliateId: affiliate.Id, AffiliateUserId: user.Id, InviteeUserId: invitee.Id, SourceType: model.ReferralSourceConsume,
+			SourceTradeNo: strconv.FormatInt(rate, 10), Status: model.ReferralCommissionStatusAvailable,
+			Rate: decimal.NewFromInt(rate), CommissionAmount: decimal.NewFromInt(rate),
+		}).Error)
+	}
+	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, UserId: invitee.Id, Direction: "refund", OperationKey: "old-refund",
+		AmountUSD: decimal.NewFromInt(-1), Quota: -common.FixedQuotaPerUnit, CreatedAt: time.Now().Unix() - 10,
+	}).Error)
+	check := func(handler gin.HandlerFunc) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		ctx.Set("id", user.Id)
+		ctx.Set("role", user.Role)
+		handler(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var result struct {
+			Success bool
+			Data    map[string]any
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+		require.True(t, result.Success, rec.Body.String())
+		require.Equal(t, true, result.Data["pending_hour_needs_review"])
+		require.NotContains(t, result.Data, "pending_hour_usd")
+		require.Equal(t, "100", result.Data["withdrawable_amount"])
+	}
+	check(GetReferralProfile)
+	require.NoError(t, db.Create(&model.AdtyTeam{LeaderUserId: user.Id, Name: "historical", Status: "active", Discount: decimal.NewFromInt(1)}).Error)
+	check(GetHistoricalReferralProfile)
+}
+
+func TestMainReferralViewsUseCommittedWithdrawalFees(t *testing.T) {
+	db, _, user, _ := setupR37ControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyOperatingPrincipalEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyCommissionOffset{}))
+	before := adty_setting.GetReferralSetting()
+	fees, err := common.Marshal(before.USDTNetworkFees)
+	require.NoError(t, err)
+	const enabled = "adty_referral_setting.enabled"
+	t.Cleanup(func() {
+		require.NoError(t, model.ApplyOptionValues(map[string]string{enabled: strconv.FormatBool(before.Enabled), adty_setting.ReferralKeyUSDTNetworkFees: string(fees)}))
+	})
+	require.NoError(t, model.ApplyOptionValues(map[string]string{enabled: "true", adty_setting.ReferralKeyUSDTNetworkFees: `{"TRC20":"21"}`}))
+	// Another instance committed a fee change while this process still has the old schedule.
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adty_setting.ReferralKeyUSDTNetworkFees: `{"TRC20":"","BEP20":"2"}`}))
+	check := func(t *testing.T, handler gin.HandlerFunc) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		ctx.Set("id", user.Id)
+		ctx.Set("role", user.Role)
+		handler(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct {
+			Success bool
+			Data    struct {
+				Fees common.USDTNetworkFees `json:"usdt_network_fees"`
+			}
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		require.True(t, response.Success, rec.Body.String())
+		require.Equal(t, common.USDTNetworkFees{"TRC20": "0", "BEP20": "2"}, response.Data.Fees)
+	}
+	t.Run("public", func(t *testing.T) { check(t, GetAdtyReferralPublicSettings) })
+	t.Run("personal", func(t *testing.T) { check(t, GetReferralProfile) })
+	require.NoError(t, db.Create(&model.AdtyTeam{LeaderUserId: user.Id, Name: "history", Status: "active", Discount: decimal.NewFromInt(1)}).Error)
+	t.Run("historical", func(t *testing.T) { check(t, GetHistoricalReferralProfile) })
 }
 
 func invokeUpdateReferralAffiliate(t *testing.T, admin model.User, targetUserID int, rawBody string) (int, r37APIResponse) {

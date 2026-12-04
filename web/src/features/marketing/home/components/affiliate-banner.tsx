@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { buttonVariants } from '@/components/ui/button'
+import { usePublicReferralEntry } from '@/hooks/use-public-referral-entry'
 import { cn } from '@/lib/utils'
 
 import { HOME_CONTAINER, HOME_PRIMARY_BUTTON } from './home-styles'
@@ -33,7 +34,8 @@ export function AffiliateBanner(props: {
   freezeDays?: number
 }) {
   const { t } = useTranslation()
-  if (!props.open) return null
+  const showReferral = usePublicReferralEntry(props.open)
+  if (!showReferral) return null
   const freezeDays =
     typeof props.freezeDays === 'number' &&
     Number.isFinite(props.freezeDays) &&

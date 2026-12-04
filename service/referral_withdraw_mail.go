@@ -2,13 +2,16 @@ package service
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
@@ -531,14 +534,44 @@ func (s *ReferralService) UpdateWithdrawCNYRate(raw string, adminId int, ip, ua 
 	return model.ApplyOptionValues(written)
 }
 
+// Keep local option publication in the same order as database commits.
+var referralSettingsWriteMu sync.Mutex
+
+// A stable lock also covers options that have never been inserted. The option
+// SELECT runs as a separate statement after the lock is acquired.
+func lockReferralSettingsTx(tx *gorm.DB, shared bool) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if shared {
+		return tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtext(?))", adty_setting.ReferralKeyPrefix).Error
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", adty_setting.ReferralKeyPrefix).Error
+}
+
 // SaveReferralSettings 一次提交推广设置和提现汇率。汇率不合法或后半段写库失败时，设置也不落库、内存也不改。
 func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate string, adminId int, ip, ua string) error {
+	return s.SaveReferralSettingsWithFeeChanges(values, nil, nil, rawRate, adminId, ip, ua)
+}
+
+// SaveReferralSettingsWithFeeChanges merges individual chain edits with the committed schedule inside the settings transaction.
+func (s *ReferralService) SaveReferralSettingsWithFeeChanges(values map[string]string, changes, expected common.USDTNetworkFees, rawRate string, adminId int, ip, ua string) error {
+	referralSettingsWriteMu.Lock()
+	defer referralSettingsWriteMu.Unlock()
 	rate, writeRate, err := classifyWithdrawCNYRate(rawRate)
 	if err != nil {
 		return err
 	}
+	if values == nil {
+		values = map[string]string{}
+	} else {
+		values = maps.Clone(values)
+	}
 	written := map[string]string{}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockReferralSettingsTx(tx, false); err != nil {
+			return err
+		}
 		// Pre-lock all referral setting keys touched or read in sorted order at
 		// transaction start so concurrent setting writes cannot deadlock.
 		preLockSet := map[string]struct{}{
@@ -550,6 +583,7 @@ func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate
 			adty_setting.ReferralKeyWithdrawCNYRateUpdatedAt: {},
 			adty_setting.ReferralKeyWithdrawMethods:          {},
 			adty_setting.ReferralKeyWithdrawUSDTNetworks:     {},
+			adty_setting.ReferralKeyUSDTNetworkFees:          {},
 		}
 		for key := range values {
 			preLockSet[key] = struct{}{}
@@ -565,11 +599,16 @@ func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate
 			if readErr != nil {
 				return readErr
 			}
-			if _, inPatch := values[key]; inPatch && ok {
+			if ok {
 				oldValues[key] = raw
 			}
 		}
 		if err := referralProgramCanStayOn(tx, values); err != nil {
+			return err
+		}
+		// Freeze the old network selection before a write changes it. A map,
+		// including {}, is the durable migration marker.
+		if err := prepareReferralNetworkFees(oldValues, values, changes, expected); err != nil {
 			return err
 		}
 		if err := validateReferralWithdrawSettingsTx(tx, values, writeRate); err != nil {
@@ -582,7 +621,13 @@ func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate
 			written[key] = value
 		}
 		if len(values) > 0 {
-			oldJSON, _ := common.Marshal(oldValues)
+			previous := map[string]string{}
+			for key := range values {
+				if old, ok := oldValues[key]; ok {
+					previous[key] = old
+				}
+			}
+			oldJSON, _ := common.Marshal(previous)
 			newJSON, _ := common.Marshal(values)
 			if _, err := model.RecordReferralAdminAuditTx(tx, model.ReferralAdminAuditLog{
 				Action:      "settings_update",
@@ -616,6 +661,136 @@ func (s *ReferralService) SaveReferralSettings(values map[string]string, rawRate
 	return refreshReferralGateOptions()
 }
 
+func prepareReferralNetworkFees(previous, patch map[string]string, changes, expected common.USDTNetworkFees) error {
+	key := adty_setting.ReferralKeyUSDTNetworkFees
+	legacyKey := adty_setting.ReferralKeyPrefix + "usdt_withdraw_fee"
+	raw, replace := patch[key]
+	if len(previous) == 0 && patch[legacyKey] == "" && !replace && changes == nil {
+		return nil
+	}
+	var cfg adty_setting.ReferralSetting
+	if err := applyReferralWithdrawalOptions(&cfg, previous); err != nil {
+		return err
+	}
+	migrated := cfg.USDTNetworkFees != nil
+	fees := cfg.EffectiveUSDTNetworkFees()
+	if replace || changes != nil {
+		if replace && changes != nil {
+			return common.NewMessage("Invalid parameters")
+		}
+		if replace {
+			if err := common.UnmarshalJsonStr(raw, &changes); err != nil || changes == nil {
+				return common.NewMessage("Invalid parameters")
+			}
+		}
+		merged, err := applyReferralNetworkFeeEdit(fees, changes, expected, replace)
+		if err != nil {
+			return err
+		}
+		encoded, err := common.Marshal(merged)
+		if err == nil {
+			patch[key] = string(encoded)
+		}
+		return err
+	}
+	if _, editsLegacyFee := patch[legacyKey]; editsLegacyFee {
+		_, hadFee := previous[legacyKey]
+		oldMethods, _ := cfg.EffectiveWithdrawConfig(false)
+		oldFee := common.CloneDecimalNumberPtr(cfg.USDTWithdrawFee)
+		if err := applyReferralWithdrawalOptions(&cfg, patch); err != nil {
+			return err
+		}
+		switch {
+		case !migrated && !hadFee && !slices.Contains(oldMethods, adty_setting.ReferralWithdrawMethodUSDT):
+			// A legacy form may configure USDT withdrawals for the first time.
+			fees = cfg.EffectiveUSDTNetworkFees()
+		case !sameLegacyReferralFee(oldFee, cfg.USDTWithdrawFee):
+			// Older forms clear the unused fee when explicitly disabling USDT.
+			methods, _ := cfg.EffectiveWithdrawConfig(false)
+			_, selectsMethods := patch[adty_setting.ReferralKeyWithdrawMethods]
+			if !selectsMethods || cfg.USDTWithdrawFee != nil || slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) {
+				return common.NewMessage("Refresh the settings page to edit fees by network.")
+			}
+		}
+	}
+	if migrated {
+		return nil
+	}
+	encoded, err := common.Marshal(fees)
+	if err == nil {
+		patch[key] = string(encoded)
+	}
+	return err
+}
+
+// A missing entry in a whole schedule represents a free chain. Incremental
+// edits must supply the original price for each chain they intend to change.
+func applyReferralNetworkFeeEdit(current, changes, expected common.USDTNetworkFees, replace bool) (common.USDTNetworkFees, error) {
+	desired, err := changes.Normalize()
+	if err != nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	baseline, err := expected.Normalize()
+	if err != nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	for _, network := range adty_setting.AllReferralWithdrawUSDTNetworks() {
+		_, edits := desired[network]
+		if (!replace && !edits) || desired.Fee(network).Equal(current.Fee(network)) {
+			continue
+		}
+		_, hasOriginal := baseline[network]
+		if expected == nil || (!replace && !hasOriginal) || !baseline.Fee(network).Equal(current.Fee(network)) {
+			return nil, ErrAdtyWithdrawPolicyChanged
+		}
+	}
+	if replace {
+		return desired, nil
+	}
+	maps.Copy(current, desired)
+	return current, nil
+}
+
+func sameLegacyReferralFee(a, b *common.DecimalNumber) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(b.Decimal)
+}
+
+func applyReferralWithdrawalOptions(cfg *adty_setting.ReferralSetting, rows map[string]string) error {
+	fields := make(map[string]string, len(rows))
+	for key, value := range rows {
+		fields[strings.TrimPrefix(key, adty_setting.ReferralKeyPrefix)] = value
+	}
+	return config.UpdateConfigFromMap(cfg, fields)
+}
+
+// LoadMainReferralWithdrawalOptions reads the schedule and its legacy fallback in
+// one database snapshot, including changes committed on other instances.
+func LoadMainReferralWithdrawalOptions(db *gorm.DB, cfg *adty_setting.ReferralSetting) error {
+	keys := []string{
+		adty_setting.ReferralKeyPrefix + "min_withdraw_usd", adty_setting.ReferralKeyPrefix + "usdt_withdraw_fee",
+		adty_setting.ReferralKeyUSDTNetworkFees, adty_setting.ReferralKeyWithdrawMethods, adty_setting.ReferralKeyWithdrawUSDTNetworks,
+	}
+	var rows []model.Option
+	if err := db.Where(db.Statement.Quote("key")+" IN ?", keys).Find(&rows).Error; err != nil {
+		return err
+	}
+	values := make(map[string]string, len(rows))
+	for _, row := range rows {
+		values[row.Key] = row.Value
+	}
+	var fresh adty_setting.ReferralSetting
+	if err := applyReferralWithdrawalOptions(&fresh, values); err != nil {
+		return err
+	}
+	cfg.MinWithdrawUSD, cfg.USDTWithdrawFee = fresh.MinWithdrawUSD, fresh.USDTWithdrawFee
+	cfg.USDTNetworkFees = fresh.USDTNetworkFees
+	cfg.WithdrawMethods, cfg.WithdrawUSDTNetworks = fresh.WithdrawMethods, fresh.WithdrawUSDTNetworks
+	return nil
+}
+
 // validateReferralWithdrawSettingsTx 校验主站外部提现方式及对应参数的完整性（USDT 与支付宝互相解耦）。
 func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, writeRate bool) error {
 	const (
@@ -626,6 +801,7 @@ func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, w
 	for _, key := range []string{
 		minKey,
 		feeKey,
+		adty_setting.ReferralKeyUSDTNetworkFees,
 		adty_setting.ReferralKeyWithdrawCNYRate,
 		adty_setting.ReferralKeyWithdrawMethods,
 		adty_setting.ReferralKeyWithdrawUSDTNetworks,
@@ -677,11 +853,11 @@ func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, w
 		}
 		return val, true, nil
 	}
-	minVal, minSet, err := readSetDecimal(minKey, false)
+	_, minSet, err := readSetDecimal(minKey, false)
 	if err != nil {
 		return err
 	}
-	feeVal, feeSet, err := readSetDecimal(feeKey, true)
+	_, _, err = readSetDecimal(feeKey, true)
 	if err != nil {
 		return err
 	}
@@ -691,9 +867,6 @@ func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, w
 	}
 	trimmedMethods := strings.TrimSpace(rawMethods)
 	if !hasMethodsOpt || trimmedMethods == "" || strings.EqualFold(trimmedMethods, "null") {
-		if minSet && feeSet && !minVal.GreaterThan(feeVal) {
-			return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
-		}
 		return nil
 	}
 	var parsedMethods []string
@@ -712,11 +885,8 @@ func validateReferralWithdrawSettingsTx(tx *gorm.DB, values map[string]string, w
 		values[adty_setting.ReferralKeyWithdrawMethods] = string(encoded)
 	}
 	if slices.Contains(methods, adty_setting.ReferralWithdrawMethodUSDT) {
-		if !minSet || !feeSet {
-			return common.NewMessage("Set the minimum withdrawal and USDT fee before enabling USDT withdrawals")
-		}
-		if !minVal.GreaterThan(feeVal) {
-			return common.NewMessage("Minimum withdrawal must be greater than the USDT fee")
+		if !minSet {
+			return common.NewMessage("Set the minimum withdrawal before enabling USDT withdrawals")
 		}
 		rawNets, hasNetsOpt, err := readOpt(adty_setting.ReferralKeyWithdrawUSDTNetworks)
 		if err != nil {

@@ -625,7 +625,7 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Withdrawals are paused")
 
-	quote, err := QuoteAdtySiteInviteWithdrawal(inviter.Id, site.Id, decimal.NewFromInt(20), "usdt")
+	quote, err := QuoteAdtySiteInviteWithdrawal(inviter.Id, site.Id, decimal.NewFromInt(20), "usdt", "TRC20")
 	require.NoError(t, err)
 	_, err = CreateAdtySiteInviteWithdrawal(AdtySiteInviteWithdrawalInput{
 		UserID:          inviter.Id,

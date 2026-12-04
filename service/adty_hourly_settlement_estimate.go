@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,6 +12,22 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
 )
+
+type ReferralHourEstimate struct {
+	PendingHourUSD         string `json:"pending_hour_usd,omitempty"`
+	PendingHourNeedsReview bool   `json:"pending_hour_needs_review,omitempty"`
+}
+
+// ReferralProfileEstimate leaves the amount unset when a historical refund cannot be attributed.
+func ReferralProfileEstimate(amount decimal.Decimal, err error) (ReferralHourEstimate, error) {
+	if errors.Is(err, errReferralRefundNeedsReview) {
+		return ReferralHourEstimate{PendingHourNeedsReview: true}, nil
+	}
+	if err != nil {
+		return ReferralHourEstimate{}, err
+	}
+	return ReferralHourEstimate{PendingHourUSD: decimal.Max(decimal.Zero, amount).Round(8).String()}, nil
+}
 
 // GetAdtySiteCurrentHourEstimate returns the real-time unsettled revenue, supply cost, and site earning spread.
 func GetAdtySiteCurrentHourEstimate(siteID int) (AdtySiteHourEstimate, error) {
@@ -357,7 +374,7 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 		return decimal.Zero, nil
 	}
 	var bindings []model.ReferralBinding
-	if err := model.DB.Where("affiliate_id = ? AND (risk_flag IS NULL OR risk_flag <> ?)",
+	if err := model.DB.Where("site_id = 0 AND affiliate_id = ? AND (risk_flag IS NULL OR risk_flag <> ?)",
 		affiliateID, model.ReferralRiskSelfInvite).Find(&bindings).Error; err != nil {
 		return decimal.Zero, err
 	}
@@ -373,83 +390,7 @@ func GetAdtyMainReferralPendingHourUSD(affiliateID int) (decimal.Decimal, error)
 	if len(candidateIDs) == 0 {
 		return decimal.Zero, nil
 	}
-	eligibleIDs := make([]int, 0, len(candidateIDs))
-	for start := 0; start < len(candidateIDs); start += adtyEstimateInChunkSize {
-		end := min(start+adtyEstimateInChunkSize, len(candidateIDs))
-		var chunkUsers []model.User
-		if err := model.DB.Select("id").
-			Where("id IN ? AND site_id = 0 AND role < ?", candidateIDs[start:end], common.RoleAdminUser).
-			Find(&chunkUsers).Error; err != nil {
-			return decimal.Zero, err
-		}
-		for _, u := range chunkUsers {
-			eligibleIDs = append(eligibleIDs, u.Id)
-		}
-	}
-	if len(eligibleIDs) == 0 {
-		return decimal.Zero, nil
-	}
-	siteOwners := make(map[int]struct{})
-	for start := 0; start < len(eligibleIDs); start += adtyEstimateInChunkSize {
-		end := min(start+adtyEstimateInChunkSize, len(eligibleIDs))
-		var chunkOwnerIDs []int
-		if err := model.DB.Model(&model.ReferralAffiliate{}).
-			Where("site_id = 0 AND user_id IN ? AND site_owner_since > 0", eligibleIDs[start:end]).
-			Pluck("user_id", &chunkOwnerIDs).Error; err != nil {
-			return decimal.Zero, err
-		}
-		for _, uid := range chunkOwnerIDs {
-			siteOwners[uid] = struct{}{}
-		}
-	}
-	finalIDs := make([]int, 0, len(eligibleIDs))
-	for _, uid := range eligibleIDs {
-		if _, isOwner := siteOwners[uid]; !isOwner {
-			finalIDs = append(finalIDs, uid)
-		}
-	}
-	if len(finalIDs) == 0 {
-		return decimal.Zero, nil
-	}
-
-	netByUser := make(map[int]decimal.Decimal)
-	for start := 0; start < len(finalIDs); start += adtyEstimateInChunkSize {
-		end := min(start+adtyEstimateInChunkSize, len(finalIDs))
-		var chunkSums []struct {
-			UserId int             `gorm:"column:user_id"`
-			NetUSD decimal.Decimal `gorm:"column:net_usd"`
-		}
-		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
-			Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
-			Where("event_type = ? AND site_id = 0 AND settled = ? AND user_id IN ?", model.AdtyPrincipalEventTypeConsume, false, finalIDs[start:end]).
-			Group("user_id").
-			Scan(&chunkSums).Error; err != nil {
-			return decimal.Zero, err
-		}
-		for _, row := range chunkSums {
-			netByUser[row.UserId] = netByUser[row.UserId].Add(row.NetUSD)
-		}
-	}
-
-	total := decimal.Zero
-	for _, netUSD := range netByUser {
-		if !netUSD.IsPositive() {
-			continue
-		}
-		// B2-P1-07: Match actual main-site settlement rounding (.Round(6) in referral_commission.go).
-		total = total.Add(netUSD.Mul(rate).Div(decimal.NewFromInt(100)).Round(6))
-	}
-	if total.IsPositive() {
-		totalNeg, negErr := adtyMainReferralPendingNegativeTx(model.DB, affiliate.Id, false)
-		if negErr != nil {
-			return decimal.Zero, negErr
-		}
-		total = total.Sub(totalNeg).Round(6)
-		if total.IsNegative() {
-			total = decimal.Zero
-		}
-	}
-	return total.Round(6), nil
+	return pendingReferralCommission(0, affiliate.UserId, affiliateID, candidateIDs, rate)
 }
 
 // GetAdtySiteInvitePendingHourUSD returns the estimated subsite customer invite commission
@@ -512,41 +453,5 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 	if len(inviteeIDs) == 0 {
 		return decimal.Zero, nil
 	}
-	netByUser := make(map[int]decimal.Decimal)
-	for start := 0; start < len(inviteeIDs); start += adtyEstimateInChunkSize {
-		end := min(start+adtyEstimateInChunkSize, len(inviteeIDs))
-		var chunkSums []struct {
-			UserId int             `gorm:"column:user_id"`
-			NetUSD decimal.Decimal `gorm:"column:net_usd"`
-		}
-		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
-			Select("user_id, COALESCE(SUM(amount_usd), 0) AS net_usd").
-			Where("event_type = ? AND site_id = ? AND settled = ? AND user_id IN ?", model.AdtyPrincipalEventTypeConsume, siteID, false, inviteeIDs[start:end]).
-			Group("user_id").
-			Scan(&chunkSums).Error; err != nil {
-			return decimal.Zero, err
-		}
-		for _, row := range chunkSums {
-			netByUser[row.UserId] = netByUser[row.UserId].Add(row.NetUSD)
-		}
-	}
-
-	total := decimal.Zero
-	for _, netUSD := range netByUser {
-		if !netUSD.IsPositive() {
-			continue
-		}
-		total = total.Add(netUSD.Mul(rate).Round(8))
-	}
-	if total.IsPositive() {
-		totalNeg, negErr := adtySiteInvitePendingNegativeTx(model.DB, siteID, inviterID, false)
-		if negErr != nil {
-			return decimal.Zero, negErr
-		}
-		total = total.Sub(totalNeg).Round(8)
-		if total.IsNegative() {
-			total = decimal.Zero
-		}
-	}
-	return total.Round(8), nil
+	return pendingReferralCommission(siteID, inviterID, inviterID, inviteeIDs, rate)
 }

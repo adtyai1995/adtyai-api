@@ -55,6 +55,7 @@ import {
 } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { readPersonalReferralProfile } from '../lib/eligibility'
 import type { SiteCustomerReferralProfile } from '../types'
 
 type ApiResponse<T> = { success: boolean; message?: string; data: T }
@@ -62,13 +63,6 @@ type ApiResponse<T> = { success: boolean; message?: string; data: T }
 type CustomerSiteCommission = SiteCommission
 
 const siteReferralProfileKey = ['adty-site-referral', 'profile'] as const
-
-async function getSiteReferralProfile(): Promise<SiteCustomerReferralProfile> {
-  const res = await api.get<ApiResponse<SiteCustomerReferralProfile>>(
-    '/api/adty/site-referral/profile'
-  )
-  return requireServerSuccess(res.data).data
-}
 
 async function bindSiteInviteCode(inviteCode: string): Promise<void> {
   const res = await api.post<ApiResponse<{ bound: boolean }>>(
@@ -140,7 +134,11 @@ export function SiteCustomerReferral() {
   const [bindCode, setBindCode] = useState('')
   const profileQuery = useAuthQuery({
     queryKey: siteReferralProfileKey,
-    queryFn: getSiteReferralProfile,
+    queryFn: (context) =>
+      readPersonalReferralProfile<SiteCustomerReferralProfile>(
+        '/api/adty/site-referral/profile',
+        context
+      ),
   })
   const commissionsQuery = useAuthQuery({
     queryKey: siteCommissionsQueryKey,
@@ -328,11 +326,15 @@ export function SiteCustomerReferral() {
             {t('Current hour estimate')}
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
-            {formatUsd(pendingHourUsd, locale)}
+            {profile.pending_hour_needs_review
+              ? t('Needs review')
+              : formatUsd(pendingHourUsd, locale)}
           </span>
-          <span className='text-muted-foreground text-[11px] leading-snug'>
-            {t('Settled hourly on the hour')}
-          </span>
+          {!profile.pending_hour_needs_review && (
+            <span className='text-muted-foreground text-[11px] leading-snug'>
+              {t('Settled hourly on the hour')}
+            </span>
+          )}
         </div>
         <div className='bg-card flex flex-col gap-1 px-5 py-4'>
           <span className='text-dim text-[12px] leading-none'>

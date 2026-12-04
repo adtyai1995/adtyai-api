@@ -37,13 +37,10 @@ import { cn } from '@/lib/utils'
 import { VChartCore } from '@/lib/vchart-core'
 import { VCHART_OPTION } from '@/lib/vchart-runtime'
 
-import {
-  getOwnerEarnings,
-  getOwnerStats,
-  getOwnerWallets,
-  siteOwnerKeys,
-} from '../api'
+import { getOwnerStats, getOwnerWallets, siteOwnerKeys } from '../api'
+import { useOwnerEarnings } from '../hooks/use-owner-earnings'
 import { isNegativeAmount } from '../lib/site-owner'
+import { EarningsBalanceSummary } from './earnings-balance-summary'
 import { SiteTierProgressCard } from './site-tier-progress-card'
 import { OwnerStatGrid } from './stat-grid'
 
@@ -64,10 +61,7 @@ export function OverviewPanel(props: { closing?: boolean }) {
     queryKey: siteOwnerKeys.stats('', ''),
     queryFn: () => getOwnerStats('', ''),
   })
-  const earnings = useAuthQuery({
-    queryKey: siteOwnerKeys.list('earnings', { p: 1, kind: '' }),
-    queryFn: () => getOwnerEarnings(1, ''),
-  })
+  const earnings = useOwnerEarnings()
   const wallets = useAuthQuery({
     queryKey: siteOwnerKeys.list('wallets', {}),
     queryFn: getOwnerWallets,
@@ -274,23 +268,9 @@ export function OverviewPanel(props: { closing?: boolean }) {
           <h2 className='text-[15px] font-semibold tracking-tight'>
             {t('Earnings')}
           </h2>
-          <OwnerStatGrid
-            label={t('Earnings')}
-            items={[
-              {
-                label: t('Pending settlement'),
-                value: money(balances?.pending_usd),
-                negative: isNegativeAmount(balances?.pending_usd),
-              },
-              {
-                label: t('Withdrawable'),
-                value: balances?.requires_review
-                  ? t(
-                      'Contact the platform to reconcile this historical site account'
-                    )
-                  : money(balances?.available_usd),
-                negative: isNegativeAmount(balances?.available_usd),
-              },
+          <EarningsBalanceSummary
+            balances={balances}
+            extraItems={[
               { label: t('Withdrawn'), value: money(balances?.withdrawn_usd) },
               {
                 label: t('Margin wallet'),
@@ -299,9 +279,6 @@ export function OverviewPanel(props: { closing?: boolean }) {
               },
             ]}
           />
-          <p className='text-muted-foreground text-xs'>
-            {t('Settled hourly on the hour with no freeze')}
-          </p>
           {Number(balances?.skipped_usd ?? 0) !== 0 && (
             <Alert>
               <AlertDescription>

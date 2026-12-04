@@ -18,14 +18,29 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, notFound } from '@tanstack/react-router'
 
+import { refreshReferralEligibility } from '@/features/referral/lib/eligibility'
 import { AffiliateProgram } from '@/features/referral/public'
+import { resolveAuthentication } from '@/lib/auth-session'
 import { subsiteDocument } from '@/lib/subsite-document'
+import { excludesPersonalReferrals, useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/affiliate')({
-  beforeLoad: () => {
-    if (subsiteDocument()) {
+  beforeLoad: async ({ context }) => {
+    if (subsiteDocument()) throw notFound()
+    if (!useAuthStore.getState().auth.user) {
+      const session = await resolveAuthentication()
+      if (session.kind === 'transient_error') throw session.error
+    }
+    const user = await refreshReferralEligibility(context.queryClient)
+    if (excludesPersonalReferrals(user)) {
       throw notFound()
     }
   },
-  component: AffiliateProgram,
+  component: function AffiliateRoutePage() {
+    const excluded = useAuthStore((state) =>
+      excludesPersonalReferrals(state.auth.user)
+    )
+    if (excluded) throw notFound()
+    return <AffiliateProgram />
+  },
 })

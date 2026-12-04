@@ -72,10 +72,8 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		if user.Role >= common.RoleAdminUser || user.StaffSiteId > 0 {
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
-		if isEmp, empErr := adtyIsIndependentTeamEmployeeTx(tx, input.UserID); empErr != nil {
-			return empErr
-		} else if isEmp {
-			return common.NewMessage("This feature is only available to regular customer accounts")
+		if err := checkSiteReferralAccounting(tx, input.UserID); err != nil {
+			return err
 		}
 		if input.SiteID == 0 {
 			input.SiteID = user.SiteId
@@ -108,6 +106,11 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 			return nil
 		}
 		row.SiteId = input.SiteID
+		if method == "balance" {
+			if err := requirePersonalCommissionBalance(tx, input.UserID); err != nil {
+				return err
+			}
+		}
 		if input.SiteID > 0 {
 			row.IdempotencyKey = adtySiteInviteWithdrawScopedKey(input.SiteID, input.UserID, key)
 		}
@@ -141,7 +144,7 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 			row.Status = model.AdtySiteInviteWithdrawPaid
 			row.PaidAt = time.Now().Unix()
 		case "usdt", "alipay":
-			quote, err := siteInviteQuote(&site, amount, method)
+			quote, err := siteInviteQuote(&site, amount, method, input.Network)
 			if err != nil {
 				return err
 			}
@@ -1076,12 +1079,13 @@ func releaseSiteInviteWithdrawalTx(tx *gorm.DB, raw *model.AdtyWithdrawal) (bool
 
 // AdtySiteInviteWithdrawRulesView reports the site-invite withdrawal methods and parameters enabled by the owner.
 type AdtySiteInviteWithdrawRulesView struct {
-	Configured   bool     `json:"configured"`
-	MinUSD       string   `json:"min_usd,omitempty"`
-	FeeUSD       string   `json:"fee_usd,omitempty"`
-	CNYRate      string   `json:"cny_rate,omitempty"`
-	Methods      []string `json:"methods"`
-	USDTNetworks []string `json:"usdt_networks"`
+	USDTNetworkFees common.USDTNetworkFees `json:"usdt_network_fees"`
+	Configured      bool                   `json:"configured"`
+	MinUSD          string                 `json:"min_usd,omitempty"`
+	FeeUSD          string                 `json:"fee_usd,omitempty"`
+	CNYRate         string                 `json:"cny_rate,omitempty"`
+	Methods         []string               `json:"methods"`
+	USDTNetworks    []string               `json:"usdt_networks"`
 }
 
 func LoadAdtyCustomerSiteInviteWithdrawRules(userID int, requested ...int) (AdtySiteInviteWithdrawRulesView, error) {
@@ -1113,8 +1117,11 @@ func LoadAdtyCustomerSiteInviteWithdrawRules(userID int, requested ...int) (Adty
 		if policy.MinUSD != nil {
 			view.MinUSD = policy.MinUSD.String()
 		}
-		if slices.Contains(externalMethods, adty_setting.ReferralWithdrawMethodUSDT) && policy.FeeUSD != nil {
-			view.FeeUSD = policy.FeeUSD.String()
+		if slices.Contains(externalMethods, adty_setting.ReferralWithdrawMethodUSDT) {
+			view.USDTNetworkFees = policy.InviteNetworkFees()
+			if policy.USDTNetworkFees == nil && policy.FeeUSD != nil {
+				view.FeeUSD = policy.FeeUSD.String()
+			}
 			view.USDTNetworks = usdtNetworks
 		}
 		if slices.Contains(externalMethods, adty_setting.ReferralWithdrawMethodAlipay) && policy.CNYRate != nil {

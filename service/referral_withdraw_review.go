@@ -212,7 +212,7 @@ func reduceOrReleaseWithdrawalAfterClawbackTx(tx *gorm.DB, withdrawalId int, red
 		amount = occupied
 	}
 	updates := withdrawalAmountUpdates(&withdrawal, amount)
-	netAfter := amount.Sub(normalizeReferralMoney(withdrawal.FeeAmount))
+	netAfter := amount.Sub(withdrawal.FeeAmount)
 	payoutZero := false
 	if withdrawal.AccountType == model.ReferralWithdrawToAlipay {
 		cnyStr, _ := updates["payout_amount"].(string)
@@ -278,7 +278,7 @@ func withdrawalAmountUpdates(withdrawal *model.ReferralWithdrawal, amount decima
 		amount = decimal.Zero
 	}
 	amount = normalizeReferralMoney(amount)
-	net := normalizeReferralMoney(amount.Sub(normalizeReferralMoney(withdrawal.FeeAmount)))
+	net := normalizeReferralMoney(amount.Sub(withdrawal.FeeAmount))
 	if net.IsNegative() {
 		net = decimal.Zero
 	}

@@ -27,21 +27,23 @@ var (
 )
 
 type AdtySiteWalletChange struct {
-	Type                 string
-	RefType              string
-	RefID                string
-	Reason               string
-	OperatorID           int
-	IdempotencyKey       string
-	AllowOverdraft       bool
-	OpenMarginCycle      bool
-	MarginExcessOnly     bool
-	SkipMarginCycleCheck bool
-	CycleTier            decimal.Decimal
-	ReleaseCycleUsed     decimal.Decimal
-	HoldDelta            decimal.Decimal
-	OnAudit              func(model.AuditLog)
-	AfterWalletUpdateTx  func(*gorm.DB) error
+	hourlySpread            *hourlySpreadPosting
+	Type                    string
+	RefType                 string
+	RefID                   string
+	Reason                  string
+	OperatorID              int
+	IdempotencyKey          string
+	AllowOverdraft          bool
+	OpenMarginCycle         bool
+	MarginExcessOnly        bool
+	SkipMarginCycleCheck    bool
+	CycleTier               decimal.Decimal
+	ReleaseCycleUsed        decimal.Decimal
+	HoldDelta               decimal.Decimal
+	transferredSpreadDebits []model.AdtySpreadMaturity
+	OnAudit                 func(model.AuditLog)
+	AfterWalletUpdateTx     func(*gorm.DB) error
 }
 
 // AdtyOwnerFundingSplit records the earnings-first + excess-margin breakdown
@@ -220,7 +222,7 @@ func preLockAdtySiteWalletsTx(tx *gorm.DB, siteID int, kinds ...string) error {
 }
 
 func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta decimal.Decimal, change AdtySiteWalletChange) (*model.AdtySiteWalletLedger, error) {
-	if (delta.IsZero() && change.HoldDelta.IsZero()) || (!delta.IsZero() && !validAdtySiteWalletAmount(delta)) || (!change.HoldDelta.IsZero() && !validAdtySiteWalletAmount(change.HoldDelta)) {
+	if (delta.IsZero() && change.HoldDelta.IsZero() && change.hourlySpread == nil) || (!delta.IsZero() && !validAdtySiteWalletAmount(delta)) || (!change.HoldDelta.IsZero() && !validAdtySiteWalletAmount(change.HoldDelta)) {
 		return nil, ErrAdtySiteWalletInvalidOperation
 	}
 	var existing model.AdtySiteWalletLedger
@@ -268,6 +270,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	}
 	// Personal withdrawals and transfers may use only this owner's share
 	// of a historical site's earnings. The wallet lock serializes every hold.
+	posted := tx.NowFunc()
 	if kind == model.AdtySiteWalletEarnings && (change.Type == "earning_withdraw_freeze" || change.Type == ownerTransfer || change.Type == "earning_to_margin" || change.Type == "voucher_freeze" || change.Type == "owner_customer_balance" || change.Type == "owner_team_balance" || change.Type == "staff_balance" || change.Type == "financial_adjustment" || change.Type == "gift_reserve" || change.Type == "commission_freeze") {
 		ownerID := change.OperatorID
 		if ownerID == 0 && change.Type == "gift_reserve" && strings.TrimSpace(change.RefID) != "" {
@@ -294,6 +297,10 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		available, _, err := ownerEarningsWalletTx(tx, siteID, ownerID, &wallet)
 		if err != nil {
 			return nil, err
+		}
+		if change.Type == "earning_withdraw_freeze" {
+			maturing, _ := siteSpreadMaturity(&wallet, available, posted.Unix())
+			available = available.Sub(maturing)
 		}
 		if available.LessThan(change.HoldDelta.Sub(delta)) {
 			return nil, ErrAdtySiteWalletInsufficient
@@ -541,6 +548,20 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		"cycle_tier_usd": cycleTier, "cycle_used_usd": cycleUsed, "cycle_carry_frozen_usd": cycleCarryFrozen,
 		"cycle_external_topup_accum_usd": cycleAccum,
 	}
+	var spreadChanges model.AdtyJSONSlice[model.AdtySpreadMaturity]
+	if kind == model.AdtySiteWalletEarnings || kind == model.AdtySiteWalletMargin {
+		schedule, moves, err := updateSiteSpreadMaturity(tx, &wallet, delta, change, posted)
+		if err != nil {
+			return nil, err
+		}
+		if change.hourlySpread != nil && delta.IsZero() && len(moves) == 0 {
+			return nil, nil
+		}
+		if len(wallet.SpreadMaturities) > 0 || len(schedule) > 0 {
+			updates["spread_maturities"] = schedule
+		}
+		spreadChanges = moves
+	}
 	if backfillRequired != nil {
 		updates["required_balance"] = *backfillRequired
 	}
@@ -694,6 +715,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		RefType: change.RefType, RefId: change.RefID, Reason: change.Reason,
 		OperatorId: change.OperatorID, AllowOverdraft: change.AllowOverdraft, IdempotencyKey: change.IdempotencyKey,
 		MarginCycleBefore: cycleBefore, MarginCycleAfter: cycleAfter,
+		SpreadMaturities: spreadChanges, CreatedAt: posted.Unix(),
 	}
 	if err := tx.Create(result).Error; err != nil {
 		return nil, err
@@ -758,9 +780,10 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		if err := preLockAdtySiteWalletsTx(tx, siteID, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
 			return err
 		}
-		if _, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, amount.Neg(), AdtySiteWalletChange{
+		debit, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletEarnings, amount.Neg(), AdtySiteWalletChange{
 			Type: "earning_to_margin", IdempotencyKey: earnKey, OperatorID: operator,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 		// A replay returns the existing pair even if Root has since removed
@@ -789,9 +812,10 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 				return refreshErr
 			}
 		}
-		_, err := applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
+		_, err = applyAdtySiteWalletChangeTx(tx, siteID, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
 			Type: "earning_to_margin", IdempotencyKey: marginKey, OperatorID: operator,
-			OpenMarginCycle: true,
+			OpenMarginCycle:         true,
+			transferredSpreadDebits: debit.SpreadMaturities,
 			OnAudit: func(ev model.AuditLog) {
 				committedAudits = append(committedAudits, ev)
 			},
