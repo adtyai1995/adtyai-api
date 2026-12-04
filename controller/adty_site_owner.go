@@ -254,7 +254,7 @@ func GetAdtyOwnerStats(c *gin.Context) {
 	common.ApiSuccess(c, out)
 }
 
-// adtyOwnerDayStats 是站长可见的按日经营数据：不含充值汇总与已退役人工退款字段。
+// adtyOwnerDayStats 是站长可见的按日经营数据：不含充值汇总。RefundUSD 是任务退款冲减的消费额（在用字段）。
 type adtyOwnerDayStats struct {
 	Day            string          `json:"day"`
 	NewCustomers   int64           `json:"new_customers"`
@@ -263,6 +263,7 @@ type adtyOwnerDayStats struct {
 	RevenueUSD     decimal.Decimal `json:"revenue_usd"`
 	PlatformUSD    decimal.Decimal `json:"platform_usd"`
 	EarningUSD     decimal.Decimal `json:"earning_usd"`
+	RefundUSD      decimal.Decimal `json:"refund_usd"`
 	BonusUSD       decimal.Decimal `json:"bonus_usd"`
 	SkippedUSD     decimal.Decimal `json:"skipped_usd"`
 }
@@ -285,6 +286,7 @@ func adtyOwnerDayStatsOf(day service.AdtySiteDayStats) adtyOwnerDayStats {
 		RevenueUSD:     day.RevenueUSD,
 		PlatformUSD:    day.PlatformUSD,
 		EarningUSD:     day.EarningUSD,
+		RefundUSD:      day.RefundUSD,
 		BonusUSD:       day.BonusUSD,
 		SkippedUSD:     day.SkippedUSD,
 	}
