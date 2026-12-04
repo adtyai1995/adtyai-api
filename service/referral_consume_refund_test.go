@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -388,4 +389,47 @@ func TestRefundEstimateUsesPostedCommission(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A refund that needs reconciliation holds back only its own invitee: other
+// invitees' matured commissions still release on schedule and the hourly run
+// reports the dispute instead of failing.
+func TestReferralDisputedRefundHoldsOnlyItsInvitee(t *testing.T) {
+	r := newReferralConsumeFixture(t, 0)
+	require.NoError(t, r.db.AutoMigrate(&model.SystemTask{}, &model.AdtyHourlySettlementRun{}, &model.AdtySiteEarningEvent{}))
+	require.NoError(t, r.db.Create(&model.User{Id: 14, Username: "ref14", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, r.db.Create(&model.ReferralBinding{AffiliateId: 3, InviterUserId: 11, InviteeUserId: 14}).Error)
+	require.NoError(t, model.ApplyOptionValues(map[string]string{"adty_referral_setting.freeze_days": "1"}))
+	now := time.Now()
+	start := now.Add(-72 * time.Hour).Unix()
+	r.event(t, "disputed-first", 100, start-20)
+	require.NoError(t, r.db.Create(&model.AdtyOperatingPrincipalEvent{EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "other-spend",
+		Direction: "spend", UserId: 14, AmountUSD: decimal.NewFromInt(100), Quota: 100 * 500000, CreatedAt: start - 20}).Error)
+	r.settle(t, start)
+	r.rate(t, 20)
+	require.NoError(t, model.ApplyOptionValues(map[string]string{"adty_referral_setting.freeze_days": "1"}))
+	r.event(t, "disputed-second", 100, start+100)
+	r.settle(t, start+200)
+	r.event(t, "disputed-unlinked-refund", -50, now.Add(-2*time.Hour).Unix())
+
+	summary, err := RunAdtyHourlySettlement(now)
+	require.NoError(t, err)
+	assert.True(t, summary.ReferralRefundsNeedReview)
+
+	status := func(invitee int) []string {
+		var got []string
+		require.NoError(t, r.db.Model(&model.ReferralCommission{}).Where("invitee_user_id = ?", invitee).Order("id").Pluck("status", &got).Error)
+		return got
+	}
+	assert.Equal(t, []string{model.ReferralCommissionStatusAvailable}, status(14))
+	assert.Equal(t, []string{model.ReferralCommissionStatusPending, model.ReferralCommissionStatusPending}, status(12))
+	var outstanding int64
+	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Where("operation_key = ? AND settled = ?", "disputed-unlinked-refund", false).Count(&outstanding).Error)
+	assert.EqualValues(t, 1, outstanding)
+
+	// The administrative release of the disputed invitee's commission still waits.
+	released, err := ReleaseMainReferralsAfterHourlyRefunds(now, nil)
+	require.NoError(t, err)
+	assert.Zero(t, released)
+	assert.Equal(t, []string{model.ReferralCommissionStatusPending, model.ReferralCommissionStatusPending}, status(12))
 }

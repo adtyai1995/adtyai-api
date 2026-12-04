@@ -737,22 +737,21 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 			}
 			now := time.Now()
 			nowUnix := now.Unix()
-			cutoff, err := referralReleaseCutoffTx(tx, siteID, now)
-			if err != nil {
-				return err
-			}
-			isDue := func(row model.ReferralCommission) bool {
-				if row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt {
-					return row.AvailableAt > 0 && row.AvailableAt <= cutoff
-				}
-				return row.AvailableAt <= nowUnix
-			}
+			// Each invitee's unsettled closed-hour refunds hold back only that invitee's rows.
+			releasable := make([]bool, len(coveredRows))
 			hasDue := false
 			for i := range coveredRows {
-				if isDue(coveredRows[i]) {
-					hasDue = true
-					break
+				row := coveredRows[i]
+				if !(row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt) {
+					releasable[i] = row.AvailableAt <= nowUnix
+				} else {
+					cutoff, err := referralReleaseCutoffTx(tx, siteID, row.InviteeUserId, now)
+					if err != nil {
+						return err
+					}
+					releasable[i] = row.AvailableAt > 0 && row.AvailableAt <= cutoff
 				}
+				hasDue = hasDue || releasable[i]
 			}
 			if hasDue {
 				hasOffsetTable, tblErr := model.AdtyTableExists(tx, &model.AdtyCommissionOffset{})
@@ -770,7 +769,7 @@ func UpdateAdtyOwnerSiteReferralAffiliate(siteID, ownerID, targetUserID int, inp
 				}
 				idemTag := fmt.Sprintf("restore-%d", nowUnix)
 				for i := range coveredRows {
-					if !isDue(coveredRows[i]) {
+					if !releasable[i] {
 						continue
 					}
 					_, _, mc, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, siteID, &coveredRows[i], nowUnix, idemTag)

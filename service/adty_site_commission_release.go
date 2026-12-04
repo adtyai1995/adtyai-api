@@ -946,7 +946,7 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		if row.Status == model.AdtySiteCommissionCovered {
 			releaseThrough := nowUnix
 			if row.ObservationDays > 0 || row.CoveredAt > 0 && row.AvailableAt > row.CoveredAt {
-				releaseThrough, err = referralReleaseCutoffTx(tx, site.Id, now)
+				releaseThrough, err = referralReleaseCutoffTx(tx, site.Id, row.InviteeId, now)
 				if err != nil {
 					return err
 				}
@@ -1579,6 +1579,10 @@ func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) erro
 	if err != nil {
 		return err
 	}
+	hasEventTable, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{})
+	if err != nil {
+		return err
+	}
 	var firstErr error
 	idemTag := strconv.FormatInt(nowUnix, 10)
 	for _, pair := range pairs {
@@ -1604,12 +1608,15 @@ func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) erro
 					return nil
 				}
 			}
-			var dueRows []model.ReferralCommission
-			if err := model.AdtyLockForUpdate(tx).
+			dueQuery := model.AdtyLockForUpdate(tx).
 				Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND status = ? AND available_at > 0 AND available_at <= ?",
-					model.ReferralProgramSiteInvite, siteID, inviterID, model.AdtySiteCommissionCovered, nowUnix).
-				Order("id ASC").
-				Find(&dueRows).Error; err != nil {
+					model.ReferralProgramSiteInvite, siteID, inviterID, model.AdtySiteCommissionCovered, nowUnix)
+			if hasEventTable {
+				// A disputed refund holds back only the commissions of its own invitee.
+				dueQuery = dueQuery.Where(referralUnsettledRefundExclusion("referral_commissions"), model.AdtyPrincipalEventTypeConsume, "refund", false, nowUnix)
+			}
+			var dueRows []model.ReferralCommission
+			if err := dueQuery.Order("id ASC").Find(&dueRows).Error; err != nil {
 				return err
 			}
 			if len(dueRows) == 0 {

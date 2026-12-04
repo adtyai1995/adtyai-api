@@ -102,6 +102,13 @@ func RunReferralSettlementOnceBatchForSite(now int64, limit int, siteID *int, cu
 	if siteID != nil {
 		commQuery = commQuery.Where("c.affiliate_user_id IN (?)", model.DB.Model(&model.User{}).Select("id").Where("site_id = ?", *siteID))
 	}
+	// Refunds before the release horizon offset these commissions first; a
+	// disputed refund holds back only the commissions of its own invitee.
+	if hasEvents, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{}); err != nil {
+		return 0, 0, err
+	} else if hasEvents {
+		commQuery = commQuery.Where(referralUnsettledRefundExclusion("c"), model.AdtyPrincipalEventTypeConsume, "refund", false, now)
+	}
 	if cursor != nil && cursor.Active {
 		commQuery = commQuery.Where("(c.settle_at > ?) OR (c.settle_at = ? AND c.id > ?)", cursor.SettleAt, cursor.SettleAt, cursor.ID)
 	}
@@ -1386,7 +1393,7 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		releaseThrough := now
 		if beforeStatus == model.ReferralCommissionStatusPending || commission.SettleAt > commission.CreatedAt {
 			var err error
-			releaseThrough, err = referralReleaseCutoffTx(tx, 0, time.Unix(now, 0))
+			releaseThrough, err = referralReleaseCutoffTx(tx, 0, commission.InviteeUserId, time.Unix(now, 0))
 			if err != nil {
 				return err
 			}

@@ -28,6 +28,9 @@ type AdtyHourlySettlementSummary struct {
 	SiteRefSettled  int    `json:"site_ref_settled"`
 	MainRefReleased int    `json:"main_ref_released,omitempty"`
 	PartnerReleased int    `json:"partner_released,omitempty"`
+	// ReferralRefundsNeedReview reports refunds left unsettled because their
+	// original charge or commission rate cannot be determined.
+	ReferralRefundsNeedReview bool `json:"referral_refunds_need_review,omitempty"`
 }
 
 // AdtySiteHourEstimate reports unsettled current-hour revenue, supply cost, and site spread.
@@ -430,27 +433,57 @@ func ReleaseMainReferralsAfterHourlyRefunds(now time.Time, siteID *int) (int, er
 		return 0, err
 	}
 	defer unlock()
-	cutoff, err := referralReleaseCutoffTx(model.DB, 0, now)
-	if err != nil || cutoff == 0 {
-		return 0, err
-	}
+	// Commissions whose invitee still has an unsettled closed-hour refund are
+	// skipped row by row inside the batch; other affiliates are released.
+	cutoff := adtySettlementHourStart(now, model.AdtyBusinessLocation(model.DB)).Unix()
 	return RunReferralSettlementOnceForSite(cutoff, 500, siteID)
 }
 
 // Out-of-band releases must leave closed-hour refunds to the hourly job first.
-func referralReleaseCutoffTx(tx *gorm.DB, siteID int, now time.Time) (int64, error) {
+// The check is scoped to one invitee: a disputed refund of one customer must
+// not hold back commissions earned from other customers.
+func referralReleaseCutoffTx(tx *gorm.DB, siteID, inviteeID int, now time.Time) (int64, error) {
 	cutoff := adtySettlementHourStart(now, model.AdtyBusinessLocation(tx)).Unix()
-	hasEvents, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
-	if err != nil || !hasEvents {
-		return cutoff, err
-	}
-	var pending model.AdtyOperatingPrincipalEvent
-	res := tx.Select("id").Where("event_type = ? AND direction = ? AND site_id = ? AND settled = ? AND created_at < ?",
-		model.AdtyPrincipalEventTypeConsume, "refund", siteID, false, cutoff).Limit(1).Find(&pending)
-	if res.Error != nil || res.RowsAffected > 0 {
-		return 0, res.Error
+	pending, err := referralInviteeHasUnsettledRefundTx(tx, siteID, inviteeID, cutoff)
+	if err != nil || pending {
+		return 0, err
 	}
 	return cutoff, nil
+}
+
+// referralInviteeHasUnsettledRefundTx reports whether the invitee has a consume
+// refund created before cutoff that the hourly settlement has not posted yet.
+func referralInviteeHasUnsettledRefundTx(tx *gorm.DB, siteID, inviteeID int, cutoff int64) (bool, error) {
+	hasEvents, err := model.AdtyTableExists(tx, &model.AdtyOperatingPrincipalEvent{})
+	if err != nil || !hasEvents {
+		return false, err
+	}
+	var pending model.AdtyOperatingPrincipalEvent
+	res := tx.Select("id").Where("event_type = ? AND direction = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ?",
+		model.AdtyPrincipalEventTypeConsume, "refund", siteID, inviteeID, false, cutoff).Limit(1).Find(&pending)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+// referralUnsettledRefundExclusion is the SQL form of referralInviteeHasUnsettledRefundTx
+// for batch release queries. commissionAlias names the referral_commissions table.
+func referralUnsettledRefundExclusion(commissionAlias string) string {
+	return "NOT EXISTS (SELECT 1 FROM adty_operating_principal_events ure WHERE ure.event_type = ? AND ure.direction = ? AND ure.site_id = " +
+		commissionAlias + ".site_id AND ure.user_id = " + commissionAlias + ".invitee_user_id AND ure.settled = ? AND ure.created_at < ?)"
+}
+
+// mergeHourlySettleErr keeps the first blocking error. A refund waiting for
+// reconciliation is reported only when no other error occurred.
+func mergeHourlySettleErr(first, next error) error {
+	if next == nil {
+		return first
+	}
+	if first == nil || errors.Is(first, errReferralRefundNeedsReview) && !errors.Is(next, errReferralRefundNeedsReview) {
+		return next
+	}
+	return first
 }
 
 // RunAdtyHourlySettlement settles all completed hours before the current hour in business timezone,
@@ -499,9 +532,7 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 			}
 			if err := model.UpsertAdtyHourlySettlementRun(model.DB, runRow); err != nil {
 				common.SysError(common.LogText("hourly settlement run start failed slot=%s: %s", slot.HourSlot, err.Error()))
-				if firstErr == nil {
-					firstErr = err
-				}
+				firstErr = mergeHourlySettleErr(firstErr, err)
 				continue
 			}
 		}
@@ -538,17 +569,13 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		// Durable Step 2 crash-recovery reconciliation for any already-projected site in this slot.
 		reconciledPartners, recErr := reconcilePersistedPartnerHourForSlotLocked(slot.HourSlot, 0, nowUnix)
 		slotPartnerCount += reconciledPartners
-		if recErr != nil && slotErr == nil {
-			slotErr = recErr
-		}
+		slotErr = mergeHourlySettleErr(slotErr, recErr)
 
 		// Step 3: main-site referral consumption commissions.
 		mainCount, mainErr := settleMainReferralConsumeHourTx(slot.HourSlot, slot.WindowEnd, nowUnix)
 		if mainErr != nil {
 			common.SysError(common.LogText("hourly settlement step3 main referral failed slot=%s: %s", slot.HourSlot, mainErr.Error()))
-			if slotErr == nil {
-				slotErr = mainErr
-			}
+			slotErr = mergeHourlySettleErr(slotErr, mainErr)
 		}
 		slotMainRefCount = mainCount
 
@@ -556,9 +583,7 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		siteRefCount, siteRefErr := settleSiteInviteConsumeHourTx(slot.HourSlot, slot.WindowEnd, nowUnix, 0)
 		if siteRefErr != nil {
 			common.SysError(common.LogText("hourly settlement step4 site invite failed slot=%s: %s", slot.HourSlot, siteRefErr.Error()))
-			if slotErr == nil {
-				slotErr = siteRefErr
-			}
+			slotErr = mergeHourlySettleErr(slotErr, siteRefErr)
 		}
 		slotSiteRefCount = siteRefCount
 
@@ -567,17 +592,15 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 		summary.MainRefSettled += slotMainRefCount
 		summary.SiteRefSettled += slotSiteRefCount
 
-		if slotErr != nil && firstErr == nil {
-			firstErr = slotErr
-		}
+		firstErr = mergeHourlySettleErr(firstErr, slotErr)
 		if hasTaskTable {
 			status := "completed"
 			if slotErr != nil {
 				status = "failed"
 			}
 			if err := model.FinishAdtyHourlySettlementRun(model.DB, slot.HourSlot, status,
-				slotSiteCount, slotPartnerCount, slotMainRefCount, slotSiteRefCount, time.Now().Unix()); err != nil && firstErr == nil {
-				firstErr = err
+				slotSiteCount, slotPartnerCount, slotMainRefCount, slotSiteRefCount, time.Now().Unix()); err != nil {
+				firstErr = mergeHourlySettleErr(firstErr, err)
 			}
 		}
 	}
@@ -585,33 +608,40 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	// Durable catch-up for any historical deferred partner slots whose referrer hold cleared.
 	deferredPartners, defErr := reconcileAllDeferredPartnerHoursLocked(nowUnix)
 	summary.PartnerSettled += deferredPartners
-	if defErr != nil && firstErr == nil {
-		firstErr = defErr
-	}
+	firstErr = mergeHourlySettleErr(firstErr, defErr)
 	// R10-P1-03 / R10-P1-04 / Post-R10 P1-03 & P1-07:
 	// Settle any pending legacy/converted daily earning rows, release covered site_invite
 	// commissions for active affiliates, and settle closed-site negative offsets (sinv: + site:/partner:).
-	if dailyErr := settlePendingAdtySiteEarningDailies(0, now); dailyErr != nil && firstErr == nil {
-		firstErr = dailyErr
+	dailyErr := settlePendingAdtySiteEarningDailies(0, now)
+	firstErr = mergeHourlySettleErr(firstErr, dailyErr)
+	// A refund waiting for reconciliation holds back only its own invitee's
+	// commissions (excluded inside each release query); any other error stops
+	// every release until the next run.
+	releaseThrough := adtySettlementHourStart(now, loc)
+	if firstErr == nil || errors.Is(firstErr, errReferralRefundNeedsReview) {
+		var relErr error
+		summary.MainRefReleased, relErr = releaseHourlyReferralCommissions(releaseThrough)
+		firstErr = mergeHourlySettleErr(firstErr, relErr)
 	}
-	if firstErr == nil {
-		summary.MainRefReleased, firstErr = releaseHourlyReferralCommissions(adtySettlementHourStart(now, loc))
-	}
-	partnerReleased, partnerRelErr := ReleaseAdtySitePartnerCommissions(nowUnix)
+	partnerReleased, partnerRelErr := ReleaseAdtySitePartnerCommissions(releaseThrough.Unix())
 	summary.PartnerReleased += partnerReleased
 	if partnerRelErr != nil {
 		common.SysError(common.LogText("hourly settlement release partner commissions failed: %s", partnerRelErr.Error()))
-		if firstErr == nil {
-			firstErr = partnerRelErr
-		}
+		firstErr = mergeHourlySettleErr(firstErr, partnerRelErr)
 	}
 	if summary.PartnerReleased > 0 {
 		common.SysLog(common.LogText("hourly settlement released %d due partner commissions", summary.PartnerReleased))
 	}
-	if netErr := settleClosedSitesPendingInviteOffsets(0, fmt.Sprintf("hourly-%d-%d", nowUnix, time.Now().UnixNano())); netErr != nil && firstErr == nil {
-		firstErr = netErr
-	}
+	netErr := settleClosedSitesPendingInviteOffsets(0, fmt.Sprintf("hourly-%d-%d", nowUnix, time.Now().UnixNano()))
+	firstErr = mergeHourlySettleErr(firstErr, netErr)
 
+	if errors.Is(firstErr, errReferralRefundNeedsReview) {
+		// Disputed refunds stay unsettled for reconciliation and are retried by
+		// the next hourly run; they are not a failure of this run.
+		summary.ReferralRefundsNeedReview = true
+		common.SysError(common.LogText("hourly settlement: referral refunds await reconciliation: %s", firstErr.Error()))
+		return summary, nil
+	}
 	return summary, firstErr
 }
 
