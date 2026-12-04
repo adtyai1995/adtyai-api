@@ -273,14 +273,12 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
   })
 
   it('offers an independent employee external payout without personal balance conversion', () => {
-    useAuthStore
-      .getState()
-      .auth.setUser({
-        id: 10,
-        role: 1,
-        username: 'employee',
-        is_team_employee: true,
-      })
+    useAuthStore.getState().auth.setUser({
+      id: 10,
+      role: 1,
+      username: 'employee',
+      is_team_employee: true,
+    })
     render(
       <QueryClientProvider client={createClient()}>
         <WithdrawDrawer

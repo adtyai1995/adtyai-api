@@ -240,13 +240,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const correction =
     changedFees?.profile === profile ? changedFees.fees[network] : undefined
   const feeUnits =
-    parseUsdUnits(
-      correction ?? profileFee,
-      {
-        allowNegative: false,
-        overflow: 'truncate',
-      }
-    ) ?? 0n
+    parseUsdUnits(correction ?? profileFee, {
+      allowNegative: false,
+      overflow: 'truncate',
+    }) ?? 0n
   const minimumUnits =
     parseUsdUnits(String(profile.min_withdraw_usd ?? 0), {
       allowNegative: false,

@@ -31,7 +31,7 @@ export type ModelProbePlatform =
 
 export type ModelProbeType = 'text' | 'image'
 
-export type ModelProbeStatusLabel = 'up' | 'degraded' | 'down' | 'unknown'
+type ModelProbeStatusLabel = 'up' | 'degraded' | 'down' | 'unknown'
 
 export interface ModelProbeHeartbeat {
   status: number
