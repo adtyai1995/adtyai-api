@@ -1103,7 +1103,14 @@ func DebitAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.D
 			First(&margin).Error; err != nil {
 			return err
 		}
-		avail := margin.Balance.Sub(margin.FrozenUSD).Sub(margin.ExcessFrozenUSD).Round(8)
+		// Reserve the same uncovered cross-bucket negative balance that the ledger
+		// write below reserves (earnings and margin are already locked above), so
+		// any amount that passes this pre-check can also be booked.
+		uncoveredNeg, negErr := adtyMarginUncoveredNegativeTx(tx, siteID, true)
+		if negErr != nil {
+			return negErr
+		}
+		avail := margin.Balance.Sub(margin.FrozenUSD).Sub(margin.ExcessFrozenUSD).Sub(uncoveredNeg).Round(8)
 		if amount.GreaterThan(avail) {
 			return ErrAdtySiteWalletInsufficient
 		}

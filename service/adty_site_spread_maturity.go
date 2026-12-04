@@ -114,9 +114,10 @@ func updateSiteSpreadMaturity(tx *gorm.DB, wallet *model.AdtySiteWallet, delta d
 	case freeDelta.IsNegative():
 		use := freeDelta.Neg()
 		entries := current.entries()
-		if change.Type == "site_earning_settlement" || change.Type == "site_referral_earning" || change.Type == "site_close_negative_settle" {
-			// Debits without a traced source use mature funds, then the oldest
-			// remaining credits so a refund cannot advance a newer unlock date.
+		if change.Type == "site_earning_settlement" || change.Type == "site_referral_earning" || change.Type == "site_close_negative_settle" || change.Type == "margin_root_debit" {
+			// Debits without a traced source (including a Root margin debit) use
+			// mature funds, then the oldest remaining credits so a refund or a
+			// debit cannot advance a newer unlock date or wipe the later ones.
 			free := wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD)
 			maturing, _ := siteSpreadMaturity(wallet, decimal.Max(free, decimal.Zero), now)
 			use = use.Sub(decimal.Max(free.Sub(maturing), decimal.Zero))

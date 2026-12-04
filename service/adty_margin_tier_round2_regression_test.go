@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -753,6 +754,71 @@ func TestRound2P2_09_RootMarginAuditIPAndPausedClosingDebit(t *testing.T) {
 		_, _, _, rejErr := DebitAdtySiteMarginByRootWithAudit(rejected.Id, root.Id, decimal.NewFromInt(10), "should reject", "p209-rej-"+strings.ToLower(rejected.Status), "198.51.100.99")
 		require.Error(t, rejErr, "status=%s must be rejected for root margin debit", rejected.Status)
 	}
+}
+
+// The Root debit pre-check must reserve the same uncovered cross-bucket negative
+// balance as the ledger write, so any amount that passes the pre-check can be
+// booked. A wallet review that restricts the site must not change which amounts
+// are refused as insufficient.
+func TestRootMarginDebitPrecheckReservesUncoveredNegative(t *testing.T) {
+	t.Run("offline", func(t *testing.T) {
+		db := setupSiteFinanceMarginOverdraftTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.AdtyCommissionOffset{}, &model.AuditIntent{}))
+		checkRootMarginDebitPrecheckReservesUncoveredNegative(t, db)
+	})
+	t.Run("postgres18", func(t *testing.T) {
+		checkRootMarginDebitPrecheckReservesUncoveredNegative(t, openIsolatedServicePG18DB(t))
+	})
+}
+
+func checkRootMarginDebitPrecheckReservesUncoveredNegative(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	root := model.User{Username: "precheck_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	owner := model.User{Username: "precheck_owner", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&model.AdtySiteTier{Code: "zero", Enabled: true}).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive, Subdomain: "debit-precheck", TierMode: AdtySiteTierModeManual, TierCode: "zero"}
+	require.NoError(t, db.Create(&site).Error)
+	_, err := ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletMargin, decimal.NewFromInt(1000), AdtySiteWalletChange{Type: "margin_root_credit", IdempotencyKey: "precheck-deposit"})
+	require.NoError(t, err)
+	offset := model.AdtyCommissionOffset{Scope: model.AdtyCommissionOffsetScopeSiteEarning,
+		OwnerKey: "site:" + strconv.Itoa(site.Id), PendingNegativeUSD: decimal.NewFromInt(300)}
+	require.NoError(t, db.Create(&offset).Error)
+	marginBalance := func() string {
+		t.Helper()
+		var wallet model.AdtySiteWallet
+		require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&wallet).Error)
+		return wallet.Balance.String()
+	}
+	debit := func(key string, amount string) error {
+		t.Helper()
+		_, _, _, err := DebitAdtySiteMarginByRootWithAudit(site.Id, root.Id, decimal.RequireFromString(amount), "policy penalty", key)
+		return err
+	}
+
+	// $1000 margin, no hold, $300 negative balance with an empty earnings wallet.
+	require.ErrorIs(t, debit("over-by-negative", "800"), ErrAdtySiteWalletInsufficient)
+	require.ErrorIs(t, debit("over-by-one-cent", "700.01"), ErrAdtySiteWalletInsufficient)
+	assert.Equal(t, "1000", marginBalance())
+
+	// A restricted wallet review is only consulted by the ledger write. The
+	// pre-check alone must already refuse the over-limit amount as insufficient.
+	review := model.AdtyAnomalyDisposition{Kind: "margin_anomaly", Ref: "precheck-review", Status: "reviewing", SiteId: site.Id}
+	require.NoError(t, db.Create(&review).Error)
+	require.ErrorIs(t, debit("over-while-restricted", "800"), ErrAdtySiteWalletInsufficient)
+	require.NoError(t, db.Delete(&review).Error)
+
+	require.NoError(t, debit("exact-limit", "700"))
+	assert.Equal(t, "300", marginBalance())
+
+	// Free earnings cover part of the negative balance: $100 free leaves $200
+	// to reserve, so only $100 of the remaining $300 can be debited.
+	_, err = ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletEarnings, decimal.NewFromInt(100), AdtySiteWalletChange{Type: "site_referral_earning", IdempotencyKey: "precheck-earning"})
+	require.NoError(t, err)
+	require.ErrorIs(t, debit("covered-over", "100.01"), ErrAdtySiteWalletInsufficient)
+	require.NoError(t, debit("covered-exact", "100"))
+	assert.Equal(t, "200", marginBalance())
 }
 
 func TestOwnerFundingPreviewMatchesVoucherSplit(t *testing.T) {

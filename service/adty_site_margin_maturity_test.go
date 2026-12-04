@@ -170,3 +170,142 @@ func checkSiteMarginRefundSpreadMaturity(t *testing.T, db *gorm.DB) {
 	_, err = CreateAdtySiteMarginRefund(input)
 	require.NoError(t, err)
 }
+
+// The same-account payout hint is a Root risk note (FP-C12), not a close blocker
+// for the archived owner's full margin refund. Real blockers still hold, and the
+// site close path keeps treating every open anomaly as a blocker.
+func TestSiteMarginRefundPayoutIgnoresPartnerPayoutOverlap(t *testing.T) {
+	t.Run("offline", func(t *testing.T) {
+		db := setupSiteFinanceMarginOverdraftTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AuditIntent{}, &model.AdtyWithdrawal{},
+			&model.AdtySiteEarningDaily{}, &model.AdtyGiftFulfillment{}, &model.ReferralCommission{}))
+		checkSiteMarginRefundPayoutIgnoresPartnerPayoutOverlap(t, db)
+	})
+	t.Run("postgres18", func(t *testing.T) {
+		checkSiteMarginRefundPayoutIgnoresPartnerPayoutOverlap(t, openIsolatedServicePG18DB(t))
+	})
+}
+
+func checkSiteMarginRefundPayoutIgnoresPartnerPayoutOverlap(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawMinKey: "1", adtySiteWithdrawFeeKey: "0"}))
+	root := model.User{Username: "overlap_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	owner := model.User{Username: "overlap_owner", Status: common.UserStatusEnabled}
+	parentOwner := model.User{Username: "overlap_parent_owner", Status: common.UserStatusEnabled}
+	for _, u := range []*model.User{&root, &owner, &parentOwner} {
+		require.NoError(t, db.Create(u).Error)
+	}
+	require.NoError(t, db.Create(&model.AdtySiteTier{Code: "zero", Enabled: true}).Error)
+	parent := model.AdtySite{OwnerUserId: parentOwner.Id, Status: model.AdtySiteStatusActive, Subdomain: "overlap-parent", TierMode: AdtySiteTierModeManual, TierCode: "zero"}
+	require.NoError(t, db.Create(&parent).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive, Subdomain: "overlap-child", ReferrerSiteId: parent.Id, TierMode: AdtySiteTierModeManual, TierCode: "zero"}
+	require.NoError(t, db.Create(&site).Error)
+	_, err := ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletMargin, decimal.NewFromInt(20), AdtySiteWalletChange{Type: "margin_root_credit", IdempotencyKey: "overlap-deposit"})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&site).Updates(map[string]any{"status": model.AdtySiteStatusClosed, "closed_at": time.Now().Unix()}).Error)
+
+	// The upstream site already paid out to the very same address, so the refund
+	// request below records a partner_payout_overlap anomaly for the closed site.
+	addr := "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE"
+	require.NoError(t, db.Create(&model.AdtyWithdrawal{SiteId: parent.Id, Domain: model.AdtyWithdrawalDomainSiteOwner, Status: "paid", AccountNo: addr}).Error)
+	// An overlap hint opened earlier (for example by an earnings withdrawal) must
+	// not stop the archived owner from requesting the refund either.
+	require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{Kind: "partner_payout_overlap", Ref: "legacy-overlap", Status: adtyAnomalyDispositionOpen, SiteId: site.Id}).Error)
+	amount := decimal.NewFromInt(20)
+	refund, err := CreateAdtySiteMarginRefund(AdtySiteWithdrawInput{SiteID: site.Id, OwnerID: owner.Id, AmountUSD: amount,
+		ExpectedPayout: &amount, ExpectedFee: &decimal.Zero, Method: "usdt", Network: "TRC20", AccountNo: addr, IdempotencyKey: "overlap-refund"})
+	require.NoError(t, err)
+	var overlap model.AdtyAnomalyDisposition
+	require.NoError(t, db.Where("kind = ? AND site_id = ? AND status = ? AND ref LIKE ?", "partner_payout_overlap", site.Id, adtyAnomalyDispositionOpen, "site:%").First(&overlap).Error)
+
+	// Site close keeps treating the open overlap record as a blocker.
+	require.ErrorIs(t, checkAdtySiteCloseBlockersTx(db, site.Id), ErrAdtySiteCloseBlocked)
+
+	// A genuine fund anomaly still blocks the payout transition.
+	gap := model.AdtyAnomalyDisposition{Kind: "balance_ledger_gap", Ref: "overlap-gap", Status: adtyAnomalyDispositionOpen, SiteId: site.Id}
+	require.NoError(t, db.Create(&gap).Error)
+	_, _, err = MarkAdtySiteWithdrawalPayingWithAudit(refund.Id, root.Id, 0)
+	require.ErrorIs(t, err, ErrAdtySiteCloseBlocked)
+	require.NoError(t, db.Model(&gap).Update("status", "resolved").Error)
+
+	// With only the overlap hint left, Root can move the refund to paying and paid.
+	_, _, err = MarkAdtySiteWithdrawalPayingWithAudit(refund.Id, root.Id, 0)
+	require.NoError(t, err)
+	_, _, err = MarkAdtySiteWithdrawalPaidWithAudit(refund.Id, root.Id, "tx-overlap", "paid", 1)
+	require.NoError(t, err)
+	require.NoError(t, db.First(&overlap, overlap.Id).Error)
+	assert.Equal(t, adtyAnomalyDispositionOpen, overlap.Status, "the risk record stays open for the Root review")
+	var margin model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&margin).Error)
+	assert.True(t, margin.Balance.IsZero())
+}
+
+// Root debits are untraceable like refunds: they take mature funds first, then
+// the earliest unlocking spread, so a debit cannot erase the unlock dates that
+// still protect the rest of the margin from an immediate full refund.
+func TestRootMarginDebitSpreadMaturity(t *testing.T) {
+	t.Run("offline", func(t *testing.T) {
+		db := setupSiteFinanceMarginOverdraftTestDB(t)
+		require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AuditIntent{}, &model.AdtyWithdrawal{},
+			&model.AdtySiteEarningDaily{}, &model.AdtyGiftFulfillment{}, &model.ReferralCommission{}))
+		checkRootMarginDebitSpreadMaturity(t, db)
+	})
+	t.Run("postgres18", func(t *testing.T) {
+		checkRootMarginDebitSpreadMaturity(t, openIsolatedServicePG18DB(t))
+	})
+}
+
+func checkRootMarginDebitSpreadMaturity(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	posted := time.Date(2026, 11, 6, 14, 25, 37, 0, time.UTC)
+	now := posted
+	db.Config.NowFunc = func() time.Time { return now }
+	root := model.User{Username: "debit_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	owner := model.User{Username: "debit_owner", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&model.AdtySiteTier{Code: "zero", Enabled: true}).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive, Subdomain: "debit-maturity", TierMode: AdtySiteTierModeManual, TierCode: "zero"}
+	require.NoError(t, db.Create(&site).Error)
+	credit := func(kind, typ, key string, amount int64) {
+		t.Helper()
+		_, err := ApplyAdtySiteWalletChange(site.Id, kind, decimal.NewFromInt(amount), AdtySiteWalletChange{Type: typ, IdempotencyKey: key})
+		require.NoError(t, err)
+	}
+	// Margin: $20 deposit and $15 ordinary earnings are mature; $50 and $35
+	// of spread were transferred in and unlock 24h and 26h after posting.
+	credit(model.AdtySiteWalletMargin, "margin_root_credit", "deposit", 20)
+	credit(model.AdtySiteWalletEarnings, "site_referral_earning", "ordinary", 15)
+	credit(model.AdtySiteWalletEarnings, "site_earning_settlement", "early", 50)
+	now = posted.Add(2 * time.Hour)
+	credit(model.AdtySiteWalletEarnings, "site_earning_settlement", "late", 35)
+	now = posted.Add(3 * time.Hour)
+	require.NoError(t, TransferAdtyEarningToMargin(site.Id, owner.Id, decimal.NewFromInt(100), "transfer"))
+	unlocks := func(want ...model.AdtySpreadMaturity) {
+		t.Helper()
+		var wallet model.AdtySiteWallet
+		require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&wallet).Error)
+		require.Len(t, wallet.SpreadMaturities, len(want))
+		for i, entry := range want {
+			assert.Equal(t, entry.UnlockAt, wallet.SpreadMaturities[i].UnlockAt)
+			assert.Equal(t, entry.AmountUSD.String(), wallet.SpreadMaturities[i].AmountUSD.String())
+		}
+	}
+	early := model.AdtySpreadMaturity{UnlockAt: posted.Add(24 * time.Hour).Unix(), AmountUSD: decimal.NewFromInt(50)}
+	late := model.AdtySpreadMaturity{UnlockAt: posted.Add(26 * time.Hour).Unix(), AmountUSD: decimal.NewFromInt(35)}
+	unlocks(early, late)
+
+	debit := func(key string, amount int64) {
+		t.Helper()
+		_, _, _, err := DebitAdtySiteMarginByRootWithAudit(site.Id, root.Id, decimal.NewFromInt(amount), "policy penalty", key)
+		require.NoError(t, err)
+	}
+	// $30 fits inside the $35 of mature margin, so no unlock date moves.
+	debit("mature-first", 30)
+	unlocks(early, late)
+	// The next $20 takes the last $5 of mature margin, then $15 from the
+	// earliest unlocking spread rather than the newest.
+	debit("then-earliest", 20)
+	early.AmountUSD = decimal.NewFromInt(35)
+	unlocks(early, late)
+}
