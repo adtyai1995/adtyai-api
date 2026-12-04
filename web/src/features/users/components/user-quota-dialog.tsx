@@ -181,7 +181,12 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
       const proof = await requestVerification({
         scope: 'admin.user.quota',
-        context: { user_id: props.userId },
+        context: {
+          user_id: props.userId,
+          mode,
+          value: resolvedValue,
+          idempotency_key: idempotencyKey,
+        },
         title: t('Verify to adjust quota'),
         description: t(
           'Confirm your identity before adjusting this user quota.'

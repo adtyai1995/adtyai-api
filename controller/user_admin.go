@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -275,6 +276,13 @@ func GetUser(c *gin.Context) {
 	return
 }
 
+// adtyStaffMinPasswordLength is the site staff password minimum (rules/01 §6),
+// also enforced by the site owner's staff service.
+const (
+	adtyStaffMinPasswordLength     = 15
+	adtyStaffPasswordLengthMessage = "Staff passwords must contain between 15 and 128 characters."
+)
+
 func UpdateUser(c *gin.Context) {
 	var updatedUser model.User
 	err := common.DecodeJson(c.Request.Body, &updatedUser)
@@ -321,6 +329,11 @@ func UpdateUser(c *gin.Context) {
 		return
 	}
 	updatePassword := updatedUser.Password != ""
+	// rules/01 §6: a site staff identity keeps the staff password minimum on every reset path.
+	if updatePassword && originUser.StaffSiteId > 0 && utf8.RuneCountInString(updatedUser.Password) < adtyStaffMinPasswordLength {
+		common.ApiErrorT(c, adtyStaffPasswordLengthMessage)
+		return
+	}
 	auditParams := map[string]any{
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
@@ -502,7 +515,12 @@ func AdminResetUserPassword(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
-	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: originUser.Id})
+	if originUser.StaffSiteId > 0 && (body.Random && body.Length != 0 && body.Length < adtyStaffMinPasswordLength ||
+		!body.Random && utf8.RuneCountInString(body.Password) < adtyStaffMinPasswordLength) {
+		common.ApiErrorT(c, adtyStaffPasswordLengthMessage)
+		return
+	}
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: originUser.Id, Action: service.AdminUserPasswordResetAction})
 	if authorization == nil {
 		return
 	}

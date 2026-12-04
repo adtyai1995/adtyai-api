@@ -68,7 +68,9 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 			return
 		}
 	}
-	if requireAdminUserProof(c, service.VerificationScopeAdminUserQuota, service.AdminUserContext{UserID: req.Id}) == nil {
+	if requireAdminUserProof(c, service.VerificationScopeAdminUserQuota, service.AdminUserQuotaContext{
+		UserID: req.Id, Mode: req.Mode, Value: req.Value, IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
+	}) == nil {
 		params["failure_reason"] = "security_proof_required"
 		return
 	}

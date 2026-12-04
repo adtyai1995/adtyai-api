@@ -452,3 +452,39 @@ func TestTaskArtifactAccessRejectsNulBytes(t *testing.T) {
 	_, err = BuildTaskArtifactContentURL("task\x00one", "artifact-1")
 	assert.ErrorIs(t, err, ErrTaskArtifactAccessInvalid)
 }
+
+// rules/01 §3.1: a proof is bound to the exact admin action. An edit proof cannot
+// authorize a password reset, and a quota proof only covers one exact change.
+func TestAdminUserProofBindsAction(t *testing.T) {
+	bind := func(scope, context string) VerificationBinding {
+		t.Helper()
+		binding, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: json.RawMessage(context)})
+		require.NoError(t, err, context)
+		return binding
+	}
+	edit := bind(VerificationScopeAdminUserUpdate, `{"user_id":42}`)
+	reset := bind(VerificationScopeAdminUserUpdate, `{"user_id":42,"action":"password_reset"}`)
+	assert.NotEqual(t, edit.ContextHash, reset.ContextHash)
+
+	quota := bind(VerificationScopeAdminUserQuota, `{"user_id":42,"mode":"add","value":500000,"idempotency_key":"k1"}`)
+	for _, other := range []string{
+		`{"user_id":42,"mode":"add","value":50000000,"idempotency_key":"k1"}`,
+		`{"user_id":42,"mode":"override","value":500000,"idempotency_key":"k1"}`,
+		`{"user_id":42,"mode":"add","value":500000,"idempotency_key":"k2"}`,
+	} {
+		assert.NotEqual(t, quota.ContextHash, bind(VerificationScopeAdminUserQuota, other).ContextHash, other)
+	}
+	for _, invalid := range []string{
+		`{"user_id":42}`,
+		`{"user_id":42,"action":"delete"}`,
+		`{"user_id":42,"mode":"grant","value":1,"idempotency_key":"k1"}`,
+		`{"user_id":42,"mode":"add","value":1,"idempotency_key":""}`,
+	} {
+		scope := VerificationScopeAdminUserQuota
+		if strings.Contains(invalid, "action") {
+			scope = VerificationScopeAdminUserUpdate
+		}
+		_, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: json.RawMessage(invalid)})
+		assert.ErrorIs(t, err, ErrVerificationContextInvalid, invalid)
+	}
+}

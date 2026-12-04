@@ -120,12 +120,21 @@ export type VerificationOperation =
     }
   | { scope: 'admin.user.create'; context: { role: number } }
   | {
-      scope:
-        | 'admin.user.update'
-        | 'admin.user.delete'
-        | 'admin.user.quota'
-        | 'admin.user.2fa.disable'
+      scope: 'admin.user.update'
+      context: { user_id: number; action?: 'password_reset' }
+    }
+  | {
+      scope: 'admin.user.delete' | 'admin.user.2fa.disable'
       context: { user_id: number }
+    }
+  | {
+      scope: 'admin.user.quota'
+      context: {
+        user_id: number
+        mode: 'add' | 'subtract' | 'override'
+        value: number
+        idempotency_key: string
+      }
     }
   | {
       scope: 'admin.user.manage'

@@ -82,6 +82,30 @@ func TestRound2P1_05_AdminUserWriteRoutesRequireSessionAndStepUpUnconditionally(
 	UpdateUser(cUpdNoProof)
 	assert.NotEqual(t, http.StatusOK, recUpdNoProof.Code)
 	assert.Contains(t, recUpdNoProof.Body.String(), "SECURITY_PROOF")
+
+	// 4. rules/01 §6: a site staff identity keeps the 15-character minimum on the
+	// admin edit and reset paths; the request is refused before step-up.
+	staff := model.User{Username: "r2_u_staff", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", StaffSiteId: 7}
+	require.NoError(t, db.Create(&staff).Error)
+	for _, tc := range []struct {
+		method, path, body string
+		handler            gin.HandlerFunc
+	}{
+		{http.MethodPut, "/api/user/", `{"id":` + strconv.Itoa(staff.Id) + `,"username":"r2_u_staff","password":"Short123!"}`, UpdateUser},
+		{http.MethodPost, "/api/user/" + strconv.Itoa(staff.Id) + "/reset-password", `{"password":"Short123!"}`, AdminResetUserPassword},
+		{http.MethodPost, "/api/user/" + strconv.Itoa(staff.Id) + "/reset-password", `{"random":true,"length":12}`, AdminResetUserPassword},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(staff.Id)}}
+		c.Set("id", root.Id)
+		c.Set("role", root.Role)
+		tc.handler(c)
+		assert.Contains(t, rec.Body.String(), "Staff passwords must contain between 15 and 128 characters.", tc.body)
+		assert.NotContains(t, rec.Body.String(), "SECURITY_PROOF", tc.body)
+	}
 }
 
 func TestRound2P1_07_08_MidjourneyTerminalStatusIrreversible(t *testing.T) {

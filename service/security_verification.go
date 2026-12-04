@@ -214,6 +214,20 @@ type AccountBindingContext struct {
 
 type AdminUserContext struct {
 	UserID int `json:"user_id"`
+	// Action separates a password reset from an ordinary user edit under the
+	// admin.user.update scope, so one proof cannot authorize the other.
+	Action string `json:"action,omitempty"`
+}
+
+// AdminUserPasswordResetAction is the AdminUserContext action of POST /api/user/:id/reset-password.
+const AdminUserPasswordResetAction = "password_reset"
+
+// AdminUserQuotaContext binds a Root quota adjustment to its exact change.
+type AdminUserQuotaContext struct {
+	UserID         int    `json:"user_id"`
+	Mode           string `json:"mode"`
+	Value          int    `json:"value"`
+	IdempotencyKey string `json:"idempotency_key"`
 }
 
 type AdminUserManageContext struct {
@@ -379,9 +393,32 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
-	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserQuota, VerificationScopeAdminUserTwoFADisable:
+	case VerificationScopeAdminUserUpdate:
+		var context AdminUserContext
+		if common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		switch len(fields) {
+		case 1:
+		case 2:
+			if common.Unmarshal(fields["action"], &context.Action) != nil || context.Action != AdminUserPasswordResetAction {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		default:
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAdminUserDelete, VerificationScopeAdminUserTwoFADisable:
 		var context AdminUserContext
 		if len(fields) != 1 || common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAdminUserQuota:
+		var context AdminUserQuotaContext
+		if len(fields) != 4 || common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 ||
+			!slices.Contains([]string{"add", "subtract", "override"}, context.Mode) ||
+			context.IdempotencyKey == "" || len(context.IdempotencyKey) > 128 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context

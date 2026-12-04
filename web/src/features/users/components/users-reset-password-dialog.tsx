@@ -130,7 +130,7 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
     try {
       const proof = await requestVerification({
         scope: 'admin.user.update',
-        context: { user_id: targetUser.id },
+        context: { user_id: targetUser.id, action: 'password_reset' },
         title: t('Verify to reset user password'),
         description: t(
           'Confirm your identity before resetting the password for {{user}}.',
