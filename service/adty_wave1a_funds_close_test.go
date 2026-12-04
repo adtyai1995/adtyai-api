@@ -329,7 +329,7 @@ func TestWave1AOperatingShortfallCircuitBreakerAndPartnerHold(t *testing.T) {
 	_, _, err = ResumeAdtySiteSettlementWithAuditForActor(31, 2, common.RoleAdminUser, false, time.Unix(now+3600, 0))
 	require.ErrorIs(t, err, model.ErrUserQuotaPermission)
 	_, _, err = ResumeAdtySiteSettlementWithAuditForActor(31, 1, common.RoleRootUser, false, time.Unix(now+3600, 0))
-	require.ErrorIs(t, err, ErrAdtySiteCloseBlocked)
+	require.ErrorIs(t, err, ErrAdtySiteShortfallUnresolved)
 
 	// Once Root resolves the operating_shortfall disposition and resumes site A settlement,
 	// deferred partner commission ($100 * 5% = $5) reconciles cleanly.
