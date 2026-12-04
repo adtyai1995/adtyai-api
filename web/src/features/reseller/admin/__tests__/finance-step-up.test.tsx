@@ -191,6 +191,16 @@ afterEach(() => {
 })
 
 describe('Root financial step-up verifications (P0)', () => {
+  it('caps the direct credit reason at the 200 characters the server accepts before step-up', async () => {
+    renderWithQuery(<SiteFundPanel siteId={42} siteStatus='active' />)
+
+    const reasonInput = (await screen.findByLabelText(
+      'Reason'
+    )) as HTMLInputElement
+
+    expect(reasonInput.maxLength).toBe(200)
+  })
+
   it('requires adty.admin.site_margin with canonicalized amount_usd and aborts when cancelled', async () => {
     requestVerificationMock.mockResolvedValueOnce(null)
     renderWithQuery(<SiteFundPanel siteId={42} siteStatus='active' />)

@@ -438,7 +438,11 @@ describe('PartnerLeadsPanel', () => {
     )
     fireEvent.change(marginInput, { target: { value: '200.00' } })
 
-    const noteInput = within(dialog).getByLabelText('Review note (optional)')
+    const noteInput = within(dialog).getByLabelText(
+      'Review note (optional)'
+    ) as HTMLTextAreaElement
+    // The step-up context accepts at most 1000 characters for the review note.
+    expect(noteInput.maxLength).toBe(1000)
     fireEvent.change(noteInput, { target: { value: 'Verified via call' } })
 
     const confirmBtn = within(dialog).getByRole('button', {

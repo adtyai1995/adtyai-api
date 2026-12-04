@@ -387,6 +387,7 @@ export function SiteFundPanel(props: {
               <Input
                 id='direct-margin-reason'
                 value={directReason}
+                maxLength={200}
                 disabled={directMarginLocked || directCredit.isPending}
                 onChange={(event) => setDirectReason(event.target.value)}
               />

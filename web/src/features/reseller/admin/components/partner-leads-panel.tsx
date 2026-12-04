@@ -1077,6 +1077,7 @@ export function PartnerLeadsPanel(props: {
                 id={`${fieldId}-approve-review-note`}
                 rows={2}
                 value={approveReviewNote}
+                maxLength={1000}
                 placeholder={t(
                   'Optional review note recorded on this application'
                 )}
@@ -1140,6 +1141,7 @@ export function PartnerLeadsPanel(props: {
             id={`${fieldId}-reject-note`}
             rows={3}
             value={reviewNote}
+            maxLength={1000}
             placeholder={t('Optional reason for rejecting this application')}
             onChange={(event) => setReviewNote(event.target.value)}
           />
