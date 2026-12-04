@@ -46,6 +46,10 @@ var ErrAdtyEpayQueryRequiresHTTPS = errors.New("authenticated HTTPS Epay query i
 // which must not be silently swallowed as an ordinary unpaid order.
 var ErrAdtyEpayOrderRefunded = errors.New("epay order was refunded or reversed at gateway")
 
+// ErrAdtyEpayOrderMissingAtGateway means the gateway no longer knows an order for which it
+// had already issued a trade_no. That is an unknown state, never a confirmed-unpaid one.
+var ErrAdtyEpayOrderMissingAtGateway = errors.New("epay gateway no longer has an order it previously issued a trade_no for")
+
 // ErrAdtyEpayOrderFrozen, ErrAdtyEpayOrderPreauth, and ErrAdtyEpayOrderStatusUnknown
 // represent non-unpaid Epay gateway statuses (status="3" frozen, status="4" preauth,
 // or any unrecognized non-"0" status) that must never be treated as confirmed unpaid.
@@ -318,6 +322,11 @@ func runAdtyEpayFollowUpQueriesWithContext(parentCtx context.Context, now int64)
 		} else if err != nil && isAdtyEpayOrderNonUnpaidHoldError(err) {
 			if reviewErr := recordAdtyEpayNonUnpaidStatusOrphan(&ext, err); reviewErr != nil {
 				continue
+			}
+		} else if err != nil && errors.Is(err, ErrAdtyEpayOrderMissingAtGateway) {
+			// 只对仍待付的订单排人工复核；已终态的订单不再制造复核噪音。
+			if ext.Status == common.TopUpStatusPending {
+				RecordAdtyGatewayUnverifiableOrphan(&ext, "Epay gateway no longer has an order it previously issued a trade_no for")
 			}
 		} else if err != nil && finalTeamCheck && httpsQueryable {
 			if reviewErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
@@ -663,6 +672,8 @@ func (adtyEpayProvider) Cancel(ext *model.PaymentOrder) error {
 			_ = recordAdtyEpayRefundedOrphan(ext, err)
 		} else if isAdtyEpayOrderNonUnpaidHoldError(err) {
 			_ = recordAdtyEpayNonUnpaidStatusOrphan(ext, err)
+		} else if errors.Is(err, ErrAdtyEpayOrderMissingAtGateway) {
+			recordEpayChannelUnverifiableOrphan(ext, "Epay gateway no longer has an order it previously issued a trade_no for")
 		}
 		common.SysLog(common.LogText("epay cancel query failed trade_no=%s channel_id=%d: %s", ext.TradeNo, ext.ChannelId, err.Error()))
 		return err
@@ -703,6 +714,11 @@ func (adtyEpayProvider) Query(ctx context.Context, ext *model.PaymentOrder) (*mo
 	result, err := adtyEpayQuery(ctx, channel, ext.TradeNo)
 	if err != nil {
 		if errors.Is(err, errEpayOrderAbsent) {
+			// 网关从未给过 trade_no 的订单（例如 submit 模式下用户还没跳转），网关查不到属于正常未付。
+			// 网关已经签发过 trade_no 却查不到，是网关侧状态丢失/清理，属于未知态，不能当作确认未付。
+			if strings.TrimSpace(ext.GatewayTradeId) != "" {
+				return nil, ErrAdtyEpayOrderMissingAtGateway
+			}
 			return nil, nil
 		}
 		return nil, err

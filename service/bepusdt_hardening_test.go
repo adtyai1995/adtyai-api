@@ -324,6 +324,76 @@ func TestCancelBEpusdtOrderDecoupledFromEnabledAndStatusFallback(t *testing.T) {
 	})
 }
 
+// BEpusdt 的取消接口在查不到订单时也会回「订单不存在」（官方实现里数据库读取失败同样表现为查不到），
+// 所以这类文案只能算一面之词：必须再经 /api/v1/pay/info 核到终态 3/4/6 才算确认未付。
+func TestCancelBEpusdtOrderGatewayAbsentMessageRequiresPayInfoConfirmation(t *testing.T) {
+	t.Cleanup(setting.SetBEpusdtAllowPrivateURLForTest(true))
+	var infoStatus atomic.Int32
+	var infoFails atomic.Bool
+	var infoCalls atomic.Int32
+	var cancelMsg atomic.Value
+
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/order/cancel-transaction":
+			raw, _ := json.Marshal(map[string]any{"status_code": 400, "message": cancelMsg.Load().(string)})
+			_, _ = w.Write(raw)
+		case "/api/v1/pay/info":
+			infoCalls.Add(1)
+			if infoFails.Load() {
+				_, _ = w.Write([]byte(`{"status_code":400,"message":"order not found"}`))
+				return
+			}
+			raw, _ := json.Marshal(map[string]any{
+				"status_code": 200,
+				"message":     "success",
+				"data":        map[string]any{"trade_id": "TR901", "status": int(infoStatus.Load())},
+			})
+			_, _ = w.Write(raw)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tlsServer.Close()
+
+	origClient := bepusdtHTTPClient
+	bepusdtHTTPClient = func() *http.Client { return tlsServer.Client() }
+	t.Cleanup(func() { bepusdtHTTPClient = origClient })
+	setTestBEpusdtConfig(t, true, tlsServer.URL, "cancel-secret", []string{AdtyMethodUSDTTRC20})
+
+	for _, msg := range []string{"订单不存在", "order not found", "订单已关闭", "order closed", "order expired", "already canceled"} {
+		cancelMsg.Store(msg)
+
+		for _, terminalUnpaid := range []int32{3, 4, 6} {
+			infoFails.Store(false)
+			infoStatus.Store(terminalUnpaid)
+			infoCalls.Store(0)
+			require.NoError(t, CancelBEpusdtOrder("TR901"), "msg %q status %d is a confirmed unpaid terminal state", msg, terminalUnpaid)
+			assert.EqualValues(t, 1, infoCalls.Load(), "msg %q must be confirmed through pay/info", msg)
+		}
+
+		for _, paidStatus := range []int32{2, 5} {
+			infoFails.Store(false)
+			infoStatus.Store(paidStatus)
+			err := CancelBEpusdtOrder("TR901")
+			require.ErrorIs(t, err, ErrAdtyPaymentDetected, "msg %q status %d must keep the order pending", msg, paidStatus)
+		}
+
+		// Still waiting (1) or gateway cannot answer: unknown state, keep the reserve.
+		infoFails.Store(false)
+		infoStatus.Store(1)
+		err := CancelBEpusdtOrder("TR901")
+		require.Error(t, err, "msg %q with status 1 must fail closed", msg)
+		assert.NotErrorIs(t, err, ErrAdtyPaymentDetected)
+
+		infoFails.Store(true)
+		err = CancelBEpusdtOrder("TR901")
+		require.Error(t, err, "msg %q with failing pay/info must fail closed", msg)
+		assert.NotErrorIs(t, err, ErrAdtyPaymentDetected)
+	}
+}
+
 func TestBEpusdtDefaultClientEnforcesTimeoutSSRFAndHTTPS(t *testing.T) {
 	client := defaultBEpusdtHTTPClient()
 	require.NotNil(t, client)

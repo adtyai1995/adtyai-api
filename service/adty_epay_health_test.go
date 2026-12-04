@@ -249,6 +249,59 @@ func TestEpayFollowUpCanceledFailedRecoveryOrphanClosingAndTeamHTTP(t *testing.T
 	assert.Equal(t, 2, queryCounts["EPY_TEAM_HTTPS"], "retryable team-query orphan should continue retrying")
 }
 
+// 网关已经给过我们 trade_no（订单在网关侧存在过），之后查单却回「订单不存在」，
+// 说明网关侧状态已丢失或被清理，不能当作「确认未付」：取消/到期都不得据此释放预留，需转人工复核。
+func TestEpayOrderAbsentAfterGatewayTradeNoIsHeldForReviewNotConfirmedUnpaid(t *testing.T) {
+	db := setupEpayHealthTestDB(t)
+	now := time.Now().Unix()
+
+	ch := &model.AdtyEpayChannel{
+		Name: "Absent-Ch", GatewayURL: "https://pay.example.com", MerchantId: "1001", MerchantKey: "sec",
+		SignType: model.AdtyEpaySignTypeMD5, OrderMode: model.AdtyEpayOrderModeAPI, Status: model.AdtyEpayStatusEnabled,
+		Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", TypeCode: "alipay", Enabled: true}},
+	}
+	require.NoError(t, db.Create(ch).Error)
+	newOrder := func(tradeNo string) *model.PaymentOrder {
+		order := &model.PaymentOrder{
+			TradeNo: tradeNo, UserId: 1, Provider: model.PaymentProviderAdtyEpay, Method: "alipay",
+			ChannelId: ch.Id, GatewayTradeId: "GW_CREATED", Status: common.TopUpStatusPending,
+			FaceUSD: decimal.NewFromInt(10), CreditQuota: 10 * common.QuotaPerUnitDecimal().IntPart(),
+			PayAmount: decimal.NewFromInt(70), PayCurrency: "CNY",
+			CreatedAt: now - 300, ExpireAt: now + 600,
+		}
+		require.NoError(t, db.Create(order).Error)
+		return order
+	}
+	orphanCount := func(eventID string) int64 {
+		var count int64
+		require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).
+			Where("event_id = ? AND status = ?", eventID, model.PaymentOrphanStatusPendingReview).Count(&count).Error)
+		return count
+	}
+
+	origQuery := adtyEpayQuery
+	t.Cleanup(func() { adtyEpayQuery = origQuery })
+	adtyEpayQuery = func(ctx context.Context, ch *model.AdtyEpayChannel, outTradeNo string) (*AdtyEpayQueryResult, error) {
+		return nil, errEpayOrderAbsent
+	}
+
+	cancelOrder := newOrder("EPY_ABSENT_CANCEL")
+	_, err := (adtyEpayProvider{}).Query(context.Background(), cancelOrder)
+	require.ErrorIs(t, err, ErrAdtyEpayOrderMissingAtGateway)
+	require.ErrorIs(t, (adtyEpayProvider{}).Cancel(cancelOrder), ErrAdtyEpayOrderMissingAtGateway)
+	assert.EqualValues(t, 1, orphanCount("epay-channel-unavailable:EPY_ABSENT_CANCEL"), "cancel must queue a manual-review orphan instead of releasing the reserve")
+
+	followUpOrder := newOrder("EPY_ABSENT_FOLLOWUP")
+	runAdtyEpayFollowUpQueries(now)
+	var reloaded model.PaymentOrder
+	require.NoError(t, db.Where("trade_no = ?", followUpOrder.TradeNo).First(&reloaded).Error)
+	for _, ev := range reloaded.PaymentEvents {
+		assert.NotEqual(t, "unpaid", ev.Outcome, "a gateway that lost its own order is not a confirmed-unpaid sample that lets expiry release the reserve")
+	}
+	assert.EqualValues(t, 1, orphanCount("epay-channel-unavailable:EPY_ABSENT_FOLLOWUP"))
+	assert.Equal(t, common.TopUpStatusPending, reloaded.Status)
+}
+
 func TestConfirmedCancellationCountsOnceAndRollsBackWithChannel(t *testing.T) {
 	db := setupEpayHealthTestDB(t)
 	ch := &model.AdtyEpayChannel{Name: "streak", Status: model.AdtyEpayStatusEnabled, UnpaidThreshold: 2}

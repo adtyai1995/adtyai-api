@@ -455,9 +455,10 @@ func parseBEpusdtExpirationSeconds(raw common.RawMessage) int64 {
 
 // CancelBEpusdtOrder 取消等待支付的订单。
 // 停用新单（cfg.Enabled=false）不应阻断历史待支付订单的取消，仍要求有效网关地址与密钥。
-// 仅当网关成功取消、或明确返回「已取消/已过期/不存在」、或状态不允许取消时经 HTTPS /api/v1/pay/info
-// 核实为终态未付（3/4/6）时返回 nil；检测到已支付或链上确认中（2/5）时返回 ErrAdtyPaymentDetected；
-// 其余网络超时、HTTP 非 HTTPS 查单或未知网关错误原样返回，禁止本地误取消并释放分站保障预留（A.8 / R2-019）。
+// 仅当网关成功取消，或网关回「已取消/已过期/不存在/已关闭/状态不允许取消」后经 HTTPS /api/v1/pay/info
+// 再次核实为终态未付（3/4/6）时返回 nil；检测到已支付或链上确认中（2/5）时返回 ErrAdtyPaymentDetected；
+// 其余网络超时、HTTP 非 HTTPS 查单、查单失败、状态仍为 1 或未知网关错误原样返回，禁止本地误取消并释放分站保障预留（A.8 / R2-019）。
+// 外呼都在调用方事务/行锁之外完成。
 func CancelBEpusdtOrder(tradeId string) error {
 	return CancelBEpusdtOrderContext(adtyBackgroundContext(), tradeId)
 }
@@ -478,7 +479,9 @@ func CancelBEpusdtOrderContext(parentCtx context.Context, tradeId string) error 
 	if bepusdtPaymentDetected(err) {
 		return fmt.Errorf("%w: %s", ErrAdtyPaymentDetected, err.Error())
 	}
-	if bepusdtStatusDisallowsCancel(err) {
+	// 网关回「订单不存在/已关闭/已过期」与「状态不允许取消」一样只是一面之词（官方取消接口里
+	// 查不到订单就回「订单不存在」），必须再经 pay/info 核到终态未付才算数。
+	if bepusdtStatusDisallowsCancel(err) || bepusdtAlreadyCanceled(err) {
 		queryCtx, queryCancel := context.WithTimeout(parentCtx, 8*time.Second)
 		status, ok := queryBEpusdtOrderStatus(queryCtx, tradeId)
 		queryCancel()
@@ -491,9 +494,6 @@ func CancelBEpusdtOrderContext(parentCtx context.Context, tradeId string) error 
 			}
 		}
 		return err
-	}
-	if bepusdtAlreadyCanceled(err) {
-		return nil
 	}
 	return err
 }
