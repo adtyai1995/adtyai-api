@@ -153,7 +153,7 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 			AutoCleanable:   true,
 			AllowedActions:  []string{model.DataRetentionActionDelete},
 			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Unconfigured audit facts are not auto-deleted. When Root sets a period, later runs may delete operation and access-token audit rows older than that period. A config change never deletes history by itself.",
+			Notes:           "Unconfigured audit facts are not auto-deleted. When Root sets a period, later runs may delete operation and access-token audit rows, and finished email, Telegram and watcher delivery records, older than that period. A config change never deletes history by itself.",
 		},
 		{
 			Category:        model.DataRetentionCategoryTaskArtifacts,
