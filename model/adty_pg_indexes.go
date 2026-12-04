@@ -27,7 +27,7 @@ var adtyOutboxEventKeyUniqueIndexSpec = adtyHotPathIndexSpec{
 
 // EnsureAdtySystemEmailEventKeyUniqueIndex installs the partial unique index
 // on non-empty event_key values so PostgreSQL 18 ON CONFLICT (event_key)
-// WHERE event_key <> ” matches a valid arbiter index (compatible with SQLite).
+// WHERE event_key <> '' matches a valid arbiter index (compatible with SQLite).
 func EnsureAdtySystemEmailEventKeyUniqueIndex(db *gorm.DB) error {
 	return ensureAdtyHotPathIndexSpecs(db, []adtyHotPathIndexSpec{adtyOutboxEventKeyUniqueIndexSpec})
 }

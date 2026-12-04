@@ -77,8 +77,6 @@ func RecoverAdtyHostedPaymentAs(ctx context.Context, ext *model.PaymentOrder, op
 	return RecoverAdtyHostedPaymentForActor(ctx, ext, operatorID, 0, false)
 }
 
-// RecoverAdtyHostedPaymentForActor enforces target role hierarchy and PAT
-// admin-target restrictions inside the credit transaction (R11-003).
 func isPermanentAdtyTopUpCreditReject(err error) bool {
 	if err == nil {
 		return false
@@ -137,6 +135,8 @@ func completeAdtyRecoveredTopUpWithOrphans(ext *model.PaymentOrder, facts model.
 	return alreadyDone, credited, frozen, err
 }
 
+// RecoverAdtyHostedPaymentForActor enforces target role hierarchy and PAT
+// admin-target restrictions inside the credit transaction (R11-003).
 func RecoverAdtyHostedPaymentForActor(ctx context.Context, ext *model.PaymentOrder, operatorID, actorRole int, denyAdminTarget bool) error {
 	if ext == nil {
 		return model.ErrTopUpNotFound

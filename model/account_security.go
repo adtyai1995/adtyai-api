@@ -54,11 +54,11 @@ var (
 	ErrCannotDeleteRootUser   = errors.New("The root account cannot be deleted.")
 )
 
+var ErrPasswordVerificationLocked = errors.New("Too many failed attempts. Please try again later.")
+
 // ChangeUserPassword rechecks the authorized session, password state and current
 // password under the same user lock as the credential update. Only self-profile
 // fields are accepted; a stale snapshot cannot restore roles or account status.
-var ErrPasswordVerificationLocked = errors.New("Too many failed attempts. Please try again later.")
-
 func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPassword bool) error {
 	hash, err := common.HashAccountPassword(update.Password)
 	if err != nil {
