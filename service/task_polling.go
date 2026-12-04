@@ -481,7 +481,8 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 			if task.ChannelId != channelId {
 				return fmt.Errorf("task does not belong to polling channel %d", channelId)
 			}
-			if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" {
+			if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" ||
+				task.PrivateData.PollRetryAt > time.Now().Unix() {
 				continue
 			}
 			id := task.GetUpstreamTaskID()
@@ -658,6 +659,7 @@ func pollBatchTaskBucket(
 		}
 		if isNonTerminalPollStatus(parsedStatus) {
 			task.PrivateData.PollFailures = 0
+			task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
 		}
 		if len(responseItem.TaskInfo.PluginState) > 0 {
 			task.PrivateData.PluginState = responseItem.TaskInfo.PluginState
@@ -829,7 +831,8 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, common.LogText("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
-	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" {
+	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" ||
+		task.PrivateData.PollRetryAt > time.Now().Unix() {
 		return nil
 	}
 	key, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
@@ -969,6 +972,7 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 	}
 	if isNonTerminalPollStatus(parsedStatus) {
 		task.PrivateData.PollFailures = 0
+		task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
 	}
 
 	now := time.Now().Unix()
@@ -1279,9 +1283,10 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 	giveUp := constant.TaskPollMaxFailures > 0 && task.PrivateData.PollFailures >= constant.TaskPollMaxFailures
 	// GAP-P1-18 / A.6.8: Upstream auth (401/403), transient (5xx/429), and
 	// transport poll errors NEVER prove the already-submitted task failed;
-	// never auto-fail and refund on these classes. Keep the task non-terminal
-	// and mark BillingReviewReason for operator reconciliation (72h timeout
-	// sweep remains the terminal backstop).
+	// never auto-fail and refund on these classes. Keep the task non-terminal,
+	// back off its polling and record the reason for operators. The task stays
+	// in the poll set, so an upstream recovery still completes it, and the 72h
+	// timeout sweep remains the terminal backstop.
 	nonRefundablePollClass := class == pollClassAuth || class == pollClassTransient || class == pollClassTransport
 	if giveUp || class == pollClassUnrecognized || class == pollClassHookError {
 		// The redacted body is intentionally not persisted to Task.Data on these
@@ -1292,9 +1297,10 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 	}
 	if giveUp {
 		if nonRefundablePollClass {
-			if strings.TrimSpace(task.PrivateData.BillingReviewReason) == "" {
-				task.PrivateData.BillingReviewReason = fmt.Sprintf("task poll %s reached max failures (%d, http=%d); requires manual verification", class, task.PrivateData.PollFailures, statusCode)
-			}
+			// Double the delay for each failure past the limit: 1 minute up to 1 hour.
+			extra := min(task.PrivateData.PollFailures-constant.TaskPollMaxFailures, 6)
+			task.PrivateData.PollRetryAt = time.Now().Add(min(time.Minute<<extra, time.Hour)).Unix()
+			task.PrivateData.PollReviewReason = fmt.Sprintf("task poll %s reached max failures (%d, http=%d); requires manual verification", class, task.PrivateData.PollFailures, statusCode)
 			if _, err := task.UpdateWithStatus(fromStatus); err != nil {
 				return err
 			}

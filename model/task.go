@@ -148,6 +148,11 @@ type TaskPrivateData struct {
 	PluginState json.RawMessage `json:"plugin_state,omitempty"`
 	// PollFailures counts consecutive unrecognized or transient poll outcomes.
 	PollFailures int `json:"poll_failures,omitempty"`
+	// PollRetryAt delays the next poll after repeated auth, transient or
+	// transport failures. The task stays in the poll set and in the timeout
+	// sweep; PollReviewReason tells operators why polling is backing off.
+	PollRetryAt      int64  `json:"poll_retry_at,omitempty"`
+	PollReviewReason string `json:"poll_review_reason,omitempty"`
 	// ResultDiscarded marks an immediate terminal result whose submit route
 	// declared retainResult: false. The upstream snapshot was never written
 	// and every retrieval surface treats the task as not found. The zero
@@ -264,7 +269,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil && p.BillingOperationKey == "" && p.TokenConsumedQuota == nil && p.CompletionBilling == nil && p.MidjourneyBilling == nil && p.BillingReviewReason == "" &&
-		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
+		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 && p.PollRetryAt == 0 && p.PollReviewReason == "" &&
 		!p.ResultDiscarded {
 		return nil, nil
 	}

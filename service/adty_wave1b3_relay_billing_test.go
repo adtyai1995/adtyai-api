@@ -97,15 +97,25 @@ func TestWave1B3TaskPollingAuthTransientNoAutoRefundAndArtifactDomain(t *testing
 	}
 	require.NoError(t, db.Create(task).Error)
 
-	// GAP-P1-18: Auth / transient / transport poll failures at max failures MUST NOT
-	// mark FAILURE or trigger refund; they keep task non-terminal with BillingReviewReason.
+	// GAP-P1-18 / rules 02 §4.2 and §6: Auth / transient / transport poll failures at
+	// max failures MUST NOT mark FAILURE or trigger refund. Polling backs off and the
+	// reason is recorded for operators, but the task stays in the poll set and in
+	// the 72h timeout sweep so an upstream recovery or the sweep can still end it.
+	before := time.Now().Unix()
 	err := recordPollFailure(context.Background(), nil, task, model.TaskStatusInProgress, pollClassAuth, 401, "unauthorized")
 	require.NoError(t, err)
 	var reloaded model.Task
 	require.NoError(t, db.First(&reloaded, task.ID).Error)
 	assert.Equal(t, model.TaskStatus(model.TaskStatusInProgress), reloaded.Status)
-	assert.Contains(t, reloaded.PrivateData.BillingReviewReason, "manual verification")
+	assert.Contains(t, reloaded.PrivateData.PollReviewReason, "manual verification")
+	assert.Empty(t, reloaded.PrivateData.BillingReviewReason)
+	assert.GreaterOrEqual(t, reloaded.PrivateData.PollRetryAt, before+60)
 	assert.Empty(t, reloaded.FailReason)
+	pollable := model.GetAllUnFinishSyncTasks(10)
+	require.Len(t, pollable, 1)
+	assert.Equal(t, task.ID, pollable[0].ID)
+	require.NoError(t, db.Model(&model.Task{}).Where("id = ?", task.ID).Update("submit_time", before-1).Error)
+	assert.Len(t, model.GetTimedOutUnfinishedTasks(before, 10), 1)
 
 	// GAP-P1-11 #3: CacheGetChannel distinguishes transient DB error (not ErrRecordNotFound)
 	// from genuine missing channel (wraps gorm.ErrRecordNotFound).
