@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -48,6 +49,99 @@ func TestRound8P1_02_ForfeitUserAssetsZeroesQuotaPendingAndRecordsLiveQuota(t *t
 	var led2Count int64
 	require.NoError(t, db.Model(&AdtyBalanceLedger{}).Where("user_id = ?", u2.Id).Count(&led2Count).Error)
 	assert.Zero(t, led2Count)
+}
+
+// An ordinary administrator must not forfeit a user's balance or commissions by
+// deleting the account; only Root may delete a user who still holds assets.
+func TestAdminDeleteUserBlockedWhileForfeitableAssetsRemain(t *testing.T) {
+	db := setupRound7BatchBModelDB(t,
+		&User{},
+		&Token{},
+		&UserAccessToken{},
+		&UserSession{},
+		&TwoFA{},
+		&AuthFlow{},
+		&AdtyBalanceLedger{},
+		&ReferralAffiliate{},
+		&ReferralCommission{},
+	)
+
+	cases := []struct {
+		name       string
+		actorRole  int
+		quota      int
+		commission bool
+		wantErr    error
+	}{
+		{name: "admin with balance is blocked", actorRole: common.RoleAdminUser, quota: 1000, wantErr: ErrUserDeleteAssetsRequireRoot},
+		{name: "admin with pending commission is blocked", actorRole: common.RoleAdminUser, commission: true, wantErr: ErrUserDeleteAssetsRequireRoot},
+		{name: "admin with zero assets can delete", actorRole: common.RoleAdminUser},
+		{name: "root with assets keeps forfeiting", actorRole: common.RoleRootUser, quota: 1000, commission: true},
+	}
+
+	nextId := 8900
+	for _, hard := range []bool{false, true} {
+		for _, tc := range cases {
+			nextId++
+			id := nextId
+			t.Run(fmt.Sprintf("hard=%t/%s", hard, tc.name), func(t *testing.T) {
+				require.NoError(t, db.Create(&User{
+					Id: id, Username: fmt.Sprintf("a9_del_%d", id), Role: common.RoleCommonUser,
+					Status: common.UserStatusEnabled, Quota: tc.quota,
+				}).Error)
+				if tc.commission {
+					require.NoError(t, db.Create(&ReferralAffiliate{
+						Id: id, UserId: id, InviteCode: fmt.Sprintf("A9AFF%d", id), Status: ReferralAffiliateStatusApproved,
+					}).Error)
+					require.NoError(t, db.Create(&ReferralCommission{
+						ProgramKind: ReferralProgramMain, AffiliateId: id, AffiliateUserId: id,
+						InviteeUserId: id + 10000, SourceTradeNo: fmt.Sprintf("A9_%d", id),
+						CommissionAmount: decimal.NewFromInt(5), Status: ReferralCommissionStatusPending,
+					}).Error)
+				}
+
+				var err error
+				if hard {
+					_, err = HardDeleteUserByIdForActorWithID(id, 1, tc.actorRole, false)
+				} else {
+					target := User{Id: id}
+					_, err = target.DeleteForActorWithID(1, tc.actorRole, false)
+				}
+
+				var rows []User
+				require.NoError(t, db.Unscoped().Where("id = ?", id).Find(&rows).Error)
+				var commissionStatus string
+				if tc.commission {
+					var comm ReferralCommission
+					require.NoError(t, db.Where("affiliate_user_id = ?", id).First(&comm).Error)
+					commissionStatus = comm.Status
+				}
+
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					require.Len(t, rows, 1)
+					assert.False(t, rows[0].DeletedAt.Valid, "blocked delete must leave the account active")
+					assert.Equal(t, tc.quota, rows[0].Quota, "blocked delete must not touch the balance")
+					if tc.commission {
+						assert.Equal(t, ReferralCommissionStatusPending, commissionStatus, "blocked delete must not void commissions")
+					}
+					return
+				}
+
+				require.NoError(t, err)
+				if hard {
+					assert.Empty(t, rows)
+				} else {
+					require.Len(t, rows, 1)
+					assert.True(t, rows[0].DeletedAt.Valid)
+					assert.Zero(t, rows[0].Quota)
+				}
+				if tc.commission {
+					assert.Equal(t, ReferralCommissionStatusVoid, commissionStatus, "root delete must still void commissions")
+				}
+			})
+		}
+	}
 }
 
 func TestRound8P1_03_CompleteAdtyTopUpReplayConflictAndTxHashBackfill(t *testing.T) {

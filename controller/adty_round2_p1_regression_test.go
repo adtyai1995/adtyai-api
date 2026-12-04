@@ -268,3 +268,15 @@ func TestRound2P1_07_08_MidjourneyTerminalStatusIrreversible(t *testing.T) {
 	require.NoError(t, db.Where("platform = ? AND task_id = ?", constant.TaskPlatformMidjourney, "mj_terminal_ok").First(&persisted).Error)
 	assert.Equal(t, model.TaskStatus("SUCCESS"), persisted.Status)
 }
+
+// An administrator who is not Root cannot delete a user that still has assets;
+// the answer is a translatable message, not the generic failure.
+func TestDeleteUserBlockErrorNamesRootForRemainingAssets(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodDelete, "/api/user/1", nil)
+
+	assert.True(t, writeUserDeleteBlockError(c, model.ErrUserDeleteAssetsRequireRoot))
+	assert.Contains(t, rec.Body.String(), model.ErrUserDeleteAssetsRequireRoot.Error())
+	assert.NotContains(t, rec.Body.String(), model.ErrUserDeleteAssetsRequireWaiver.Error())
+}

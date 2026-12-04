@@ -723,6 +723,8 @@ func writeUserDeleteBlockError(c *gin.Context, err error) bool {
 		common.ApiErrorT(c, model.ErrUserDeleteArchivedSiteNotCleared.Error())
 	case errors.Is(err, model.ErrUserDeleteAssetsRequireWaiver):
 		common.ApiErrorT(c, model.ErrUserDeleteAssetsRequireWaiver.Error())
+	case errors.Is(err, model.ErrUserDeleteAssetsRequireRoot):
+		common.ApiErrorT(c, model.ErrUserDeleteAssetsRequireRoot.Error())
 	default:
 		return false
 	}

@@ -1480,6 +1480,7 @@
     "Confirm email": "Confirm email",
     "Confirm failed payout": "Confirm failed payout",
     "Confirm forfeiture of remaining balance and commissions before deleting this account": "Confirm forfeiture of remaining balance and commissions before deleting this account",
+    "This user still has a balance or unsettled commission. Ask Root to settle it before deleting.": "This user still has a balance or unsettled commission. Ask Root to settle it before deleting.",
     "Confirm high recharge bonus rate": "Confirm high recharge bonus rate",
     "Confirm it is you": "Confirm it is you",
     "Confirm leave": "Confirm leave",

@@ -27,6 +27,7 @@ var (
 	ErrUserDeleteUnsettledSiteEarning   = errors.New("Finish unsettled site earnings before deleting this account")
 	ErrUserDeleteArchivedSiteNotCleared = errors.New("Clear archived site funds, freezes, negative balances, and custom domains before deleting this account")
 	ErrUserDeleteAssetsRequireWaiver    = errors.New("Confirm forfeiture of remaining balance and commissions before deleting this account")
+	ErrUserDeleteAssetsRequireRoot      = errors.New("This user still has a balance or unsettled commission. Ask Root to settle it before deleting.")
 )
 
 // CheckUserDeletePreconditions performs a read-only eligibility check so
@@ -1161,6 +1162,22 @@ func GetUserDeletePrecheckSummary(userId int) (*UserDeletePrecheckSummary, error
 // and main referral commission accounts when a user's remaining assets are
 // forfeited upon account deletion.
 var AdtyForfeitUserAssetsHook func(tx *gorm.DB, userId int) error
+
+// forfeitUserAssetsForAdminDeleteTx runs the delete-time asset forfeiture for an
+// administrator-initiated delete. Only Root, or an internal call without an
+// actor (actorRole <= 0), may write off a user's remaining balance and
+// commissions. Any other administrator is refused while assets remain, and an
+// account with nothing to forfeit deletes as usual. The refusal comes from the
+// same read that decides the forfeiture, so a concurrent credit cannot slip in
+// between the check and the write-off.
+func forfeitUserAssetsForAdminDeleteTx(tx *gorm.DB, userId int, actorRole int) error {
+	mayForfeit := actorRole <= 0 || actorRole == common.RoleRootUser
+	err := forfeitUserAssetsOnDeleteTx(tx, userId, mayForfeit)
+	if !mayForfeit && errors.Is(err, ErrUserDeleteAssetsRequireWaiver) {
+		return ErrUserDeleteAssetsRequireRoot
+	}
+	return err
+}
 
 // forfeitUserAssetsOnDeleteTx enforces explicit waiver confirmation when the user
 // still has personal balance or any-state referral/site-invite commissions, then

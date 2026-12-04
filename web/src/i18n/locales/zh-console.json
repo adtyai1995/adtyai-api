@@ -1323,6 +1323,7 @@
     "Confirm email": "确认邮箱",
     "Confirm failed payout": "确认打款失败",
     "Confirm forfeiture of remaining balance and commissions before deleting this account": "注销该账号前，请先确认放弃剩余余额和未提现佣金",
+    "This user still has a balance or unsettled commission. Ask Root to settle it before deleting.": "该用户仍有余额或未结算佣金，请联系 Root 处理后再删除。",
     "Confirm high recharge bonus rate": "确认高额充值赠送比例",
     "Confirm it is you": "确认是你本人",
     "Confirm leave": "确认退出",
