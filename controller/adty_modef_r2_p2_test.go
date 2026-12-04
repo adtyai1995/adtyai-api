@@ -186,3 +186,39 @@ func TestModeF_R2_P2_03_OwnerEarningsAndExportStripPartnerOverlap(t *testing.T) 
 		t.Fatalf("expected self_use and migration preserved in CSV export: %s", csvBody)
 	}
 }
+
+// rules/02 §6: an async task is judged only by the upstream result or the 72 hour
+// sweep. A Midjourney task still running upstream after one hour (relax queue) must
+// not be failed and refunded by polling.
+func TestMidjourneyPollKeepsSlowTaskRunningPastOneHour(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.Task{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	oldDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = oldDB })
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"mj-slow-2h","status":"IN_PROGRESS","progress":"50%"}]`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	submitMs := time.Now().Add(-2 * time.Hour).UnixMilli()
+	slow := &model.Midjourney{UserId: 95002, MjId: "mj-slow-2h", ChannelId: 1, Code: 1, Status: "IN_PROGRESS", Progress: "10%", SubmitTime: submitMs}
+	if err := slow.Insert(); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	channel := &model.Channel{Id: 1, Key: "sk-test", BaseURL: common.GetPointer(upstream.URL)}
+	pollMidjourneyTaskBucket(context.Background(), channel, upstream.URL+"/mj/task/list-by-condition", "sk-test", []string{"mj-slow-2h"},
+		map[string]*model.Midjourney{"mj-slow-2h": slow})
+
+	got := model.GetByOnlyMJId("mj-slow-2h")
+	if got == nil || got.Status != "IN_PROGRESS" || got.Progress != "50%" || got.FailReason != "" {
+		t.Fatalf("expected the slow task to keep running with the upstream progress, got %+v", got)
+	}
+}

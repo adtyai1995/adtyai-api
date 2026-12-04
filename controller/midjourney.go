@@ -219,12 +219,8 @@ func pollMidjourneyTaskBucket(
 			continue
 		}
 
-		useTime := (time.Now().UnixNano() / int64(time.Millisecond)) - task.SubmitTime
-		// 如果时间超过一小时，且响应结果仍未完成，则认为任务失败（R10-016）
-		if task.SubmitTime > 0 && useTime > 3600000 && responseItem.Progress != "100%" && responseItem.Status != "SUCCESS" {
-			responseItem.FailReason = "Upstream task timed out (over 1 hour)"
-			responseItem.Status = "FAILURE"
-		}
+		// 慢速队列（relax）的任务可能超过一小时才出图：任务只由上游结果或 72 小时清扫
+		// （sweepTimedOutMidjourneyTasks）终结，轮询本身不按时长判失败（规则 02 §6）。
 		if !checkMjTaskNeedUpdate(task, responseItem) {
 			continue
 		}
