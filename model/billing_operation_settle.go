@@ -201,7 +201,14 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 				return tx.Save(&row).Error
 			}
 		}
-		delta := row.ActualQuota - base
+		// A refund returns the reservation only. Realtime segments already delivered
+		// and charged by direct:* children stay billed (rules/02 §7: delivered usage
+		// settles at its actual amount), so the refund target is the folded stream total.
+		targetQuota, targetTokenCap := row.ActualQuota, row.ActualQuota
+		if row.Kind == "request" && row.State == BillingRefundPending && row.StreamWalletQuota > 0 {
+			targetQuota, targetTokenCap = row.StreamWalletQuota, row.StreamTokenQuota
+		}
+		delta := targetQuota - base
 		// 团队 Key 的差额只记团队账（`ISS-R4-0017`）。判定必须发生在动 users.quota
 		// 之前，付款身份只从原操作快照读取：先按个人钱包扣（退），再让钩子去动团队余额，等于同一笔差额记了两条
 		// 账——补扣是扣错人，退还更是给成员凭空加钱。
@@ -345,7 +352,7 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 			if delta > 0 {
 				targetTokenQuota = tokenBase + charged
 			} else if delta < 0 {
-				targetTokenQuota = min(row.ActualQuota, tokenBase)
+				targetTokenQuota = min(targetTokenCap, tokenBase)
 			}
 			if tokenBase != targetTokenQuota {
 				if err := applyTokenQuotaDeltaTx(tx, &lockedTokens[0], tokenBase-targetTokenQuota, common.BatchUpdateEnabled && common.RedisEnabled); err != nil {
@@ -580,11 +587,9 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		stampConsumedAmountOnSnapshot(&row)
 		earningQuota := charged
 		if row.Kind == "request" || row.Kind == "mj_charge" {
+			// A refund keeps the delivered stream total in AppliedQuota, so it books no
+			// earning change here and earnings of delivered direct:* chunks stay.
 			earningQuota = row.AppliedQuota - row.StreamWalletQuota
-			if row.State == BillingRefundPending {
-				// R5-009: Reverse any subsite earnings already booked by settled Realtime direct:* chunks.
-				earningQuota = -row.StreamWalletQuota
-			}
 		}
 		if !strings.HasPrefix(row.OperationKey, "violation:") && row.PayerKind != BillingPayerOwner && row.SiteId > 0 && BillingEarningFactorsUsable(row.SiteMarkup, row.SiteCostFactor) && earningQuota != 0 {
 			if err := freezeBillingSiteOwnerTx(tx, &row, false); err != nil {

@@ -490,3 +490,40 @@ func TestS03P106CatalogModelCallableAtomicSnapshotAndInvalidation(t *testing.T) 
 	require.NoError(t, m.Update())
 	assert.True(t, CatalogModelCallable("gpt-r2-shelf-test"), "Model.Update must refresh shelf snapshot immediately")
 }
+
+// rules/02 §7: when a Realtime request is refunded (expired heartbeat), only the
+// reservation returns. Segments already delivered through direct:* children stay
+// consumed and charged.
+func TestRealtimeRefundKeepsDeliveredSegments(t *testing.T) {
+	db := setupR2LedgerTestDB(t)
+	require.NoError(t, db.Create(&User{Id: 300, Username: "realtime_refund_user", Password: "hashedpassword", Status: common.UserStatusEnabled, Quota: 1500}).Error)
+	require.NoError(t, db.Create(&AdtyFundBatch{
+		UserId: 300, Kind: AdtyFundBatchKindPrincipal, Source: "paid:realtime-refund", Original: 1500, Remaining: 1500, Status: AdtyFundBatchStatusActive,
+	}).Error)
+
+	_, err := ReserveBillingOperation(BillingOperation{OperationKey: "request:ws-refund", EarningRootKey: "request:ws-refund", Kind: "request", UserId: 300}, 400)
+	require.NoError(t, err)
+	require.NoError(t, QueueDirectBillingDelta(BillingOperation{OperationKey: "direct:ws-refund:1", EarningRootKey: "request:ws-refund", UserId: 300}, 600))
+	_, applied, err := ApplyBillingSettlement("direct:ws-refund:1")
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	var user User
+	require.NoError(t, db.First(&user, 300).Error)
+	assert.Equal(t, 500, user.Quota, "reservation 400 and delivered segment 600 are both held before the refund")
+
+	require.NoError(t, QueueExpiredBillingRefund("request:ws-refund", time.Now().Add(time.Hour).Unix()))
+	_, applied, err = ApplyBillingSettlement("request:ws-refund")
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	require.NoError(t, db.First(&user, 300).Error)
+	assert.Equal(t, 900, user.Quota, "only the 400 reservation returns; the delivered 600 stays charged")
+	var op BillingOperation
+	require.NoError(t, db.Where("operation_key = ?", "request:ws-refund").First(&op).Error)
+	assert.Equal(t, BillingRefunded, op.State)
+	assert.Equal(t, 600, op.AppliedQuota)
+	var batch AdtyFundBatch
+	require.NoError(t, db.Where("source = ?", "paid:realtime-refund").First(&batch).Error)
+	assert.Equal(t, int64(900), batch.Remaining, "the delivered segment keeps its fund batch consumption")
+}
