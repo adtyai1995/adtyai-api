@@ -210,7 +210,11 @@ var (
 	errRetryAdtySiteCloseChildLk = errors.New("retry adty site close child lock")
 )
 
-func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int) error {
+// checkAdtySiteCloseBlockersTx reports unresolved items that must be cleared
+// before a site closes or its archived margin is refunded. Every open anomaly
+// blocks unless its kind is listed in ignoredAnomalyKinds; only the margin
+// refund passes a kind, so the site close path is unchanged.
+func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int, ignoredAnomalyKinds ...string) error {
 	if tx == nil || siteID <= 0 {
 		return nil
 	}
@@ -232,9 +236,12 @@ func checkAdtySiteCloseBlockersTx(tx *gorm.DB, siteID int) error {
 	if hasAnomaly, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); err != nil {
 		return err
 	} else if hasAnomaly {
-		if err := tx.Model(&model.AdtyAnomalyDisposition{}).
-			Where("site_id = ? AND status IN ?", siteID, []string{"open", "reviewing"}).
-			Count(&anomalyCount).Error; err != nil {
+		anomalies := tx.Model(&model.AdtyAnomalyDisposition{}).
+			Where("site_id = ? AND status IN ?", siteID, []string{"open", "reviewing"})
+		if len(ignoredAnomalyKinds) > 0 {
+			anomalies = anomalies.Where("kind NOT IN ?", ignoredAnomalyKinds)
+		}
+		if err := anomalies.Count(&anomalyCount).Error; err != nil {
 			return err
 		}
 	}

@@ -654,6 +654,10 @@ func completeAdtyWithdrawalOverlapCheck(db *gorm.DB, id int64) error {
 	})
 }
 
+// adtyAnomalyKindPartnerPayoutOverlap is a back-office risk hint for Root review
+// (FP-C12). It never blocks a payout; only the site close path still counts it.
+const adtyAnomalyKindPartnerPayoutOverlap = "partner_payout_overlap"
+
 func detectAdtyPartnerPayoutOverlapTx(tx *gorm.DB, wd *model.AdtySiteWithdrawal, referrerSiteID int) error {
 	if wd == nil || wd.SiteId <= 0 {
 		return nil
@@ -707,7 +711,7 @@ GROUP BY site_id ORDER BY MAX(id) DESC LIMIT 20`
 		}
 	}
 	return upsertOpenAdtyAnomalyDispositionTx(tx, adtyFundAnomalyItem{
-		Kind:       "partner_payout_overlap",
+		Kind:       adtyAnomalyKindPartnerPayoutOverlap,
 		Ref:        fmt.Sprintf("site:%d:wd:%d", wd.SiteId, wd.Id),
 		OrderRef:   fmt.Sprintf("WD-SITE-%d", wd.Id),
 		SiteID:     wd.SiteId,
@@ -931,7 +935,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if openRefunds > 0 {
 			return common.NewMessage("A margin refund request is already in progress")
 		}
-		if err := checkAdtySiteCloseBlockersTx(tx, site.Id); err != nil {
+		if err := checkAdtySiteCloseBlockersTx(tx, site.Id, adtyAnomalyKindPartnerPayoutOverlap); err != nil {
 			return err
 		}
 		if err := checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id); err != nil {
@@ -1066,7 +1070,8 @@ func checkAdtySiteMarginRefundPendingSettlementTx(tx *gorm.DB, siteID int) error
 
 // verifyAdtySiteMarginRefundPayoutTx re-validates that an archived full margin refund
 // still has zero settle holds, zero cross-bucket pending negative balance, zero open
-// close blockers, and zero pending/in-flight settlements before moving to paying/paid.
+// close blockers (a partner_payout_overlap risk hint is left to Root's judgement), and
+// zero pending/in-flight settlements before moving to paying/paid.
 // Callers must already hold AdtySite -> AdtyWithdrawal locks in canonical order.
 func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error {
 	if tx == nil || site == nil || site.Id <= 0 {
@@ -1092,7 +1097,7 @@ func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error
 	if negTotal.IsPositive() {
 		return common.NewMessage("Outstanding negative balance must be cleared before margin refund")
 	}
-	if err := checkAdtySiteCloseBlockersTx(tx, site.Id); err != nil {
+	if err := checkAdtySiteCloseBlockersTx(tx, site.Id, adtyAnomalyKindPartnerPayoutOverlap); err != nil {
 		return err
 	}
 	return checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id)
