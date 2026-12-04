@@ -31,6 +31,50 @@ func isAllowedAdtyOwnerRandomPasswordLength(length int) bool {
 	}
 }
 
+// CreateAdtySiteOwnerPasswordResetNoticeTx tells a site owner (archived owners
+// included) in the same transaction that Root changed the account password. The
+// notice never carries the password or the operator's identity, and it reuses the
+// customer password-reset alert business so clients render it the same way.
+func CreateAdtySiteOwnerPasswordResetNoticeTx(tx *gorm.DB, ownerUserID, operatorID int) error {
+	hasNoticeTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
+	if err != nil {
+		return err
+	}
+	if !hasNoticeTable {
+		return nil
+	}
+	// A notice aimed at an open site is also visible from that site's owner
+	// workspace; an archived owner only has the main-site inbox (site id 0).
+	openSiteIDs, err := adtyUserOwnedOpenSiteIDsWithDB(tx, ownerUserID)
+	if err != nil {
+		return err
+	}
+	targetSiteID := 0
+	if len(openSiteIDs) > 0 {
+		targetSiteID = openSiteIDs[0]
+	}
+	now := time.Now().Unix()
+	notice := model.AdtyNotificationPublication{
+		IssuerSiteId:   0,
+		PublisherId:    operatorID,
+		PublisherName:  "system",
+		Title:          "账号密码已被平台重置 / Your password was reset by the platform",
+		Content:        "您的站长账号密码已由平台管理员重置，原有登录会话与访问令牌均已失效。如非预期操作，请立即联系平台并开启两步验证。\n\nYour site owner account password was reset by a platform administrator. All previous sessions and access tokens have been revoked. If this was unexpected, contact the platform and enable 2FA immediately.",
+		Kind:           "system",
+		Audience:       "user",
+		TargetSiteId:   targetSiteID,
+		TargetSiteName: "user:" + strconv.Itoa(ownerUserID),
+		Business:       "security_password_reset",
+		Status:         "published",
+		Revision:       1,
+		PublishedAt:    now,
+		UpdatedAt:      now,
+		UpdatedBy:      operatorID,
+		ReadKey:        adtyNotificationVersion("root-owner-pw-reset:" + strconv.Itoa(ownerUserID) + ":" + common.GetUUID()),
+	}
+	return tx.Create(&notice).Error
+}
+
 // ResetAdtySiteCustomerPassword retains the legacy signature for internal callers
 // using a default audit reason; HTTP handlers must call ResetAdtySiteCustomerPasswordWithAudit.
 func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPassword string, random bool, length int) (targetUsername string, generatedPassword string, err error) {

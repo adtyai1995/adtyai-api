@@ -5,12 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,6 +109,137 @@ func TestRound2P1_05_AdminUserWriteRoutesRequireSessionAndStepUpUnconditionally(
 		assert.Contains(t, rec.Body.String(), "Staff passwords must contain between 15 and 128 characters.", tc.body)
 		assert.NotContains(t, rec.Body.String(), "SECURITY_PROOF", tc.body)
 	}
+}
+
+// 站长（含已归档站长）的密码只有 Root 能重置；普通管理员即使持有有效的二次验证也一律被拒，
+// Root 重置成功后站长会收到不含明文密码的站内通知。
+func TestRound2P1_OnlyRootResetsSiteOwnerPassword(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AuditIntent{}, &model.AuditLog{},
+		&model.UserSession{}, &model.UserAccessToken{}, &model.AuthzPolicy{}, &model.AuthFlow{}, &model.TwoFA{}, &model.AdtyNotificationPublication{}))
+	oldSecret := common.SessionSecret
+	common.SessionSecret = "round2-owner-password-session-secret-0123456789"
+	t.Cleanup(func() { common.SessionSecret = oldSecret })
+
+	passHash, err := common.HashAccountPassword("Round2OwnerPass123!")
+	require.NoError(t, err)
+	now := time.Now().Unix()
+	newActor := func(name string, role int) (model.User, string) {
+		user := model.User{Username: name, Password: passHash, Role: role, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+		require.NoError(t, db.Create(&user).Error)
+		sid := "sess-" + name
+		require.NoError(t, db.Create(&model.UserSession{
+			SID: sid, UserID: user.Id, Version: 1, UserAuthVersion: user.AuthVersion,
+			Status: model.UserSessionStatusActive, RefreshHash: strings.Repeat("a", 64), LoginMethod: "password",
+			CreatedAt: now, LastActiveAt: now, ExpiresAt: now + 3600,
+		}).Error)
+		return user, sid
+	}
+	root, rootSID := newActor("r2_pw_root", common.RoleRootUser)
+	admin, adminSID := newActor("r2_pw_admin", common.RoleAdminUser)
+	activeOwner := model.User{Username: "r2_pw_owner", Password: passHash, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	archivedOwner := model.User{Username: "r2_pw_archived", Password: passHash, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	customer := model.User{Username: "r2_pw_customer", Password: passHash, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	for _, u := range []*model.User{&activeOwner, &archivedOwner, &customer} {
+		require.NoError(t, db.Create(u).Error)
+	}
+	require.NoError(t, db.Create(&model.AdtySite{Id: 7101, OwnerUserId: activeOwner.Id, Subdomain: "r2pwact", Status: model.AdtySiteStatusActive}).Error)
+	require.NoError(t, db.Create(&model.AdtySite{Id: 7102, OwnerUserId: archivedOwner.Id, Subdomain: "r2pwarc", Status: model.AdtySiteStatusClosed}).Error)
+
+	// call 先按真实绑定拿到一次性二次验证凭据，再调用处理函数。
+	call := func(actor model.User, sid string, targetID int, resetPassword bool, body string) (*httptest.ResponseRecorder, map[string]any) {
+		action := ""
+		handler, method, path := gin.HandlerFunc(UpdateUser), http.MethodPut, "/api/user/"
+		if resetPassword {
+			action = service.AdminUserPasswordResetAction
+			handler, method, path = AdminResetUserPassword, http.MethodPost, "/api/user/"+strconv.Itoa(targetID)+"/reset-password"
+		}
+		payload, err := common.Marshal(service.AdminUserContext{UserID: targetID, Action: action})
+		require.NoError(t, err)
+		binding, err := service.BindVerificationOperation(service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: payload})
+		require.NoError(t, err)
+		identity := service.AuthIdentity{UserID: actor.Id, SessionID: sid, UserAuthVersion: actor.AuthVersion, SessionVersion: 1}
+		proof, err := service.CompleteSecurityVerification(identity, binding, service.VerificationMethodPassword)
+		require.NoError(t, err)
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("X-Security-Proof", proof.ProofToken)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(targetID)}}
+		c.Set("id", actor.Id)
+		c.Set("role", actor.Role)
+		c.Set("session_id", sid)
+		c.Set("auth_version", actor.AuthVersion)
+		c.Set("session_version", int64(1))
+		handler(c)
+		var resp map[string]any
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		return rec, resp
+	}
+	passwordOf := func(id int) string {
+		var u model.User
+		require.NoError(t, db.Select("password").First(&u, id).Error)
+		return u.Password
+	}
+	noticesOf := func(id int) []model.AdtyNotificationPublication {
+		var rows []model.AdtyNotificationPublication
+		require.NoError(t, db.Where("audience = ? AND target_site_name = ?", "user", "user:"+strconv.Itoa(id)).Find(&rows).Error)
+		return rows
+	}
+	updateBody := func(u model.User, extra string) string {
+		return `{"id":` + strconv.Itoa(u.Id) + `,"username":"` + u.Username + `"` + extra + `}`
+	}
+
+	// 1. 普通管理员重置站长密码（在营、已归档），或经 UpdateUser 带 password 改密：一律 403，密码不变，没有通知。
+	for _, owner := range []model.User{activeOwner, archivedOwner} {
+		before := passwordOf(owner.Id)
+		rec, resp := call(admin, adminSID, owner.Id, true, `{"random":true,"length":16}`)
+		assert.Equal(t, http.StatusForbidden, rec.Code, owner.Username)
+		assert.Equal(t, AdtyPermissionDeniedCode, resp["code"], owner.Username)
+		assert.NotContains(t, rec.Body.String(), "generated_password", owner.Username)
+
+		rec, resp = call(admin, adminSID, owner.Id, false, updateBody(owner, `,"password":"Round2NewOwnerPass456!"`))
+		assert.Equal(t, http.StatusForbidden, rec.Code, owner.Username)
+		assert.Equal(t, AdtyPermissionDeniedCode, resp["code"], owner.Username)
+
+		assert.Equal(t, before, passwordOf(owner.Id), owner.Username)
+		assert.Empty(t, noticesOf(owner.Id), owner.Username)
+	}
+
+	// 2. 不改密码的资料编辑不受影响；普通客户的密码仍可由管理员重置，且不产生站长通知。
+	rec, resp := call(admin, adminSID, activeOwner.Id, false, updateBody(activeOwner, `,"display_name":"Owner Edited"`))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, true, resp["success"])
+	rec, resp = call(admin, adminSID, customer.Id, true, `{"random":true,"length":16}`)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, true, resp["success"])
+	assert.Empty(t, noticesOf(customer.Id))
+
+	// 3. Root 仍可重置站长（在营、已归档）密码，站长各收到一条不含明文密码的通知。
+	for _, owner := range []model.User{activeOwner, archivedOwner} {
+		before := passwordOf(owner.Id)
+		rec, resp := call(root, rootSID, owner.Id, true, `{"random":true,"length":16}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		data, _ := resp["data"].(map[string]any)
+		generated, _ := data["generated_password"].(string)
+		require.NotEmpty(t, generated)
+		assert.NotEqual(t, before, passwordOf(owner.Id), owner.Username)
+
+		notices := noticesOf(owner.Id)
+		require.Len(t, notices, 1, owner.Username)
+		assert.Equal(t, "security_password_reset", notices[0].Business)
+		assert.NotContains(t, notices[0].Title+notices[0].Content, generated)
+	}
+
+	// 4. Root 经 UpdateUser 带 password 改站长密码同样通知站长。
+	before := passwordOf(archivedOwner.Id)
+	rec, resp = call(root, rootSID, archivedOwner.Id, false, updateBody(archivedOwner, `,"password":"Round2RootSetPass789!"`))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, true, resp["success"])
+	assert.NotEqual(t, before, passwordOf(archivedOwner.Id))
+	assert.Len(t, noticesOf(archivedOwner.Id), 2)
 }
 
 func TestRound2P1_07_08_MidjourneyTerminalStatusIrreversible(t *testing.T) {

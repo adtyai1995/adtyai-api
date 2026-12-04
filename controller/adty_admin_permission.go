@@ -67,6 +67,23 @@ func denyAdtyAdminAction(c *gin.Context) {
 	common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": AdtyPermissionDeniedCode})
 }
 
+// adtyGuardSiteOwnerPasswordChange 保证只有 Root 能改站长（含已归档站长）的密码：
+// 站长没开 2FA 时，谁能改密码谁就能登录其分站并提走收益。
+// ok=false 表示已写好响应（拒绝，或查询失败时按拒绝处理），调用方直接返回；
+// ok=true 时 isOwner 说明目标是否站长，Root 改完要据此通知站长。
+func adtyGuardSiteOwnerPasswordChange(c *gin.Context, targetUserID int) (isOwner bool, ok bool) {
+	isOwner, err := service.AdtyIsAnySiteOwnerStrict(targetUserID)
+	if err != nil {
+		common.ApiError(c, err)
+		return false, false
+	}
+	if isOwner && c.GetInt("role") != common.RoleRootUser {
+		denyAdtyAdminAction(c)
+		return true, false
+	}
+	return isOwner, true
+}
+
 // adtyAccessTokenMayManage applies token scopes that the single manage route
 // cannot express. A browser session has no access-token context and is unchanged.
 func adtyAccessTokenMayManage(c *gin.Context, action string) bool {

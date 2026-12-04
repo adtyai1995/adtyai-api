@@ -334,6 +334,13 @@ func UpdateUser(c *gin.Context) {
 		common.ApiErrorT(c, adtyStaffPasswordLengthMessage)
 		return
 	}
+	targetIsSiteOwner := false
+	if updatePassword {
+		var ok bool
+		if targetIsSiteOwner, ok = adtyGuardSiteOwnerPasswordChange(c, originUser.Id); !ok {
+			return
+		}
+	}
 	auditParams := map[string]any{
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
@@ -399,6 +406,11 @@ func UpdateUser(c *gin.Context) {
 		if updatePassword {
 			if _, err := model.DeleteUserAccessTokensWithTx(tx, updatedUser.Id); err != nil {
 				return err
+			}
+			if targetIsSiteOwner {
+				if err := service.CreateAdtySiteOwnerPasswordResetNoticeTx(tx, updatedUser.Id, c.GetInt("id")); err != nil {
+					return err
+				}
 			}
 		}
 		var before authz.PermissionsMap
@@ -515,6 +527,10 @@ func AdminResetUserPassword(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	targetIsSiteOwner, ok := adtyGuardSiteOwnerPasswordChange(c, originUser.Id)
+	if !ok {
+		return
+	}
 	if originUser.StaffSiteId > 0 && (body.Random && body.Length != 0 && body.Length < adtyStaffMinPasswordLength ||
 		!body.Random && utf8.RuneCountInString(body.Password) < adtyStaffMinPasswordLength) {
 		common.ApiErrorT(c, adtyStaffPasswordLengthMessage)
@@ -571,6 +587,11 @@ func AdminResetUserPassword(c *gin.Context) {
 			"password": hashedPassword,
 		}).Error; err != nil {
 			return err
+		}
+		if targetIsSiteOwner {
+			if err := service.CreateAdtySiteOwnerPasswordResetNoticeTx(tx, current.Id, c.GetInt("id")); err != nil {
+				return err
+			}
 		}
 		targetUsername = current.Username
 		targetEmail = current.Email
