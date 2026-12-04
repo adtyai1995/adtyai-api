@@ -155,6 +155,16 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 	var result *model.ReferralWithdrawal
 	var creditQuota int64
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// External withdrawals use the committed withdrawal settings, read under
+		// the same settings lock the save path takes before writing options.
+		if input.AccountType == model.ReferralWithdrawToUSDT || input.AccountType == model.ReferralWithdrawToAlipay {
+			if err := lockReferralSettingsTx(tx, true); err != nil {
+				return err
+			}
+			if err := LoadMainReferralWithdrawalOptions(tx, cfg); err != nil {
+				return err
+			}
+		}
 		// GAP-P1-01: Pre-lock options (CNY rate) BEFORE users -> referral_affiliates ->
 		// referral_commissions -> adty_accounts to follow canonical global lock order #1 -> #8.
 		var lockedCNYRate decimal.Decimal
@@ -164,15 +174,6 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			lockedCNYRate, lockedCNYUpdatedAt, rateErr = currentWithdrawCNYRateTx(tx, true)
 			if rateErr != nil {
 				return rateErr
-			}
-		}
-		if input.AccountType == model.ReferralWithdrawToUSDT {
-			// Coordinate with first insertion as well as updates of the schedule.
-			if err := lockReferralSettingsTx(tx, true); err != nil {
-				return err
-			}
-			if err := LoadMainReferralWithdrawalOptions(tx, cfg); err != nil {
-				return err
 			}
 		}
 		// R3-08: Acquire users(UserId) BEFORE referral affiliate/commission/account locks

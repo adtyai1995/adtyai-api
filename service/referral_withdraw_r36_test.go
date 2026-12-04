@@ -228,6 +228,19 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	if err != nil || balWd.Status != model.ReferralWithdrawalStatusPaid {
 		t.Fatalf("expected balance transfer to succeed when external methods disabled, got %v err=%v", balWd, err)
 	}
+
+	// 4. Another node still holds the old in-memory settings with Alipay enabled.
+	// rules/05 §2.2: submissions use the committed settings, so Alipay stays rejected.
+	require.NoError(t, model.ApplyOptionValues(map[string]string{
+		adty_setting.ReferralKeyWithdrawMethods:  `["alipay"]`,
+		"adty_referral_setting.min_withdraw_usd": "10",
+	}))
+	_, err = Referral.CreateWithdrawal(ReferralWithdrawalCreateInput{
+		UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToAlipay,
+		AccountName: "张三", AccountNo: "13800138000", ExpectedCNYRate: decimal.RequireFromString("7.2"),
+		IdempotencyKey: "wd-alipay-stale-node",
+	})
+	require.ErrorIs(t, err, ErrReferralWithdrawUnavailable)
 }
 
 func TestMainReferralNetworkFees(t *testing.T) {
