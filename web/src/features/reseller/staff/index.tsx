@@ -29,6 +29,7 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { LoginSessionsCard } from '@/features/security/components/login-sessions-card'
 import { TicketCenter } from '@/features/tickets/ticket-center'
 import { WalletLotProjectionLines } from '@/features/wallet/components/wallet-lot-projection'
 import { useAuthQuery } from '@/hooks/use-auth-query'
@@ -293,6 +294,9 @@ export function StaffWorkspace() {
                   onClose={() => setCustomerAction(null)}
                 />
               )}
+            {/* Staff cannot change passwords or use step-up, so this card only
+                offers session actions the server allows without it. */}
+            <LoginSessionsCard />
           </div>
         )}
       </SectionPageLayout.Content>
