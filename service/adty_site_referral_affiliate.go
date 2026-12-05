@@ -523,7 +523,7 @@ func loadSiteReferralAffiliateTx(tx *gorm.DB, siteID, userID int) (model.AdtySit
 }
 
 func isSiteReferralAffiliateWithdrawalBlockedTx(tx *gorm.DB, siteID, userID int) (bool, error) {
-	aff, found, err := loadSiteReferralAffiliateTx(tx, siteID, userID)
+	aff, found, _, err := lockSiteReferralAffiliateForRiskCheckTx(tx, siteID, userID)
 	if err != nil || !found {
 		return false, err
 	}

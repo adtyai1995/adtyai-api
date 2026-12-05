@@ -72,7 +72,14 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		credited = false
 		marginChangedSiteID = 0
-		// R1-045 global lock order: User -> ReferralCommission (id ASC) -> AdtySiteWallet -> AdtyCommissionOffset.
+		// Serialize with owner freezes and close migration before locking the user.
+		if peekSiteRow.SiteId > 0 {
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).Select("id").First(&site, peekSiteRow.SiteId).Error; err != nil {
+				return err
+			}
+		}
+		// AdtySite -> User -> ReferralAffiliate -> ReferralCommission -> wallets.
 		var inviter model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "role", "status").First(&inviter, inviterID).Error; err != nil {
 			return err
@@ -81,6 +88,10 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 			return common.NewMessage("This feature is only available to regular customer accounts")
 		}
 		if err := checkSiteReferralAccounting(tx, inviterID); err != nil {
+			return err
+		}
+		blocked, err := isSiteReferralAffiliateWithdrawalBlockedTx(tx, peekSiteRow.SiteId, inviterID)
+		if err != nil {
 			return err
 		}
 		var allRawRows []model.ReferralCommission
@@ -128,9 +139,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: inviterID}); err != nil {
 			return err
 		}
-		if blocked, blockErr := isSiteReferralAffiliateWithdrawalBlockedTx(tx, row.SiteId, inviterID); blockErr != nil {
-			return blockErr
-		} else if blocked {
+		if blocked {
 			return common.NewMessage("Withdrawals are paused for this account")
 		}
 		remaining := siteInviteCommissionFree(&row)

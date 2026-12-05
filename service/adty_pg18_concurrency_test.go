@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -29,6 +30,103 @@ func isPGDeadlockErr(err error) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "deadlock detected")
+}
+
+func TestAdtyPG18SiteInviteWithdrawalWaitsForAffiliateFreeze(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	for _, path := range []string{"cash", "balance", "convert"} {
+		t.Run(path, func(t *testing.T) {
+			owner, site := createR37SiteWithOwner(t, db, "freeze_"+path)
+			require.NoError(t, db.Model(&owner).Update("role", common.RoleAdminUser).Error)
+			inviter := createR37SiteCustomer(t, db, site.Id, "freeze_inviter_"+path)
+			invitee := createR37SiteCustomer(t, db, site.Id, "freeze_invitee_"+path)
+			require.NoError(t, SaveAdtyOwnerSiteMarketing(site.Id, owner.Id, AdtySiteMarketingUpdate{
+				MinUSD: strPtr("10"), FeeUSD: strPtr("0"), WithdrawMethods: strSlicePtr([]string{"usdt"}),
+				WithdrawUSDTNetworks: strSlicePtr([]string{"TRC20"}),
+			}))
+			require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+				Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+				Updates(map[string]any{"balance": 100, "frozen_usd": 100}).Error)
+			comm := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
+				SiteId: site.Id, InviterId: inviter.Id, InviteeId: invitee.Id, TradeNo: "freeze-" + path,
+				AmountUSD: decimal.NewFromInt(100), CoveredUSD: decimal.NewFromInt(100),
+				EarningsHoldUSD: decimal.NewFromInt(100), Status: model.AdtySiteCommissionAvailable, AvailableAt: 1,
+			})
+			require.NoError(t, db.Create(&comm).Error)
+			aff := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{
+				SiteId: site.Id, UserId: inviter.Id, Status: model.AdtySiteAffiliateStatusApproved,
+				SettlementEnabled: true, WithdrawalEnabled: true,
+			})
+			require.NoError(t, db.Create(&aff).Error)
+			quote, err := QuoteAdtySiteInviteWithdrawal(inviter.Id, site.Id, decimal.NewFromInt(20), "usdt", "TRC20")
+			require.NoError(t, err)
+
+			// Pause at the database boundary used by the owner's freeze operation:
+			// the site and affiliate are locked, and the new flag is not committed yet.
+			freeze := db.Begin()
+			require.NoError(t, freeze.Error)
+			t.Cleanup(func() { _ = freeze.Rollback().Error })
+			var lockedSite model.AdtySite
+			require.NoError(t, model.AdtyLockForUpdate(freeze).First(&lockedSite, site.Id).Error)
+			require.NoError(t, freeze.Model(&aff).Update("withdrawal_enabled", false).Error)
+			var freezePID int
+			require.NoError(t, freeze.Raw("SELECT pg_backend_pid()").Scan(&freezePID).Error)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			model.DB = db.WithContext(ctx)
+			t.Cleanup(func() { model.DB = db })
+			done := make(chan error, 1)
+			go func() {
+				if path == "convert" {
+					done <- ConvertAdtySiteInviteCommission(inviter.Id, int64(comm.Id), decimal.NewFromInt(20), "freeze-convert")
+					return
+				}
+				input := AdtySiteInviteWithdrawalInput{
+					UserID: inviter.Id, SiteID: site.Id, Amount: decimal.NewFromInt(20),
+					Method: "balance", IdempotencyKey: "freeze-" + path,
+				}
+				if path == "cash" {
+					input.Method, input.Network = "usdt", "TRC20"
+					input.AccountNo = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE"
+					input.ExpectedQuoteID, input.RequireQuote = quote.QuoteID, true
+				}
+				_, err := CreateAdtySiteInviteWithdrawal(input)
+				done <- err
+			}()
+			finished := false
+			var result, observationErr error
+			require.Eventually(t, func() bool {
+				select {
+				case result = <-done:
+					finished = true
+					return true
+				default:
+				}
+				var blocked int64
+				observationErr = db.Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", freezePID).Scan(&blocked).Error
+				return observationErr != nil || blocked > 0
+			}, 5*time.Second, 10*time.Millisecond, "withdrawal must wait for the in-flight owner change")
+			require.NoError(t, observationErr)
+			require.NoError(t, freeze.Commit().Error)
+			if !finished {
+				select {
+				case result = <-done:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			require.ErrorContains(t, result, "Withdrawals are paused")
+			var withdrawals int64
+			require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Where("user_id = ?", inviter.Id).Count(&withdrawals).Error)
+			assert.Zero(t, withdrawals)
+			var user model.User
+			require.NoError(t, db.First(&user, inviter.Id).Error)
+			assert.Equal(t, inviter.Quota, user.Quota)
+			require.NoError(t, db.First(&comm, comm.Id).Error)
+			assert.True(t, comm.ConvertedUSD.IsZero())
+		})
+	}
 }
 
 func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {

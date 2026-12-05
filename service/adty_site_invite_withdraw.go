@@ -60,11 +60,26 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		SiteId: input.SiteID, UserId: input.UserID, RequestedUSD: amount, AmountUSD: amount, NetUSD: amount,
 		Method: method, Status: model.AdtySiteInviteWithdrawPending, IdempotencyKey: key,
 	}
+	// Resolve only the lock target here; recheck the live user inside the transaction.
+	sourceSiteID := input.SiteID
+	if sourceSiteID == 0 {
+		var user model.User
+		if err := model.DB.Select("site_id").First(&user, input.UserID).Error; err != nil {
+			return nil, err
+		}
+		sourceSiteID = user.SiteId
+	}
 	var credit int
 	marginChangedSiteID := 0
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		credit = 0
 		marginChangedSiteID = 0
+		if sourceSiteID > 0 {
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).Select("id").First(&site, sourceSiteID).Error; err != nil {
+				return err
+			}
+		}
 		var user model.User
 		if err := model.AdtyLockForUpdate(tx).Select("id", "site_id", "staff_site_id", "role", "status").First(&user, input.UserID).Error; err != nil {
 			return err
@@ -77,6 +92,9 @@ func CreateAdtySiteInviteWithdrawal(input AdtySiteInviteWithdrawalInput) (*model
 		}
 		if input.SiteID == 0 {
 			input.SiteID = user.SiteId
+			if input.SiteID != sourceSiteID {
+				return common.NewMessage("No permission to perform this action")
+			}
 		}
 		var existingRaw model.AdtyWithdrawal
 		var lookup *gorm.DB
