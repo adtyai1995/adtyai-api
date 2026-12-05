@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -895,8 +896,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 
-	modelName := service.CovertMjpActionToModelName(midjRequest.Action)
-
 	priceData, err := helper.ModelPriceHelperPerCall(c, relayInfo)
 	if err != nil {
 		return &dto.MidjourneyResponse{
@@ -952,6 +951,21 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	if err != nil {
 		if consumeQuota && priceData.Quota > 0 && isAmbiguousMidjourneySubmitError(midjResponseWithStatus, err) {
 			upstreamAcceptedBillable = true
+			midjourneyTask.Code = midjResponseWithStatus.Response.Code
+			midjourneyTask.Description = midjResponseWithStatus.Response.Description
+			midjourneyTask.Status, midjourneyTask.Progress = "AMBIGUOUS", "100%"
+			midjourneyTask.FailReason = "ambiguous_upstream_submit"
+			if insertErr := midjourneyTask.Insert(); insertErr != nil {
+				return &dto.MidjourneyResponse{Code: 4, Description: "insert_midjourney_task_failed"}
+			}
+			var settleErr error
+			billingApplied, settleErr = service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
+			if settleErr != nil {
+				common.SysLog(common.LogText("error settling Midjourney quota: %s", settleErr.Error()))
+			}
+			if billingApplied {
+				recordMidjourneyCharge(c, relayInfo, midjourneyTask, priceData)
+			}
 		}
 		return &midjResponseWithStatus.Response
 	}
@@ -1060,28 +1074,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		service.MarkRequestPolicySuccess(c, nil)
 	}
 	if billingApplied {
-		billingChannelId := midjourneyTask.GetBillingChannelId()
-		tokenName := c.GetString("token_name")
-		logContent := []*common.Message{common.NewMessage("Model fixed price {{model_price}}, group ratio {{group_ratio}}, action {{action}}, ID {{id}}", map[string]any{
-			"model_price": fmt.Sprintf("%.2f", priceData.ModelPrice),
-			"group_ratio": fmt.Sprintf("%.2f", priceData.GroupRatioInfo.GroupRatio),
-			"action":      midjRequest.Action,
-			"id":          midjResponse.Result,
-		})}
-		other := service.GenerateMjOtherInfo(relayInfo, priceData)
-		service.AppendRelayLogAdminInfo(c, relayInfo, other)
-		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     relayInfo.UsingGroup,
-			Other:     other,
-		})
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
+		recordMidjourneyCharge(c, relayInfo, midjourneyTask, priceData)
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
@@ -1105,6 +1098,30 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		logger.LogError(c, common.LogText("midjourney close response body failed: %s", closeErr.Error()))
 	}
 	return nil
+}
+
+func recordMidjourneyCharge(c *gin.Context, info *relaycommon.RelayInfo, task *model.Midjourney, price hosttypes.PriceData) {
+	channelID := task.GetBillingChannelId()
+	content := []*common.Message{common.NewMessage("Model fixed price {{model_price}}, group ratio {{group_ratio}}, action {{action}}, ID {{id}}", map[string]any{
+		"model_price": fmt.Sprintf("%.2f", price.ModelPrice),
+		"group_ratio": fmt.Sprintf("%.2f", price.GroupRatioInfo.GroupRatio),
+		"action":      task.Action,
+		"id":          task.MjId,
+	})}
+	other := service.GenerateMjOtherInfo(info, price)
+	service.AppendRelayLogAdminInfo(c, info, other)
+	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
+		ChannelId: channelID,
+		ModelName: service.CovertMjpActionToModelName(task.Action),
+		TokenName: c.GetString("token_name"),
+		Quota:     task.Quota,
+		Content:   content,
+		TokenId:   task.TokenId,
+		Group:     info.UsingGroup,
+		Other:     other,
+	})
+	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, task.Quota)
+	model.UpdateChannelUsedQuota(channelID, task.Quota)
 }
 
 type taskChangeParams struct {

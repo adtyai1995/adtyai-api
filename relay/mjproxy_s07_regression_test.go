@@ -1,15 +1,21 @@
 package relay
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -17,9 +23,118 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestMidjourneyAmbiguousSubmitPersistsTaskAndCharge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var dialector gorm.Dialector = sqlite.Open("file:" + t.Name() + "?mode=memory&cache=shared")
+	if dsn := os.Getenv("ADTY_TEST_PG_DSN"); dsn != "" {
+		base, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		require.NoError(t, err)
+		sqlBase, err := base.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlBase.Close() })
+		var version int
+		require.NoError(t, base.Raw("SHOW server_version_num").Scan(&version).Error)
+		require.GreaterOrEqual(t, version, 180000)
+		require.Less(t, version, 190000)
+		schema := fmt.Sprintf("adty_mj_submit_%d", time.Now().UnixNano())
+		require.NoError(t, base.Exec("CREATE SCHEMA "+schema).Error)
+		t.Cleanup(func() { _ = base.Exec("DROP SCHEMA " + schema + " CASCADE").Error })
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		dialector = postgres.Open(dsn + sep + "search_path=" + schema)
+	}
+	db, err := gorm.Open(dialector, &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldMemory := common.RedisEnabled, common.MemoryCacheEnabled
+	oldLog, oldBatch := common.LogConsumeEnabled, common.BatchUpdateEnabled
+	model.DB, model.LOG_DB = db, db
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	common.LogConsumeEnabled, common.BatchUpdateEnabled = true, false
+	if dialector.Name() == "postgres" {
+		common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+	}
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+		common.RedisEnabled, common.MemoryCacheEnabled = oldRedis, oldMemory
+		common.LogConsumeEnabled, common.BatchUpdateEnabled = oldLog, oldBatch
+	})
+	require.NoError(t, db.AutoMigrate(
+		&model.Option{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.Log{},
+		&model.BillingOperation{}, &model.AdtyFundBatch{}, &model.AdtyFundAllocation{}, &model.AdtyBalanceLedger{},
+		&model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyOperatingPrincipalEvent{}, &model.PaymentOrder{},
+		&model.AdtySite{}, &model.AdtySiteCustomer{}, &model.AdtySiteEarningEvent{}, &model.AdtyAnomalyDisposition{},
+	))
+	user := model.User{Username: "ambiguous_mj", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 1_000_000}
+	require.NoError(t, db.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "mj-test-key", Status: common.TokenStatusEnabled, RemainQuota: 1_000_000}
+	require.NoError(t, db.Create(&token).Error)
+	channel := model.Channel{Type: constant.ChannelTypeMidjourney, Name: "mj-test", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, model.CreateAdtyFundBatchesWithSiteTx(db, user.Id, model.AdtyFundBatchSiteID(0), "mj-test-funds", 1_000_000, 0))
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"code":1`)
+	}))
+	defer upstream.Close()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"cat"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("base_url", upstream.URL)
+	c.Set("channel_id", channel.Id)
+	c.Set("token_name", "mj-test")
+	c.Set("username", user.Username)
+	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMidjourney)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, appdto.ChannelSettings{})
+	info := &relaycommon.RelayInfo{
+		UserId: user.Id, TokenId: token.Id, OriginModelName: "mj_imagine", UsingGroup: "default",
+		RelayMode: relayconstant.RelayModeMidjourneyImagine, StartTime: time.Now(),
+	}
+	response := RelayMidjourneySubmit(c, info)
+	require.NotNil(t, response)
+	assert.Equal(t, "read_response_body_failed", response.Description)
+	assert.Equal(t, int32(1), calls.Load())
+	var tasks []model.Task
+	require.NoError(t, db.Where("platform = ? AND user_id = ?", constant.TaskPlatformMidjourney, user.Id).Find(&tasks).Error)
+	require.Len(t, tasks, 1, "an ambiguous charge must retain its task for manual reconciliation")
+	assert.Equal(t, model.TaskStatus("AMBIGUOUS"), tasks[0].Status)
+	assert.Equal(t, "100%", tasks[0].Progress)
+	assert.Equal(t, "ambiguous_upstream_submit", tasks[0].FailReason)
+	assert.Empty(t, model.GetAllUnFinishTasks())
+	assert.False(t, model.HasUnfinishedMidjourneyTasks())
+	var operations []model.BillingOperation
+	require.NoError(t, db.Where("user_id = ?", user.Id).Find(&operations).Error)
+	require.Len(t, operations, 1)
+	assert.Equal(t, model.BillingSettled, operations[0].State)
+	assert.Equal(t, int64(tasks[0].ID), operations[0].ReferenceId)
+	assert.Equal(t, 50_000, operations[0].AppliedQuota)
+	var logs []model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, 50_000, logs[0].Quota)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 950_000, user.Quota)
+}
 
 func TestShouldSkipMidjourneyQuota_RequiresActionOriginMode(t *testing.T) {
 	cases := []struct {
