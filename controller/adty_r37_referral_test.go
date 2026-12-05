@@ -343,6 +343,34 @@ func TestR37MainSiteUpdateReferralAffiliateRateOverrideAndClear(t *testing.T) {
 	assert.Equal(t, "restore default", logs[2].Reason)
 }
 
+func TestReferralAffiliateAdjustmentRequiresRoot(t *testing.T) {
+	db, admin, target, aff := setupR37ControllerTestDB(t)
+	admin.Role = common.RoleAdminUser
+	require.NoError(t, db.Model(&admin).Update("role", admin.Role).Error)
+	code, response := invokeUpdateReferralAffiliate(t, admin, target.Id,
+		`{"action":"adjust","amount":"5","reason":"manual correction","idempotency_key":"root-only-adjust"}`)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.False(t, response.Success)
+	account, err := model.FindReferralCommissionAccount(db, aff.Id)
+	require.NoError(t, err)
+	require.NotNil(t, account)
+	assert.Equal(t, "100", account.AvailableAmount.String())
+
+	// Other authorized affiliate controls remain available to an administrator.
+	code, response = invokeUpdateReferralAffiliate(t, admin, target.Id, `{"action":"freeze_withdrawal","reason":"review"}`)
+	assert.Equal(t, http.StatusOK, code)
+	assert.True(t, response.Success, response.Message)
+	admin.Role = common.RoleRootUser
+	require.NoError(t, db.Model(&admin).Update("role", admin.Role).Error)
+	code, response = invokeUpdateReferralAffiliate(t, admin, target.Id,
+		`{"action":"adjust","amount":"5","reason":"manual correction","idempotency_key":"root-only-adjust"}`)
+	assert.Equal(t, http.StatusOK, code)
+	assert.True(t, response.Success, response.Message)
+	account, err = model.FindReferralCommissionAccount(db, aff.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "105", account.AvailableAmount.String())
+}
+
 func TestR37MainSiteUpdateReferralAffiliateRejectsInvalidRates(t *testing.T) {
 	db, admin, target, aff := setupR37ControllerTestDB(t)
 

@@ -471,6 +471,10 @@ func UpdateReferralAffiliate(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if body.Action == "adjust" && c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("affiliate.update", int64(userID))) == nil {
 		return
 	}
