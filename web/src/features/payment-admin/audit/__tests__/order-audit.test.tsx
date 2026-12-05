@@ -29,7 +29,10 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { RechargeAudit } from '..'
 import { GiftFulfillmentsPanel } from '../components/gift-fulfillments-panel'
 import { OrderDetailDialog } from '../components/order-detail-dialog'
 import { OrderTraceTable } from '../components/order-trace-table'
@@ -211,8 +214,62 @@ describe('Order audit details and payment reviews', () => {
 
   afterEach(() => {
     cleanup()
+    useAuthStore.getState().auth.reset()
     vi.clearAllMocks()
   })
+
+  it.each([
+    { role: ROLE.ADMIN, ownerMode: false, canReview: false },
+    { role: ROLE.SUPER_ADMIN, ownerMode: false, canReview: true },
+    { role: ROLE.SUPER_ADMIN, ownerMode: true, canReview: false },
+  ])(
+    'requests site earning reviews only for the Root finance workspace (role=$role, owner=$ownerMode)',
+    async ({ role, ownerMode, canReview }) => {
+      useAuthStore.getState().auth.setUser({
+        id: 80,
+        username: 'finance-reader',
+        role,
+        permissions: {
+          admin_permissions: {
+            adty_finance: { read: true, manual_credit: true },
+          },
+        },
+      })
+      getAdminGiftFulfillmentsMock.mockResolvedValue({ items: [], total: 0 })
+      const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+        data: {
+          success: true,
+          data: url.endsWith('/summary')
+            ? { orders: 0, credited_usd: '0', bonus_usd: '0', site_options: [] }
+            : { items: [], total: 0, page: 1, page_size: 20 },
+        },
+      }))
+      try {
+        renderWithQuery(<RechargeAudit ownerMode={ownerMode} />)
+        await waitFor(() => {
+          expect(get).toHaveBeenCalledWith(
+            ownerMode
+              ? '/api/adty/site/orders'
+              : '/api/user/admin/finance/recharge-audit',
+            expect.anything()
+          )
+        })
+
+        expect(
+          get.mock.calls.some(
+            ([url]) => url === '/api/user/admin/finance/site-earning-reviews'
+          )
+        ).toBe(canReview)
+        expect(
+          screen.queryByRole('heading', {
+            name: 'Site earnings needing review',
+          }) !== null
+        ).toBe(canReview)
+      } finally {
+        get.mockRestore()
+      }
+    }
+  )
 
   it('formats identities via formatUserIdentity across GiftFulfillmentsPanel, OrderTraceTable, and PaymentOrphanReviewDialog', async () => {
     getAdminGiftFulfillmentsMock.mockResolvedValue({

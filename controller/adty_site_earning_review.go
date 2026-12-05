@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,8 +18,12 @@ type adtySiteEarningReviewItem struct {
 }
 
 // GetAdtySiteEarningReviews exposes unresolved historical task adjustments to
-// finance. The original site and stable task root remain visible after transfer.
+// Root. The original site and stable task root remain visible after transfer.
 func GetAdtySiteEarningReviews(c *gin.Context) {
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+		return
+	}
 	page := common.GetPageQuery(c)
 	query := model.DB.Model(&model.AdtySiteEarningEvent{}).Where("review_status = ?", model.AdtyEarningNeedsReview)
 	var total int64
@@ -50,6 +55,10 @@ func GetAdtySiteEarningReviews(c *gin.Context) {
 // ReviewAdtySiteEarning resolves an original charge's disposition, rather than
 // treating each refund or adjustment as an independent finance decision.
 func ReviewAdtySiteEarning(c *gin.Context) {
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
+		return
+	}
 	var body struct {
 		OperationKey   string `json:"operation_key"`
 		OriginalCharge string `json:"original_charge"`

@@ -365,8 +365,8 @@ func registerAdtyFinanceRoutes(apiRouter *gin.RouterGroup) {
 	handlePermissionRoute(finance, http.MethodGet, "/payment-orphans", authz.AdtyFinanceRead, controller.GetPaymentOrphans)
 	handleSessionPermissionRoute(finance, http.MethodPost, "/payment-orphans/:id/credit", authz.AdtyFinanceManualCredit, controller.CreditPaymentOrphan)
 	handleSessionPermissionRoute(finance, http.MethodPost, "/payment-orphans/:id/resolve", authz.AdtyFinanceManualCredit, controller.ResolvePaymentOrphan)
-	handlePermissionRoute(finance, http.MethodGet, "/site-earning-reviews", authz.AdtyFinanceRead, controller.GetAdtySiteEarningReviews)
-	handleSessionPermissionRoute(finance, http.MethodPost, "/site-earning-reviews/resolve", authz.AdtyFinanceManualCredit, controller.ReviewAdtySiteEarning)
+	handlePermissionRoute(finance, http.MethodGet, "/site-earning-reviews", authz.AdtyFinanceRead, middleware.RootAuth(), controller.GetAdtySiteEarningReviews)
+	handleSessionPermissionRoute(finance, http.MethodPost, "/site-earning-reviews/resolve", authz.AdtyFinanceManualCredit, middleware.RootAuth(), controller.ReviewAdtySiteEarning)
 
 	topup := apiRouter.Group("/adty/admin/topup", middleware.AdminAuth())
 	handleSessionPermissionRoute(topup, http.MethodPost, "/:trade_no/query", authz.AdtyFinanceManualCredit, controller.QueryAdtyTopUp)

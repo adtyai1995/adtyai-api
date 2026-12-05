@@ -3,16 +3,34 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSiteEarningReviewRejectsOrdinaryFinanceBeforeReadingOrWriting(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtySiteEarningEvent{}))
+	for _, handler := range []gin.HandlerFunc{GetAdtySiteEarningReviews, ReviewAdtySiteEarning} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("id", 15)
+		c.Set("role", common.RoleAdminUser)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"operation_key":"held","original_charge":"released","reason":"verified"}`))
+		handler(c)
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	}
+	_, _, err := service.ReviewAdtySiteEarningRootWithAuditForActor("held", 15, common.RoleAdminUser, false, model.AdtyEarningOriginalReleased, "verified")
+	assert.ErrorIs(t, err, model.ErrUserQuotaPermission)
+}
 
 func TestAdminFinanceUnifiedOrdersRemovesStaffAdjustmentAndSurfacesLegacyStaffBalance(t *testing.T) {
 	db := setupEpayLifecycleTestDB(t)

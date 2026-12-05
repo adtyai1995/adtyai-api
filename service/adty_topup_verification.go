@@ -247,6 +247,7 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 	switch scope {
 	case VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtySiteEarningReview,
 		VerificationScopeAdtyAdminDataRetention,
 		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminPartnerLeadApprove,

@@ -581,7 +581,7 @@ export function RechargeAudit(props: {
         </div>
 
         {!props.ownerMode && <PaymentOrphanPanel canCredit={canComplete} />}
-        {!props.ownerMode && (
+        {!props.ownerMode && user?.role === ROLE.SUPER_ADMIN && (
           <SiteEarningReviewPanel canResolve={canComplete} />
         )}
         {!props.ownerMode && user?.role === ROLE.SUPER_ADMIN && (

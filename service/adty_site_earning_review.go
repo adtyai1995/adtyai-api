@@ -11,6 +11,9 @@ import (
 )
 
 func ReviewAdtySiteEarningRootWithAuditForActor(operationKey string, adminId, actorRole int, denyAdminTarget bool, decision, reason string) (string, bool, error) {
+	if actorRole != common.RoleRootUser || denyAdminTarget {
+		return "", false, model.ErrUserQuotaPermission
+	}
 	if adminId <= 0 || strings.TrimSpace(reason) == "" ||
 		(decision != model.AdtyEarningOriginalReleased && decision != model.AdtyEarningOriginalSkipped) {
 		return "", false, common.NewMessage("Invalid parameters")
