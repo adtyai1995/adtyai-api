@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 )
 
@@ -16,6 +17,7 @@ const (
 	VerificationScopeAdtyPaymentOrphanResolve    = "adty.payment_orphan.resolve"
 	VerificationScopeAdtyTopUpQuery              = "adty.topup.query"
 	VerificationScopeAdtySiteEarningReview       = "adty.site_earning.review"
+	VerificationScopeTaskBillingResolve          = "adty.admin.task_billing_resolve"
 	VerificationScopeAdtyGiftFulfillmentReview   = "adty.gift_fulfillment.review"
 	VerificationScopeAdtyAdminSiteMargin         = "adty.admin.site_margin"
 	VerificationScopeAdtyAdminSiteMarginDebit    = "adty.admin.site_margin_debit"
@@ -248,6 +250,7 @@ func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 	switch scope {
 	case VerificationScopeAdtyEpayChannelWrite,
 		VerificationScopeAdtySiteEarningReview,
+		VerificationScopeTaskBillingResolve,
 		VerificationScopeAdtyAdminDataRetention,
 		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminPartnerLeadApprove,
@@ -308,6 +311,21 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 // for BindVerificationOperation.
 func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, raw common.RawMessage) (any, bool) {
 	switch scope {
+	case VerificationScopeTaskBillingResolve:
+		var context model.TaskBillingResolutionRequest
+		if len(fields) != 8 || common.Unmarshal(raw, &context) != nil {
+			return nil, false
+		}
+		for _, field := range []string{"task_id", "operation_key", "decision", "final_quota", "reason", "evidence", "expected_fingerprint", "idempotency_key"} {
+			if fields[field] == nil || isJSONNullRaw(fields[field]) {
+				return nil, false
+			}
+		}
+		context.Reason, context.Evidence, context.IdempotencyKey = strings.TrimSpace(context.Reason), strings.TrimSpace(context.Evidence), strings.TrimSpace(context.IdempotencyKey)
+		if !validTaskBillingResolutionRequest(context) {
+			return nil, false
+		}
+		return context, true
 	case VerificationScopeAdtyTopUpManualComplete:
 		var context AdtyTopUpManualCompleteContext
 		if len(fields) != 3 || fields["trade_no"] == nil || fields["proof"] == nil || fields["note"] == nil || common.Unmarshal(raw, &context) != nil {
@@ -937,6 +955,11 @@ func AdtySiteEarningReviewOperation(operationKey, originalCharge, reason string)
 		Reason:         strings.TrimSpace(reason),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtySiteEarningReview, Context: payload}
+}
+
+func TaskBillingResolveOperation(request model.TaskBillingResolutionRequest) VerificationOperation {
+	payload, _ := common.Marshal(request)
+	return VerificationOperation{Scope: VerificationScopeTaskBillingResolve, Context: payload}
 }
 
 // AdtyGiftFulfillmentReviewOperation builds the step-up operation for reviewing

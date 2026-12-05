@@ -61,6 +61,7 @@ import {
 } from './components/order-payment-dialogs'
 import { PaymentOrphanPanel } from './components/payment-orphan-panel'
 import { SiteEarningReviewPanel } from './components/site-earning-review-panel'
+import { TaskBillingReviewPanel } from './components/task-billing-review-panel'
 import {
   traceLabelKey,
   unifiedOrderLabelKey,
@@ -583,6 +584,9 @@ export function RechargeAudit(props: {
         {!props.ownerMode && <PaymentOrphanPanel canCredit={canComplete} />}
         {!props.ownerMode && user?.role === ROLE.SUPER_ADMIN && (
           <SiteEarningReviewPanel canResolve={canComplete} />
+        )}
+        {!props.ownerMode && user?.role === ROLE.SUPER_ADMIN && (
+          <TaskBillingReviewPanel />
         )}
         {!props.ownerMode && user?.role === ROLE.SUPER_ADMIN && (
           <GiftFulfillmentsPanel />

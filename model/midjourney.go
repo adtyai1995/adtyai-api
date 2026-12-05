@@ -252,6 +252,11 @@ func GetByMJIds(userId int, mjIds []string) ([]*Midjourney, error) {
 
 func (midjourney *Midjourney) Insert() error {
 	return DB.Transaction(func(tx *gorm.DB) error {
+		if midjourney.BillingOperationKey != "" {
+			if _, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: midjourney.BillingOperationKey}); err != nil {
+				return err
+			}
+		}
 		if midjourney.BillingSiteId > 0 {
 			owner, err := CurrentAdtySiteFinancialOwnerTx(tx, midjourney.BillingSiteId)
 			if err != nil {
@@ -310,7 +315,7 @@ func (midjourney *Midjourney) Insert() error {
 
 func (midjourney *Midjourney) Update() error {
 	row := midjourneyToTask(midjourney)
-	return DB.Save(&row).Error
+	return TaskWithoutBillingResolution(DB.Model(&row)).Select("*").Updates(&row).Error
 }
 
 func (midjourney *Midjourney) GetBillingChannelId() int {
@@ -332,7 +337,7 @@ func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) 
 		midjourney.BillingPending = true
 	}
 	row := midjourneyToTask(midjourney)
-	result := DB.Model(&Task{}).
+	result := TaskWithoutBillingResolution(DB.Model(&Task{})).
 		Where("id = ? AND platform = ? AND status = ? AND status NOT IN ?",
 			row.ID, constant.TaskPlatformMidjourney, fromStatus, []string{"SUCCESS", "FAILURE"}).
 		Updates(map[string]any{
@@ -361,7 +366,7 @@ func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) 
 // UpdateMidjourneyBillingConflict stamps a billing conflict on a Midjourney task
 // row inside tasks and clears billing_pending so recovery never starves healthy tasks.
 func UpdateMidjourneyBillingConflict(id int, failReason string) error {
-	return DB.Model(&Task{}).
+	return TaskWithoutBillingResolution(DB.Model(&Task{})).
 		Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).
 		Updates(map[string]any{"billing_pending": false, "fail_reason": failReason}).Error
 }
@@ -373,6 +378,9 @@ func RepairMidjourneyBillingState(id int, quota, tokenId, billingTokenQuota int)
 		var row Task
 		if err := lockForUpdate(tx).Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).First(&row).Error; err != nil {
 			return err
+		}
+		if row.BillingResolution.Data != nil {
+			return nil
 		}
 		if row.PrivateData.MidjourneyBilling == nil {
 			row.PrivateData.MidjourneyBilling = &MidjourneyBillingPrivateData{}
@@ -391,7 +399,7 @@ func RepairMidjourneyBillingState(id int, quota, tokenId, billingTokenQuota int)
 
 // ClearMidjourneyBillingPending clears billing_pending on a Midjourney task row.
 func ClearMidjourneyBillingPending(ctx context.Context, id int64) error {
-	return DB.WithContext(ctx).Model(&Task{}).
+	return TaskWithoutBillingResolution(DB.WithContext(ctx).Model(&Task{})).
 		Where("id = ? AND platform = ?", id, constant.TaskPlatformMidjourney).
 		Update("billing_pending", false).Error
 }

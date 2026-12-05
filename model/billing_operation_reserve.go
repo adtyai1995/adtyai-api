@@ -341,6 +341,13 @@ func QueueBillingSettlement(key string, target int, refund bool, streamQuota ...
 		return ErrBillingOperationConflict
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		task, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: key})
+		if err != nil {
+			return err
+		}
+		if task != nil && task.BillingResolution.Data != nil {
+			return ErrBillingOperationConflict
+		}
 		var row BillingOperation
 		if err := lockForUpdate(tx).Where("operation_key = ?", key).First(&row).Error; err != nil {
 			return err
@@ -411,6 +418,10 @@ func QueueDirectBillingDelta(spec BillingOperation, delta int) error {
 // QueueTaskBillingOperation preserves the final target and normalized pricing
 // snapshot independently of optional logs. The task row is re-read on apply.
 func QueueTaskBillingOperation(task *Task, target int, refund bool) (string, error) {
+	return QueueTaskBillingOperationTx(DB, task, target, refund)
+}
+
+func QueueTaskBillingOperationTx(db *gorm.DB, task *Task, target int, refund bool) (string, error) {
 	if task == nil || task.ID == 0 || target < 0 {
 		return "", ErrBillingOperationConflict
 	}
@@ -433,7 +444,14 @@ func QueueTaskBillingOperation(task *Task, target int, refund bool) (string, err
 			row.PriceSnapshot = encoded
 		}
 	}
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{TaskID: task.ID})
+		if err != nil {
+			return err
+		}
+		if current.BillingResolution.Data != nil {
+			return ErrBillingOperationConflict
+		}
 		if err := freezeBillingPayerTx(tx, &row, false); err != nil {
 			return err
 		}
@@ -458,6 +476,10 @@ func QueueTaskBillingOperation(task *Task, target int, refund bool) (string, err
 }
 
 func QueueMidjourneyBillingOperation(task *Midjourney, refund bool) (string, error) {
+	return QueueMidjourneyBillingOperationTx(DB, task, refund)
+}
+
+func QueueMidjourneyBillingOperationTx(db *gorm.DB, task *Midjourney, refund bool) (string, error) {
 	if task == nil || task.Id == 0 {
 		return "", ErrBillingOperationConflict
 	}
@@ -473,7 +495,14 @@ func QueueMidjourneyBillingOperation(task *Midjourney, refund bool) (string, err
 		EarningRootKey: task.BillingOperationKey, PriceSnapshot: task.BillingPriceSnapshot,
 		PayerKind: task.BillingPayerKind, PayerTeamId: task.BillingPayerTeamId}
 	row.SiteOwnerUserId = task.BillingSiteOwnerUserId
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		current, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{TaskID: int64(task.Id)})
+		if err != nil {
+			return err
+		}
+		if current.BillingResolution.Data != nil {
+			return ErrBillingOperationConflict
+		}
 		if !refund {
 			var existing []BillingOperation
 			if err := lockForUpdate(tx).Where("operation_key = ?", key).Limit(1).Find(&existing).Error; err != nil {

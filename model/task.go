@@ -74,6 +74,8 @@ type Task struct {
 	Data                  json.RawMessage `json:"data" gorm:"type:json"`
 	BillingPending        bool            `json:"-" gorm:"not null"`
 	BillingInitialPending bool            `json:"-" gorm:"not null"`
+	// Read-only to normal task updates; only an atomic human settlement writes it.
+	BillingResolution AdtyJSONObject[TaskBillingResolution] `json:"-" gorm:"->;type:json"`
 	// PostgreSQL records the first terminal, financially confirmed transition.
 	// An unrelated update to a completed task must not change its commission eligibility.
 	ReferralFinalizedAt int64 `json:"-" gorm:"->;not null;default:0"`
@@ -566,6 +568,11 @@ func (Task *Task) Insert() error {
 // while the in-memory task keeps its values for presentation.
 func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if Task.PrivateData.BillingOperationKey != "" {
+			if _, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: Task.PrivateData.BillingOperationKey}); err != nil {
+				return err
+			}
+		}
 		if bc := Task.PrivateData.BillingContext; bc != nil && bc.SiteId > 0 {
 			owner := BillingOperation{OperationKey: "task-accept", EarningRootKey: Task.PrivateData.BillingOperationKey, UserId: Task.UserId, SiteId: bc.SiteId}
 			if err := freezeBillingSiteOwnerTx(tx, &owner, true); err != nil {
@@ -635,9 +642,7 @@ func (t *Task) Snapshot() taskSnapshot {
 }
 
 func (Task *Task) Update() error {
-	var err error
-	err = DB.Save(Task).Error
-	return err
+	return TaskWithoutBillingResolution(DB.Model(Task)).Select("*").Updates(Task).Error
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
@@ -660,7 +665,7 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)
 		}
 	}
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	result := TaskWithoutBillingResolution(DB.Model(t)).Where("status = ?", fromStatus).Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}
@@ -676,7 +681,7 @@ func TaskBulkUpdateByID(ids []int64, params map[string]any) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return DB.Model(&Task{}).
+	return TaskWithoutBillingResolution(DB.Model(&Task{})).
 		Where("id in (?)", ids).
 		Updates(params).Error
 }

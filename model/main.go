@@ -363,6 +363,7 @@ func migrateDB() error {
 	if err := EnsureTaskReferralFinalizationClock(DB); err != nil {
 		return err
 	}
+	if err := EnsureTaskBillingResolutionGuard(DB); err != nil { return err }
 	if err := EnsureLiveModelNameIndex(DB); err != nil {
 		return err
 	}

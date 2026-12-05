@@ -1140,7 +1140,7 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		common.SysError(common.LogText("task billing review: %s, task %s platform %s user %d keeps its reserved charge and is flagged for manual review",
 			reviewReason, task.TaskID, task.Platform, task.UserId))
 		if task.ID > 0 && model.DB != nil {
-			if err := model.DB.WithContext(ctx).Model(&model.Task{}).Where("id = ?", task.ID).
+			if err := model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ?", task.ID).
 				Updates(map[string]any{"private_data": task.PrivateData, "billing_pending": false}).Error; err != nil {
 				common.SysError(common.LogText("task billing review: failed to persist BillingReviewReason for task %s: %s", task.TaskID, err.Error()))
 			}

@@ -8408,6 +8408,27 @@
     "{{value}}ms": "{{value}}ms",
     "{{value}}s": "{{value}}s",
     "© 2025 Your Company. All rights reserved.": "© 2025 Your Company. All rights reserved.",
-    "，": ", "
+    "，": ", ",
+    "Billing resolution recorded": "Billing resolution recorded",
+    "Cannot save the request number. No decision was sent.": "Cannot save the request number. No decision was sent.",
+    "Confirm task billing resolution": "Confirm task billing resolution",
+    "Current recorded amount": "Current recorded amount",
+    "Evidence (required)": "Evidence (required)",
+    "Final amount (USD)": "Final amount (USD)",
+    "No recorded resolution. Confirm again to retry with the same request number.": "No recorded resolution. Confirm again to retry with the same request number.",
+    "Refund task": "Refund task",
+    "Resolve task billing": "Resolve task billing",
+    "Resolving task billing requires fresh verification.": "Resolving task billing requires fresh verification.",
+    "Settle task": "Settle task",
+    "Task billing reviews": "Task billing reviews",
+    "Task facts changed. Review the latest details and confirm again.": "Task facts changed. Review the latest details and confirm again.",
+    "The request conflicts with the current state": "The request conflicts with the current state",
+    "The result is unknown. Check the previous request before continuing.": "The result is unknown. Check the previous request before continuing.",
+    "Verified amount (USD)": "Verified amount (USD)",
+    "Actual charged (USD)": "Actual charged (USD)",
+    "Shortfall (USD)": "Shortfall (USD)",
+    "API key charged (USD)": "API key charged (USD)",
+    "Fund batch gap (USD)": "Fund batch gap (USD)",
+    "Audit event ID": "Audit event ID"
   }
 }

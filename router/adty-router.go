@@ -358,6 +358,13 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 
 // registerAdtyFinanceRoutes 挂充值对账和补单（任务 3.5），按后台权限注册。
 func registerAdtyFinanceRoutes(apiRouter *gin.RouterGroup) {
+	for _, path := range []string{"/adty/admin/task-billing-reviews", "/adty/admin/task-billing-reviews/detail"} {
+		middleware.DeclareAccessTokenPermissionRoute(http.MethodGet, "/api"+path, authz.AdtyFinanceRead)
+	}
+	middleware.DeclareSessionPermissionRoute(http.MethodPost, "/api/adty/admin/task-billing-reviews/resolve", authz.AdtyFinanceManualCredit)
+	apiRouter.GET("/adty/admin/task-billing-reviews", middleware.RootAuth(), controller.GetTaskBillingReviews)
+	apiRouter.GET("/adty/admin/task-billing-reviews/detail", middleware.RootAuth(), controller.GetTaskBillingReviewDetail)
+	apiRouter.POST("/adty/admin/task-billing-reviews/resolve", middleware.RootAuth(), controller.ResolveTaskBillingReview)
 	finance := apiRouter.Group("/user/admin/finance", middleware.AdminAuth())
 	handlePermissionRoute(finance, http.MethodGet, "/recharge-audit", authz.AdtyFinanceRead, controller.GetRechargeAudit)
 	handlePermissionRoute(finance, http.MethodGet, "/recharge-audit/summary", authz.AdtyFinanceRead, controller.GetRechargeAuditSummary)

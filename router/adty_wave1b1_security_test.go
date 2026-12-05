@@ -21,6 +21,7 @@ func TestWave1B1AccessTokenSessionOnlyHardening(t *testing.T) {
 	SetAdtyRouter(api)
 
 	sessionOnlyRoutes := []string{
+		"POST /api/adty/admin/task-billing-reviews/resolve",
 		"POST /api/adty/admin/fund-anomalies/dispositions/:id/review",
 		"POST /api/adty/admin/groups",
 		"PUT /api/adty/admin/groups/:id",

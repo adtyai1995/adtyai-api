@@ -50,6 +50,7 @@ export type SecurityProofScope =
   | 'adty.payment_orphan.resolve'
   | 'adty.topup.query'
   | 'adty.site_earning.review'
+  | 'adty.admin.task_billing_resolve'
   | 'adty.gift_fulfillment.review'
   | 'adty.admin.site_margin'
   | 'adty.admin.site_margin_debit'
@@ -189,6 +190,19 @@ export type VerificationOperation =
         | 'adty.site_earning.review'
         | 'adty.gift_fulfillment.review'
       context?: Record<string, unknown>
+    }
+  | {
+      scope: 'adty.admin.task_billing_resolve'
+      context: {
+        task_id: number
+        operation_key: string
+        decision: 'settle' | 'refund'
+        final_quota: number
+        reason: string
+        evidence: string
+        expected_fingerprint: string
+        idempotency_key: string
+      }
     }
   | {
       scope: 'adty.admin.site_margin' | 'adty.admin.site_margin_debit'
@@ -441,6 +455,7 @@ export type VerificationOperation =
         | 'adty.site_earning.review'
         | 'adty.gift_fulfillment.review'
         | 'adty.admin.site_margin'
+        | 'adty.admin.task_billing_resolve'
         | 'adty.admin.site_margin_debit'
         | 'adty.admin.partner_lead_approve'
         | 'adty.admin.site_create'

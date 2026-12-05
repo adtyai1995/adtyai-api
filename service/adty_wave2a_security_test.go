@@ -77,6 +77,7 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 		VerificationScopeAdtyPaymentOrphanResolve,
 		VerificationScopeAdtyTopUpQuery,
 		VerificationScopeAdtySiteEarningReview,
+		VerificationScopeTaskBillingResolve,
 		VerificationScopeAdtyGiftFulfillmentReview,
 		VerificationScopeAdtyAdminSiteMargin,
 		VerificationScopeAdtySiteWithdrawalReview,
@@ -132,6 +133,7 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 	}
 
 	rootBrowserOnlyScopes := []string{
+		VerificationScopeTaskBillingResolve,
 		VerificationScopeAdtyAdminSiteMargin,
 		VerificationScopeAdtySiteWithdrawalReview,
 		VerificationScopeAdtySitePartnerReferral,
@@ -164,6 +166,7 @@ func TestWave2AAllVerificationScopesRegistered(t *testing.T) {
 
 	// Root MUST NEVER degrade to email_code on high-risk scopes, even when 2FA is not enrolled (P1-9).
 	rootNoEmailScopes := []string{
+		VerificationScopeTaskBillingResolve,
 		VerificationScopeOptionSecurityUpdate,
 		VerificationScopeTaskPluginWrite,
 		VerificationScopeAdtyAdminVoucherIssue,

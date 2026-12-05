@@ -12,12 +12,26 @@ import (
 // ApplyBillingSettlement is safe after process death or an ambiguous commit.
 // Wallet, token, task marker, operation outcome and earning event commit once.
 func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
+	return applyBillingSettlementOn(DB, key, true)
+}
+
+// ApplyBillingSettlementTx shares its caller's transaction. The caller must run
+// RefreshBillingSettlement and flush its tier collector only after commit.
+func ApplyBillingSettlementTx(tx *gorm.DB, key string) (*BillingOperation, bool, error) {
+	return applyBillingSettlementOn(tx, key, false)
+}
+
+func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*BillingOperation, bool, error) {
 	var row BillingOperation
 	applied := false
 	var reviewHoldSiteID int
 	var tierCollector *AdtyPostCommitTierRefreshCollector
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
+		decisionTask, _, lockErr := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: key})
+		if lockErr != nil {
+			return lockErr
+		}
 		// R9-P1-01: Pre-lock the entire request billing family (request:*, direct:*,
 		// violation:*, hold:*) in strict ascending operation_key order BEFORE acquiring
 		// any single row lock, matching syncAdtyBillingHoldForOperationTx to prevent
@@ -50,6 +64,9 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 		}
 		if row.State == BillingSettled || row.State == BillingRefunded || row.State == BillingCanceled {
 			return nil
+		}
+		if decisionTask != nil && decisionTask.BillingResolution.Data != nil {
+			return ErrBillingOperationConflict
 		}
 		if row.State != BillingSettlePending && row.State != BillingRefundPending {
 			return ErrBillingOperationConflict
@@ -650,10 +667,23 @@ func ApplyBillingSettlement(key string) (*BillingOperation, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if !postCommit {
+		return &row, applied, nil
+	}
 	if reviewHoldSiteID > 0 {
 		markAdtyEarningReviewHold(reviewHoldSiteID)
 	}
 	FlushAdtyPostCommitTierRefresh(tierCollector)
 	refreshBillingProjections(&row)
 	return &row, applied, nil
+}
+
+func RefreshBillingSettlement(row *BillingOperation) {
+	if row == nil {
+		return
+	}
+	if row.SiteId > 0 && row.EarningReviewStatus == AdtyEarningNeedsReview {
+		markAdtyEarningReviewHold(row.SiteId)
+	}
+	refreshBillingProjections(row)
 }

@@ -205,6 +205,7 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyPaymentOrphanResolve] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyTopUpQuery] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySiteEarningReview] = ""
+	accessTokenVerificationScopes[VerificationScopeTaskBillingResolve] = ""
 	// High-risk financial approvals, referral admin payouts, and payment routing/channel writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMarginDebit] = ""

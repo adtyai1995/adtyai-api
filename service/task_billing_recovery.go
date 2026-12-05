@@ -278,7 +278,7 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 						if strings.TrimSpace(deadTask.PrivateData.BillingReviewReason) == "" {
 							deadTask.PrivateData.BillingReviewReason = "billing operation moved to dead letter: " + op.OperationKey
 						}
-						_ = model.DB.WithContext(ctx).Model(&model.Task{}).Where("id = ?", deadTask.ID).
+						_ = model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ?", deadTask.ID).
 							Updates(map[string]any{"billing_pending": false, "private_data": deadTask.PrivateData}).Error
 					}
 				} else if op.Kind == "mj_refund" && op.ReferenceId > 0 {
@@ -386,7 +386,7 @@ func flagTaskBillingManualReview(ctx context.Context, task *model.Task, reason s
 	common.SysError(common.LogText("task billing recovery: %s, task %s platform %s user %d keeps its reserved charge and is flagged for manual review",
 		reason, task.TaskID, task.Platform, task.UserId))
 	task.PrivateData.BillingReviewReason = reason
-	err := model.DB.WithContext(ctx).Model(&model.Task{}).Where("id = ? AND billing_pending = ?", task.ID, true).
+	err := model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ? AND billing_pending = ?", task.ID, true).
 		Updates(map[string]any{"billing_pending": false, "private_data": task.PrivateData}).Error
 	if err != nil {
 		// 写不进去就还是原来的死循环，所以这一条必须报出来，不能只返回。
