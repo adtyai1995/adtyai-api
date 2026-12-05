@@ -101,6 +101,7 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.mocked(getUserQuotaDates).mockReset()
 })
@@ -193,8 +194,7 @@ describe('dashboard range limits', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(now)
     const nowSeconds = Math.floor(now.getTime() / 1000)
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-    const monthStartSeconds = Math.floor(monthStart.getTime() / 1000)
+    const monthStartSeconds = Date.parse('2026-12-01T00:00:00+08:00') / 1000
     const boundary = monthStartSeconds + DAY_SECONDS
     const rows = [
       { created_at: monthStartSeconds, quota: 500_000 },
@@ -248,6 +248,43 @@ describe('dashboard range limits', () => {
       )
     }
   })
+
+  it.each(['UTC', 'America/New_York', 'Asia/Shanghai'])(
+    'uses Shanghai day and month boundaries when the browser zone is %s',
+    async (timezone) => {
+      vi.stubEnv('TZ', timezone)
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-01T01:00:00+08:00'))
+      const rows = [
+        {
+          created_at: Date.parse('2026-11-30T23:00:00+08:00') / 1000,
+          quota: 500_000,
+          count: 1,
+          token_used: 10,
+        },
+        {
+          created_at: Date.parse('2026-12-01T00:00:00+08:00') / 1000,
+          quota: 1_000_000,
+          count: 2,
+          token_used: 20,
+        },
+      ]
+      vi.mocked(getUserQuotaDates).mockImplementation(async (params) => ({
+        success: true,
+        data: rows.filter(
+          (row) =>
+            row.created_at >= params.start_timestamp &&
+            row.created_at <= params.end_timestamp
+        ),
+      }))
+
+      renderSummary()
+
+      expect(await screen.findByText('$2')).toBeTruthy()
+      expect(screen.getByText('2')).toBeTruthy()
+      expect(screen.getByText('20')).toBeTruthy()
+    }
+  )
 
   it.each([
     {

@@ -96,17 +96,25 @@ interface UptimePanelRow {
   group?: string
 }
 
+// A row's latency is its own reported average, or the average duration of its
+// own successful probes. Failed probes (a timeout is not a latency) and the
+// group's average for another model never stand in for it.
 function resolveRowPingMs(
   avgPingMs: number | null | undefined,
-  heartbeats: ModelProbeHeartbeat[]
+  ownHeartbeats: ModelProbeHeartbeat[]
 ): number | null {
   if (avgPingMs != null && Number.isFinite(avgPingMs) && avgPingMs >= 0) {
     return Math.round(avgPingMs)
   }
   let sum = 0
   let count = 0
-  for (const hb of heartbeats) {
-    if (hb.ping != null && Number.isFinite(hb.ping) && hb.ping >= 0) {
+  for (const hb of ownHeartbeats) {
+    if (
+      hb.status === 1 &&
+      hb.ping != null &&
+      Number.isFinite(hb.ping) &&
+      hb.ping >= 0
+    ) {
       sum += hb.ping
       count++
     }
@@ -163,7 +171,7 @@ function getGroupRows(group: ModelProbeGroupResult): UptimePanelRow[] {
           statusLabel: item.statusLabel || group.statusLabel,
           hasSamples: heartbeats.length > 0,
         }),
-        pingMs: resolveRowPingMs(item.avgPingMs ?? group.avgPingMs, heartbeats),
+        pingMs: resolveRowPingMs(item.avgPingMs, item.heartbeats ?? []),
         lastMessage: item.lastMessage,
         heartbeats,
       }
@@ -184,7 +192,7 @@ function getGroupRows(group: ModelProbeGroupResult): UptimePanelRow[] {
           statusLabel: group.statusLabel,
           hasSamples: heartbeats.length > 0,
         }),
-        pingMs: resolveRowPingMs(group.avgPingMs, heartbeats),
+        pingMs: resolveRowPingMs(undefined, monitor.heartbeats ?? []),
         heartbeats,
         group: monitor.group,
       }

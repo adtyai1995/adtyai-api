@@ -32,6 +32,7 @@ import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { getCurrencyLabel, isCurrencyDisplayEnabled } from '@/lib/currency'
+import { SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import {
@@ -54,19 +55,30 @@ type SummarySparklineKey = 'monthSpend' | 'todayRequests' | 'todayTokens'
  * The window covers both the month so far and the last 7 days; the cards
  * split it by timestamp. The end gets the same one-hour buffer as
  * computeTimeRange so the current hour bucket is included.
+ *
+ * "Today" and "this month" are Asia/Shanghai calendar days like every other
+ * business date in the product, not the browser's local day. Shanghai has no
+ * DST, so a fixed offset is exact.
  */
 function getSummaryWindow() {
   const now = Math.floor(Date.now() / 1000)
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1)
-  const monthStartTs = Math.floor(monthStart.getTime() / 1000)
+  const offsetSeconds = SHANGHAI_UTC_OFFSET_MINUTES * 60
+  const shanghaiNow = new Date((now + offsetSeconds) * 1000)
+  // Read the shifted instant through the UTC getters: they then hold the
+  // Shanghai wall-clock fields.
+  const todayStartTs =
+    Math.floor((now + offsetSeconds) / DAY_SECONDS) * DAY_SECONDS -
+    offsetSeconds
+  const monthStartTs =
+    Date.UTC(shanghaiNow.getUTCFullYear(), shanghaiNow.getUTCMonth(), 1) /
+      1000 -
+    offsetSeconds
   const weekStartTs = now - RUNWAY_AVERAGE_DAYS * DAY_SECONDS
   return {
     start: Math.min(monthStartTs, weekStartTs),
     end: now + 3600,
     now,
-    todayStart: Math.floor(today.getTime() / 1000),
+    todayStart: todayStartTs,
     monthStart: monthStartTs,
     weekStart: weekStartTs,
   }
