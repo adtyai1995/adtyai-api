@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Scene identifier": "场景标识",
+    "Minimum amount (USD)": "最低金额（美元）",
+    "Maximum amount (USD, 0 = unlimited)": "最高金额（美元，0 表示不限）",
     "Refresh the settings page to edit fees by network.": "请刷新设置页面，再按网络修改手续费。",
     "Leave the fee blank or enter 0 for a fee-free withdrawal.": "手续费留空或填 0 即免收。",
     "{{network}} withdrawal fee (USDT)": "{{network}} 提现手续费（USDT）",

@@ -174,7 +174,7 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
       <div className='flex items-center justify-between gap-2 pt-0.5'>
         <div className='min-w-0'>
           <div className='text-muted-foreground text-[11px] leading-tight'>
-            {t('Last 24h')}
+            {t('Last check time')}
           </div>
           <div className='text-muted-foreground/80 mt-0.5 truncate font-mono text-[11px] leading-tight tabular-nums'>
             {checkedAt}
