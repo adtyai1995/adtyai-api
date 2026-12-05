@@ -104,9 +104,8 @@ func (e *ParamOverrideReturnError) Error() string {
 	return e.Message
 }
 
-// ParamOverrideRequestValueError reports a valid condition that could not be
-// evaluated because the request carried a value of another type than the rule
-// compares against, for example a string temperature in a numeric gt rule.
+// ParamOverrideRequestValueError reports a condition or operation that cannot
+// use the request's field value or missing source, rather than an invalid rule.
 // The request triggered it, so callers report a 400 instead of a channel error.
 type ParamOverrideRequestValueError struct {
 	Path string
@@ -114,7 +113,7 @@ type ParamOverrideRequestValueError struct {
 }
 
 func (e *ParamOverrideRequestValueError) Error() string {
-	return fmt.Sprintf("comparison failed for path %s: %v", e.Path, e.Err)
+	return fmt.Sprintf("request value invalid at path %s: %v", e.Path, e.Err)
 }
 
 func (e *ParamOverrideRequestValueError) Unwrap() error { return e.Err }

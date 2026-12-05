@@ -52,7 +52,7 @@ func modifyString(data []byte, path string, value any, isPrepend bool) ([]byte, 
 func trimStringValue(data []byte, path string, value any, isPrefix bool) ([]byte, error) {
 	current := gjson.GetBytes(data, path)
 	if current.Type != gjson.String {
-		return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+		return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 	}
 
 	if value == nil {
@@ -72,7 +72,7 @@ func trimStringValue(data []byte, path string, value any, isPrefix bool) ([]byte
 func ensureStringAffix(data []byte, path string, value any, isPrefix bool) ([]byte, error) {
 	current := gjson.GetBytes(data, path)
 	if current.Type != gjson.String {
-		return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+		return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 	}
 
 	if value == nil {
@@ -100,7 +100,7 @@ func ensureStringAffix(data []byte, path string, value any, isPrefix bool) ([]by
 func transformStringValue(data []byte, path string, transform func(string) string) ([]byte, error) {
 	current := gjson.GetBytes(data, path)
 	if current.Type != gjson.String {
-		return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+		return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 	}
 	return sjson.SetBytes(data, path, transform(current.String()))
 }
@@ -108,7 +108,7 @@ func transformStringValue(data []byte, path string, transform func(string) strin
 func replaceStringValue(data []byte, path, from, to string) ([]byte, error) {
 	current := gjson.GetBytes(data, path)
 	if current.Type != gjson.String {
-		return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+		return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 	}
 	if from == "" {
 		return data, fmt.Errorf("replace from is required")
@@ -119,7 +119,7 @@ func replaceStringValue(data []byte, path, from, to string) ([]byte, error) {
 func regexReplaceStringValue(data []byte, path, pattern, replacement string) ([]byte, error) {
 	current := gjson.GetBytes(data, path)
 	if current.Type != gjson.String {
-		return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+		return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 	}
 	if pattern == "" {
 		return data, fmt.Errorf("regex pattern is required")

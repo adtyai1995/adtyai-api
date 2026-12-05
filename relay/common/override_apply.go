@@ -340,7 +340,7 @@ func marshalContextJSON(context map[string]any) (string, error) {
 func moveValue(data []byte, fromPath, toPath string) ([]byte, error) {
 	sourceValue := gjson.GetBytes(data, fromPath)
 	if !sourceValue.Exists() {
-		return data, fmt.Errorf("source path does not exist: %s", fromPath)
+		return data, &ParamOverrideRequestValueError{Path: fromPath, Err: fmt.Errorf("source path does not exist: %s", fromPath)}
 	}
 	result, err := sjson.SetRawBytes(data, toPath, []byte(sourceValue.Raw))
 	if err != nil {
@@ -352,7 +352,7 @@ func moveValue(data []byte, fromPath, toPath string) ([]byte, error) {
 func copyValue(data []byte, fromPath, toPath string) ([]byte, error) {
 	sourceValue := gjson.GetBytes(data, fromPath)
 	if !sourceValue.Exists() {
-		return data, fmt.Errorf("source path does not exist: %s", fromPath)
+		return data, &ParamOverrideRequestValueError{Path: fromPath, Err: fmt.Errorf("source path does not exist: %s", fromPath)}
 	}
 	return sjson.SetRawBytes(data, toPath, []byte(sourceValue.Raw))
 }
@@ -453,7 +453,7 @@ func modifyValue(data []byte, path string, value any, keepOrigin, isPrepend bool
 	case current.Type == gjson.JSON:
 		return mergeObjects(data, path, value, keepOrigin)
 	}
-	return data, fmt.Errorf("operation not supported for type: %v", current.Type)
+	return data, &ParamOverrideRequestValueError{Path: path, Err: fmt.Errorf("operation not supported for type: %v", current.Type)}
 }
 
 func mergeObjects(data []byte, path string, value any, keepOrigin bool) ([]byte, error) {

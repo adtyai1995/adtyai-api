@@ -73,6 +73,42 @@ func TestResolveOutboundImageCount(t *testing.T) {
 	}
 }
 
+func TestParamOverrideRequestShapeErrorsDoNotCountAgainstChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		op   map[string]any
+		body string
+	}{
+		{"trim non-string", map[string]any{"mode": "trim_prefix", "path": "model", "value": "x"}, `{"model":42}`},
+		{"ensure non-string", map[string]any{"mode": "ensure_suffix", "path": "model", "value": "x"}, `{"model":false}`},
+		{"transform non-string", map[string]any{"mode": "to_lower", "path": "model"}, `{"model":[]}`},
+		{"replace non-string", map[string]any{"mode": "replace", "path": "model", "from": "x", "to": "y"}, `{"model":42}`},
+		{"regex non-string", map[string]any{"mode": "regex_replace", "path": "model", "from": "x", "to": "y"}, `{"model":42}`},
+		{"append non-container", map[string]any{"mode": "append", "path": "model", "value": "x"}, `{"model":42}`},
+		{"copy missing source", map[string]any{"mode": "copy", "from": "missing", "to": "model"}, `{}`},
+		{"move missing source", map[string]any{"mode": "move", "from": "missing", "to": "model"}, `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := relaycommon.ApplyParamOverride([]byte(tc.body), map[string]any{"operations": []any{tc.op}}, nil)
+			require.Error(t, err)
+			apiErr := newAPIErrorFromParamOverride(err)
+			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode())
+			assert.False(t, types.IsChannelError(apiErr))
+		})
+	}
+	// Invalid configured operations must still be reported as channel errors.
+	for _, op := range []map[string]any{
+		{"mode": "unsupported", "path": "model"},
+		{"mode": "regex_replace", "path": "model", "from": "[", "to": "x"},
+		{"mode": "copy", "from": "", "to": "model"},
+	} {
+		_, err := relaycommon.ApplyParamOverride([]byte(`{"model":"test"}`), map[string]any{"operations": []any{op}}, nil)
+		require.Error(t, err)
+		assert.True(t, types.IsChannelError(newAPIErrorFromParamOverride(err)))
+	}
+}
+
 func TestResolveMultipartImageCount(t *testing.T) {
 	got, err := resolveMultipartImageCount(url.Values{"batch_size": {"4"}}, 1)
 	require.NoError(t, err)
