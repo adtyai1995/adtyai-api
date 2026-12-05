@@ -44,13 +44,18 @@ import type {
 import { useOptionVerification } from './option-verification-context'
 
 const SENSITIVE_OPTION_KEY_PATTERN =
-  /(secret|token|password|api_key|private|cert|cookie)/i
+  /^(key|authorization)$|(token|secret|api_key|apikey|private_key|password|passwd|aliyun_access_key_id)$/i
 
 function isSensitiveOptionKey(key: string): boolean {
-  if (key === 'TurnstileSiteKey') {
+  const trimmedKey = key.trim()
+  if (trimmedKey === 'TurnstileSiteKey') {
     return false
   }
-  return SENSITIVE_OPTION_KEY_PATTERN.test(key) || key.endsWith('Key')
+  // Match controller/option.go: public flags containing credential words
+  // (such as PasswordRegisterEnabled) still belong in the options cache.
+  return (
+    SENSITIVE_OPTION_KEY_PATTERN.test(trimmedKey) || trimmedKey.endsWith('Key')
+  )
 }
 
 export function upsertSystemOption(

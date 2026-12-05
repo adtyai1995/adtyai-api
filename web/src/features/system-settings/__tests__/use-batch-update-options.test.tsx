@@ -18,22 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SystemOptionVerificationProvider } from '../components/option-verification-provider'
+import { useSystemOptions } from '../hooks/use-system-options'
 import {
   useBatchUpdateOptions,
   useUpdateOption,
 } from '../hooks/use-update-option'
 
 const {
+  getSystemOptionsMock,
   updateSystemOptionMock,
   toastSuccessMock,
   handleServerErrorMock,
   requestVerificationMock,
 } = vi.hoisted(() => ({
+  getSystemOptionsMock: vi.fn(),
   updateSystemOptionMock: vi.fn(),
   toastSuccessMock: vi.fn(),
   handleServerErrorMock: vi.fn(),
@@ -41,6 +44,7 @@ const {
 }))
 
 vi.mock('../api', () => ({
+  getSystemOptions: () => getSystemOptionsMock(),
   updateSystemOption: (...args: unknown[]) => updateSystemOptionMock(...args),
 }))
 
@@ -94,6 +98,77 @@ describe('useBatchUpdateOptions', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+  })
+
+  it.each([
+    'PasswordRegisterEnabled',
+    'DisplayTokenStatEnabled',
+    'fetch_setting.allow_private_ip',
+  ])(
+    'updates the settings reader after saving non-secret %s without refetching',
+    async (key) => {
+      getSystemOptionsMock.mockResolvedValue({
+        success: true,
+        message: '',
+        data: [{ key, value: 'true' }],
+      })
+      updateSystemOptionMock.mockResolvedValue({ success: true, message: '' })
+      requestVerificationMock.mockResolvedValue({ proof_token: 'proof-option' })
+      const { result } = renderHook(
+        () => ({ options: useSystemOptions(), batch: useBatchUpdateOptions() }),
+        { wrapper: createWrapper(true) }
+      )
+      await waitFor(() => {
+        expect(result.current.options.data?.data).toEqual([
+          { key, value: 'true' },
+        ])
+      })
+
+      await act(async () => {
+        await result.current.batch.updateBatch([{ key, value: false }])
+      })
+
+      await waitFor(() => {
+        expect(result.current.options.data?.data).toEqual([
+          { key, value: 'false' },
+        ])
+      })
+      expect(getSystemOptionsMock).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('keeps saved credentials out of settings readers and publishes only their configured status', async () => {
+    getSystemOptionsMock.mockResolvedValue({
+      success: true,
+      message: '',
+      data: [{ key: 'SystemName', value: 'ADTY' }],
+    })
+    updateSystemOptionMock.mockResolvedValue({ success: true, message: '' })
+    requestVerificationMock.mockResolvedValue({ proof_token: 'proof-option' })
+    const { result } = renderHook(
+      () => ({ options: useSystemOptions(), batch: useBatchUpdateOptions() }),
+      { wrapper: createWrapper(true) }
+    )
+    await waitFor(() => expect(result.current.options.isSuccess).toBe(true))
+
+    await act(async () => {
+      await result.current.batch.updateBatch([
+        { key: 'SMTPToken', value: 'smtp-test-credential' },
+        { key: 'ResendApiKey', value: 'resend-test-credential' },
+        { key: 'TurnstileSecretKey', value: 'turnstile-test-credential' },
+        { key: 'adty_bepusdt.secret', value: 'bepusdt-test-credential' },
+      ])
+    })
+
+    await waitFor(() => {
+      expect(result.current.options.data?.data).toEqual([
+        { key: 'SystemName', value: 'ADTY' },
+        { key: 'ResendKeyConfigured', value: 'true' },
+        { key: 'TurnstileSecretConfigured', value: 'true' },
+        { key: 'BEpusdtSecretConfigured', value: 'true' },
+      ])
+    })
+    expect(getSystemOptionsMock).toHaveBeenCalledTimes(1)
   })
 
   it('emits only a single success toast after updating multiple keys', async () => {
