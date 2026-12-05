@@ -30,40 +30,9 @@ import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
+import { DEFAULT_TOOL_PRICES } from './tool-price-defaults'
 
 const OPTION_KEY = 'tool_price_setting.prices'
-
-const DEFAULT_PRICES: Record<string, number> = {
-  web_search: 10.0,
-  web_search_preview: 10.0,
-  'web_search_preview:gpt-4o*': 25.0,
-  'web_search_preview:gpt-4.1*': 25.0,
-  'web_search_preview:gpt-4o-mini*': 25.0,
-  'web_search_preview:gpt-4.1-mini*': 25.0,
-  file_search: 2.5,
-  google_search: 14.0,
-  'google_search:gemini-2.5*': 0.0,
-  'google_search:gemini-2.0*': 0.0,
-  'google_search:gemini-1.5*': 0.0,
-  'google_search_grounded_prompt:gemini-2.5*': 35.0,
-  'google_search_grounded_prompt:gemini-2.0*': 35.0,
-  'google_search_grounded_prompt:gemini-1.5*': 35.0,
-  image_generation: 150.0,
-  search_std: 10.0,
-  search_pro: 30.0,
-  search_pro_sogou: 50.0,
-  search_pro_quark: 50.0,
-  search_strategy_turbo: 3.0,
-  search_strategy_max: 4.0,
-  search_strategy_agent: 4.0,
-  search_strategy_agent_max: 4.0,
-  bing_web_search: 14.0,
-  'web_search:grok*': 5.0,
-  x_search_posts: 5.0,
-  x_search_profiles: 10.0,
-  deepseek_search: 0.75,
-  deepseek_fetch: 0.75,
-}
 
 type ToolPriceRow = {
   id: number
@@ -101,7 +70,7 @@ function objectToRows(prices: Record<string, number>): ToolPriceRow[] {
 function parseInitialPrices(
   rawValue: string | undefined
 ): Record<string, number> {
-  if (!rawValue) return { ...DEFAULT_PRICES }
+  if (!rawValue) return { ...DEFAULT_TOOL_PRICES }
   try {
     const parsed = JSON.parse(rawValue) as unknown
     if (
@@ -119,14 +88,14 @@ function parseInitialPrices(
       // Merge defaults first so newly introduced tools appear for old stored
       // configs, while explicit stored values (including 0) still win.
       return {
-        ...DEFAULT_PRICES,
+        ...DEFAULT_TOOL_PRICES,
         ...validPrices,
       }
     }
   } catch {
     // fall through to defaults
   }
-  return { ...DEFAULT_PRICES }
+  return { ...DEFAULT_TOOL_PRICES }
 }
 
 type ToolPriceSettingsProps = {
@@ -241,9 +210,9 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
 
   const resetToDefault = useCallback(() => {
     isDirtyRef.current = true
-    const initialRows = objectToRows(DEFAULT_PRICES)
+    const initialRows = objectToRows(DEFAULT_TOOL_PRICES)
     setRows(initialRows)
-    setJsonText(JSON.stringify(DEFAULT_PRICES, null, 2))
+    setJsonText(JSON.stringify(DEFAULT_TOOL_PRICES, null, 2))
     setJsonError('')
     setNextRowId(initialRows.length + 1)
   }, [])
