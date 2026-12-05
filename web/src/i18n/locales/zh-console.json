@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Resolve the external reversal before approving this gift": "请先核清外部资金撤回，再批准补发赠金",
     "Scene identifier": "场景标识",
     "Minimum amount (USD)": "最低金额（美元）",
     "Maximum amount (USD, 0 = unlimited)": "最高金额（美元，0 表示不限）",

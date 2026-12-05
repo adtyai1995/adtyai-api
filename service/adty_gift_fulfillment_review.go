@@ -316,6 +316,13 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 			if refundErr != nil {
 				return refundErr
 			}
+			externalOffset, offsetErr := model.AdtyExternalRefundOffsetForRowsTx(tx, &ext, nil)
+			if offsetErr != nil {
+				return offsetErr
+			}
+			if externalOffset > 0 {
+				return common.NewMessage("Resolve the external reversal before approving this gift")
+			}
 		}
 		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

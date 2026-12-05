@@ -616,6 +616,13 @@ func fulfillPendingAdtyGiftFulfillment(tradeNo string) (bool, error) {
 		if hasActiveRefund {
 			return nil
 		}
+		externalOffset, err := model.AdtyExternalRefundOffsetForRowsTx(tx, &ext, nil)
+		if err != nil {
+			return err
+		}
+		if externalOffset > 0 {
+			return nil
+		}
 		// NEW-P1-04 / Canonical Lock Order #6: pre-lock site wallets (earnings -> margin)
 		// BEFORE locking adty_gift_fulfillments so concurrent gift/refund/settlement
 		// transactions never invert site_wallets <-> gift_fulfillments.

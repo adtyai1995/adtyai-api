@@ -76,6 +76,80 @@ func setupGiftFulfillmentFixTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestPendingGiftWaitsForExternalReversalReview(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyManualRefund{}))
+	user := model.User{Username: "gift_reversal_customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	root := model.User{Username: "gift_reversal_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&root).Error)
+	for _, path := range []string{"retry", "approve"} {
+		t.Run(path, func(t *testing.T) {
+			require.NoError(t, db.First(&user, user.Id).Error)
+			initialQuota := user.Quota
+			order := model.PaymentOrder{
+				TradeNo: "gift-reversal-" + path, UserId: user.Id, Provider: model.PaymentProviderAdtyBEpusdt,
+				Business: model.AdtyBusinessWalletTopup, Status: common.TopUpStatusSuccess,
+				FaceUSD: decimal.NewFromInt(100), BonusUSD: decimal.NewFromInt(10), CreditQuota: 55_000_000,
+				PaidAmount: decimal.NewFromInt(100), PaidCurrency: "USDT", GiftFulfillmentStatus: model.AdtyGiftFulfillmentPending,
+			}
+			require.NoError(t, db.Create(&order).Error)
+			gift := model.AdtyGiftFulfillment{
+				TradeNo: order.TradeNo, UserId: user.Id, BonusUSD: decimal.NewFromInt(10), BonusQuota: 5_000_000,
+				Status: model.AdtyGiftFulfillmentPending,
+			}
+			if path == "approve" {
+				gift.Status = model.AdtyGiftFulfillmentPendingReview
+			}
+			require.NoError(t, db.Create(&gift).Error)
+			orphan := model.PaymentOrphanEvent{
+				EventID: "review-" + path, Provider: model.PaymentProviderAdtyBEpusdt,
+				ReferenceID: order.TradeNo, EventType: "payment_query", Status: model.PaymentOrphanStatusPendingReview,
+			}
+			require.NoError(t, db.Create(&orphan).Error)
+			_, err := model.ResolvePaymentOrphanReviewForActor(orphan.ID, root.Id, common.RoleRootUser, false, model.PaymentOrphanReviewRequest{
+				Status: model.PaymentOrphanStatusPendingReview, TradeNo: order.TradeNo, ExternalAmount: "40", ExternalCurrency: "USDT",
+				Proof: "provider-review-reference", Note: "external reversal awaiting reconciliation",
+			})
+			require.NoError(t, err)
+			var fulfilled bool
+			if path == "approve" {
+				_, fulfilled, _, err = ReviewAdtyGiftFulfillmentWithAudit(gift.Id, "approve", "verified payment", root.Id)
+				assert.Error(t, err, "manual approval cannot release a disputed gift")
+			} else {
+				fulfilled, err = fulfillPendingAdtyGiftFulfillment(order.TradeNo)
+				require.NoError(t, err)
+			}
+			assert.False(t, fulfilled)
+			var stored model.AdtyGiftFulfillment
+			require.NoError(t, db.First(&stored, gift.Id).Error)
+			assert.Equal(t, gift.Status, stored.Status)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, initialQuota, user.Quota)
+			var bonusBatches int64
+			require.NoError(t, db.Model(&model.AdtyFundBatch{}).Where("source = ? AND kind = ?", order.TradeNo, model.AdtyFundBatchKindBonus).Count(&bonusBatches).Error)
+			assert.Zero(t, bonusBatches)
+			_, err = model.ResolvePaymentOrphanReviewForActor(orphan.ID, root.Id, common.RoleRootUser, false, model.PaymentOrphanReviewRequest{
+				Status: model.PaymentOrphanStatusDismissed, TradeNo: order.TradeNo, DismissalReason: "reversal_canceled",
+				Proof: "provider-clearance-reference", Note: "provider confirmed the reversal was canceled",
+			})
+			require.NoError(t, err)
+			if path == "approve" {
+				_, fulfilled, _, err = ReviewAdtyGiftFulfillmentWithAudit(gift.Id, "approve", "verified payment", root.Id)
+			} else {
+				fulfilled, err = fulfillPendingAdtyGiftFulfillment(order.TradeNo)
+			}
+			require.NoError(t, err)
+			assert.True(t, fulfilled)
+			again, err := fulfillPendingAdtyGiftFulfillment(order.TradeNo)
+			require.NoError(t, err)
+			assert.False(t, again)
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, initialQuota+5_000_000, user.Quota)
+		})
+	}
+}
+
 func TestScheduledGiftRetryReachesSecondPage(t *testing.T) {
 	db := setupGiftFulfillmentFixTestDB(t)
 	// Pending rows without a matching order cannot progress.
