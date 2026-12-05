@@ -373,7 +373,7 @@ func signedMidjourneyImageURL(c *gin.Context, task *model.Midjourney) string {
 	if task == nil {
 		return ""
 	}
-	path, err := service.MidjourneyImagePath(task.MjId, time.Now())
+	path, err := service.MidjourneyImagePath(task.Id, task.MjId, time.Now())
 	if err != nil {
 		return ""
 	}

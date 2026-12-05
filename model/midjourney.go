@@ -231,6 +231,34 @@ func GetByOnlyMJId(mjId string) *Midjourney {
 	return taskToMidjourney(row)
 }
 
+// GetMidjourneyByRowAndMJId returns the exact task a signed image link was
+// issued for. Upstream ids are not unique, so the row id picks the task and the
+// upstream id only has to agree with it.
+func GetMidjourneyByRowAndMJId(rowID int, mjId string) *Midjourney {
+	if rowID <= 0 {
+		return nil
+	}
+	var row Task
+	if err := DB.Where("id = ? AND platform = ? AND task_id = ?", rowID, constant.TaskPlatformMidjourney, mjId).First(&row).Error; err != nil {
+		return nil
+	}
+	return taskToMidjourney(row)
+}
+
+// GetUniqueByOnlyMJId serves links issued before they carried a task row id. It
+// returns nothing when more than one task shares the upstream id, because the
+// link cannot say which one it was meant for.
+func GetUniqueByOnlyMJId(mjId string) *Midjourney {
+	var rows []Task
+	if err := DB.Where("platform = ? AND task_id = ?", constant.TaskPlatformMidjourney, mjId).Order("id ASC").Limit(2).Find(&rows).Error; err != nil {
+		return nil
+	}
+	if len(rows) != 1 {
+		return nil
+	}
+	return taskToMidjourney(rows[0])
+}
+
 func GetByMJId(userId int, mjId string) (*Midjourney, error) {
 	var rows []Task
 	if err := DB.Where("platform = ? AND user_id = ? AND task_id = ?", constant.TaskPlatformMidjourney, userId, mjId).Limit(1).Find(&rows).Error; err != nil {

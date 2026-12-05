@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -401,8 +402,8 @@ func TestModeF_R2_P1_02_MidjourneyImageProxyOwnerAndHostIsolation(t *testing.T) 
 		t.Fatalf("expected owner subsite A API base URL, got %q", dtoTask.ImageUrl)
 	}
 
-	callImageProxy := func(mjID, host string) int {
-		signedPath, err := service.MidjourneyImagePath(mjID, time.Now())
+	callImageProxy := func(task *model.Midjourney, host string) int {
+		signedPath, err := service.MidjourneyImagePath(task.Id, task.MjId, time.Now())
 		if err != nil {
 			t.Fatalf("sign path: %v", err)
 		}
@@ -410,25 +411,93 @@ func TestModeF_R2_P1_02_MidjourneyImageProxyOwnerAndHostIsolation(t *testing.T) 
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, "https://"+host+signedPath, nil)
 		c.Request.Host = host
-		c.Params = gin.Params{{Key: "id", Value: mjID}}
+		c.Params = gin.Params{{Key: "id", Value: task.MjId}}
 		RelayMidjourneyImage(c)
 		return w.Code
 	}
 
 	// 2. Disabled owner must receive 404 even on their own site's API domain.
-	if code := callImageProxy(taskDisabled.MjId, "api.mja.custom"); code != http.StatusNotFound {
+	if code := callImageProxy(taskDisabled, "api.mja.custom"); code != http.StatusNotFound {
 		t.Fatalf("disabled owner expected 404, got %d", code)
 	}
 	// 3. Cross-subsite API host must receive 404.
-	if code := callImageProxy(taskActive.MjId, "api.mjb.custom"); code != http.StatusNotFound {
+	if code := callImageProxy(taskActive, "api.mjb.custom"); code != http.StatusNotFound {
 		t.Fatalf("cross-subsite host expected 404, got %d", code)
 	}
 	// 4. Main-site API host must receive 404 for subsite A's task.
-	if code := callImageProxy(taskActive.MjId, "api.main.example.com"); code != http.StatusNotFound {
+	if code := callImageProxy(taskActive, "api.main.example.com"); code != http.StatusNotFound {
 		t.Fatalf("main-site host for subsite task expected 404, got %d", code)
 	}
 	// 5. Enabled owner on their own site's API domain passes the owner/host guard (and hits downstream SSRF guard 400).
-	if code := callImageProxy(taskActive.MjId, "api.mja.custom"); code == http.StatusNotFound {
+	if code := callImageProxy(taskActive, "api.mja.custom"); code == http.StatusNotFound {
 		t.Fatalf("enabled owner on own site API domain must pass owner/host guard, got 404")
+	}
+	// Upstream IDs are not globally unique. A customer's signed image must
+	// select that exact task, even if another site has the same upstream ID.
+	otherOwner := &model.User{Id: 89103, Username: "mjb_customer", Password: "x", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: siteB.Id}
+	if err := db.Create(otherOwner).Error; err != nil {
+		t.Fatal(err)
+	}
+	duplicate := &model.Midjourney{UserId: otherOwner.Id, MjId: taskActive.MjId, Status: "SUCCESS", ImageUrl: "http://127.0.0.1:1/other.png"}
+	if err := duplicate.Insert(); err != nil {
+		t.Fatal(err)
+	}
+	imageURL, err := url.Parse(coverMidjourneyTaskDto(cMain, duplicate).ImageUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"api.mja.custom", "api.mjb.custom"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "https://"+host+imageURL.RequestURI(), nil)
+		c.Params = gin.Params{{Key: "id", Value: strings.TrimPrefix(imageURL.Path, "/mj/image/")}}
+		RelayMidjourneyImage(c)
+		if host == "api.mja.custom" && w.Code != http.StatusNotFound {
+			t.Errorf("duplicate upstream ID must not authorize the other site's image: %d", w.Code)
+		}
+		if host == "api.mjb.custom" && w.Code == http.StatusNotFound {
+			t.Errorf("duplicate upstream ID must still select the authorized task on its own site")
+		}
+	}
+
+	// Links issued before the task row was part of the signature carry no row id.
+	// They must not guess between two tasks that share the upstream ID...
+	callLegacyImageProxy := func(mjID, host string) int {
+		signedPath, err := service.MidjourneyImagePath(0, mjID, time.Now())
+		if err != nil {
+			t.Fatalf("sign legacy path: %v", err)
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "https://"+host+signedPath, nil)
+		c.Params = gin.Params{{Key: "id", Value: mjID}}
+		RelayMidjourneyImage(c)
+		return w.Code
+	}
+	for _, host := range []string{"api.mja.custom", "api.mjb.custom"} {
+		if code := callLegacyImageProxy(taskActive.MjId, host); code != http.StatusNotFound {
+			t.Errorf("legacy link with a duplicated upstream ID must be refused on %s, got %d", host, code)
+		}
+	}
+	// ...but keep working while the upstream ID identifies exactly one task.
+	legacyUnique := &model.Midjourney{UserId: taskActive.UserId, MjId: "mj-r2-legacy-unique", Status: "SUCCESS", ImageUrl: "http://127.0.0.1:1/legacy.png"}
+	if err := legacyUnique.Insert(); err != nil {
+		t.Fatal(err)
+	}
+	if code := callLegacyImageProxy(legacyUnique.MjId, "api.mja.custom"); code == http.StatusNotFound {
+		t.Errorf("legacy link with a unique upstream ID must keep working")
+	}
+	// A task row id that does not belong to the signed upstream ID must not resolve.
+	wrongRowPath, err := service.MidjourneyImagePath(duplicate.Id, legacyUnique.MjId, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongRow := httptest.NewRecorder()
+	cWrong, _ := gin.CreateTestContext(wrongRow)
+	cWrong.Request = httptest.NewRequest(http.MethodGet, "https://api.mja.custom"+wrongRowPath, nil)
+	cWrong.Params = gin.Params{{Key: "id", Value: legacyUnique.MjId}}
+	RelayMidjourneyImage(cWrong)
+	if wrongRow.Code != http.StatusNotFound {
+		t.Errorf("a row id from a different upstream ID must not resolve, got %d", wrongRow.Code)
 	}
 }

@@ -39,11 +39,19 @@ const maxMidjourneyImageBytes int64 = 50 << 20
 func RelayMidjourneyImage(c *gin.Context) {
 	taskId := c.Param("id")
 	exp, _ := strconv.ParseInt(c.Query("exp"), 10, 64)
-	if !service.VerifyMidjourneyImageAccess(taskId, c.Query("sig"), exp, time.Now().Unix()) {
+	// Links carry the task row they were issued for. Without it (links issued
+	// before the binding) the upstream id must still identify one task.
+	rowID, rowErr := strconv.Atoi(c.DefaultQuery("t", "0"))
+	if rowErr != nil || rowID < 0 || !service.VerifyMidjourneyImageAccess(taskId, rowID, c.Query("sig"), exp, time.Now().Unix()) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "midjourney_task_not_found"})
 		return
 	}
-	midjourneyTask := model.GetByOnlyMJId(taskId)
+	var midjourneyTask *model.Midjourney
+	if rowID > 0 {
+		midjourneyTask = model.GetMidjourneyByRowAndMJId(rowID, taskId)
+	} else {
+		midjourneyTask = model.GetUniqueByOnlyMJId(taskId)
+	}
 	if midjourneyTask == nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": "midjourney_task_not_found",
@@ -382,7 +390,7 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	midjourneyTask.FinishTime = originTask.FinishTime
 	midjourneyTask.ImageUrl = ""
 	if originTask.ImageUrl != "" && setting.GetMjForwardUrlEnabled() {
-		imagePath, err := service.MidjourneyImagePath(originTask.MjId, time.Now())
+		imagePath, err := service.MidjourneyImagePath(originTask.Id, originTask.MjId, time.Now())
 		if err != nil {
 			midjourneyTask.ImageUrl = ""
 		} else {
