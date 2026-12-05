@@ -824,6 +824,14 @@ func releaseMaturedSiteInviteCoveredRowTx(
 	nowUnix int64,
 	idemTag string,
 ) (finalStatus string, offsetApplied decimal.Decimal, marginChanged bool, err error) {
+	cutoff := adtySettlementHourStart(time.Unix(nowUnix, 0), model.AdtyBusinessLocation(tx)).Unix()
+	pending, err := referralInviteeHasUnsettledRefundTx(tx, raw.SiteId, raw.InviteeUserId, cutoff)
+	if err != nil {
+		return "", decimal.Zero, false, err
+	}
+	if pending {
+		return raw.Status, decimal.Zero, false, nil
+	}
 	if err := checkReferralCommissionFundWriteTx(tx, raw); err != nil {
 		return "", decimal.Zero, false, err
 	}

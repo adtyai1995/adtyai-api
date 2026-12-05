@@ -433,3 +433,71 @@ func TestReferralDisputedRefundHoldsOnlyItsInvitee(t *testing.T) {
 	assert.Zero(t, released)
 	assert.Equal(t, []string{model.ReferralCommissionStatusPending, model.ReferralCommissionStatusPending}, status(12))
 }
+
+func TestPG18ZeroDayManualCommissionReleaseWaitsForRefunds(t *testing.T) {
+	for _, mode := range []string{"main", "site_covered", "site_risk", "site_restore"} {
+		t.Run(mode, func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			siteID := 22
+			if mode == "main" {
+				siteID = 0
+			}
+			r := seedReferralConsumeFixture(t, db, siteID)
+			now := time.Now().Unix()
+			r.event(t, "unresolved-refund", -10, now-7200)
+			var row model.ReferralCommission
+			if siteID == 0 {
+				row = model.ReferralCommission{ProgramKind: model.ReferralProgramMain, AffiliateId: 3, AffiliateUserId: 11, InviteeUserId: 12, SourceType: model.ReferralSourceConsume,
+					SourceTradeNo: "manual-zero-day", Status: model.ReferralCommissionStatusRiskHeld, CommissionAmount: decimal.NewFromInt(10), CreatedAt: now - 10800, SettleAt: now - 10800}
+				require.NoError(t, db.Create(&row).Error)
+				account, err := model.FindReferralCommissionAccount(db, 3)
+				require.NoError(t, err)
+				account.PendingAmount = decimal.NewFromInt(10)
+				rawAccount := model.FromReferralCommissionAccount(*account)
+				require.NoError(t, db.Save(&rawAccount).Error)
+			} else {
+				require.NoError(t, db.Create(&model.User{Id: 13, Username: "owner13", Status: common.UserStatusEnabled}).Error)
+				aff := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{SiteId: siteID, UserId: 11, Status: model.AdtySiteAffiliateStatusApproved, SettlementEnabled: mode != "site_restore", WithdrawalEnabled: true})
+				require.NoError(t, db.Create(&aff).Error)
+				status := model.AdtySiteCommissionCovered
+				covered, coveredAt := decimal.NewFromInt(10), now-10800
+				if mode == "site_risk" {
+					status, covered, coveredAt = model.AdtySiteCommissionRiskHeld, decimal.Zero, 0
+				}
+				row = model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{SiteId: siteID, InviterId: 11, InviteeId: 12, TradeNo: "manual-zero-day",
+					Status: status, AmountUSD: decimal.NewFromInt(10), CoveredUSD: covered, EarningsHoldUSD: covered, ObservationDays: 0, CoveredAt: coveredAt, AvailableAt: coveredAt, CreatedAt: now - 10800})
+				require.NoError(t, db.Create(&row).Error)
+				require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).Update("frozen_usd", covered).Error)
+			}
+			if mode == "main" {
+				require.NoError(t, ReleaseMainReferralRiskHeldCommission(int(row.Id), 99, "verified risk", "", ""))
+			} else if mode == "site_restore" {
+				require.NoError(t, UpdateAdtyOwnerSiteReferralAffiliate(siteID, 13, 11, AdtySiteAffiliateUpdateInput{Action: "restore_settlement", Reason: "verified risk"}, "", ""))
+			} else {
+				require.NoError(t, ReleaseSiteInviteRiskHeldCommission(siteID, 13, int64(row.Id), "verified risk", "", ""))
+			}
+			require.NoError(t, db.First(&row, row.Id).Error)
+			expected := model.AdtySiteCommissionCovered
+			if mode == "main" {
+				expected = model.ReferralCommissionStatusPending
+			}
+			assert.Equal(t, expected, row.Status, "unresolved refunds must stay ahead of available commission")
+			if mode == "main" {
+				account, err := model.FindReferralCommissionAccount(db, 3)
+				require.NoError(t, err)
+				assert.True(t, account.AvailableAmount.IsZero())
+			}
+			require.NoError(t, db.Model(&model.AdtyOperatingPrincipalEvent{}).Where("operation_key = ?", "unresolved-refund").Update("settled", true).Error)
+			for range 2 {
+				if mode == "main" {
+					_, err := ReleaseMainReferralsAfterHourlyRefunds(time.Unix(now+7200, 0), nil)
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, ReleaseAdtySiteInviteCommissions(time.Unix(now+7200, 0)))
+				}
+			}
+			require.NoError(t, db.First(&row, row.Id).Error)
+			assert.Equal(t, model.ReferralCommissionStatusAvailable, row.Status)
+		})
+	}
+}

@@ -1408,6 +1408,15 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 			if err != nil {
 				return err
 			}
+		} else {
+			cutoff := adtySettlementHourStart(time.Unix(now, 0), model.AdtyBusinessLocation(tx)).Unix()
+			pending, err := referralInviteeHasUnsettledRefundTx(tx, 0, commission.InviteeUserId, cutoff)
+			if err != nil {
+				return err
+			}
+			if pending {
+				releaseThrough = 0
+			}
 		}
 		if beforeStatus == model.ReferralCommissionStatusPending && commission.SettleAt > releaseThrough {
 			return common.NewMessage("Commissions in freeze period cannot be released early")
