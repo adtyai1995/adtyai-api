@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -269,6 +271,132 @@ func TestAdtyPG18DisabledTeamLeaderStopsNewConsumptionOnly(t *testing.T) {
 	_, err = model.ReserveBillingOperation(spec("request:after-reenable"), 50)
 	require.NoError(t, err)
 	require.NoError(t, RevalidateRealtimeTurnAccess(nil, info))
+}
+
+func TestAdtyPG18ClosedCommissionKeepsOriginalFreeze(t *testing.T) {
+	for _, mode := range []string{"covered", "risk", "partial_void"} {
+		t.Run(mode, func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			root := model.User{Username: "closed-freeze-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&root).Error)
+			owner, site := createR37SiteWithOwner(t, db, "closed-freeze")
+			require.NoError(t, db.Model(&site).Update("status", model.AdtySiteStatusClosed).Error)
+			inviter := createR37SiteCustomer(t, db, site.Id, "closed-inviter")
+			invitee := createR37SiteCustomer(t, db, site.Id, "closed-invitee")
+			aff := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{SiteId: site.Id, UserId: inviter.Id, Status: model.AdtySiteAffiliateStatusApproved, SettlementEnabled: true})
+			require.NoError(t, db.Create(&aff).Error)
+			now := time.Now().Unix()
+			row := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{SiteId: site.Id, InviterId: inviter.Id, InviteeId: invitee.Id, TradeNo: "closed-freeze-" + mode, AmountUSD: decimal.NewFromInt(10), CoveredUSD: decimal.NewFromInt(10), EarningsHoldUSD: decimal.NewFromInt(10), Status: model.AdtySiteCommissionCovered, ObservationDays: 7, CoveredAt: now - 86400, AvailableAt: now + 6*86400, CreatedAt: now - 2*86400})
+			if mode == "risk" {
+				row.Status = model.AdtySiteCommissionRiskHeld
+				row.CoveredUSD = decimal.Zero
+				row.EarningsHoldUSD = decimal.Zero
+				row.CoveredAt, row.AvailableAt = 0, 0
+			}
+			if mode == "partial_void" {
+				row.Status = model.AdtySiteCommissionPendingCoverage
+				row.CommissionAmount = decimal.NewFromInt(20)
+			}
+			require.NoError(t, db.Create(&row).Error)
+			require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id=? AND kind=?", site.Id, model.AdtySiteWalletEarnings).Updates(map[string]any{"balance": 100, "frozen_usd": row.EarningsHoldUSD}).Error)
+			var err error
+			if mode == "partial_void" {
+				err = VoidClosedSiteInviteCommissionForActor(int64(row.Id), root.Id, common.RoleRootUser, false, "void uncovered only", "", "")
+			} else {
+				err = ReleaseClosedSiteInviteCommissionForActor(int64(row.Id), root.Id, common.RoleRootUser, false, "verified risk", "", "")
+			}
+			require.NoError(t, err)
+			require.NoError(t, db.First(&row, row.Id).Error)
+			assert.Equal(t, int64(7), row.ObservationDays)
+			assert.Equal(t, model.AdtySiteCommissionCovered, row.Status)
+			assert.Greater(t, row.AvailableAt, now+5*86400)
+			assert.Greater(t, row.AvailableAt, row.CoveredAt)
+			_ = owner
+		})
+	}
+}
+
+func TestAdtyPG18SiteOpenWaitsForTierTermsUpdate(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	previous := *adty_setting.GetResellerSetting()
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("adty_reseller_setting"), map[string]string{"enabled": "true", "root_domains": `["adtyai-fz.top"]`}))
+	t.Cleanup(func() { *adty_setting.GetResellerSetting() = previous })
+	actor := model.User{Username: "tier-open-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&actor).Error)
+	oldCost, newCost := decimal.RequireFromString("0.9"), decimal.RequireFromString("0.7")
+	tier := model.AdtySiteTier{Code: "open-tier", Name: "Open tier", Enabled: true, CostFactor: &oldCost}
+	require.NoError(t, db.Create(&tier).Error)
+	update := db.Begin()
+	require.NoError(t, update.Error)
+	t.Cleanup(func() { _ = update.Rollback().Error })
+	require.NoError(t, update.Model(&tier).Update("cost_factor", newCost).Error)
+	var updatePID int
+	require.NoError(t, update.Raw("SELECT pg_backend_pid()").Scan(&updatePID).Error)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	model.DB = db.WithContext(ctx)
+	t.Cleanup(func() { model.DB = db })
+	type outcome struct {
+		site *model.AdtySite
+		err  error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		site, _, _, err := OpenAdtySiteWithAudit(0, "tiernew", model.AdtySiteOpenedByAdmin, AdtySitePreset{OperatorId: actor.Id, TierCode: tier.Code, TierMode: AdtySiteTierModeManual, NewOwner: &AdtyNewOwnerInput{Username: "tier-new-owner", Password: "StrongPassword123!"}})
+		done <- outcome{site, err}
+	}()
+	var result outcome
+	finished := false
+	var observationErr error
+	require.Eventually(t, func() bool {
+		select {
+		case result = <-done:
+			finished = true
+			return true
+		default:
+		}
+		var blocked int64
+		observationErr = db.Raw("SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", updatePID).Scan(&blocked).Error
+		return observationErr != nil || blocked > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, observationErr)
+	assert.False(t, finished, "site opening must wait for committed tier terms")
+	require.NoError(t, update.Commit().Error)
+	if !finished {
+		select {
+		case result = <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.NoError(t, result.err)
+	require.NotNil(t, result.site.TierCostFactor)
+	assert.True(t, result.site.TierCostFactor.Equal(newCost), "new sites must use the committed supply factor")
+}
+
+func TestAdtyPG18WithdrawalEquivalentTransactionCannotPayTwice(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	root := model.User{Username: "receipt-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	user := model.User{Username: "receipt-aff", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&user).Error)
+	aff := model.ReferralAffiliate{UserId: user.Id, Status: model.ReferralAffiliateStatusApproved, SettlementEnabled: true, WithdrawalEnabled: true}
+	require.NoError(t, db.Create(&aff).Error)
+	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: aff.Id, UserId: user.Id, FrozenAmount: decimal.NewFromInt(10), SettlementCurrency: "USD"}))
+	legacyTx := "0X" + strings.Repeat("Ab", 32)
+	legacyKey := fmt.Sprintf("%x", sha256.Sum256([]byte("usdt|BEP20|"+legacyTx)))
+	prior := model.AdtyWithdrawal{Domain: model.AdtyWithdrawalDomainSiteOwner, UserId: 999, Method: "usdt", Network: "BEP20", TxID: legacyTx, ReceiptKey: &legacyKey, Status: model.AdtySiteWithdrawPaid}
+	require.NoError(t, db.Create(&prior).Error)
+	row := model.AdtyWithdrawal{Domain: model.AdtyWithdrawalDomainMainReferral, UserId: user.Id, AffiliateId: aff.Id, AmountUSD: decimal.NewFromInt(10), NetUSD: decimal.NewFromInt(10), Method: "usdt", Network: "BEP20", Status: model.ReferralWithdrawalStatusApproved}
+	require.NoError(t, db.Create(&row).Error)
+	svc := &ReferralService{}
+	for _, txID := range []string{strings.Repeat("ab", 32), "0x" + strings.Repeat("AB", 32)} {
+		err := svc.MarkWithdrawalPaidForActor(int(row.Id), root.Id, common.RoleRootUser, false, txID, "", "verified transfer", "", "")
+		require.ErrorContains(t, err, "already used")
+		require.NoError(t, db.First(&row, row.Id).Error)
+		assert.Equal(t, model.ReferralWithdrawalStatusApproved, row.Status)
+	}
+	assert.NotEqual(t, adtyWithdrawalReceiptKey("alipay", "", "ABC"), adtyWithdrawalReceiptKey("alipay", "", "abc"))
 }
 
 func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {

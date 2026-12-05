@@ -1403,7 +1403,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		if number != row.AttemptNumber {
 			return ErrAdtySiteWithdrawLocked
 		}
-		if row.Status == model.AdtySiteWithdrawPaid && row.TxID == txID && row.ProofNote == proof {
+		if row.Status == model.AdtySiteWithdrawPaid && canonicalWithdrawalReference(row.Method, row.TxID) == canonicalWithdrawalReference(row.Method, txID) && row.ProofNote == proof {
 			replayed = true
 			return nil
 		}

@@ -1274,8 +1274,7 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 					map[string]any{"commission_id": row.Id, "site_id": site.Id, "status": model.AdtySiteCommissionClawedBack})
 			}
 			updates := map[string]any{
-				"status":           model.AdtySiteCommissionPendingCoverage,
-				"observation_days": int64(0),
+				"status": model.AdtySiteCommissionPendingCoverage,
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 				return err
@@ -1291,16 +1290,8 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 			return err
 		}
 		after := afterRaw.ToAdtySiteInviteCommission()
-		if after.Status == model.AdtySiteCommissionCovered {
+		if after.Status == model.AdtySiteCommissionCovered && (after.AvailableAt > 0 && after.AvailableAt <= time.Now().Unix() || after.AvailableAt <= 0 && after.ObservationDays == 0) {
 			nowUnix := time.Now().Unix()
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", after.Id).Updates(map[string]any{
-				"observation_days": int64(0),
-				"available_at":     nowUnix,
-			}).Error; err != nil {
-				return err
-			}
-			afterRaw.ObservationDays = 0
-			afterRaw.AvailableAt = nowUnix
 			finalStatus, _, _, relErr := releaseMaturedSiteInviteCoveredRowTx(
 				tx, site.Id, &afterRaw, nowUnix, fmt.Sprintf("closed-rel-%d", nowUnix),
 			)
@@ -1447,15 +1438,25 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			}
 			newClawed = row.ClawedUSD.Add(uncovered).Round(8)
 			if row.CoveredUSD.IsPositive() {
-				finalStatus = model.AdtySiteCommissionAvailable
+				finalStatus = model.AdtySiteCommissionCovered
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-					"status":           finalStatus,
-					"clawed_usd":       newClawed,
-					"observation_days": int64(0),
-					"covered_at":       now.Unix(),
-					"available_at":     now.Unix(),
+					"status":       finalStatus,
+					"clawed_usd":   newClawed,
+					"covered_at":   now.Unix(),
+					"available_at": now.Unix() + row.ObservationDays*86400,
 				}).Error; err != nil {
 					return err
+				}
+				var coveredRaw model.ReferralCommission
+				if err := tx.First(&coveredRaw, row.Id).Error; err != nil {
+					return err
+				}
+				if coveredRaw.AvailableAt <= now.Unix() {
+					var relErr error
+					finalStatus, _, _, relErr = releaseMaturedSiteInviteCoveredRowTx(tx, site.Id, &coveredRaw, now.Unix(), fmt.Sprintf("closed-void-%d", now.Unix()))
+					if relErr != nil {
+						return relErr
+					}
 				}
 			} else {
 				if rawRow.OffsetAppliedUSD.IsPositive() {

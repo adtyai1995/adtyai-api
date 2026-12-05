@@ -706,7 +706,7 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 			}
 			cleanProof = canonicalProof
 		}
-		if row.Status == model.AdtySiteInviteWithdrawPaid && row.Method != "balance" && row.TxID == txID && row.ProofNote == cleanProof {
+		if row.Status == model.AdtySiteInviteWithdrawPaid && row.Method != "balance" && canonicalWithdrawalReference(row.Method, row.TxID) == canonicalWithdrawalReference(row.Method, txID) && row.ProofNote == cleanProof {
 			replayed = true
 			return nil
 		}

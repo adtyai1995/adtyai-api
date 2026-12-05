@@ -361,6 +361,34 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		marginAudits = nil
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
 			marginAudits = nil
+			// Level definitions precede referrer sites and users in the lock DAG.
+			// Choose from this committed snapshot for the entire opening transaction.
+			lockedTiers, tierErr := model.LockReadyAdtySiteTiersForShareTx(tx)
+			if tierErr != nil {
+				return tierErr
+			}
+			selectedTier := lowestEnabledAdtySiteTier(lockedTiers)
+			if tierCode != "" {
+				selectedTier = nil
+				for i := range lockedTiers {
+					if lockedTiers[i].Code == tierCode {
+						selectedTier = &lockedTiers[i]
+						break
+					}
+				}
+				if selectedTier == nil {
+					var invalid model.AdtySiteTier
+					if err := tx.Where("code=? AND enabled=?", tierCode, true).First(&invalid).Error; err != nil {
+						if errors.Is(err, gorm.ErrRecordNotFound) {
+							tierErr = ErrAdtySiteTierNotFound
+						} else {
+							return err
+						}
+					} else {
+						tierErr = ErrAdtySiteTierInvalid
+					}
+				}
+			}
 			// P1-02: Resolve and FOR UPDATE lock the target referrer site BEFORE locking
 			// any User rows so canonical lock order (AdtySite -> User) is strictly preserved
 			// and concurrent referrer close/hard-delete cannot race into a ghost referral link.
@@ -455,6 +483,12 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 					replayed = true
 					return nil
 				}
+			}
+			if tierErr != nil {
+				return tierErr
+			}
+			if selectedTier == nil {
+				return common.NewMessage("Configure at least one enabled site level with a supply discount before opening a site")
 			}
 			var partnerLead *model.AdtyPartnerLead
 			if preset.PartnerLeadID > 0 {
@@ -640,28 +674,6 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 			if status == model.AdtySiteStatusActive {
 				if err := markAffiliateSiteOwnerTx(tx, userId, now); err != nil {
 					return err
-				}
-			}
-			var selectedTier *model.AdtySiteTier
-			if tierCode != "" {
-				selectedTier = &model.AdtySiteTier{}
-				if err := tx.Where("code = ? AND enabled = ?", tierCode, true).First(selectedTier).Error; err != nil {
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						return ErrAdtySiteTierNotFound
-					}
-					return err
-				}
-				if selectedTier.CostFactor == nil || !selectedTier.CostFactor.IsPositive() {
-					return ErrAdtySiteTierInvalid
-				}
-			} else {
-				var tierErr error
-				selectedTier, tierErr = defaultAdtySiteTierTx(tx)
-				if tierErr != nil {
-					return tierErr
-				}
-				if selectedTier == nil {
-					return common.NewMessage("Configure at least one enabled site level with a supply discount before opening a site")
 				}
 			}
 			effectiveTierMode := tierMode

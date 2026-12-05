@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,9 +56,25 @@ func (SiteOwnerEarningsWithdrawalAdapter) AllowsPayingIntermediateState() bool  
 // adtyWithdrawalReceiptKey computes the canonical SHA-256 anti-replay digest
 // shared across all three withdrawal domains.
 func adtyWithdrawalReceiptKey(method, network, reference string) string {
+	reference = canonicalWithdrawalReference(method, reference)
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(
 		strings.TrimSpace(method)+"|"+strings.TrimSpace(network)+"|"+strings.TrimSpace(reference),
 	)))
+}
+
+func canonicalWithdrawalReference(method, reference string) string {
+	reference = strings.TrimSpace(reference)
+	if method != "usdt" {
+		return reference
+	}
+	raw := strings.TrimPrefix(strings.TrimPrefix(reference, "0x"), "0X")
+	if len(raw) != 64 {
+		return reference
+	}
+	if _, err := hex.DecodeString(raw); err != nil {
+		return reference
+	}
+	return strings.ToLower(raw)
 }
 
 // checkAdtyWithdrawalReceiptUniqueTx ensures a payout reference (USDT tx hash
@@ -72,6 +89,21 @@ func checkAdtyWithdrawalReceiptUniqueTx(tx *gorm.DB, receiptKey string, excludeI
 	}
 	if dupCount > 0 {
 		return common.NewMessage("This payout reference was already used for another withdrawal")
+	}
+	// Old rows retain their original digests. Compare their recorded references
+	// canonically too, so upgrading does not make an already-used transfer reusable.
+	var prior []model.AdtyWithdrawal
+	if err := tx.Select("method", "network", "tx_id", "proof_note").Where("id<>? AND (receipt_key IS NOT NULL OR status=?)", excludeID, model.AdtyWithdrawalStatusPaid).Find(&prior).Error; err != nil {
+		return err
+	}
+	for _, row := range prior {
+		reference := row.TxID
+		if reference == "" {
+			reference = row.ProofNote
+		}
+		if reference != "" && adtyWithdrawalReceiptKey(row.Method, row.Network, reference) == receiptKey {
+			return common.NewMessage("This payout reference was already used for another withdrawal")
+		}
 	}
 	return nil
 }
