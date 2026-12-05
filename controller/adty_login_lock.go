@@ -30,6 +30,13 @@ func adtyClearLoginFailuresForSite(identifier string, siteID int) {
 	common.ClearLoginFailuresForSite(identifier, siteID)
 }
 
+// adtyBeginLoginAttempt reserves an in-flight password attempt before the
+// password is checked, so concurrent requests cannot all pass the lock check
+// before the first failure is counted.
+func adtyBeginLoginAttempt(identifier string, siteID int, userID int) (*common.LoginAttempt, bool) {
+	return common.BeginLoginAttempt(identifier, siteID, userID)
+}
+
 func adtyLoginFailureResponse() *common.Message {
 	return common.NewMessage("Username or password is incorrect, or user has been banned")
 }

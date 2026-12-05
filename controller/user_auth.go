@@ -75,6 +75,15 @@ func Login(c *gin.Context) {
 		common.ApiError(c, adtyLoginFailureResponse())
 		return
 	}
+	// Take an in-flight attempt before the password is compared. Checking the
+	// lock and counting the failure are separate steps, so without this a burst
+	// of concurrent requests would all pass the check above and each get a guess.
+	attempt, ok := adtyBeginLoginAttempt(username, siteID, candID)
+	if !ok {
+		common.ApiError(c, adtyLoginFailureResponse())
+		return
+	}
+	defer attempt.Done()
 	user := model.User{
 		Username: username,
 		Password: password,

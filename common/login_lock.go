@@ -319,6 +319,136 @@ func ResetLoginFailuresForTest() {
 	loginFailuresMu.Lock()
 	defer loginFailuresMu.Unlock()
 	loginFailures = map[string]loginFailure{}
+	loginInflight = map[string]int{}
 	loginFailuresLockedCount = 0
 	loginFailuresLastSweep = time.Time{}
+}
+
+// 「先查锁、再验口令、后记失败」之间没有互斥：同一个账号同时来很多个请求时，
+// 它们会在计数还没涨起来时全部通过检查，各自去比对口令，一次突发里的猜测次数
+// 就远超 LoginLockLimit。这里加「在途名额」：开始验口令前先原子地占一个名额，
+// 已记失败数加在途数达到上限就拒绝；验完（不论成败）归还。名额只增不减地多算
+// 一会儿（失败先记、名额后还），所以一次突发里真正会被比对的口令数不超过上限。
+
+// loginInflightTTL 防止进程在验口令中途崩溃后名额永远不归还。
+const loginInflightTTL = 60 * time.Second
+
+var loginInflight = map[string]int{}
+
+var reserveLoginAttemptScript = redis.NewScript(`
+local failures = tonumber(redis.call('GET', KEYS[1]) or '0')
+local inflight = tonumber(redis.call('GET', KEYS[2]) or '0')
+if failures + inflight >= tonumber(ARGV[1]) then
+  return 0
+end
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
+return 1
+`)
+
+var releaseLoginAttemptScript = redis.NewScript(`
+local inflight = tonumber(redis.call('GET', KEYS[1]) or '0')
+if inflight <= 1 then
+  redis.call('DEL', KEYS[1])
+else
+  redis.call('DECR', KEYS[1])
+end
+return 1
+`)
+
+func loginInflightRedisKey(scopedKey string) string {
+	return "adty:login-inflight:" + scopedKey
+}
+
+func reserveLoginAttemptScoped(key string) bool {
+	if key == "" {
+		return true
+	}
+	if RedisEnabled && RDB == nil {
+		return false
+	}
+	if loginLockUsesRedis() {
+		ctx, cancel := redisOpContext()
+		defer cancel()
+		got, err := reserveLoginAttemptScript.Run(ctx, RDB,
+			[]string{loginLockRedisKey(key), loginInflightRedisKey(key)},
+			LoginLockLimit, max(int64(1), int64(loginInflightTTL/time.Second))).Int()
+		return err == nil && got == 1
+	}
+	// Same saturation and expiry handling as the plain lock check, then the
+	// in-flight check below runs under one lock hold.
+	if loginLockedScoped(key) {
+		return false
+	}
+	loginFailuresMu.Lock()
+	defer loginFailuresMu.Unlock()
+	failures := 0
+	if entry, ok := loginFailures[key]; ok && !time.Now().After(entry.until) {
+		failures = entry.count
+	}
+	if failures+loginInflight[key] >= LoginLockLimit {
+		return false
+	}
+	loginInflight[key]++
+	return true
+}
+
+func releaseLoginAttemptScoped(key string) {
+	if key == "" {
+		return
+	}
+	if loginLockUsesRedis() {
+		ctx, cancel := redisOpContext()
+		_ = releaseLoginAttemptScript.Run(ctx, RDB, []string{loginInflightRedisKey(key)}).Err()
+		cancel()
+		return
+	}
+	loginFailuresMu.Lock()
+	defer loginFailuresMu.Unlock()
+	if loginInflight[key] <= 1 {
+		delete(loginInflight, key)
+		return
+	}
+	loginInflight[key]--
+}
+
+// LoginAttempt holds the in-flight password attempt slots of one login request.
+type LoginAttempt struct {
+	keys []string
+}
+
+// BeginLoginAttempt reserves one in-flight password attempt on every lock scope
+// the login will count a failure against: the typed identifier (site-scoped for
+// email shapes) and, when the account is known, its ID. It returns false when
+// any scope has no attempt left, including attempts still in flight, and then
+// holds nothing. The caller must call Done once the password has been checked
+// and any failure recorded.
+func BeginLoginAttempt(identifier string, siteID int, userID int) (*LoginAttempt, bool) {
+	scopes := []string{loginLockIdentifierKey(identifier, siteID)}
+	if userKey := loginLockUserKey(userID); userKey != "" {
+		scopes = append(scopes, userKey)
+	}
+	attempt := &LoginAttempt{}
+	for _, scope := range scopes {
+		if scope == "" {
+			continue
+		}
+		if !reserveLoginAttemptScoped(scope) {
+			attempt.Done()
+			return nil, false
+		}
+		attempt.keys = append(attempt.keys, scope)
+	}
+	return attempt, true
+}
+
+// Done returns the reserved slots. It is safe to call more than once.
+func (a *LoginAttempt) Done() {
+	if a == nil {
+		return
+	}
+	for _, key := range a.keys {
+		releaseLoginAttemptScoped(key)
+	}
+	a.keys = nil
 }
