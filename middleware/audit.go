@@ -214,11 +214,10 @@ var (
 	asyncAuditWorkerCtx    context.Context
 	asyncAuditWorkerCancel context.CancelFunc
 
-	asyncAuditEnqueued      atomic.Uint64
-	asyncAuditDropped       atomic.Uint64
-	asyncAuditFailed        atomic.Uint64
-	asyncAuditPanics        atomic.Uint64
-	asyncAuditLastDropLogNs atomic.Int64
+	asyncAuditEnqueued atomic.Uint64
+	asyncAuditDropped  atomic.Uint64
+	asyncAuditFailed   atomic.Uint64
+	asyncAuditPanics   atomic.Uint64
 )
 
 // AsyncAuditQueueStats exposes counters for the async PAT read-audit worker pool.
@@ -377,17 +376,8 @@ func enqueueAsyncAudit(c *gin.Context, chain string, userID int, action string, 
 		return true
 	default:
 		asyncAuditMu.Unlock()
-		dropped := asyncAuditDropped.Add(1)
-		nowNs := time.Now().UnixNano()
-		lastNs := asyncAuditLastDropLogNs.Load()
-		if dropped == 1 || nowNs-lastNs >= int64(5*time.Second) {
-			if asyncAuditLastDropLogNs.CompareAndSwap(lastNs, nowNs) {
-				common.SysError(common.LogText(
-					"official audit queue full, dropping read audit: dropped=%d chain=%s user_id=%d action=%s route=%s",
-					dropped, chain, userID, action, job.route))
-			}
-		}
-		return true
+		// The caller persists an audit intent synchronously when the queue is full.
+		return false
 	}
 }
 
