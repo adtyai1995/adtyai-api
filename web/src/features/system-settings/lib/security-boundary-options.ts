@@ -26,6 +26,7 @@ import {
  * step-up verification on the backend (service/security_verification.go).
  */
 const SECURITY_BOUNDARY_OPTION_KEYS: ReadonlySet<string> = new Set([
+  'UserUsableGroups',
   'EmailProvider',
   'SMTPServer',
   'SMTPPort',

@@ -145,6 +145,23 @@ func callUpdateOption(t *testing.T, key string, val any) (int, map[string]any) {
 	return callUpdateOptionWithProof(t, key, val, true)
 }
 
+func TestUsableGroupSecurityBoundaryRequiresProof(t *testing.T) {
+	db := setupOptionBEpusdtTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyGroup{}))
+	require.NoError(t, db.Create(&model.AdtyGroup{ID: "default", Names: model.AdtyLangText{}, Descs: model.AdtyLangText{}}).Error)
+	previous := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previous)) })
+	code, response := callUpdateOptionWithProof(t, "UserUsableGroups", `{"default":"Default"}`, false)
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.Equal(t, false, response["success"])
+	var count int64
+	require.NoError(t, db.Model(&model.Option{}).Where("key = ?", "UserUsableGroups").Count(&count).Error)
+	assert.Zero(t, count)
+	code, response = callUpdateOptionWithProof(t, "UserUsableGroups", `{"default":"Default"}`, true)
+	assert.Equal(t, http.StatusOK, code)
+	assert.Equal(t, true, response["success"], response)
+}
+
 func TestGetOptionsExposesBEpusdtSecretConfigured(t *testing.T) {
 	_ = setupOptionBEpusdtTestDB(t)
 

@@ -158,7 +158,8 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		return true
 	}
 	switch trimmed {
-	case "EmailProvider",
+	case "UserUsableGroups",
+		"EmailProvider",
 		"SMTPServer",
 		"SMTPPort",
 		"SMTPAccount",
