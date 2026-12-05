@@ -73,6 +73,9 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "EMAIL_BINDING_DELIVERY_FAILED", err.Error()
 	case errors.Is(err, model.ErrEmailBindingCodeInvalid):
 		code, message = "EMAIL_BINDING_CODE_INVALID", err.Error()
+	case errors.Is(err, model.ErrEmailBindingResendTooSoon):
+		status = http.StatusTooManyRequests
+		code, message = "EMAIL_BINDING_RESEND_TOO_SOON", "Please try again later."
 	case errors.Is(err, common.ErrAccountPasswordLength), errors.Is(err, common.ErrAccountPasswordSame), errors.Is(err, common.ErrPasswordLegacyLimit):
 		code, message = "PASSWORD_POLICY_REJECTED", err.Error()
 	case errors.Is(err, model.ErrCurrentPasswordInvalid):

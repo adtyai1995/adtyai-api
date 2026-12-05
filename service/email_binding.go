@@ -75,7 +75,7 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, authorization); err != nil {
 		return nil, err
 	}
-	state := model.EmailBindingState{Authorization: authorization, SiteID: user.SiteId, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Unix()}
+	state := model.EmailBindingState{Authorization: authorization, SiteID: user.SiteId, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Add(model.EmailBindingResendInterval).Unix()}
 	requireOld := state.CurrentEmail != "" && authorization.Method != VerificationMethodTwoFA
 	codes, err := generateEmailBindingCodes(requireOld)
 	if err != nil {

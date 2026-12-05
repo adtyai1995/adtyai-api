@@ -85,6 +85,17 @@ func TestWave2AAntiBruteForceAndSiteWithdrawRulesAndPublishedAudienceLock(t *tes
 		ResendAt:    time.Now().Unix(),
 	})
 	require.NoError(t, err)
+	// A binding flow must expose the next allowed resend time and reject an
+	// immediate resend without rotating the code or extending its deadline.
+	bindingFlow, bindingState, err := model.GetEmailBinding(sessID, tok)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, bindingState.ResendAt, time.Now().Add(59*time.Second).Unix())
+	_, _, err = model.ResendEmailBinding(sessID, tok, "replacement-hash", "")
+	require.Error(t, err)
+	unchangedFlow, unchangedState, err := model.GetEmailBinding(sessID, tok)
+	require.NoError(t, err)
+	assert.Equal(t, bindingFlow.ExpiresAt, unchangedFlow.ExpiresAt)
+	assert.Equal(t, bindingState.NewCodeHash, unchangedState.NewCodeHash)
 	for i := 0; i < 5; i++ {
 		_, bErr := model.CompleteEmailBinding(sessID, tok, "bind@example.com", "000000", "")
 		require.ErrorIs(t, bErr, model.ErrEmailBindingCodeInvalid)

@@ -17,10 +17,12 @@ import (
 const (
 	EmailBindingTTL              = 10 * time.Minute
 	EmailBindingMaxFailedAttempt = 5
+	EmailBindingResendInterval   = time.Minute
 )
 
 var (
-	ErrEmailBindingCodeInvalid = errors.New("Email verification code is incorrect.")
+	ErrEmailBindingCodeInvalid   = errors.New("Email verification code is incorrect.")
+	ErrEmailBindingResendTooSoon = errors.New("Please try again later")
 )
 
 // EmailBindingState is server-owned payload. It deliberately contains only
@@ -438,6 +440,7 @@ func CreateEmailBinding(identity AuthSessionIdentity, state EmailBindingState, o
 			return ErrAuthFlowInvalid
 		}
 		state.SiteID = siteID
+		state.ResendAt = time.Now().Add(EmailBindingResendInterval).Unix()
 		if err := validateEmailBindingOriginWithTx(tx, originSiteID, state.OriginHost); err != nil {
 			return err
 		}
@@ -503,8 +506,11 @@ func ResendEmailBinding(identity AuthSessionIdentity, token, newCodeHash, oldCod
 		if newCodeHash == "" || (state.OldCodeHash != "") != (oldCodeHash != "") {
 			return ErrAuthFlowInvalid
 		}
+		if time.Now().Unix() < state.ResendAt {
+			return ErrEmailBindingResendTooSoon
+		}
 		state.NewCodeHash, state.OldCodeHash = newCodeHash, oldCodeHash
-		state.ResendAt = time.Now().Unix()
+		state.ResendAt = time.Now().Add(EmailBindingResendInterval).Unix()
 		payload, err := common.Marshal(state)
 		if err != nil {
 			return err
