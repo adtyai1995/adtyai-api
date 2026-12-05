@@ -37,6 +37,7 @@ import {
   TIME_GRANULARITY_OPTIONS,
   TIME_RANGE_PRESETS,
 } from '@/features/dashboard/constants'
+import { limitDashboardPreferences } from '@/features/dashboard/lib/filters'
 import type {
   ConsumptionDistributionChartType,
   DashboardChartPreferences,
@@ -46,23 +47,27 @@ import type { TimeGranularity } from '@/lib/time'
 
 interface ModelsChartPreferencesProps {
   preferences: DashboardChartPreferences
+  maxRangeDays?: number
   onPreferencesChange: (preferences: DashboardChartPreferences) => void
 }
 
 export function ModelsChartPreferences(props: ModelsChartPreferencesProps) {
   const { t } = useTranslation()
+  const maxRangeDays = props.maxRangeDays ?? 365
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<DashboardChartPreferences>(
     props.preferences
   )
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) setDraft(props.preferences)
+    if (nextOpen) {
+      setDraft(limitDashboardPreferences(props.preferences, maxRangeDays))
+    }
     setOpen(nextOpen)
   }
 
   const handleSave = () => {
-    props.onPreferencesChange(draft)
+    props.onPreferencesChange(limitDashboardPreferences(draft, maxRangeDays))
     setOpen(false)
   }
 
@@ -109,7 +114,11 @@ export function ModelsChartPreferences(props: ModelsChartPreferencesProps) {
           <SelectContent alignItemWithTrigger={false}>
             <SelectGroup>
               {TIME_RANGE_PRESETS.map((option) => (
-                <SelectItem key={option.days} value={String(option.days)}>
+                <SelectItem
+                  key={option.days}
+                  value={String(option.days)}
+                  disabled={option.days > maxRangeDays}
+                >
                   {t(option.label)}
                 </SelectItem>
               ))}

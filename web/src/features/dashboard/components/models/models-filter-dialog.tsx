@@ -56,6 +56,7 @@ interface ModelsFilterProps {
   // The filters currently applied to the dashboard. The dialog edits a copy of
   // these so reopening it never discards a manually picked range.
   currentFilters: DashboardFilters
+  maxRangeDays?: number
   onFilterChange: (filters: DashboardFilters) => void
   onReset: () => void
   titleKey?: string
@@ -99,6 +100,7 @@ const SectionDivider = ({ label }: { label: string }) => (
 
 export function ModelsFilter(props: ModelsFilterProps) {
   const { t } = useTranslation()
+  const maxRangeDays = props.maxRangeDays ?? 365
   // 使用已缓存的用户数据，避免重复调用 API
   const user = useAuthStore((state) => state.auth.user)
   const isAdmin = canViewAllLogs(user)
@@ -106,18 +108,35 @@ export function ModelsFilter(props: ModelsFilterProps) {
   const [open, setOpen] = useState(false)
   const [filters, setFilters] = useState<DashboardFilters>(
     () =>
-      props.currentFilters ?? buildDefaultDashboardFilters(props.preferences)
+      props.currentFilters ??
+      buildDefaultDashboardFilters(props.preferences, maxRangeDays)
   )
   const [selectedRange, setSelectedRange] = useState<number | null>(() =>
     detectQuickRangeDays(props.currentFilters)
   )
+  const startMs = filters.start_timestamp?.getTime()
+  const endMs = filters.end_timestamp?.getTime() ?? Date.now()
+  let rangeError: string | null = null
+  if (startMs !== undefined) {
+    if (endMs < startMs) {
+      rangeError = t('End time must be after start time')
+    } else if (
+      Math.min(endMs, Date.now()) - startMs >
+      maxRangeDays * 86_400_000
+    ) {
+      rangeError = t('The time range cannot exceed {{days}} days', {
+        days: maxRangeDays,
+      })
+    }
+  }
 
   const handleOpenChange = (nextOpen: boolean) => {
     // Sync the editing state from the applied filters every time the dialog
     // opens so a previously applied manual range is preserved.
     if (nextOpen) {
       const applied =
-        props.currentFilters ?? buildDefaultDashboardFilters(props.preferences)
+        props.currentFilters ??
+        buildDefaultDashboardFilters(props.preferences, maxRangeDays)
       setFilters(applied)
       setSelectedRange(detectQuickRangeDays(applied))
     }
@@ -125,6 +144,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
   }
 
   const handleApply = () => {
+    if (rangeError) return
     props.onFilterChange(
       cleanFilters(
         filters as unknown as Record<string, unknown>
@@ -134,14 +154,12 @@ export function ModelsFilter(props: ModelsFilterProps) {
   }
 
   const handleReset = () => {
-    const days = props.preferences.defaultTimeRangeDays
-    const { start, end } = getRollingDateRange(days)
-    setFilters({
-      ...buildDefaultDashboardFilters(props.preferences),
-      start_timestamp: start,
-      end_timestamp: end,
-    })
-    setSelectedRange(days)
+    const defaults = buildDefaultDashboardFilters(
+      props.preferences,
+      maxRangeDays
+    )
+    setFilters(defaults)
+    setSelectedRange(detectQuickRangeDays(defaults))
     props.onReset()
     setOpen(false)
   }
@@ -157,6 +175,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
   }
 
   const handleQuickRange = (days: number) => {
+    if (days > maxRangeDays) return
     const { start, end } = getRollingDateRange(days)
 
     setFilters((prev) => ({
@@ -192,7 +211,12 @@ export function ModelsFilter(props: ModelsFilterProps) {
             <RotateCcw className='mr-2 h-4 w-4' />
             {t('Reset')}
           </Button>
-          <Button variant='brand' onClick={handleApply} type='submit'>
+          <Button
+            variant='brand'
+            onClick={handleApply}
+            type='submit'
+            disabled={rangeError !== null}
+          >
             <Search className='mr-2 h-4 w-4' />
             {t('Apply Filters')}
           </Button>
@@ -214,6 +238,7 @@ export function ModelsFilter(props: ModelsFilterProps) {
                   type='button'
                   size='sm'
                   variant={selectedRange === range.days ? 'default' : 'outline'}
+                  disabled={range.days > maxRangeDays}
                   onClick={() => handleQuickRange(range.days)}
                   className={cn(
                     'flex-1',
@@ -253,6 +278,12 @@ export function ModelsFilter(props: ModelsFilterProps) {
               />
             </div>
           </div>
+
+          {rangeError && (
+            <p role='alert' className='text-destructive text-sm'>
+              {rangeError}
+            </p>
+          )}
 
           <SectionDivider label={t('Chart Settings')} />
 

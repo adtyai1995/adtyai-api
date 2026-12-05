@@ -25,6 +25,7 @@ import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
+import { getDashboardMaxRangeDays } from '@/features/dashboard/lib/filters'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useStatus } from '@/hooks/use-status'
@@ -50,7 +51,7 @@ const RUNWAY_AVERAGE_DAYS = 7
 type SummarySparklineKey = 'monthSpend' | 'todayRequests' | 'todayTokens'
 
 /**
- * One request covers both the month so far and the last 7 days; the cards
+ * The window covers both the month so far and the last 7 days; the cards
  * split it by timestamp. The end gets the same one-hour buffer as
  * computeTimeRange so the current hour bucket is included.
  */
@@ -178,6 +179,7 @@ export function SummaryCards() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
+  const maxRangeDays = getDashboardMaxRangeDays(status?.log_max_range_days)
 
   const isSiteStaff = (user?.staff_site_id ?? 0) > 0
   const isPureSiteOwner = Boolean(
@@ -225,20 +227,35 @@ export function SummaryCards() {
       user?.id,
       summaryWindow.start,
       summaryWindow.end,
+      maxRangeDays,
     ],
-    enabled: Boolean(user?.id),
-    queryFn: async ({ signal }) =>
-      requireServerSuccess(
-        await getUserQuotaDates(
-          {
-            start_timestamp: summaryWindow.start,
-            end_timestamp: summaryWindow.end,
-            default_time: 'hour',
-          },
-          false,
-          signal
+    enabled: Boolean(user?.id) && (Boolean(status) || !loading),
+    queryFn: async ({ signal }) => {
+      const data: QuotaDataItem[] = []
+      const maxRangeSeconds = maxRangeDays * DAY_SECONDS
+      // Fetch serially to bound load when the configured limit is one day.
+      // Quota rows use inclusive timestamps, so adjacent segments cannot share
+      // a boundary second.
+      let start = summaryWindow.start
+      while (start <= summaryWindow.end) {
+        signal.throwIfAborted()
+        const end = Math.min(summaryWindow.end, start + maxRangeSeconds)
+        const response = requireServerSuccess(
+          await getUserQuotaDates(
+            {
+              start_timestamp: start,
+              end_timestamp: end,
+              default_time: 'hour',
+            },
+            false,
+            signal
+          )
         )
-      ),
+        data.push(...(response.data ?? []))
+        start = end + 1
+      }
+      return { success: true, data }
+    },
     staleTime: 60 * 1000,
   })
 

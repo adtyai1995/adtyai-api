@@ -31,7 +31,11 @@ import type {
   DashboardFilters,
   ModelAnalyticsChartTab,
 } from '@/features/dashboard/types'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  computeTimeRange,
+  getRollingDateRange,
+  type TimeGranularity,
+} from '@/lib/time'
 
 function isTimeGranularity(value: unknown): value is TimeGranularity {
   return value === 'hour' || value === 'day' || value === 'week'
@@ -152,10 +156,55 @@ export function getDefaultDays(granularity?: TimeGranularity): number {
   return TIME_RANGE_BY_GRANULARITY[getSavedGranularity(granularity)]
 }
 
-export function buildDefaultDashboardFilters(
-  preferences: DashboardChartPreferences = getSavedChartPreferences()
+export function getDashboardMaxRangeDays(
+  configuredDays: number | undefined,
+  isAdmin = false
+): number {
+  const days =
+    configuredDays !== undefined && Number.isFinite(configuredDays)
+      ? Math.max(1, Math.floor(configuredDays))
+      : 365
+  return isAdmin ? Math.max(366, days) : days
+}
+
+export function limitDashboardPreferences(
+  preferences: DashboardChartPreferences,
+  maxRangeDays: number
+): DashboardChartPreferences {
+  if (preferences.defaultTimeRangeDays <= maxRangeDays) return preferences
+  const allowed = TIME_RANGE_PRESETS.filter(
+    (preset) => preset.days <= maxRangeDays
+  )
+  return {
+    ...preferences,
+    defaultTimeRangeDays: allowed.at(-1)?.days ?? 1,
+  }
+}
+
+export function limitDashboardFilters(
+  filters: DashboardFilters,
+  maxRangeDays: number
 ): DashboardFilters {
-  const { start, end } = getRollingDateRange(preferences.defaultTimeRangeDays)
+  const range = computeTimeRange(
+    getDefaultDays(filters.time_granularity),
+    filters.start_timestamp,
+    filters.end_timestamp
+  )
+  const effectiveEnd = Math.min(
+    range.end_timestamp,
+    Math.floor(Date.now() / 1000)
+  )
+  const earliestStart = effectiveEnd - maxRangeDays * 86_400
+  if (range.start_timestamp >= earliestStart) return filters
+  return { ...filters, start_timestamp: new Date(earliestStart * 1000) }
+}
+
+export function buildDefaultDashboardFilters(
+  preferences: DashboardChartPreferences = getSavedChartPreferences(),
+  maxRangeDays = 365
+): DashboardFilters {
+  const bounded = limitDashboardPreferences(preferences, maxRangeDays)
+  const { start, end } = getRollingDateRange(bounded.defaultTimeRangeDays)
   return {
     ...EMPTY_DASHBOARD_FILTERS,
     start_timestamp: start,

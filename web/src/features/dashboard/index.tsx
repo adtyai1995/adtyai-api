@@ -38,6 +38,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useStatus } from '@/hooks/use-status'
 import { canViewAllLogs } from '@/lib/adty-permissions'
 import { useChartPalette } from '@/lib/chart-theme'
 import { useThemeColor } from '@/lib/theme-color'
@@ -58,6 +59,11 @@ import {
   processChartData,
   saveChartPreferences,
 } from './lib'
+import {
+  getDashboardMaxRangeDays,
+  limitDashboardFilters,
+  limitDashboardPreferences,
+} from './lib/filters'
 import {
   type DashboardSectionId,
   DASHBOARD_DEFAULT_SECTION,
@@ -183,6 +189,13 @@ export function Dashboard() {
   const navigate = useNavigate()
   const params = route.useParams()
   const authUser = useAuthStore((state) => state.auth.user)
+  const isAdmin = canViewAllLogs(authUser)
+  const { status, loading: statusLoading } = useStatus()
+  const maxRangeDays = getDashboardMaxRangeDays(
+    status?.log_max_range_days,
+    isAdmin
+  )
+  const rangeReady = isAdmin || Boolean(status) || !statusLoading
   const activeSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
@@ -204,12 +217,20 @@ export function Dashboard() {
     }
   )
   const [flowSensitiveVisible, setFlowSensitiveVisible] = useState(true)
+  const effectiveChartPreferences = useMemo(
+    () => limitDashboardPreferences(chartPreferences, maxRangeDays),
+    [chartPreferences, maxRangeDays]
+  )
+  const effectiveModelFilters = useMemo(
+    () => limitDashboardFilters(modelFilters, maxRangeDays),
+    [modelFilters, maxRangeDays]
+  )
   const currency = useSystemConfigStore((state) => state.config.currency)
   const palette = useChartPalette()
   const hoverStroke = useThemeColor('--foreground')
   const chartRadius = useThemeRadiusPx('--radius-md')
   const activeTimeGranularity =
-    modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+    effectiveModelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
   const processedModelChartData = useMemo(() => {
     void currency
     return processChartData(
@@ -231,13 +252,18 @@ export function Dashboard() {
     currency,
   ])
 
-  const handleFilterChange = useCallback((filters: DashboardFilters) => {
-    setModelFilters(filters)
-  }, [])
+  const handleFilterChange = useCallback(
+    (filters: DashboardFilters) => {
+      setModelFilters(limitDashboardFilters(filters, maxRangeDays))
+    },
+    [maxRangeDays]
+  )
 
   const handleResetFilters = useCallback(() => {
-    setModelFilters(buildDefaultDashboardFilters(chartPreferences))
-  }, [chartPreferences])
+    setModelFilters(
+      buildDefaultDashboardFilters(effectiveChartPreferences, maxRangeDays)
+    )
+  }, [effectiveChartPreferences, maxRangeDays])
 
   const handleDataUpdate = useCallback(
     (data: QuotaDataItem[], loading: boolean) => {
@@ -249,16 +275,16 @@ export function Dashboard() {
 
   const handleChartPreferencesChange = useCallback(
     (preferences: DashboardChartPreferences) => {
-      setChartPreferences(preferences)
-      setModelFilters(buildDefaultDashboardFilters(preferences))
-      saveChartPreferences(preferences)
+      const bounded = limitDashboardPreferences(preferences, maxRangeDays)
+      setChartPreferences(bounded)
+      setModelFilters(buildDefaultDashboardFilters(bounded, maxRangeDays))
+      saveChartPreferences(bounded)
     },
-    []
+    [maxRangeDays]
   )
 
   const meta = SECTION_META[activeSection] ?? SECTION_META.overview
   // adty: the users section shows site-wide data, so it needs the log permission
-  const isAdmin = canViewAllLogs(authUser)
   const visibleSections = useMemo(
     () =>
       DASHBOARD_SECTION_IDS.filter(
@@ -293,12 +319,14 @@ export function Dashboard() {
     activeSection === 'models' ? (
       <>
         <ModelsChartPreferences
-          preferences={chartPreferences}
+          preferences={effectiveChartPreferences}
+          maxRangeDays={maxRangeDays}
           onPreferencesChange={handleChartPreferencesChange}
         />
         <ModelsFilter
-          preferences={chartPreferences}
-          currentFilters={modelFilters}
+          preferences={effectiveChartPreferences}
+          currentFilters={effectiveModelFilters}
+          maxRangeDays={maxRangeDays}
           onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
         />
@@ -332,8 +360,9 @@ export function Dashboard() {
           </TooltipContent>
         </Tooltip>
         <ModelsFilter
-          preferences={chartPreferences}
-          currentFilters={modelFilters}
+          preferences={effectiveChartPreferences}
+          currentFilters={effectiveModelFilters}
+          maxRangeDays={maxRangeDays}
           onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
           titleKey='Flow Filters'
@@ -377,10 +406,14 @@ export function Dashboard() {
             <>
               <FadeIn>
                 <Suspense fallback={<LogStatCardsFallback />}>
-                  <LazyLogStatCards
-                    filters={modelFilters}
-                    onDataUpdate={handleDataUpdate}
-                  />
+                  {rangeReady ? (
+                    <LazyLogStatCards
+                      filters={effectiveModelFilters}
+                      onDataUpdate={handleDataUpdate}
+                    />
+                  ) : (
+                    <LogStatCardsFallback />
+                  )}
                 </Suspense>
               </FadeIn>
               <FadeIn delay={0.1}>
@@ -422,10 +455,14 @@ export function Dashboard() {
           {activeSection === 'flow' && (
             <FadeIn>
               <Suspense fallback={<ModelChartsFallback />}>
-                <LazyFlowCharts
-                  filters={modelFilters}
-                  sensitiveVisible={flowSensitiveVisible}
-                />
+                {rangeReady ? (
+                  <LazyFlowCharts
+                    filters={effectiveModelFilters}
+                    sensitiveVisible={flowSensitiveVisible}
+                  />
+                ) : (
+                  <ModelChartsFallback />
+                )}
               </Suspense>
             </FadeIn>
           )}
