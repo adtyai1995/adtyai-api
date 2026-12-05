@@ -18,6 +18,17 @@ import (
 
 // 计佣、结算、退款作废和扣回（任务 6.3）。
 
+func checkReferralCommissionFundWriteTx(tx *gorm.DB, row *model.ReferralCommission) error {
+	for _, userID := range []int{row.AffiliateUserId, row.InviteeUserId} {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID: row.SiteId, AccountID: userID, OrderRef: row.SourceTradeNo,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func prepareAdtyReferralSnapshotTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	// R-49: Top-up orders no longer snapshot referral commissions; commissions accrue hourly from real consumption.
 	if ext != nil {
@@ -67,9 +78,7 @@ func RunReferralSettlementOnceForSite(now int64, limit int, siteID *int) (int, e
 		}
 		batchSettled, scanned, batchErr := RunReferralSettlementOnceBatchForSite(now, batchLimit, siteID, &cursor)
 		totalSettled += batchSettled
-		if batchErr != nil && firstErr == nil {
-			firstErr = batchErr
-		}
+		firstErr = mergeHourlySettleErr(firstErr, batchErr)
 		if batchErr != nil && scanned == 0 {
 			break
 		}
@@ -144,6 +153,12 @@ func RunReferralSettlementOnceBatchForSite(now int64, limit int, siteID *int, cu
 			if commission.Status != model.ReferralCommissionStatusPending || commission.AffiliateId != affiliate.Id || commission.SettleAt > now {
 				return nil
 			}
+			if err := checkReferralCommissionFundWriteTx(tx, &commission); err != nil {
+				if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+					return nil
+				}
+				return err
+			}
 			account, err := lockReferralAccountTx(tx, commission.AffiliateId)
 			if err != nil {
 				return err
@@ -206,9 +221,7 @@ func RunReferralSettlementOnceBatchForSite(now int64, limit int, siteID *int, cu
 		})
 		if err != nil {
 			common.SysError(common.LogText("referral settle commission %d: %s", item.Id, err.Error()))
-			if firstErr == nil {
-				firstErr = err
-			}
+			firstErr = mergeHourlySettleErr(firstErr, err)
 			continue
 		}
 		if didSettle {
@@ -893,9 +906,7 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 		}
 		if txErr != nil {
 			common.SysError(common.LogText("main referral hourly settle user=%d slot=%s: %s", inviteeUserID, hourSlot, txErr.Error()))
-			if firstErr == nil {
-				firstErr = txErr
-			}
+			firstErr = mergeHourlySettleErr(firstErr, txErr)
 			continue
 		}
 	}

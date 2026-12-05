@@ -334,9 +334,7 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		}
 		if txErr != nil {
 			common.SysError(common.LogText("site invite hourly settle site=%d user=%d slot=%s: %s", siteID, inviteeID, hourSlot, txErr.Error()))
-			if firstErr == nil {
-				firstErr = txErr
-			}
+			firstErr = mergeHourlySettleErr(firstErr, txErr)
 			continue
 		}
 	}
@@ -826,6 +824,9 @@ func releaseMaturedSiteInviteCoveredRowTx(
 	nowUnix int64,
 	idemTag string,
 ) (finalStatus string, offsetApplied decimal.Decimal, marginChanged bool, err error) {
+	if err := checkReferralCommissionFundWriteTx(tx, raw); err != nil {
+		return "", decimal.Zero, false, err
+	}
 	inv := raw.ToAdtySiteInviteCommission()
 	finalStatus = model.AdtySiteCommissionAvailable
 	net := inv.AmountUSD.Sub(inv.ClawedUSD).Round(8)
@@ -1639,6 +1640,9 @@ func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) erro
 			for i := range dueRows {
 				_, _, mc, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, siteID, &dueRows[i], nowUnix, idemTag)
 				if relErr != nil {
+					if errors.Is(relErr, model.ErrAdtyFundWriteRestricted) {
+						continue
+					}
 					return relErr
 				}
 				if mc {
@@ -1649,9 +1653,7 @@ func releaseAdtySiteInviteCommissionsForSite(now time.Time, onlySiteID int) erro
 		})
 		if txErr != nil {
 			common.SysError(common.LogText("release site invite commissions site=%d inviter=%d: %s", siteID, inviterID, txErr.Error()))
-			if firstErr == nil {
-				firstErr = txErr
-			}
+			firstErr = mergeHourlySettleErr(firstErr, txErr)
 			continue
 		}
 		if marginChanged && siteID > 0 {

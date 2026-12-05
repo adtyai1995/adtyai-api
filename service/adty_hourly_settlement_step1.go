@@ -589,9 +589,7 @@ func reconcilePersistedPartnerHourForSlotLocked(hourSlot string, onlySiteID int,
 			if pErr != nil {
 				common.SysError(common.LogText("hourly settlement step2 durable recovery failed referrer=%d referred=%d slot=%s: %s",
 					site.ReferrerSiteId, site.Id, hourSlot, pErr.Error()))
-				if firstErr == nil {
-					firstErr = pErr
-				}
+				firstErr = mergeHourlySettleErr(firstErr, pErr)
 			} else if ok {
 				settledCount++
 				nowTime := time.Unix(nowUnix, 0)
@@ -661,9 +659,7 @@ func reconcileDeferredPartnerHoursForReferrerLocked(referrerSiteID int, nowUnix 
 		}
 		n, recErr := reconcilePersistedPartnerHourForSlotLocked(p.HourSlot, p.SiteId, nowUnix)
 		settledCount += n
-		if recErr != nil && firstErr == nil {
-			firstErr = recErr
-		}
+		firstErr = mergeHourlySettleErr(firstErr, recErr)
 	}
 	return settledCount, firstErr
 }
@@ -731,9 +727,7 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 		if pErr != nil {
 			common.SysError(common.LogText("hourly settlement deferred partner catch-up failed referrer=%d referred=%d slot=%s: %s",
 				p.ReferrerSiteId, p.SiteId, p.HourSlot, pErr.Error()))
-			if firstErr == nil {
-				firstErr = pErr
-			}
+			firstErr = mergeHourlySettleErr(firstErr, pErr)
 			continue
 		}
 		if ok {

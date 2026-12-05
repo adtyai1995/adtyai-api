@@ -474,13 +474,17 @@ func referralUnsettledRefundExclusion(commissionAlias string) string {
 		commissionAlias + ".site_id AND ure.user_id = " + commissionAlias + ".invitee_user_id AND ure.settled = ? AND ure.created_at < ?)"
 }
 
-// mergeHourlySettleErr keeps the first blocking error. A refund waiting for
-// reconciliation is reported only when no other error occurred.
+func hourlySettlementErrorBlocksRelease(err error) bool {
+	return err != nil && !errors.Is(err, errReferralRefundNeedsReview) && !errors.Is(err, model.ErrAdtyFundWriteRestricted)
+}
+
+// Keep unknown failures ahead of known, scoped holds even when they occur later.
 func mergeHourlySettleErr(first, next error) error {
 	if next == nil {
 		return first
 	}
-	if first == nil || errors.Is(first, errReferralRefundNeedsReview) && !errors.Is(next, errReferralRefundNeedsReview) {
+	if first == nil || !hourlySettlementErrorBlocksRelease(first) && hourlySettlementErrorBlocksRelease(next) ||
+		errors.Is(first, errReferralRefundNeedsReview) && !errors.Is(next, errReferralRefundNeedsReview) {
 		return next
 	}
 	return first
@@ -553,9 +557,7 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 				step1Res, step1Err := settleAdtySiteHourStep1(siteID, slot.HourSlot, slot.WindowEnd, nowUnix)
 				if step1Err != nil {
 					common.SysError(common.LogText("hourly settlement step1 failed site=%d slot=%s: %s", siteID, slot.HourSlot, step1Err.Error()))
-					if slotErr == nil {
-						slotErr = step1Err
-					}
+					slotErr = mergeHourlySettleErr(slotErr, step1Err)
 					continue
 				}
 				if step1Res.Settled {
@@ -614,11 +616,10 @@ func RunAdtyHourlySettlement(now time.Time) (*AdtyHourlySettlementSummary, error
 	// commissions for active affiliates, and settle closed-site negative offsets (sinv: + site:/partner:).
 	dailyErr := settlePendingAdtySiteEarningDailies(0, now)
 	firstErr = mergeHourlySettleErr(firstErr, dailyErr)
-	// A refund waiting for reconciliation holds back only its own invitee's
-	// commissions (excluded inside each release query); any other error stops
-	// every release until the next run.
+	// Refund disputes and anomaly reviews are checked per commission. A storage
+	// or other unknown failure still blocks releases until refund processing recovers.
 	releaseThrough := adtySettlementHourStart(now, loc)
-	if firstErr == nil || errors.Is(firstErr, errReferralRefundNeedsReview) {
+	if !hourlySettlementErrorBlocksRelease(firstErr) {
 		var relErr error
 		summary.MainRefReleased, relErr = releaseHourlyReferralCommissions(releaseThrough)
 		firstErr = mergeHourlySettleErr(firstErr, relErr)

@@ -129,6 +129,89 @@ func TestAdtyPG18SiteInviteWithdrawalWaitsForAffiliateFreeze(t *testing.T) {
 	}
 }
 
+func TestAdtyPG18HourlyReviewRestrictionDoesNotStopOtherSites(t *testing.T) {
+	for _, unknownFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unknown_failure_%t", unknownFailure), func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.AdtySiteEarningEvent{}))
+			now := time.Date(2026, 12, 3, 14, 5, 0, 0, adtyFixedBusinessLocation())
+			_, restricted := createR37SiteWithOwner(t, db, "hourly_restricted")
+			_, healthy := createR37SiteWithOwner(t, db, "hourly_healthy")
+			_, broken := createR37SiteWithOwner(t, db, "hourly_broken")
+			for _, site := range []model.AdtySite{restricted, healthy, broken} {
+				require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletOperating).Update("balance", 10).Error)
+			}
+			pendingEvent := model.AdtyOperatingPrincipalEvent{
+				SiteId: restricted.Id, EventType: model.AdtyPrincipalEventTypeOperating, Direction: "spend",
+				OperationKey: "restricted-spend", Quota: -500_000, AmountUSD: decimal.NewFromInt(-1), CreatedAt: now.Add(-50 * time.Minute).Unix(),
+			}
+			require.NoError(t, db.Create(&pendingEvent).Error)
+			require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{Kind: "balance_ledger_gap", Ref: "site-review", Status: "reviewing", SiteId: restricted.Id}).Error)
+			mainUser := model.User{Username: "hourly_main_affiliate", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&mainUser).Error)
+			mainAff := model.ReferralAffiliate{UserId: mainUser.Id, Status: model.ReferralAffiliateStatusApproved, SettlementEnabled: true, WithdrawalEnabled: true}
+			require.NoError(t, db.Create(&mainAff).Error)
+			require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{
+				AffiliateId: mainAff.Id, UserId: mainUser.Id, PendingAmount: decimal.NewFromInt(3), SettlementCurrency: "USD",
+			}))
+			mainCommission := model.ReferralCommission{
+				ProgramKind: model.ReferralProgramMain, AffiliateId: mainAff.Id, AffiliateUserId: mainUser.Id,
+				InviteeUserId: mainUser.Id, SourceType: model.ReferralSourceConsume, SourceTradeNo: "hourly-main",
+				Status: model.ReferralCommissionStatusPending, CommissionAmount: decimal.NewFromInt(3), SettleAt: now.Add(-time.Hour).Unix(),
+			}
+			require.NoError(t, db.Create(&mainCommission).Error)
+			var siteCommissions []model.ReferralCommission
+			for _, site := range []model.AdtySite{restricted, healthy} {
+				inviter := createR37SiteCustomer(t, db, site.Id, fmt.Sprintf("hourly_inviter_%d", site.Id))
+				invitee := createR37SiteCustomer(t, db, site.Id, fmt.Sprintf("hourly_invitee_%d", site.Id))
+				aff := model.FromAdtySiteReferralAffiliate(model.AdtySiteReferralAffiliate{
+					SiteId: site.Id, UserId: inviter.Id, Status: model.AdtySiteAffiliateStatusApproved, SettlementEnabled: true, WithdrawalEnabled: true,
+				})
+				require.NoError(t, db.Create(&aff).Error)
+				require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+					Updates(map[string]any{"balance": 2, "frozen_usd": 2}).Error)
+				row := model.FromAdtySiteInviteCommission(model.AdtySiteInviteCommission{
+					SiteId: site.Id, InviterId: inviter.Id, InviteeId: invitee.Id, TradeNo: fmt.Sprintf("hourly-site-%d", site.Id),
+					AmountUSD: decimal.NewFromInt(2), CoveredUSD: decimal.NewFromInt(2), EarningsHoldUSD: decimal.NewFromInt(2),
+					Status: model.AdtySiteCommissionCovered, AvailableAt: now.Add(-time.Hour).Unix(),
+				})
+				require.NoError(t, db.Create(&row).Error)
+				siteCommissions = append(siteCommissions, row)
+			}
+			if unknownFailure {
+				event := pendingEvent
+				event.Id, event.SiteId, event.OperationKey = 0, broken.Id, "broken-spend"
+				require.NoError(t, db.Create(&event).Error)
+				require.NoError(t, db.Exec(fmt.Sprintf(`CREATE FUNCTION reject_hourly_wallet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN IF NEW.site_id = %d AND NEW.kind = 'operating' THEN RAISE EXCEPTION 'test wallet storage failure'; END IF; RETURN NEW; END $$`, broken.Id)).Error)
+				require.NoError(t, db.Exec(`CREATE TRIGGER reject_hourly_wallet BEFORE UPDATE ON adty_accounts FOR EACH ROW EXECUTE FUNCTION reject_hourly_wallet()`).Error)
+			}
+			for range 2 {
+				_, err := RunAdtyHourlySettlement(now)
+				require.Error(t, err, "restricted work stays visible to the scheduler")
+				account, err := model.FindReferralCommissionAccount(db, mainAff.Id)
+				require.NoError(t, err)
+				expectedMain := "3"
+				expectedSite := model.AdtySiteCommissionAvailable
+				if unknownFailure {
+					expectedMain, expectedSite = "0", model.AdtySiteCommissionCovered
+				}
+				assert.Equal(t, expectedMain, account.AvailableAmount.String())
+				for i := range siteCommissions {
+					require.NoError(t, db.First(&siteCommissions[i], siteCommissions[i].Id).Error)
+					status := expectedSite
+					if siteCommissions[i].SiteId == restricted.Id {
+						status = model.AdtySiteCommissionCovered
+					}
+					assert.Equal(t, status, siteCommissions[i].Status)
+				}
+				require.NoError(t, db.First(&pendingEvent, pendingEvent.Id).Error)
+				assert.False(t, pendingEvent.Settled)
+			}
+		})
+	}
+}
+
 func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("ADTY_TEST_PG_DSN"))

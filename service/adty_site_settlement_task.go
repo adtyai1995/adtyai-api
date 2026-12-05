@@ -170,9 +170,7 @@ func settlePendingAdtySiteEarningDailies(siteID int, now time.Time) error {
 	for _, sid := range siteIDs {
 		if _, sErr := settleAdtySiteLocked(sid, cutoff, nowUnix); sErr != nil {
 			common.SysError(common.LogText("settle pending daily earnings failed site=%d: %s", sid, sErr.Error()))
-			if firstErr == nil {
-				firstErr = sErr
-			}
+			firstErr = mergeHourlySettleErr(firstErr, sErr)
 		}
 	}
 	return firstErr
