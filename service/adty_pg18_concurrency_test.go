@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
@@ -210,6 +211,64 @@ BEGIN IF NEW.site_id = %d AND NEW.kind = 'operating' THEN RAISE EXCEPTION 'test 
 			}
 		})
 	}
+}
+
+func TestAdtyPG18DisabledTeamLeaderStopsNewConsumptionOnly(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
+	oldReserve, oldSettle := model.AdtyTeamReserveHook, model.AdtyTeamSettleHook
+	model.AdtyTeamReserveHook, model.AdtyTeamSettleHook = reserveAdtyTeamQuotaHook, settleAdtyTeamQuotaHook
+	t.Cleanup(func() { model.AdtyTeamReserveHook, model.AdtyTeamSettleHook = oldReserve, oldSettle })
+	member := model.User{Id: 10, Username: "member", Status: common.UserStatusEnabled, Quota: 1000}
+	leader := model.User{Id: 20, Username: "leader", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&leader).Error)
+	team := model.AdtyTeam{Name: "leader-pause", LeaderUserId: leader.Id, Status: model.AdtyTeamStatusActive, SharedQuota: 1000, Discount: decimal.NewFromInt(1)}
+	require.NoError(t, db.Create(&team).Error)
+	require.NoError(t, db.Create(&model.AdtyTeamMember{TeamId: team.Id, UserId: member.Id, Status: model.AdtyTeamMemberActive, Role: model.AdtyTeamRoleMember}).Error)
+	token := model.Token{UserId: member.Id, Key: "leader-pause-test", Status: common.TokenStatusEnabled, TeamId: team.Id, TeamKeyStatus: model.AdtyTeamMemberActive, UnlimitedQuota: true, ExpiredTime: -1}
+	require.NoError(t, db.Create(&token).Error)
+	spec := func(key string) model.BillingOperation {
+		return model.BillingOperation{OperationKey: key, UserId: member.Id, TokenId: token.Id, TokenUnlimited: true}
+	}
+	_, err := model.ReserveBillingOperationChecked(spec("request:accepted-zero"), 0, true)
+	require.NoError(t, err)
+	_, err = model.ReserveBillingOperation(spec("request:accepted-paid"), 100)
+	require.NoError(t, err)
+	_, err = model.ReserveBillingOperation(spec("request:accepted-refund"), 100)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&leader).Update("status", common.UserStatusDisabled).Error)
+	for _, amount := range []int{0, 100} {
+		key := fmt.Sprintf("request:denied-%d", amount)
+		_, err := model.ReserveBillingOperationChecked(spec(key), amount, true)
+		require.Error(t, err)
+		var count int64
+		require.NoError(t, db.Model(&model.BillingOperation{}).Where("operation_key = ?", key).Count(&count).Error)
+		assert.Zero(t, count, "a denied request must leave no financial reservation")
+	}
+	info := &relaycommon.RelayInfo{UserId: member.Id, TokenId: token.Id, BillingPayerKind: model.BillingPayerTeam, BillingPayerTeamID: team.Id}
+	require.Error(t, RevalidateRealtimeTurnAccess(nil, info), "existing realtime sessions must refuse a new turn")
+	_, err = model.ReserveBillingOperation(spec("request:accepted-zero"), 100)
+	require.NoError(t, err, "zero-quota requests accepted before disablement may finish reserving")
+	for _, item := range []struct {
+		key    string
+		target int
+		refund bool
+	}{
+		{"request:accepted-zero", 150, false}, {"request:accepted-paid", 50, false}, {"request:accepted-refund", 0, true},
+	} {
+		require.NoError(t, model.QueueBillingSettlement(item.key, item.target, item.refund))
+		_, _, err := model.ApplyBillingSettlement(item.key)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.First(&team, team.Id).Error)
+	assert.Equal(t, int64(800), team.SharedQuota)
+	require.NoError(t, db.First(&member, member.Id).Error)
+	assert.Equal(t, 1000, member.Quota, "all changes stay on the original team")
+	require.NoError(t, db.Model(&leader).Update("status", common.UserStatusEnabled).Error)
+	_, err = model.ReserveBillingOperation(spec("request:after-reenable"), 50)
+	require.NoError(t, err)
+	require.NoError(t, RevalidateRealtimeTurnAccess(nil, info))
 }
 
 func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {

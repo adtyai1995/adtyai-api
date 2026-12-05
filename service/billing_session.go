@@ -178,7 +178,7 @@ func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
 
 func wrapDurableReserveError(err error) *types.NewAPIError {
 	code, status := types.ErrorCodeUpdateDataError, http.StatusInternalServerError
-	if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+	if errors.Is(err, model.ErrAdtyFundWriteRestricted) || errors.Is(err, model.ErrBillingTeamUnavailable) {
 		code, status = types.ErrorCodeAccessDenied, http.StatusForbidden
 	}
 	if errors.Is(err, model.ErrBillingWalletInsufficient) {

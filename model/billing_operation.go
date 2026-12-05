@@ -34,6 +34,7 @@ var (
 	ErrBillingOperationConflict  = errors.New("billing operation conflicts with its durable intent")
 	ErrBillingWalletInsufficient = errors.New("wallet quota insufficient")
 	ErrBillingTokenInsufficient  = errors.New("token quota insufficient")
+	ErrBillingTeamUnavailable    = errors.New("team consumption is paused because its leader is unavailable")
 )
 
 // BillingEarningFactorsUsable reports whether a stored markup k and supply

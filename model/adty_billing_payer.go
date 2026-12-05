@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
 )
@@ -154,6 +155,7 @@ func freezeBillingTokenUnlimitedTx(tx *gorm.DB, row *BillingOperation) error {
 
 func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 	row.PayerKind, row.PayerTeamId = BillingPayerPersonal, 0
+	teamLeaderID := 0
 	var beforeTok Token
 	if row.TokenId > 0 {
 		if err := tx.Unscoped().Select("id", "user_id", "team_id", "team_key_status").Where("id = ?", row.TokenId).Limit(1).Find(&beforeTok).Error; err != nil {
@@ -169,11 +171,28 @@ func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 			if team.Status != AdtyTeamStatusActive || beforeTok.TeamKeyStatus != AdtyTeamMemberActive || beforeTok.UserId != row.UserId {
 				return ErrBillingOperationConflict
 			}
+			teamLeaderID = team.LeaderUserId
+			if teamLeaderID <= 0 {
+				return ErrBillingTeamUnavailable
+			}
 		}
 	}
-	var user User
-	if err := lockForUpdate(tx).First(&user, row.UserId).Error; err != nil {
+	var users []User
+	if err := lockForUpdate(tx).Where("id IN ?", []int{row.UserId, teamLeaderID}).Order("id ASC").Find(&users).Error; err != nil {
 		return err
+	}
+	userFound, leaderEnabled := false, teamLeaderID == 0
+	for _, user := range users {
+		userFound = userFound || user.Id == row.UserId
+		if user.Id == teamLeaderID {
+			leaderEnabled = user.Status == common.UserStatusEnabled
+		}
+	}
+	if !leaderEnabled {
+		return ErrBillingTeamUnavailable
+	}
+	if !userFound {
+		return gorm.ErrRecordNotFound
 	}
 	if row.TokenId <= 0 {
 		return validateUnboundTeamEmployeeTx(tx, row.UserId)

@@ -379,11 +379,18 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 			return errors.New("realtime turn denied: team binding missing")
 		}
 		var team model.AdtyTeam
-		if err := model.DB.Select("id", "status", "site_id", "shared_quota").First(&team, teamID).Error; err != nil {
+		if err := model.DB.Select("id", "status", "site_id", "shared_quota", "leader_user_id").First(&team, teamID).Error; err != nil {
 			return fmt.Errorf("realtime turn denied: team unavailable: %w", err)
 		}
 		if team.Status != model.AdtyTeamStatusActive {
 			return errors.New("realtime turn denied: team is not active")
+		}
+		var leader model.User
+		if err := model.DB.Select("id", "status").Where("id = ?", team.LeaderUserId).First(&leader).Error; err != nil {
+			return fmt.Errorf("realtime turn denied: team leader unavailable: %w", err)
+		}
+		if leader.Status != common.UserStatusEnabled {
+			return model.ErrBillingTeamUnavailable
 		}
 		if team.SharedQuota <= 0 {
 			return errors.New("realtime turn denied: team quota exhausted")
