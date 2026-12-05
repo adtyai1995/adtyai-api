@@ -256,28 +256,29 @@ export function SiteAffiliatesTab(props: {
                 header: t('Settling'),
                 className: 'text-right',
                 cellClassName: 'text-right tabular-nums',
-                cell: (row) => formatUsd(Number(row.pending ?? 0), locale),
+                cell: (row) => formatUsd(Number(row.pending ?? 0), locale, 8),
               },
               {
                 id: 'available',
                 header: t('Withdrawable'),
                 className: 'text-right',
                 cellClassName: 'text-right tabular-nums',
-                cell: (row) => formatUsd(Number(row.available ?? 0), locale),
+                cell: (row) => formatUsd(Number(row.available ?? 0), locale, 8),
               },
               {
                 id: 'withdrawn',
                 header: t('Withdrawn'),
                 className: 'text-right',
                 cellClassName: 'text-right tabular-nums',
-                cell: (row) => formatUsd(Number(row.withdrawn ?? 0), locale),
+                cell: (row) => formatUsd(Number(row.withdrawn ?? 0), locale, 8),
               },
               {
                 id: 'total_earned',
                 header: t('Total earned'),
                 className: 'text-right',
                 cellClassName: 'text-right font-medium tabular-nums',
-                cell: (row) => formatUsd(Number(row.total_earned ?? 0), locale),
+                cell: (row) =>
+                  formatUsd(Number(row.total_earned ?? 0), locale, 8),
               },
               {
                 id: 'risk',

@@ -184,7 +184,7 @@ export function SiteCommissionsTab(props: {
       header: t('Commission'),
       className: 'text-right',
       cellClassName: 'text-right font-medium tabular-nums',
-      cell: (row) => formatUsd(Number(row.amount_usd ?? 0), locale),
+      cell: (row) => formatUsd(Number(row.amount_usd ?? 0), locale, 8),
     },
     {
       id: 'covered',
@@ -195,10 +195,10 @@ export function SiteCommissionsTab(props: {
         const remaining = Number(row.remaining_usd ?? 0)
         return (
           <div className='flex flex-col items-end'>
-            <span>{formatUsd(Number(row.covered_usd ?? 0), locale)}</span>
+            <span>{formatUsd(Number(row.covered_usd ?? 0), locale, 8)}</span>
             {remaining > 0 && (
               <span className='text-muted-foreground text-xs'>
-                {t('Remaining')}: {formatUsd(remaining, locale)}
+                {t('Remaining')}: {formatUsd(remaining, locale, 8)}
               </span>
             )}
           </div>
@@ -276,6 +276,12 @@ export function SiteCommissionsTab(props: {
                   id: row.id,
                   amountUsd: Number(row.amount_usd ?? 0),
                   action: 'release',
+                  description: t(
+                    'Release this risk-held commission ({{amount}}) into withdrawable balance?',
+                    {
+                      amount: formatUsd(Number(row.amount_usd ?? 0), locale, 8),
+                    }
+                  ),
                 })
               }
             >
@@ -291,6 +297,12 @@ export function SiteCommissionsTab(props: {
                   id: row.id,
                   amountUsd: Number(row.amount_usd ?? 0),
                   action: 'void',
+                  description: t(
+                    'Permanently void this risk-held commission ({{amount}})? This cannot be undone.',
+                    {
+                      amount: formatUsd(Number(row.amount_usd ?? 0), locale, 8),
+                    }
+                  ),
                 })
               }
             >

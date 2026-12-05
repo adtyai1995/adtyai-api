@@ -75,19 +75,19 @@ function SiteReferralKpiStrip(props: { data: SiteReferralOverview }) {
     },
     {
       label: t('Settling'),
-      value: formatUsd(Number(data.pending ?? 0), locale),
+      value: formatUsd(Number(data.pending ?? 0), locale, 8),
     },
     {
       label: t('Withdrawable'),
-      value: formatUsd(Number(data.available ?? 0), locale),
+      value: formatUsd(Number(data.available ?? 0), locale, 8),
     },
     {
       label: t('Withdrawing'),
-      value: formatUsd(Number(data.frozen ?? 0), locale),
+      value: formatUsd(Number(data.frozen ?? 0), locale, 8),
     },
     {
       label: t('Withdrawn'),
-      value: formatUsd(Number(data.withdrawn ?? 0), locale),
+      value: formatUsd(Number(data.withdrawn ?? 0), locale, 8),
     },
   ]
 

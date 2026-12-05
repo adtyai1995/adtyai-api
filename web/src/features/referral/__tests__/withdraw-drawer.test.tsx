@@ -134,6 +134,27 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
     cleanup()
   })
 
+  it('shows a sub-cent withdrawable balance with its six-decimal commission precision', () => {
+    const profile = makeProfile()
+    profile.account.available_amount = 0.000001
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={profile}
+          onRefreshProfile={vi.fn()}
+          onDone={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByText('Withdrawable: $0.000001')).toBeTruthy()
+  })
+
   it('rotates idempotency_key on rate_changed and rejects unsafe uploaded qrUrl values', async () => {
     uploadReferralAssetMock
       .mockResolvedValueOnce('javascript:alert(1)')

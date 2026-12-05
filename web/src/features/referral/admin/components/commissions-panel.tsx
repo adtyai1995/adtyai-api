@@ -163,6 +163,7 @@ export function CommissionsPanel(props: {
   const affiliateId = props.affiliateFilter?.affiliateId
   const affiliateUserId = props.affiliateFilter?.userId
   const isClosedSiteMode = programKind === 'site_invite_closed'
+  const commissionDigits = isClosedSiteMode ? 8 : 6
 
   useEffect(() => {
     if (affiliateId || affiliateUserId) {
@@ -330,7 +331,8 @@ export function CommissionsPanel(props: {
       header: t('Commission'),
       className: 'text-right',
       cellClassName: 'text-right font-medium tabular-nums',
-      cell: (row) => formatUsd(Number(row.commission_amount ?? 0), locale),
+      cell: (row) =>
+        formatUsd(Number(row.commission_amount ?? 0), locale, commissionDigits),
     },
     {
       id: 'status',
@@ -377,7 +379,8 @@ export function CommissionsPanel(props: {
                       onClick={() => {
                         const amount = formatUsd(
                           Number(row.commission_amount ?? 0),
-                          locale
+                          locale,
+                          commissionDigits
                         )
                         setPendingAction({
                           id: row.id,
@@ -388,7 +391,10 @@ export function CommissionsPanel(props: {
                                 'Release this closed-site invite commission ({{amount}}) into withdrawable balance?',
                                 { amount }
                               )
-                            : undefined,
+                            : t(
+                                'Release this risk-held commission ({{amount}}) into withdrawable balance?',
+                                { amount }
+                              ),
                         })
                       }}
                     >
@@ -405,7 +411,8 @@ export function CommissionsPanel(props: {
                       onClick={() => {
                         const amount = formatUsd(
                           Number(row.commission_amount ?? 0),
-                          locale
+                          locale,
+                          commissionDigits
                         )
                         setPendingAction({
                           id: row.id,
@@ -416,7 +423,10 @@ export function CommissionsPanel(props: {
                                 'Permanently void or write off this closed-site invite commission ({{amount}})? This cannot be undone.',
                                 { amount }
                               )
-                            : undefined,
+                            : t(
+                                'Permanently void this risk-held commission ({{amount}})? This cannot be undone.',
+                                { amount }
+                              ),
                         })
                       }}
                     >

@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -71,98 +77,139 @@ describe('SiteCustomerReferral invitee identity display', () => {
   })
 
   it.each([
-    { estimate: { pending_hour_usd: '2.50' }, display: '$2.50' },
-    { estimate: { pending_hour_needs_review: true }, display: 'Needs review' },
-  ])('shows $display with account details', async ({ estimate, display }) => {
-    apiGetMock.mockImplementation(async (url: string) => {
-      if (url === '/api/adty/site-commissions') {
+    {
+      estimate: { pending_hour_usd: '2.50' },
+      display: '$2.50',
+      commission: '1.25',
+      available: '0',
+      commissionDisplay: '$1.25',
+      availableDisplay: '$0.00',
+    },
+    {
+      estimate: { pending_hour_needs_review: true },
+      display: 'Needs review',
+      commission: '1.25',
+      available: '0',
+      commissionDisplay: '$1.25',
+      availableDisplay: '$0.00',
+    },
+    {
+      estimate: { pending_hour_usd: '0.00000001' },
+      display: '$0.00000001',
+      commission: '0.00000002',
+      available: '0.00000003',
+      commissionDisplay: '$0.00000002',
+      availableDisplay: '$0.00000003',
+    },
+  ])(
+    'shows $display with account details',
+    async ({
+      estimate,
+      display,
+      commission,
+      available,
+      commissionDisplay,
+      availableDisplay,
+    }) => {
+      apiGetMock.mockImplementation(async (url: string) => {
+        if (url === '/api/adty/site-commissions') {
+          return {
+            data: {
+              success: true,
+              data: {
+                net_withdrawable_by_site: { '5': available },
+                items: [
+                  {
+                    id: 11,
+                    site_id: 5,
+                    trade_no: 'CONSUME-2026112810',
+                    face_usd: '12.50',
+                    rate: '0.1',
+                    amount_usd: commission,
+                    clawed_usd: '0',
+                    converted_usd: '0',
+                    withdrawn_usd: '0',
+                    frozen_usd: '0',
+                    withdrawable_usd: '0',
+                    status: 'risk_held',
+                    available_at: 0,
+                    created_at: 1700000200,
+                  },
+                ],
+              },
+            },
+          }
+        }
         return {
           data: {
             success: true,
             data: {
-              items: [
+              site_id: 5,
+              site_name: 'Demo',
+              site_status: 'active',
+              enabled: true,
+              rate_configured: true,
+              rate: '0.1',
+              rate_percent: '10',
+              observation_days: 0,
+              ...estimate,
+              invite_code: 'INV123',
+              invite_url: 'https://sub.example.com/register?ref=INV123',
+              invited_count: 2,
+              invites: [
                 {
-                  id: 11,
-                  site_id: 5,
-                  trade_no: 'CONSUME-2026112810',
-                  face_usd: '12.50',
+                  invitee_id: 202,
+                  invitee_username: 'alice',
                   rate: '0.1',
-                  amount_usd: '1.25',
-                  clawed_usd: '0',
-                  converted_usd: '0',
-                  withdrawn_usd: '0',
-                  frozen_usd: '0',
-                  withdrawable_usd: '0',
-                  status: 'risk_held',
-                  available_at: 0,
-                  created_at: 1700000200,
+                  rate_percent: '10',
+                  created_at: 1700000000,
+                },
+                {
+                  invitee_id: 203,
+                  invitee_username: '',
+                  rate: '0.1',
+                  rate_percent: '10',
+                  created_at: 1700000100,
                 },
               ],
+              has_inviter: false,
+              can_bind: false,
             },
           },
         }
-      }
-      return {
-        data: {
-          success: true,
-          data: {
-            site_id: 5,
-            site_name: 'Demo',
-            site_status: 'active',
-            enabled: true,
-            rate_configured: true,
-            rate: '0.1',
-            rate_percent: '10',
-            observation_days: 0,
-            ...estimate,
-            invite_code: 'INV123',
-            invite_url: 'https://sub.example.com/register?ref=INV123',
-            invited_count: 2,
-            invites: [
-              {
-                invitee_id: 202,
-                invitee_username: 'alice',
-                rate: '0.1',
-                rate_percent: '10',
-                created_at: 1700000000,
-              },
-              {
-                invitee_id: 203,
-                invitee_username: '',
-                rate: '0.1',
-                rate_percent: '10',
-                created_at: 1700000100,
-              },
-            ],
-            has_inviter: false,
-            can_bind: false,
-          },
-        },
-      }
-    })
+      })
 
-    const user = userEvent.setup()
-    renderWithQuery(<SiteCustomerReferral />)
+      const user = userEvent.setup()
+      renderWithQuery(<SiteCustomerReferral />)
 
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: 'Invited users' })).toBeTruthy()
-    })
+      await waitFor(() => {
+        expect(screen.getByRole('tab', { name: 'Invited users' })).toBeTruthy()
+      })
 
-    expect(screen.getByText('Current hour estimate')).toBeTruthy()
-    expect(screen.getByText(display)).toBeTruthy()
-    expect(Boolean(screen.queryByText('Settled hourly on the hour'))).toBe(
-      'pending_hour_usd' in estimate
-    )
-    await waitFor(() => {
-      expect(screen.getByText('Risk held')).toBeTruthy()
-    })
+      expect(screen.getByText('Current hour estimate')).toBeTruthy()
+      expect(screen.getByText(display)).toBeTruthy()
+      expect(Boolean(screen.queryByText('Settled hourly on the hour'))).toBe(
+        'pending_hour_usd' in estimate
+      )
+      await waitFor(() => {
+        expect(screen.getByText('Risk held')).toBeTruthy()
+      })
+      const balances = within(screen.getByTestId('site-referral-balances'))
+      expect(balances.getByText(availableDisplay)).toBeTruthy()
+      expect(balances.getByText(commissionDisplay)).toBeTruthy()
+      expect(
+        within(
+          screen.getByRole('table', { name: 'Commission details' })
+        ).getByText(commissionDisplay)
+      ).toBeTruthy()
 
-    await user.click(screen.getByRole('tab', { name: 'Invited users' }))
+      await user.click(screen.getByRole('tab', { name: 'Invited users' }))
 
-    await waitFor(() => {
-      expect(screen.getByText('202 / alice')).toBeTruthy()
-      expect(screen.getByText('203 / -')).toBeTruthy()
-    })
-    expect(screen.queryByText('alice (#202)')).toBeNull()
-  })
+      await waitFor(() => {
+        expect(screen.getByText('202 / alice')).toBeTruthy()
+        expect(screen.getByText('203 / -')).toBeTruthy()
+      })
+      expect(screen.queryByText('alice (#202)')).toBeNull()
+    }
+  )
 })

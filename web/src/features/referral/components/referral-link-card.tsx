@@ -100,7 +100,7 @@ export function ReferralLinkCard(props: { profile: ReferralProfile }) {
               </p>
               {freezeDays > 0 && pendingAmount > 0 && (
                 <p className='text-background/80 mt-0.5 text-xs tabular-nums'>
-                  {t('Pending / Held')}: {formatUsd(pendingAmount, locale)}
+                  {t('Pending / Held')}: {formatUsd(pendingAmount, locale, 6)}
                 </p>
               )}
             </div>

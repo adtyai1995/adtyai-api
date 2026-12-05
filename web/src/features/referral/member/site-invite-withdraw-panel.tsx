@@ -477,13 +477,13 @@ function SiteWithdrawForm(props: {
         )}
         <p className='text-sm tabular-nums'>
           {t('Withdrawable: {{amount}}', {
-            amount: formatUsd(available, locale),
+            amount: formatUsd(available, locale, 8),
           })}
         </p>
         {frozenPendingMicros > 0n && (
           <p className='text-muted-foreground text-xs tabular-nums'>
             {t('Pending release: {{amount}}', {
-              amount: formatUsd(frozenPending, locale),
+              amount: formatUsd(frozenPending, locale, 8),
             })}
           </p>
         )}

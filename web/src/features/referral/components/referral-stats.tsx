@@ -123,7 +123,7 @@ export function ReferralStats(props: {
             },
             {
               label: t('Total commission'),
-              value: formatUsd(Number(funnel.earned), locale),
+              value: formatUsd(Number(funnel.earned), locale, 6),
             },
           ]}
         />
@@ -148,18 +148,18 @@ export function ReferralStats(props: {
             label: t('Current hour estimate'),
             value: props.profile.pending_hour_needs_review
               ? t('Needs review')
-              : formatUsd(pendingHourUsd, locale),
+              : formatUsd(pendingHourUsd, locale, 6),
             hint: props.profile.pending_hour_needs_review
               ? undefined
               : t('Settled hourly on the hour'),
           },
           {
             label: t('Pending / Held'),
-            value: formatUsd(account.pending_amount, locale),
+            value: formatUsd(account.pending_amount, locale, 6),
           },
           {
             label: t('Withdrawable'),
-            value: formatUsd(withdrawableAmount, locale),
+            value: formatUsd(withdrawableAmount, locale, 6),
             negative: withdrawableAmount < 0,
             hint:
               pendingNegativeUsd > 0
@@ -172,11 +172,11 @@ export function ReferralStats(props: {
           },
           {
             label: t('Withdrawing'),
-            value: formatUsd(account.frozen_amount, locale),
+            value: formatUsd(account.frozen_amount, locale, 6),
           },
           {
             label: t('Withdrawn'),
-            value: formatUsd(account.withdrawn_amount, locale),
+            value: formatUsd(account.withdrawn_amount, locale, 6),
           },
         ]}
       />

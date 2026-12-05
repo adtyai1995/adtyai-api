@@ -110,7 +110,7 @@ export function CommissionTable() {
             header: t('Commission'),
             className: 'text-right',
             cellClassName: 'text-right tabular-nums',
-            cell: (row) => formatUsd(row.commission_amount, locale),
+            cell: (row) => formatUsd(row.commission_amount, locale, 6),
           },
           {
             id: 'status',

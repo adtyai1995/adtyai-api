@@ -161,6 +161,116 @@ describe('P1-11 commission closure handling', () => {
     useAuthStore.getState().auth.reset()
   })
 
+  it.each([
+    {
+      programKind: 'main_referral' as const,
+      base: 0.0001,
+      rate: 1,
+      amount: 0.000001,
+      display: '$0.000001',
+    },
+    {
+      programKind: 'site_invite_closed' as const,
+      base: 0.0000001,
+      rate: 0.1,
+      amount: 0.00000001,
+      display: '$0.00000001',
+    },
+  ])(
+    'preserves $programKind commission precision in its table and release confirmation',
+    async ({ programKind, base, rate, amount, display }) => {
+      vi.mocked(fetchAdminReferralCommissions).mockImplementation(
+        async (params) => ({
+          page: 1,
+          page_size: 20,
+          total: params.program_kind === programKind ? 1 : 0,
+          items:
+            params.program_kind === programKind
+              ? [
+                  {
+                    id: 801,
+                    site_id: programKind === 'site_invite_closed' ? 42 : 0,
+                    affiliate_id: 12,
+                    affiliate_user_id: 21,
+                    invitee_user_id: 31,
+                    source_trade_no: 'PRECISION-801',
+                    base_amount: base,
+                    rate,
+                    commission_amount: amount,
+                    status: 'risk_held' as const,
+                    settle_at: 0,
+                    created_at: 1_700_000_000,
+                  },
+                ]
+              : [],
+        })
+      )
+      renderWithQuery(
+        <CommissionsPanel
+          canAdjust
+          affiliateFilter={null}
+          onClearAffiliateFilter={vi.fn()}
+        />
+      )
+      if (programKind === 'site_invite_closed') {
+        fireEvent.click(
+          screen.getByRole('button', { name: 'Closed-site invite commissions' })
+        )
+      }
+      await screen.findByText('PRECISION-801')
+      expect(screen.getByText(display)).toBeTruthy()
+      expect(screen.getByText('$0.00')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Release' }))
+      expect((await screen.findByRole('alertdialog')).textContent).toContain(
+        display
+      )
+    }
+  )
+
+  it('preserves eight-decimal site commission coverage and its release confirmation', async () => {
+    vi.mocked(getOwnerSiteReferralCommissions).mockResolvedValue({
+      items: [
+        {
+          id: 802,
+          order_id: 902,
+          trade_no: 'PRECISION-802',
+          inviter_id: 12,
+          inviter_username: 'alice',
+          invitee_id: 13,
+          invitee_username: 'bob',
+          order_amount_usd: '0.0000002',
+          rate: '0.1',
+          amount_usd: '0.00000002',
+          covered_usd: '0.00000001',
+          remaining_usd: '0.00000001',
+          coverage_status: 'risk_held',
+          status: 'risk_held',
+          settle_at: 0,
+          created_at: 1_700_000_000,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    })
+    renderWithQuery(
+      <SiteCommissionsTab
+        affiliateFilter={null}
+        onClearAffiliateFilter={vi.fn()}
+      />
+    )
+    await screen.findByText('PRECISION-802')
+    expect(screen.getByText('$0.00000002')).toBeTruthy()
+    expect(screen.getByText('$0.00000001')).toBeTruthy()
+    expect(screen.getByText('Remaining: $0.00000001')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Release' }))
+    expect((await screen.findByRole('alertdialog')).textContent).toContain(
+      '$0.00000002'
+    )
+  })
+
   it('keeps risk_held release and void buttons enabled while subsite is closing', async () => {
     vi.mocked(getOwnerSiteReferralCommissions).mockResolvedValue({
       items: [

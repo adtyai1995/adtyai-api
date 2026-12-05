@@ -328,7 +328,7 @@ export function SiteCustomerReferral() {
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
             {profile.pending_hour_needs_review
               ? t('Needs review')
-              : formatUsd(pendingHourUsd, locale)}
+              : formatUsd(pendingHourUsd, locale, 8)}
           </span>
           {!profile.pending_hour_needs_review && (
             <span className='text-muted-foreground text-[11px] leading-snug'>
@@ -341,7 +341,9 @@ export function SiteCustomerReferral() {
             {t('Withdrawable')}
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
-            {commissionsQuery.isSuccess ? formatUsd(availableUsd, locale) : '—'}
+            {commissionsQuery.isSuccess
+              ? formatUsd(availableUsd, locale, 8)
+              : '—'}
           </span>
         </div>
         <div className='bg-card flex flex-col gap-1 px-5 py-4'>
@@ -350,7 +352,7 @@ export function SiteCustomerReferral() {
           </span>
           <span className='font-display text-[22px] leading-tight font-extrabold tracking-[-0.02em] tabular-nums'>
             {commissionsQuery.isSuccess
-              ? formatUsd(pendingHeldUsd, locale)
+              ? formatUsd(pendingHeldUsd, locale, 8)
               : '—'}
           </span>
         </div>
@@ -451,7 +453,7 @@ export function SiteCustomerReferral() {
                       className: 'text-right',
                       cellClassName: 'text-right tabular-nums',
                       cell: (row) =>
-                        formatUsd(parseAmount(row.amount_usd), locale),
+                        formatUsd(parseAmount(row.amount_usd), locale, 8),
                     },
                     {
                       id: 'status',
