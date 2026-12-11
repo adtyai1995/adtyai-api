@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type LoginRequest struct {
@@ -345,7 +346,18 @@ func Register(c *gin.Context) {
 	if authCfg.EmailVerificationEnabled {
 		cleanUser.Email = user.Email
 	}
-	if err := cleanUser.Insert(0); err != nil {
+	// The consent record is written in the same transaction as the account: an
+	// account that accepted the terms must never exist without its record.
+	var consentAudit *model.AuditLog
+	var recordConsent func(tx *gorm.DB, created *model.User) error
+	if payload.AgreementAccepted {
+		recordConsent = func(tx *gorm.DB, created *model.User) error {
+			var auditErr error
+			consentAudit, auditErr = service.AdtyAppendLegalConsentAuditTx(tx, c, created.Id, reqSite, "register")
+			return auditErr
+		}
+	}
+	if err := cleanUser.InsertWithHook(0, recordConsent); err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) {
 			common.ApiErrorT(c, "New user registration has been disabled by administrator")
 			return
@@ -407,7 +419,7 @@ func Register(c *gin.Context) {
 	}
 	if payload.AgreementAccepted {
 		model.RecordLog(insertedUser.Id, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
-		service.AdtyRecordLegalConsentAudit(c, insertedUser.Id, reqSite, "register")
+		service.DeliverAdtyCommittedAudit(consentAudit)
 	}
 	// 生成默认令牌（R2-46：仅在存在可用非 auto 分组时为该分组创建默认 Key，绝不创建空分组 Key）
 	if constant.GenerateDefaultToken {

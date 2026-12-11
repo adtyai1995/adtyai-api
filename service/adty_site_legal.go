@@ -154,14 +154,8 @@ func legalMapSHA256(texts map[string]string, fallback string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// AdtyRecordLegalConsentAudit writes a structured legal consent audit record
-// (site_id, document SHA-256 versions, client IP, flow) for registration and
-// team invite registration flows (GAP-P1-16).
-func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySite, flow string) {
-	if userID <= 0 || model.DB == nil {
-		return
-	}
-	siteID := 0
+// adtyLegalConsentAfter builds the audit payload for one accepted consent.
+func adtyLegalConsentAfter(c *gin.Context, userID int, site *model.AdtySite, flow string) (siteID int, ip string, after map[string]any) {
 	var agreementHash, privacyHash string
 	if site != nil {
 		siteID = site.Id
@@ -177,11 +171,10 @@ func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySit
 		agreementHash = legalMapSHA256(ls.UserAgreement, up.UserAgreement)
 		privacyHash = legalMapSHA256(ls.PrivacyPolicy, up.PrivacyPolicy)
 	}
-	ip := ""
 	if c != nil {
 		ip = c.ClientIP()
 	}
-	after := map[string]any{
+	after = map[string]any{
 		"flow":                  strings.TrimSpace(flow),
 		"site_id":               siteID,
 		"user_id":               userID,
@@ -190,16 +183,56 @@ func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySit
 		"privacy_policy_sha256": privacyHash,
 		"accepted_at":           time.Now().Unix(),
 	}
-	if hasIntent, err := model.AdtyTableExists(model.DB, &model.AuditIntent{}); err == nil && hasIntent {
-		var ev *model.AuditLog
-		if txErr := model.DB.Transaction(func(tx *gorm.DB) error {
-			var aErr error
-			ev, aErr = appendAdtyOfficialAuditWithIPTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
-				"adty.legal.consent_accepted", flow, "", ip, nil, after, model.AuditResultSuccess)
-			return aErr
-		}); txErr == nil && ev != nil {
-			deliverAdtyCommittedAudit(*ev)
-		}
+	return siteID, ip, after
+}
+
+// AdtyAppendLegalConsentAuditTx writes the consent audit inside the caller's
+// transaction (registration passes it to User.InsertWithHook, so the account and
+// its consent record commit or fail together). It returns the record to deliver
+// once the transaction has committed, or nil when the audit tables are absent.
+func AdtyAppendLegalConsentAuditTx(tx *gorm.DB, c *gin.Context, userID int, site *model.AdtySite, flow string) (*model.AuditLog, error) {
+	if tx == nil || userID <= 0 {
+		return nil, nil
+	}
+	if hasIntent, err := model.AdtyTableExists(tx, &model.AuditIntent{}); err != nil {
+		return nil, err
+	} else if !hasIntent {
+		return nil, nil
+	}
+	siteID, ip, after := adtyLegalConsentAfter(c, userID, site, flow)
+	return appendAdtyOfficialAuditWithIPTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
+		"adty.legal.consent_accepted", flow, "", ip, nil, after, model.AuditResultSuccess)
+}
+
+// DeliverAdtyCommittedAudit hands an audit record returned by
+// AdtyAppendLegalConsentAuditTx to the audit pipeline. Call it after the
+// transaction that wrote the record has committed; nil is accepted.
+func DeliverAdtyCommittedAudit(event *model.AuditLog) {
+	if event != nil {
+		deliverAdtyCommittedAudit(*event)
+	}
+}
+
+// AdtyRecordLegalConsentAudit writes a structured legal consent audit record
+// (site_id, document SHA-256 versions, client IP, flow) after the account
+// already exists, for flows that cannot yet write it in the account's own
+// transaction. A failure is reported, never swallowed: the account has no
+// consent record until someone looks at it.
+func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySite, flow string) {
+	if userID <= 0 || model.DB == nil {
+		return
+	}
+	var ev *model.AuditLog
+	if txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+		var aErr error
+		ev, aErr = AdtyAppendLegalConsentAuditTx(tx, c, userID, site, flow)
+		return aErr
+	}); txErr != nil {
+		common.SysError(common.LogText("legal consent audit was not recorded user_id=%d flow=%s: %s", userID, flow, txErr.Error()))
+		return
+	}
+	if ev != nil {
+		deliverAdtyCommittedAudit(*ev)
 	}
 }
 

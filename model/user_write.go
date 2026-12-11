@@ -104,6 +104,14 @@ func ensureEmailAvailableWithTx(tx *gorm.DB, email string, siteID int, excludeUs
 }
 
 func (user *User) Insert(_ int) error {
+	return user.InsertWithHook(0, nil)
+}
+
+// InsertWithHook creates a user like Insert. afterCreate, when set, runs in the
+// same transaction once the row exists and has its id: if it returns an error
+// the user is not created at all. Registration uses it to write records that
+// must exist for every new account, such as the legal consent audit.
+func (user *User) InsertWithHook(_ int, afterCreate func(tx *gorm.DB, created *User) error) error {
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = NormalizeEmail(user.Email)
 	if user.Username == "" || !ValidateUsernameNoControl(user.Username) {
@@ -135,7 +143,13 @@ func (user *User) Insert(_ int) error {
 				user.SetSetting(defaultSetting)
 			}
 
-			return createUserWithEmailConflict(tx, user)
+			if err := createUserWithEmailConflict(tx, user); err != nil {
+				return err
+			}
+			if afterCreate != nil {
+				return afterCreate(tx, user)
+			}
+			return nil
 		})
 	}); err != nil {
 		return err
