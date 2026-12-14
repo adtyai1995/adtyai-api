@@ -114,7 +114,7 @@ export const meta = {
     en: "MiniMax Hailuo video generation (text-to-video, image-to-video, and MiniMax-H3 multimodal reference)",
     zh: "MiniMax 海螺视频生成（文生视频、图生视频、MiniMax-H3 多模态参考生视频）",
   },
-  version: "1.5.0",
+  version: "1.5.1",
   author: { name: "QuantumNous" },
   channelTypes: [35],
   models: H3_MODELS.concat(V1_MODELS),
@@ -766,8 +766,9 @@ export function parseTaskResult(ctx, body) {
     }
     const h3Result = { code: 0, status: h3Status, progress: h3Status === "QUEUED" ? "30%" : h3Status === "IN_PROGRESS" ? "50%" : "100%" };
     if (h3Status === "SUCCESS") {
-      const url = trimmed(h3Task.content && h3Task.content.url);
-      if (url) h3Result.url = url;
+      const url = h3ArtifactURL({ data: body });
+      if (!url) return { status: "FAILURE", reason: "video task succeeded without a video" };
+      h3Result.url = url;
     }
     if (h3Status === "FAILURE") {
       h3Result.reason = trimmed(h3Task.error && h3Task.error.message) || "task " + trimmed(h3Task.status);
@@ -793,19 +794,22 @@ export function parseTaskResult(ctx, body) {
   if (!status) {
     return { status: "UNKNOWN", reason: "unrecognized status: " + String(body.status || "") };
   }
+  if (status === "SUCCESS" && !artifactFileID({ data: body })) return { status: "FAILURE", reason: "video task succeeded without a file ID" };
   const progress = status === "SUCCESS" || status === "FAILURE" ? "100%" : body.status === "Processing" ? "50%" : "30%";
   const reason = status === "FAILURE" ? "task failed" : "";
   return { code: 0, status: status, progress: progress, reason: reason };
 }
 
 function artifactFileID(ctx) {
-  return trimmed(P.extractArtifactData(ctx).file_id);
+  const id = P.extractArtifactData(ctx).file_id;
+  return typeof id === "string" ? id.trim() : "";
 }
 
 // /v2 tasks expose a public CDN URL instead of a downloadable file id.
 function h3ArtifactURL(ctx) {
   const task = h3QueryTask(P.extractArtifactData(ctx));
-  return task ? trimmed(task.content && task.content.url) : "";
+  const url = task && task.content && task.content.url;
+  return typeof url === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(url.trim()) ? url.trim() : "";
 }
 
 export function listArtifacts(task) {

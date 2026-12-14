@@ -203,8 +203,30 @@ type UsageFieldSchema struct {
 }
 
 type LoadedPlugin struct {
-	Meta   Meta
-	Engine *Engine
+	Meta       Meta
+	Engine     *Engine
+	source     string
+	registered *Registry
+}
+
+// MatchesSource lets pinned lookups reuse a compilation only for the bytes
+// currently stored under that key and version.
+func (p *LoadedPlugin) MatchesSource(source string) bool { return p != nil && p.source == source }
+
+func (p *LoadedPlugin) SameSource(other *LoadedPlugin) bool {
+	return other != nil && p.MatchesSource(other.source)
+}
+
+// RegisteredVersion excludes previously cached database overrides. Deleting
+// a row must not resurrect its compiled code after a registry refresh.
+func (r *Registry) RegisteredVersion(key, version string) (*LoadedPlugin, bool) {
+	if p, ok := r.FactoryPlugin(key); ok && p.Meta.Version == version {
+		return p, true
+	}
+	if p, ok := r.GetVersion(key, version); ok && p.registered == r {
+		return p, true
+	}
+	return nil, false
 }
 
 // UsesSubmitEventDelta reports whether SSE submissions go through

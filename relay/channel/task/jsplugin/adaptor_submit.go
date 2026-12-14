@@ -492,6 +492,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		Reason: parsed.Immediate.Reason, Url: parsed.Immediate.URL, RemoteUrl: parsed.Immediate.RemoteURL,
 		CompletionTokens: positiveInt(parsed.Immediate.CompletionTokens), TotalTokens: positiveInt(parsed.Immediate.TotalTokens),
 	}
+	if immediate.Status == model.TaskStatusSuccess && (a.factory == "doubao" || a.factory == "alibaba") && mediaURL(immediate.Url) == "" && !(a.factory == "alibaba" && validInline(immediate.Url)) {
+		immediate = relaycommon.FailTaskInfo("image task succeeded without an image")
+	}
 	response.Immediate = immediate
 	if immediate.Status != model.TaskStatusSuccess || !a.hasHook(hookCtx, "extractUsageOnComplete") {
 		return response, nil

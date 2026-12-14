@@ -16,139 +16,173 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { memo, useMemo } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { dotColorMap } from '@/components/status-badge'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import type { ModelProbeHeartbeat } from '@/features/model-status/api'
+import { formatShanghai } from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
-import { formatCheckedTimestamp, formatLatency } from '../lib/channel-status'
+import type { ModelProbeHeartbeat } from '../api'
+import {
+  HEALTH_TONE,
+  healthLabel,
+  hourlyOutcome,
+  latencyLabel,
+  sourceLabel,
+} from '../lib/channel-labels'
+import {
+  binaryHealth,
+  hasReading,
+  legacyProbeHour,
+  nonNegative,
+} from '../lib/channel-monitoring'
+import {
+  formatLatency,
+  type ChannelStatusCardItem,
+} from '../lib/channel-status'
 
-const MAX_BARS = 24
+const HOUR_MS = 3600000
+const HOURS = 24
 
-const PLACEHOLDER_KEYS = [
-  'p01',
-  'p02',
-  'p03',
-  'p04',
-  'p05',
-  'p06',
-  'p07',
-  'p08',
-  'p09',
-  'p10',
-  'p11',
-  'p12',
-  'p13',
-  'p14',
-  'p15',
-  'p16',
-  'p17',
-  'p18',
-  'p19',
-  'p20',
-  'p21',
-  'p22',
-  'p23',
-  'p24',
-] as const
-
-function getBarColorClass(status: number): string {
-  if (status === 1) return 'bg-success'
-  if (status === 0) return 'bg-destructive'
-  return 'bg-muted-foreground/30'
+// Anchor the window to the server snapshot, not the viewer's clock.
+function hourlyWindow(heartbeats: ModelProbeHeartbeat[], legacy: boolean) {
+  const samples = heartbeats
+    .map((hb) => ({ hb, at: Date.parse(hb.time) }))
+    .filter(({ at }) => Number.isFinite(at))
+  const end = samples.length
+    ? Math.max(...samples.map(({ at }) => at))
+    : Date.now()
+  const bySlot = new Map<number, ModelProbeHeartbeat[]>()
+  for (const { hb, at } of samples) {
+    const offset = Math.floor((end - at) / HOUR_MS)
+    const slot = bySlot.get(offset)
+    if (slot) slot.push(hb)
+    else bySlot.set(offset, [hb])
+  }
+  return Array.from({ length: HOURS }, (_, i) => {
+    const offset = HOURS - 1 - i
+    const hour = end - offset * HOUR_MS
+    const from = formatShanghai(hour - HOUR_MS, 'MM-DD HH:mm')
+    const to = formatShanghai(hour, 'HH:mm')
+    const slot = bySlot.get(offset)
+    const hb = legacy && slot ? legacyProbeHour(slot) : slot?.[0]
+    return { offset, time: `${from}–${to}`, hb }
+  })
 }
 
-function getBarStatusLabelKey(status: number): string {
-  if (status === 1) return 'Healthy'
-  if (status === 0) return 'Abnormal'
-  return 'No data'
-}
-
-export interface ChannelHeartbeatBarsProps {
-  heartbeats: ModelProbeHeartbeat[]
-  className?: string
-}
-
-export const ChannelHeartbeatBars = memo(function ChannelHeartbeatBars(
-  props: ChannelHeartbeatBarsProps
-) {
+export const ChannelHeartbeatBars = memo(function ChannelHeartbeatBars(props: {
+  item: ChannelStatusCardItem
+  compact?: boolean
+}) {
   const { t } = useTranslation()
-
-  const recent = useMemo(
-    () => props.heartbeats.slice(-MAX_BARS),
-    [props.heartbeats]
+  const { item, compact } = props
+  const hours = useMemo(
+    () => hourlyWindow(item.heartbeats, item.legacy),
+    [item.heartbeats, item.legacy]
   )
-
-  const keyedBars = useMemo(() => {
-    const seen = new Map<string, number>()
-    return recent.map((hb) => {
-      const base = `${hb.time || 't'}-${hb.status}-${hb.ping ?? 'n'}`
-      const count = seen.get(base) ?? 0
-      seen.set(base, count + 1)
-      return {
-        key: count === 0 ? base : `${base}#${count}`,
-        hb,
-      }
-    })
-  }, [recent])
-
-  const placeholderKeys = PLACEHOLDER_KEYS.slice(
-    0,
-    Math.max(0, MAX_BARS - recent.length)
-  )
+  const [focusIndex, setFocusIndex] = useState(HOURS - 1)
 
   return (
-    <div className={cn('space-y-1', props.className)}>
+    <div className='space-y-1'>
       <div
-        role='img'
+        role='group'
         aria-label={t('24h heartbeat history')}
-        className='flex h-4.5 w-full items-center gap-[3px]'
+        className={cn(
+          'flex w-full items-center',
+          compact ? 'h-3 gap-px' : 'h-4.5 gap-[3px]'
+        )}
       >
-        {placeholderKeys.map((slotKey) => (
-          <span
-            key={slotKey}
-            aria-hidden='true'
-            className='bg-muted-foreground/15 h-full min-w-0 flex-1 rounded-full'
-          />
-        ))}
-        {keyedBars.map(({ key, hb }) => (
-          <Tooltip key={key}>
-            <TooltipTrigger
-              render={
-                <span
-                  className={cn(
-                    'h-full min-w-0 flex-1 rounded-full transition-opacity hover:opacity-75',
-                    getBarColorClass(hb.status)
-                  )}
-                />
-              }
-            />
-            <TooltipContent side='top' className='font-mono text-xs'>
-              <div className='font-medium'>
-                {t(getBarStatusLabelKey(hb.status))}
-              </div>
-              {hb.time && (
-                <div className='opacity-80'>
-                  {formatCheckedTimestamp(hb.time)}
-                </div>
-              )}
-              {hb.ping != null && Number.isFinite(hb.ping) && (
-                <div>{formatLatency(hb.ping)}</div>
-              )}
-            </TooltipContent>
-          </Tooltip>
-        ))}
+        <Tooltip disableHoverablePopup>
+          {({ payload }) => (
+            <>
+              {hours.map(({ offset, time, hb }, index) => {
+                const health = hb?.health ?? binaryHealth(hb?.status)
+                const source = hb?.source ?? 'unknown'
+                const local = source === 'active' || source === 'traffic'
+                const parts = [t('Hourly history'), time]
+                if (source !== 'unknown') parts.push(sourceLabel(source, t))
+                parts.push(
+                  local ? hourlyOutcome(health, t) : healthLabel(health, t)
+                )
+                if (
+                  (source === 'traffic' || source === 'unknown') &&
+                  item.trafficDataStatus === 'insufficient_samples'
+                ) {
+                  parts.push(
+                    t(
+                      'Low sample volume. Only hours that reach the failure threshold show an incident.'
+                    )
+                  )
+                }
+                if (
+                  local &&
+                  !item.trafficExpired &&
+                  !item.activeExpired &&
+                  item.trafficDataStatus !== 'insufficient_samples' &&
+                  hasReading(health) &&
+                  nonNegative(hb?.ping) !== null
+                ) {
+                  parts.push(
+                    `${latencyLabel(item.latencyKind, t)} ${formatLatency(hb?.ping)}`
+                  )
+                }
+                const label = parts.join(' · ')
+                return (
+                  <TooltipTrigger
+                    key={offset}
+                    payload={label}
+                    delay={0}
+                    render={
+                      <span
+                        role='img'
+                        aria-label={label}
+                        tabIndex={index === focusIndex ? 0 : -1}
+                        onFocus={() => setFocusIndex(index)}
+                        onKeyDown={(event) => {
+                          if (
+                            event.key !== 'ArrowLeft' &&
+                            event.key !== 'ArrowRight'
+                          ) {
+                            return
+                          }
+                          event.preventDefault()
+                          const target =
+                            event.key === 'ArrowLeft'
+                              ? event.currentTarget.previousElementSibling
+                              : event.currentTarget.nextElementSibling
+                          if (target instanceof HTMLElement) target.focus()
+                        }}
+                        className={cn(
+                          'focus-visible:ring-ring h-full min-w-0 flex-1 transition-opacity hover:opacity-75 focus-visible:ring-2',
+                          compact ? 'rounded-xs' : 'rounded-full',
+                          hasReading(health)
+                            ? dotColorMap[HEALTH_TONE[health]]
+                            : 'bg-muted-foreground/20'
+                        )}
+                      />
+                    }
+                  />
+                )
+              })}
+              <TooltipContent side='top' className='text-xs tabular-nums'>
+                {typeof payload === 'string' && payload}
+              </TooltipContent>
+            </>
+          )}
+        </Tooltip>
       </div>
-      <div className='text-muted-foreground/75 flex items-center justify-between text-[11px]'>
-        <span>{t('Past')}</span>
-        <span>{t('Now')}</span>
-      </div>
+      {!compact && (
+        <div className='text-muted-foreground flex items-center justify-between text-[11px]'>
+          <span>{t('Hourly history')}</span>
+          <span>{t('Last 24h')}</span>
+        </div>
+      )}
     </div>
   )
 })

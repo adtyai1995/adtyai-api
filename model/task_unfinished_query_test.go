@@ -26,7 +26,7 @@ func TestUnfinishedTaskQueriesAtFullProgress(t *testing.T) {
 		assert.NoError(t, db.Migrator().DropTable(&Task{}))
 		assert.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&Task{}, &Option{}))
+	require.NoError(t, db.AutoMigrate(&Task{}, &Option{}, &BillingOperation{}))
 	assert.False(t, HasUnfinishedSyncTasks())
 
 	next := func(limit int) []*Task {

@@ -4,10 +4,10 @@ export const meta = {
   name: "Vidu",
   icon: "Vidu.Color",
   description: {
-    en: "Shengshu Vidu video generation (text-to-video, image-to-video, first-and-last-frame, and reference-to-video)",
+    en: "Shengshu Vidu video generation from text, images, keyframes or references",
     zh: "生数 Vidu 视频生成（文生视频、图生视频、首尾帧、参考生视频）",
   },
-  version: "1.2.0",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [52],
   models: [
@@ -395,8 +395,13 @@ export function buildQueryRequest(ctx) {
 }
 
 function creationVideoURL(creations) {
-  if (!Array.isArray(creations) || !creations.length || !creations[0]) return "";
-  return trimmed(creations[0].watermarked_url) || trimmed(creations[0].url);
+  for (const creation of Array.isArray(creations) ? creations : []) {
+    if (!creation) continue;
+    for (const url of [creation.watermarked_url, creation.url]) {
+      if (typeof url === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(url.trim())) return url.trim();
+    }
+  }
+  return "";
 }
 
 export function parseTaskResult(ctx, body) {
@@ -406,6 +411,7 @@ export function parseTaskResult(ctx, body) {
   const status = statuses[body.state];
   if (!status) return { status: "UNKNOWN", reason: "unknown task state: " + String(body.state || "") };
   const url = creationVideoURL(body.creations);
+  if (status === "SUCCESS" && !url) return { status: "FAILURE", reason: "video task succeeded without a video" };
   const result = { status: status, reason: body.state === "failed" ? body.err_code || "" : "" };
   if (url) result.url = url;
   return result;

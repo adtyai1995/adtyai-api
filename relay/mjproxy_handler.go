@@ -543,8 +543,8 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	}()
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, info.UsingGroup)
 	mjResp, _, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
-	accepted := service.RecordMidjourneyPolicyResponse(c, mjResp, err)
 	if err != nil {
+		service.RecordMidjourneyPolicyResponse(c, mjResp, err)
 		if priceData.Quota > 0 && isAmbiguousMidjourneySubmitError(mjResp, err) {
 			// Same as the ordinary submit: the upstream may have accepted this job, so keep the
 			// charge and leave a task row and a consume log to reconcile. Returning here without
@@ -552,6 +552,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			upstreamAcceptedBillable = true
 			midjourneyTask.Code = mjResp.Response.Code
 			midjourneyTask.Description = mjResp.Response.Description
+			midjourneyTask.TrafficExcluded = true
 			midjourneyTask.Status, midjourneyTask.Progress = "AMBIGUOUS", "100%"
 			midjourneyTask.FailReason = "ambiguous_upstream_submit"
 			if insertErr := midjourneyTask.Insert(); insertErr != nil {
@@ -569,31 +570,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		return &mjResp.Response
 	}
 	midjResponse := &mjResp.Response
-	midjourneyTask.Code, midjourneyTask.MjId = midjResponse.Code, midjResponse.Result
-	midjourneyTask.Description = midjResponse.Description
-	if operation_setting.IsAmbiguousTimeoutStatusCode(mjResp.StatusCode) && priceData.Quota > 0 {
-		upstreamAcceptedBillable = true
-		if midjourneyTask.MjId == "" {
-			midjourneyTask.Status = "AMBIGUOUS"
-			midjourneyTask.Progress = "100%"
-			if midjourneyTask.FailReason == "" {
-				midjourneyTask.FailReason = "ambiguous_upstream_submit"
-			}
-		}
-	} else if mjResp.StatusCode != http.StatusOK || midjResponse.Code != 1 {
-		billingPrepared, _ = service.PrepareMidjourneyTaskBilling(info, midjourneyTask, 0, false)
-	} else if priceData.Quota > 0 {
-		upstreamAcceptedBillable = true
-	}
-	err = midjourneyTask.Insert()
+	billingApplied, upstreamAcceptedBillable, err = persistMidjourneySubmission(c, info, midjourneyTask, mjResp, billingPrepared && midjResponse.Code != 21, priceData.Quota)
 	if err != nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "insert_midjourney_task_failed")
 	}
-	billingApplied, billingErr = service.SettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
-	if billingErr != nil {
-		common.SysLog(common.LogText("error settling Midjourney quota: %s", billingErr.Error()))
-	}
-	if accepted {
+	if service.RecordMidjourneyPolicyResponse(c, mjResp, nil) {
 		service.MarkRequestPolicySuccess(c, nil)
 	}
 	if billingApplied {
@@ -616,8 +597,9 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			Group:     info.UsingGroup,
 			Other:     other,
 		})
-		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
-		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
+		if midjourneyTask.Status == model.TaskStatusFailure && midjourneyTask.Quota > 0 {
+			service.RefundMidjourneyQuota(c, midjourneyTask, "Composition failed")
+		}
 	}
 	c.Writer.WriteHeader(mjResp.StatusCode)
 	respBody, err := common.Marshal(midjResponse)
@@ -631,12 +613,19 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	return nil
 }
 
+func midjourneyLookupError(err error) *dto.MidjourneyResponse {
+	if errors.Is(err, model.ErrAmbiguousMidjourneyID) {
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, err.Error())
+	}
+	return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
+}
+
 func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 	taskId := c.Param("id")
 	userId := c.GetInt("id")
 	originTask, err := model.GetByMJId(userId, taskId)
 	if err != nil {
-		return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
+		return midjourneyLookupError(err)
 	}
 	if originTask == nil {
 		return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_no_found")
@@ -695,7 +684,7 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		taskId := c.Param("id")
 		originTask, err := model.GetByMJId(userId, taskId)
 		if err != nil {
-			return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
+			return midjourneyLookupError(err)
 		}
 		if originTask == nil {
 			return &dto.MidjourneyResponse{
@@ -724,9 +713,9 @@ func RelayMidjourneyTask(c *gin.Context, relayMode int) *dto.MidjourneyResponse 
 		}
 		var tasks []dto.MidjourneyDto
 		if len(condition.IDs) != 0 {
-			originTasks, err := model.GetByMJIds(userId, condition.IDs)
+			originTasks, err := model.LookupMidjourneyJobs(userId, condition.IDs)
 			if err != nil {
-				return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
+				return midjourneyLookupError(err)
 			}
 			for _, originTask := range originTasks {
 				midjourneyTask := coverMidjourneyTaskDto(c, originTask)
@@ -839,7 +828,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 
 		originTask, err := model.GetByMJId(relayInfo.UserId, mjId)
 		if err != nil {
-			return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
+			return midjourneyLookupError(err)
 		}
 		if originTask == nil {
 			return service.MidjourneyErrorWrapper(constant.MjRequestError, "task_not_found")
@@ -973,12 +962,13 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	}()
 	service.RequestPolicy(c).BeginAttempt(&model.Channel{Id: c.GetInt("channel_id")}, relayInfo.UsingGroup)
 	midjResponseWithStatus, responseBody, err := service.DoMidjourneyHttpRequest(c, time.Second*60, fullRequestURL)
-	accepted := service.RecordMidjourneyPolicyResponse(c, midjResponseWithStatus, err)
 	if err != nil {
+		service.RecordMidjourneyPolicyResponse(c, midjResponseWithStatus, err)
 		if consumeQuota && priceData.Quota > 0 && isAmbiguousMidjourneySubmitError(midjResponseWithStatus, err) {
 			upstreamAcceptedBillable = true
 			midjourneyTask.Code = midjResponseWithStatus.Response.Code
 			midjourneyTask.Description = midjResponseWithStatus.Response.Description
+			midjourneyTask.TrafficExcluded = true
 			midjourneyTask.Status, midjourneyTask.Progress = "AMBIGUOUS", "100%"
 			midjourneyTask.FailReason = "ambiguous_upstream_submit"
 			if insertErr := midjourneyTask.Insert(); insertErr != nil {
@@ -996,8 +986,6 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		return &midjResponseWithStatus.Response
 	}
 	midjResponse := &midjResponseWithStatus.Response
-	midjourneyTask.Code, midjourneyTask.MjId = midjResponse.Code, midjResponse.Result
-	midjourneyTask.Description = midjResponse.Description
 
 	// 文档：https://github.com/novicezk/midjourney-proxy/blob/main/docs/api.md
 	//1-提交成功
@@ -1019,88 +1007,35 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			}
 		}
 	}
-	// 21 表示同一上游任务已经存在。第一次提交已经扣过费，重试不能再扣。
-	alreadyExists := midjResponse.Code == 21
-	if midjResponse.Code != 1 && midjResponse.Code != 21 && midjResponse.Code != 22 {
-		//非1-提交成功,21-任务已存在和22-排队中，则记录错误原因
-		midjourneyTask.FailReason = midjResponse.Description
-		consumeQuota = false
+	// Code 21 reuses an existing job, so only the original submission pays.
+	billingApplied, upstreamAcceptedBillable, err = persistMidjourneySubmission(c, relayInfo, midjourneyTask, midjResponseWithStatus, billingPrepared && midjResponse.Code != 21, priceData.Quota)
+	if err != nil {
+		return &dto.MidjourneyResponse{Code: 4, Description: "insert_midjourney_task_failed"}
 	}
-	if alreadyExists {
-		consumeQuota = false
+	// Preserve top-level provider extensions and the array-valued upload
+	// result. Only the delivery properties may have changed under the job lock.
+	providerStatus := gjson.GetBytes(responseBody, "properties.status").Str
+	if midjourneyTask.Action == constant.MjActionUpload && midjourneyTask.Status == model.TaskStatusFailure {
+		responseBody = rewriteMidjourneyResponseCode(responseBody, 1, constant.MjRequestError)
 	}
-
-	if midjResponse.Code == 21 { //21-任务已存在（处理中或者有结果了）
-		// 将 properties 转换为一个 map
-		properties, ok := midjResponse.Properties.(map[string]any)
-		if ok {
-			imageUrl, ok1 := properties["imageUrl"].(string)
-			status, ok2 := properties["status"].(string)
-			if ok1 && ok2 {
-				midjourneyTask.ImageUrl = imageUrl
-				midjourneyTask.Status = status
-				if status == "SUCCESS" {
-					midjourneyTask.Progress = "100%"
-					midjourneyTask.StartTime = time.Now().UnixNano() / int64(time.Millisecond)
-					midjourneyTask.FinishTime = time.Now().UnixNano() / int64(time.Millisecond)
-					midjResponse.Code = 1
-				}
-			}
-		}
-		//修改返回值
-		if midjRequest.Action != constant.MjActionInPaint && midjRequest.Action != constant.MjActionCustomZoom {
-			responseBody = rewriteMidjourneyResponseCode(responseBody, 21, 1)
-		}
-	}
-	if midjResponse.Code == 1 && midjRequest.Action == "UPLOAD" {
-		midjourneyTask.Progress = "100%"
-		midjourneyTask.Status = "SUCCESS"
-	}
-	// 本地已经有同一用户的这一条上游任务时不再插第二行。轮询按 mj_id 只更新一条，
-	// 多出来的未完成行不会退款。
-	skipNewRow := false
-	if alreadyExists && midjourneyTask.MjId != "" {
-		existing, err := model.GetByMJId(relayInfo.UserId, midjourneyTask.MjId)
+	if midjourneyTask.Status == model.TaskStatusFailure || (midjourneyTask.Action != constant.MjActionUpload && (midjourneyTask.Status == model.TaskStatusSuccess ||
+		providerStatus == model.TaskStatusSuccess || providerStatus == model.TaskStatusFailure)) {
+		responseBody, err = sjson.SetBytes(responseBody, "properties", midjResponse.Properties)
 		if err != nil {
-			return &dto.MidjourneyResponse{Code: 4, Description: "database_error"}
-		}
-		if existing != nil {
-			skipNewRow = true
+			return service.MidjourneyErrorWrapper(constant.MjRequestError, "unmarshal_response_body_failed")
 		}
 	}
-	if !skipNewRow {
-		if operation_setting.IsAmbiguousTimeoutStatusCode(midjResponseWithStatus.StatusCode) && priceData.Quota > 0 {
-			upstreamAcceptedBillable = true
-			if midjourneyTask.MjId == "" {
-				midjourneyTask.Status = "AMBIGUOUS"
-				midjourneyTask.Progress = "100%"
-				if midjourneyTask.FailReason == "" {
-					midjourneyTask.FailReason = "ambiguous_upstream_submit"
-				}
-			}
-		} else if !consumeQuota || midjResponseWithStatus.StatusCode != http.StatusOK {
-			billingPrepared, _ = service.PrepareMidjourneyTaskBilling(relayInfo, midjourneyTask, 0, false)
-		} else if priceData.Quota > 0 {
-			upstreamAcceptedBillable = true
-		}
-		err = midjourneyTask.Insert()
-		if err != nil {
-			return &dto.MidjourneyResponse{
-				Code:        4,
-				Description: "insert_midjourney_task_failed",
-			}
-		}
-		var settleErr error
-		billingApplied, settleErr = service.SettleMidjourneyTaskBilling(relayInfo, midjourneyTask, billingPrepared)
-		if settleErr != nil {
-			common.SysLog(common.LogText("error settling Midjourney quota: %s", settleErr.Error()))
-		}
+	if midjResponse.Code == 21 && midjRequest.Action != constant.MjActionInPaint && midjRequest.Action != constant.MjActionCustomZoom {
+		responseBody = rewriteMidjourneyResponseCode(responseBody, 21, 1)
 	}
-	if accepted {
+	if service.RecordMidjourneyPolicyResponse(c, midjResponseWithStatus, nil) {
 		service.MarkRequestPolicySuccess(c, nil)
 	}
 	if billingApplied {
 		recordMidjourneyCharge(c, relayInfo, midjourneyTask, priceData)
+		if midjourneyTask.Status == model.TaskStatusFailure && midjourneyTask.Quota > 0 {
+			service.RefundMidjourneyQuota(c, midjourneyTask, "Composition failed")
+		}
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在
@@ -1126,6 +1061,148 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	return nil
 }
 
+// persistMidjourneySubmission returns whether billing was applied and whether
+// a reservation must be kept on error. A rejected response can carry an ID
+// (notably code 23), but it did not create a pollable job.
+func persistMidjourneySubmission(c *gin.Context, info *relaycommon.RelayInfo, task *model.Midjourney, resp *dto.MidjourneyResponseWithStatusCode, bill bool, quota int) (bool, bool, error) {
+	result := resp.Response
+	accepted := resp.StatusCode == http.StatusOK && model.AcceptedMidjourneyCode(result.Code)
+	// A declared rejection (e.g. queue full) can carry the ID of a different job.
+	ambiguous := operation_setting.IsAmbiguousTimeoutStatusCode(resp.StatusCode) && quota > 0 && (result.Code == 0 || model.AcceptedMidjourneyCode(result.Code))
+	trackedTimeout := service.MidjourneyTimeoutWithJob(resp)
+	if !accepted && !ambiguous && !trackedTimeout {
+		return false, false, nil
+	}
+	task.Code, task.MjId, task.Description = result.Code, strings.TrimSpace(result.Result), result.Description
+	if ambiguous && !trackedTimeout {
+		// No accepted job identity. Only the HTTP failure is measurable.
+		task.TrafficExcluded = true
+		task.MjId = ""
+		task.Status, task.Progress = "AMBIGUOUS", "100%"
+		task.FailReason = "ambiguous_upstream_submit"
+	} else if !bill {
+		_, _ = service.PrepareMidjourneyTaskBilling(info, task, 0, false)
+	}
+	if accepted || trackedTimeout {
+		properties, _ := result.Properties.(map[string]any)
+		status, _ := properties["status"].(string)
+		if task.Action == constant.MjActionUpload && task.Code == 1 && status != model.TaskStatusFailure {
+			urls, _ := common.Marshal(resp.UploadURLs)
+			task.Properties = string(urls)
+			status = model.TaskStatusSuccess
+			if !task.HasDelivery() {
+				status = model.TaskStatusFailure
+			}
+		}
+		if status == model.TaskStatusSuccess {
+			if task.Action == constant.MjActionDescribe || task.Action == constant.MjActionShorten {
+				task.PromptEn, _ = properties["promptEn"].(string)
+				var text dto.Properties
+				text.FinalPrompt, _ = properties["finalPrompt"].(string)
+				text.FinalZhPrompt, _ = properties["finalZhPrompt"].(string)
+				encoded, _ := common.Marshal(text)
+				task.Properties = string(encoded)
+			}
+			task.ImageUrl, _ = properties["imageUrl"].(string)
+			task.VideoUrl, _ = properties["videoUrl"].(string)
+			if urls, ok := properties["videoUrls"].([]any); ok {
+				encoded, _ := common.Marshal(urls)
+				task.VideoUrls = string(encoded)
+			}
+		}
+		if task.MjId == "" && (status != model.TaskStatusSuccess || !task.HasDelivery()) {
+			status = model.TaskStatusFailure
+		}
+		if status == model.TaskStatusFailure || status == model.TaskStatusSuccess && task.HasDelivery() {
+			task.Status, task.Progress = status, "100%"
+			task.FinishTime = time.Now().UnixMilli()
+			task.StartTime = task.FinishTime
+			if status == model.TaskStatusFailure {
+				task.FailReason, _ = properties["failReason"].(string)
+				if task.FailReason == "" && task.MjId == "" {
+					task.FailReason = "Composition failed"
+				}
+			}
+		} else {
+			task.ImageUrl, task.VideoUrl, task.VideoUrls = "", "", ""
+		}
+	}
+	keepCharge := task.BillingChargePending && quota > 0
+	completed, err := task.InsertSubmission()
+	if err != nil {
+		return false, keepCharge, err
+	}
+	if accepted || trackedTimeout {
+		projectMidjourneyDelivery(&resp.Response, task)
+	}
+	service.CompleteMidjourneyDeliveries(c, completed, "Composition failed")
+	if task.Id == 0 {
+		return false, false, nil
+	}
+	service.RecordMidjourneyTraffic(task)
+	applied, err := service.SettleMidjourneyTaskBilling(info, task, task.BillingChargePending)
+	if err != nil {
+		common.SysLog(common.LogText("error settling Midjourney quota: %s", err.Error()))
+	}
+	return applied, keepCharge, nil
+}
+
+// Project the committed result in the submission envelope, including for
+// swap-face. A contradictory replay must not leak its image or failure reason.
+func projectMidjourneyDelivery(response *dto.MidjourneyResponse, task *model.Midjourney) {
+	properties, _ := response.Properties.(map[string]any)
+	terminal := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
+	if !terminal && properties["status"] != model.TaskStatusSuccess && properties["status"] != model.TaskStatusFailure {
+		return
+	}
+	if properties == nil {
+		properties = make(map[string]any)
+		response.Properties = properties
+	}
+	for _, key := range []string{"status", "failReason", "imageUrl", "videoUrl", "videoUrls"} {
+		delete(properties, key)
+	}
+	if task.Action == constant.MjActionDescribe || task.Action == constant.MjActionShorten {
+		for _, key := range []string{"promptEn", "finalPrompt", "finalZhPrompt"} {
+			delete(properties, key)
+		}
+		if task.Status == model.TaskStatusSuccess {
+			if task.PromptEn != "" {
+				properties["promptEn"] = task.PromptEn
+			}
+			var text dto.Properties
+			if common.UnmarshalJsonStr(task.Properties, &text) == nil {
+				if text.FinalPrompt != "" {
+					properties["finalPrompt"] = text.FinalPrompt
+				}
+				if text.FinalZhPrompt != "" {
+					properties["finalZhPrompt"] = text.FinalZhPrompt
+				}
+			}
+		}
+	}
+	if !terminal {
+		return
+	}
+	properties["status"] = task.Status
+	if task.Status == model.TaskStatusFailure {
+		if task.FailReason != "" {
+			properties["failReason"] = task.FailReason
+		}
+		return
+	}
+	if task.ImageUrl != "" {
+		properties["imageUrl"] = task.ImageUrl
+	}
+	if task.VideoUrl != "" {
+		properties["videoUrl"] = task.VideoUrl
+	}
+	var urls []dto.ImgUrls
+	if task.VideoUrls != "" && common.UnmarshalJsonStr(task.VideoUrls, &urls) == nil {
+		properties["videoUrls"] = urls
+	}
+}
+
 func recordMidjourneyCharge(c *gin.Context, info *relaycommon.RelayInfo, task *model.Midjourney, price hosttypes.PriceData) {
 	channelID := task.GetBillingChannelId()
 	content := []*common.Message{common.NewMessage("Model fixed price {{model_price}}, group ratio {{group_ratio}}, action {{action}}, ID {{id}}", map[string]any{
@@ -1146,8 +1223,6 @@ func recordMidjourneyCharge(c *gin.Context, info *relaycommon.RelayInfo, task *m
 		Group:     info.UsingGroup,
 		Other:     other,
 	})
-	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, task.Quota)
-	model.UpdateChannelUsedQuota(channelID, task.Quota)
 }
 
 type taskChangeParams struct {

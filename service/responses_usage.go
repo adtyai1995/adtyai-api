@@ -9,6 +9,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/tidwall/gjson"
 )
 
 // ResponsesUsageAccumulator owns the accounting facts for one Responses stream.
@@ -39,7 +41,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		a.info.ObserveResponseModel(event.Response.Model)
 	}
 	a.started = true
-	ObserveResponsesOutcome(a.info, event)
+	ObserveResponsesOutcome(a.info, event, raw)
 	switch event.Type {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		if event.Response != nil {
@@ -115,11 +117,105 @@ func (a *ResponsesUsageAccumulator) Finish() *dto.Usage {
 	return a.usage
 }
 
+// ObserveResponsesFailure keeps the first-frame WebSocket rejection and the
+// streaming outcome on the same upstream error and status. Status details
+// are absent from the DTO but can carry the only reason for a failed turn.
+func ObserveResponsesFailure(stream *relaycommon.StreamStatus, event *dto.ResponsesStreamResponse, raw ...[]byte) (types.OpenAIError, int) {
+	var envelope gjson.Result
+	var failure types.OpenAIError
+	status := 0
+	if len(raw) > 0 {
+		envelope = gjson.ParseBytes(raw[0])
+		if outer := envelope.Get("error"); outer.IsObject() {
+			_ = common.UnmarshalJsonStr(outer.Raw, &failure)
+		}
+		for _, field := range []string{"status_code", "status", "error.status_code", "error.status",
+			"status_details.error.status_code", "status_details.error.status", "response.error.status_code", "response.error.status", "response.status_details.error.status_code", "response.status_details.error.status"} {
+			if n := envelope.Get(field).Int(); n >= 400 && n <= 599 {
+				status = int(n)
+				break
+			}
+		}
+	}
+	if event.Response != nil {
+		if inner := event.Response.GetOpenAIError(); inner != nil {
+			if inner.Code != nil {
+				failure.Code = inner.Code
+			}
+			if inner.Type != "" {
+				failure.Type = inner.Type
+			}
+			if inner.Message != "" {
+				failure.Message = inner.Message
+			}
+			if inner.Param != "" {
+				failure.Param = inner.Param
+			}
+		}
+	}
+	details := envelope.Get("response.status_details.error")
+	if !details.IsObject() {
+		details = envelope.Get("status_details.error")
+	}
+	if details.IsObject() {
+		_ = common.UnmarshalJsonStr(details.Raw, &failure)
+	}
+	if failure.Message == "" {
+		failure.Message = event.Message
+	}
+	if failure.Code == nil && event.Code != "" {
+		failure.Code = event.Code
+	}
+	code := ""
+	if failure.Code != nil {
+		code = fmt.Sprint(failure.Code)
+	}
+	stream.MarkFailed(code, failure.Type, status, failure.Message)
+	return failure, status
+}
+
+func responsesItemRefused(item *dto.ResponsesOutput) bool {
+	for _, part := range item.Content {
+		if part.Type == "refusal" {
+			return true
+		}
+	}
+	return false
+}
+
+func responsesRefused(event *dto.ResponsesStreamResponse) bool {
+	switch event.Type {
+	case "response.refusal.delta", "response.refusal.done":
+		return true
+	case "response.content_part.added", "response.content_part.done":
+		if part, ok := event.Part.(map[string]any); ok && part["type"] == "refusal" {
+			return true
+		}
+	}
+	if event.Item != nil && responsesItemRefused(event.Item) {
+		return true
+	}
+	if event.Response != nil {
+		for i := range event.Response.Output {
+			if responsesItemRefused(&event.Response.Output[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ObserveResponsesOutcome records the protocol outcome of one Responses event
 // on the stream status for health classification. Only codes and types are
 // kept; messages never leave the event.
-func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse) {
-	if info == nil || info.StreamStatus == nil || event == nil {
+func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse, raw ...[]byte) {
+	if info == nil || event == nil {
+		return
+	}
+	if responsesRefused(event) {
+		info.PerformanceBusinessRejection = true
+	}
+	if info.StreamStatus == nil {
 		return
 	}
 	var responseStatus string
@@ -128,23 +224,14 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	}
 	switch {
 	case event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error" || responseStatus == "failed":
-		code, errorType := event.Code, ""
-		if event.Response != nil {
-			if oaiErr := event.Response.GetOpenAIError(); oaiErr != nil {
-				if oaiErr.Code != nil {
-					code = fmt.Sprint(oaiErr.Code)
-				}
-				errorType = oaiErr.Type
-			}
-		}
-		info.StreamStatus.MarkFailed(code, errorType, 0)
+		ObserveResponsesFailure(info.StreamStatus, event, raw...)
 	case event.Type == "response.incomplete" || responseStatus == "incomplete":
 		reason := ""
 		if event.Response != nil && event.Response.IncompleteDetails != nil {
 			reason = event.Response.IncompleteDetails.Reason
 		}
 		info.StreamStatus.MarkIncomplete(reason)
-	case event.Type == "response.cancelled" || event.Type == "response.canceled" || responseStatus == "cancelled":
+	case event.Type == "response.cancelled" || event.Type == "response.canceled" || responseStatus == "cancelled" || responseStatus == "canceled":
 		info.StreamStatus.MarkCancelled()
 	case event.Type == "response.completed" || event.Type == "response.done" || responseStatus == "completed":
 		info.StreamStatus.MarkCompleted()

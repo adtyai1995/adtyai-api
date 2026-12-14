@@ -86,18 +86,6 @@ const (
 )
 
 var (
-	validUptimePlatforms = map[string]bool{
-		"":          true,
-		"openai":    true,
-		"anthropic": true,
-		"gemini":    true,
-		"zhipu":     true,
-		"deepseek":  true,
-		"moonshot":  true,
-		"xai":       true,
-		"azure":     true,
-		"other":     true,
-	}
 	validUptimeProbeTypes = map[string]bool{
 		"":      true,
 		"auto":  true,
@@ -107,6 +95,9 @@ var (
 )
 
 type UptimeKumaGroup struct {
+	MonitorMode  string            `json:"monitorMode,omitempty"`
+	SourceID     string            `json:"sourceId,omitempty"`
+	TrafficScope string            `json:"trafficScope,omitempty"`
 	GroupID      string            `json:"groupId,omitempty"`
 	CategoryName string            `json:"categoryName"`
 	Enabled      *bool             `json:"enabled,omitempty"`
@@ -381,11 +372,14 @@ func validateUptimeKumaGroups(groupsStr string) error {
 				return common.NewMessage("Group #{{index}} has an invalid platform field", map[string]any{"index": index})
 			}
 			platform := strings.ToLower(strings.TrimSpace(s))
-			if !validUptimePlatforms[platform] {
+			if platform != "" && !monitorSlug.MatchString(platform) {
 				return common.NewMessage("Group #{{index}} has an invalid platform value", map[string]any{"index": index})
 			}
 		}
 
+		if err := validateMonitorGroup(group); err != nil {
+			return err
+		}
 		if rawProbeType, exists := group["probeType"]; exists && rawProbeType != nil {
 			s, ok := rawProbeType.(string)
 			if !ok {
@@ -529,6 +523,11 @@ func validateUptimeKumaGroups(groupsStr string) error {
 }
 
 func ParseUptimeKumaGroups(groupsStr string) []UptimeKumaGroup {
+	return ParseMonitorGroups(groupsStr, "")
+}
+
+// ParseMonitorGroups interprets legacy groups against the same catalog snapshot as the reader.
+func ParseMonitorGroups(groupsStr, sourcesRaw string) []UptimeKumaGroup {
 	if strings.TrimSpace(groupsStr) == "" {
 		return []UptimeKumaGroup{}
 	}
@@ -536,6 +535,7 @@ func ParseUptimeKumaGroups(groupsStr string) []UptimeKumaGroup {
 	if err := common.UnmarshalJsonStr(groupsStr, &raw); err != nil {
 		return []UptimeKumaGroup{}
 	}
+	var presets map[string]bool
 	result := make([]UptimeKumaGroup, 0, len(raw))
 	seenGroupIDs := make(map[string]struct{}, len(raw))
 	seenNames := make(map[string]struct{}, len(raw))
@@ -543,7 +543,7 @@ func ParseUptimeKumaGroups(groupsStr string) []UptimeKumaGroup {
 		g.GroupID = strings.TrimSpace(g.GroupID)
 		g.CategoryName = strings.TrimSpace(g.CategoryName)
 		g.Platform = strings.ToLower(strings.TrimSpace(g.Platform))
-		if !validUptimePlatforms[g.Platform] {
+		if g.Platform != "" && !monitorSlug.MatchString(g.Platform) {
 			g.Platform = ""
 		}
 		g.ProbeType = strings.ToLower(strings.TrimSpace(g.ProbeType))
@@ -621,6 +621,13 @@ func ParseUptimeKumaGroups(groupsStr string) []UptimeKumaGroup {
 			g.MonitorMap = nil
 		}
 
+		if g.MonitorMode == "" && presets == nil {
+			presets = make(map[string]bool)
+			for _, src := range OfficialSources(sourcesRaw) {
+				presets[src.ID] = src.Enabled && src.MatchesPreset() && !src.RequiresRegion()
+			}
+		}
+		normalizeMonitorGroup(&g, presets)
 		result = append(result, g)
 	}
 	return result

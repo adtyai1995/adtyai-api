@@ -142,6 +142,7 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 		"/api/user/self",
 		"/api/channel/",
 		"/api/option/",
+		"/api/option/monitor",
 		"/api/adty/admin/notice-templates",
 		"/api/plugin/task",
 	} {
@@ -157,6 +158,7 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 		"/api/channel/",
 		"/api/user/",
 		"/api/option/",
+		"/api/option/monitor",
 		"/api/adty/admin/notice-templates",
 		"/api/plugin/task",
 	} {
@@ -167,6 +169,7 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 	// 3. Admin user is forbidden from Root-only routes.
 	for _, path := range []string{
 		"/api/option/",
+		"/api/option/monitor",
 		"/api/adty/admin/notice-templates",
 		"/api/plugin/task",
 	} {
@@ -177,6 +180,9 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 	// 4. Root user passes RootAuth guard on Root-only routes.
 	rootOptResp := doReq(http.MethodGet, "/api/option/", rootBearer)
 	assert.Equal(t, http.StatusOK, rootOptResp.Code, "root user GET /api/option/ failed: %s", rootOptResp.Body.String())
+
+	assert.Equal(t, http.StatusOK, doReq(http.MethodGet, "/api/option/monitor", rootBearer).Code)
+	assert.Equal(t, http.StatusForbidden, doReq(http.MethodPatch, "/api/option/monitor", adminBearer).Code)
 
 	// 5. P1-10: High-risk control-plane write routes must require a browser session and reject PATs.
 	sessionOnlyRoutes := []struct {

@@ -7,7 +7,7 @@ export const meta = {
     en: "Kuaishou Kling video generation (text-to-video and image-to-video)",
     zh: "快手可灵视频生成（文生视频、图生视频）",
   },
-  version: "1.2.1",
+  version: "1.2.2",
   author: { name: "QuantumNous" },
   channelTypes: [50],
   models: [
@@ -388,11 +388,9 @@ function kling4ReservedUnits(body) {
 function kling4Entry(reply, taskId) {
   const data = plainObject(reply).data;
   if (!Array.isArray(data)) return plainObject(data);
-  return (
-    data.find(function (entry) {
-      return entry && taskId && entry.id === taskId;
-    }) || plainObject(data[0])
-  );
+  if (!taskId && data.length === 1) return plainObject(data[0]);
+  const matching = data.filter((entry) => entry && entry.id === taskId);
+  return matching.length === 1 ? matching[0] : {};
 }
 
 // A Kling 4.0 reply carries the task as data, or as the only entry of the list
@@ -533,7 +531,7 @@ export const native = {
     const result = isKling4Reply(task.data) ? plainObject(task.data) : {};
     const entry = Object.assign(
       { status: statusMap[task.status] || "submitted", create_time: task.created_at * 1000, update_time: (task.updated_at || task.created_at) * 1000 },
-      kling4Entry(result),
+      kling4Entry(result, task.task_id),
       { id: task.task_id }
     );
     if (task.status === "FAILURE" && entry.status !== "failed") {
@@ -649,12 +647,16 @@ export function buildQueryRequest(ctx) {
 
 function klingVideoURL(video) {
   if (!video || typeof video !== "object") return "";
-  return trimmed(video.url) || trimmed(video.watermark_url) || trimmed(video.watermarked_url);
+  return playableURL(video.url) || klingWatermarkVideoURL(video);
+}
+
+function playableURL(value) {
+  return typeof value === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(value.trim()) ? value.trim() : "";
 }
 
 function klingWatermarkVideoURL(video) {
   if (!video || typeof video !== "object") return "";
-  return trimmed(video.watermark_url) || trimmed(video.watermarked_url);
+  return playableURL(video.watermark_url) || playableURL(video.watermarked_url);
 }
 
 function parseKling4Result(ctx, body) {
@@ -666,7 +668,8 @@ function parseKling4Result(ctx, body) {
   if (!status) return { status: "UNKNOWN", reason: "unknown task status: " + String(entry.status || "") };
   const result = { code: body.code || 0, taskId: entry.id, status: status, reason: entry.message || "" };
   const videos = status === "SUCCESS" ? kling4Videos(entry) : [];
-  const videoURL = videos.length ? klingVideoURL(videos[0]) : "";
+  const videoURL = Array.isArray(videos) ? klingVideoURL(videos.find(klingVideoURL)) : "";
+  if (status === "SUCCESS" && !videoURL) return { status: "FAILURE", reason: "video task succeeded without a video" };
   if (videoURL) result.url = videoURL;
   const usage = kling4CompletedUnits(ctx, body);
   if (usage && usage.units > 0) {
@@ -686,7 +689,8 @@ export function parseTaskResult(ctx, body) {
   if (!status) return { status: "UNKNOWN", reason: "unknown task status: " + String(data.task_status || "") };
   const videos = status === "SUCCESS" && data.task_result && data.task_result.videos ? data.task_result.videos : [];
   const result = { code: body.code || 0, taskId: data.task_id, status: status, reason: data.task_status_msg || "" };
-  const videoURL = videos.length ? klingVideoURL(videos[0]) : "";
+  const videoURL = Array.isArray(videos) ? klingVideoURL(videos.find(klingVideoURL)) : "";
+  if (status === "SUCCESS" && !videoURL) return { status: "FAILURE", reason: "video task succeeded without a video" };
   if (videoURL) result.url = videoURL;
   const units = Number.parseFloat(data.final_unit_deduction || "");
   if (Number.isFinite(units) && units > 0) {
@@ -698,12 +702,12 @@ export function parseTaskResult(ctx, body) {
 
 function artifactVideo(ctx) {
   if (isKling4Task(ctx)) {
-    const videos = kling4Videos(kling4Entry(P.extractArtifactData(ctx), ctx.taskId));
-    return videos.length ? videos[0] : null;
+    const videos = kling4Videos(kling4Entry(P.extractArtifactData(ctx), ctx.upstreamTaskId || ctx.taskId));
+    return videos.find(klingVideoURL) || null;
   }
   const result = (P.extractArtifactData(ctx).data || {}).task_result || {};
   const videos = Array.isArray(result.videos) ? result.videos : [];
-  return videos.length ? videos[0] : null;
+  return videos.find(klingVideoURL) || null;
 }
 
 function artifactVideoURL(ctx) {

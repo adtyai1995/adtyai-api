@@ -153,12 +153,7 @@ export type AuthSettings = {
 }
 
 export type ContentSettings = {
-  'console_setting.uptime_kuma_groups': string
-  'console_setting.model_probe_interval_minutes': number
-  'console_setting.image_probe_interval_minutes': number
-  'console_setting.model_probe_timeout_seconds': number
   'console_setting.announcements_enabled': boolean
-  'console_setting.uptime_kuma_enabled': boolean
   DataExportEnabled: boolean
   DataExportDefaultTime: string
   DataExportInterval: number

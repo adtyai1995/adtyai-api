@@ -3,12 +3,15 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,44 +19,114 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/console_setting"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"golang.org/x/net/http/httpguts"
 )
 
 func applyAdtyProbeChannelHeaders(req *http.Request, channel *model.Channel, key string) error {
 	if channel != nil {
-		info := &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: key, HeadersOverride: channel.GetHeaderOverride()}}
+		var overrides map[string]any
+		if channel.HeaderOverride != nil && *channel.HeaderOverride != "" {
+			if err := common.UnmarshalJsonStr(*channel.HeaderOverride, &overrides); err != nil {
+				return err
+			}
+		}
+		if channel.Type == constant.ChannelTypeOpenAI && channel.OpenAIOrganization != nil && *channel.OpenAIOrganization != "" {
+			req.Header.Set("OpenAI-Organization", *channel.OpenAIOrganization)
+		}
+		info := &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: key, HeadersOverride: overrides}}
 		if err := relaycommon.ApplyHeaderOverride(info, nil, req); err != nil {
 			return err
 		}
 	}
 	// This host-owned marker must survive administrator authentication overrides.
 	req.Header.Set(AdtyGroupProbeHeader, AdtyGroupProbeIdentity)
+	for name, values := range req.Header {
+		if !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(values[0]) {
+			return model.ErrMonitorConflict
+		}
+	}
 	return nil
 }
 
-func adtyProbeChannelHTTPClient(timeout time.Duration, channel *model.Channel) (*http.Client, func(), error) {
+// Each inference gets a single-use transport. Do not mutate the translation
+// client's connection pool or let its 30s response-header timeout cut short
+// a longer probe. DNS pinning and verified TLS remain mandatory.
+func adtyProbeChannelHTTPClient(timeout time.Duration, channel *model.Channel, req *http.Request) (*http.Client, func(), error) {
 	client := adtyTranslationHTTPClient(timeout)
-	if channel == nil || strings.TrimSpace(channel.GetSetting().Proxy) == "" {
-		return client, func() {}, nil
+	var settings struct {
+		Proxy string `json:"proxy"`
 	}
-	proxyURL, _, err := common.ParseProxyURLRuntime(channel.GetSetting().Proxy)
-	if err != nil {
-		return nil, nil, fmt.Errorf("invalid channel proxy configuration")
+	if channel.Setting != nil && *channel.Setting != "" {
+		if err := common.UnmarshalJsonStr(*channel.Setting, &settings); err != nil {
+			return nil, nil, err
+		}
 	}
 	base, ok := client.Transport.(*ssrfProtectedRoundTripper)
 	if !ok {
-		return nil, nil, fmt.Errorf("probe protection unavailable")
+		if strings.TrimSpace(settings.Proxy) != "" {
+			return nil, nil, fmt.Errorf("probe protection unavailable")
+		}
+		return client, func() {}, nil
 	}
-	// Use a separate transport per configured probe. Its idle connections are
-	// closed after reading the response, so removed proxies retain no pooled
-	// credentials. Target resolution/pinning and verified TLS stay mandatory.
-	transport := &ssrfProtectedRoundTripper{
-		resolver: base.resolver, dialContext: base.dialContext,
-		getProtection: adtyAlwaysOnSSRFProtection, forceVerifiedTLS: true,
-		proxy: http.ProxyURL(proxyURL), transports: make(map[string]*http.Transport),
+	var proxy *url.URL
+	var err error
+	if strings.TrimSpace(settings.Proxy) != "" {
+		proxy, _, err = common.ParseProxyURLRuntime(settings.Proxy)
+	} else if base.proxy != nil {
+		proxy, err = base.proxy(req)
+	} else {
+		proxy, err = http.ProxyFromEnvironment(req)
 	}
-	client.Transport = transport
-	return client, transport.CloseIdleConnections, nil
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid channel proxy configuration")
+	}
+	rt := &ssrfProtectedRoundTripper{resolver: base.resolver, dialContext: base.dialContext, getProtection: adtyAlwaysOnSSRFProtection, forceVerifiedTLS: true, proxy: http.ProxyURL(proxy)}
+	client.Transport = rt
+	tr := rt.transportFor(proxy)
+	if proxy != nil && req.URL.Scheme == "https" && net.ParseIP(req.URL.Hostname()) == nil {
+		switch proxy.Scheme {
+		case "http", "https":
+			tr = rt.pinnedHTTPSTransportFor(proxy)
+		case "socks5", "socks5h":
+			// The shared SOCKS path creates a new transport after pinning. Pin on
+			// this request's transport instead so its configured deadline survives.
+			tr.TLSClientConfig.ServerName = req.URL.Hostname()
+			client.Transport = probeSOCKSTransport{rt, tr}
+		}
+	}
+	tr.DisableKeepAlives = true
+	tr.ResponseHeaderTimeout = 0 // The client deadline covers headers and body.
+	return client, rt.CloseIdleConnections, nil
+}
+
+type probeSOCKSTransport struct {
+	protected *ssrfProtectedRoundTripper
+	transport *http.Transport
+}
+
+func (t probeSOCKSTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	protection, _, err := adtyAlwaysOnSSRFProtection()
+	if err != nil {
+		return nil, err
+	}
+	if err := protection.ValidateURLSyntax(req.URL.String()); err != nil {
+		return nil, err
+	}
+	port := req.URL.Port()
+	if port == "" {
+		port = "443"
+	}
+	addr, err := t.protected.resolvePinnedTarget(req.Context(), protection, req.URL.Hostname(), port)
+	if err != nil {
+		return nil, err
+	}
+	pinned := req.Clone(req.Context())
+	pinned.Host = req.URL.Host
+	pinned.URL.Host = addr
+	return t.transport.RoundTrip(pinned)
 }
 
 func deriveAdtyGeminiEndpoint(endpoint, upstreamModel, action string) (string, bool) {
@@ -72,7 +145,9 @@ func deriveAdtyGeminiEndpoint(endpoint, upstreamModel, action string) (string, b
 	basePath = strings.TrimSuffix(basePath, "/openai")
 	basePath = strings.TrimSuffix(basePath, "/v1")
 	basePath = strings.TrimSuffix(basePath, "/v1beta")
-	parsed.Path = basePath + "/v1beta/models/" + url.PathEscape(modelID) + action
+	version := model_setting.GetGeminiVersionSetting(upstreamModel)
+	parsed.Path = basePath + "/" + version + "/models/" + modelID + action
+	parsed.RawPath = basePath + "/" + version + "/models/" + url.PathEscape(modelID) + action
 	parsed.RawQuery = ""
 	return parsed.String(), true
 }
@@ -191,11 +266,16 @@ func deriveAdtyModelProbeTarget(channel *model.Channel, upstreamModel, protocol,
 		}
 	}
 
+	if channel != nil && channel.Type == constant.ChannelTypeVolcEngine && strings.HasPrefix(upstreamModel, "bot") && strings.HasSuffix(endpoint, "/api/v3/chat/completions") {
+		endpoint = strings.TrimSuffix(endpoint, "/chat/completions") + "/bots/chat/completions"
+	}
+	limitField := "max_tokens"
+	if dto.GetOpenAIChatCapabilities(upstreamModel, "").UseMaxCompletionTokens {
+		limitField = "max_completion_tokens"
+	}
 	return adtyTranslationProtocolOpenAI, endpoint, map[string]any{
-		"model":      upstreamModel,
-		"max_tokens": 1,
-		"stream":     false,
-		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+		"model": upstreamModel, limitField: 1, "stream": false,
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
 	}
 }
 
@@ -231,7 +311,7 @@ func parseAdtyProbeErrorPayload(raw []byte) (errCode, errType, errMsg string) {
 	return errCode, errType, errMsg
 }
 
-func formatAdtyImageProbeError(statusCode int, raw []byte) string {
+func formatAdtyProbeError(statusCode int, raw []byte) string {
 	errCode, errType, errMsg := parseAdtyProbeErrorPayload(raw)
 	if isAdtyModelMissingMessage(errCode, errType, errMsg) {
 		return fmt.Sprintf("HTTP %d: model not found", statusCode)
@@ -239,30 +319,58 @@ func formatAdtyImageProbeError(statusCode int, raw []byte) string {
 	return formatAdtyProbeHTTPMessage(statusCode, errCode, errType)
 }
 
-func dispatchAdtyModelProbeCtx(ctx context.Context, channel *model.Channel, upstreamModel, protocol, endpoint, key string, timeout time.Duration) (status int, pingMs float64, message string) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+const probeSkipped = -1
+
+type preparedAdtyProbe struct {
+	target    probeTarget
+	channel   *model.Channel
+	request   *http.Request
+	client    *http.Client
+	close     func()
+	protocol  string
+	imageKind string
+	embedding bool
+	limit     int64
+}
+
+// Build the exact request, including channel overrides and transport, before
+// authorizing any member of a manual batch. The timeout starts at dispatch.
+func prepareAdtyModelProbe(target probeTarget, channel *model.Channel, upstreamModel, protocol, endpoint, key string, timeout time.Duration) (*preparedAdtyProbe, error) {
 	if timeout <= 0 {
 		timeout = time.Duration(console_setting.DefaultModelProbeTimeoutSeconds) * time.Second
 	}
 
-	probeProtocol, probeEndpoint, payload := deriveAdtyModelProbeTarget(channel, upstreamModel, protocol, endpoint)
+	var probeProtocol, probeEndpoint, imageKind string
+	var payload map[string]any
+	limit := int64(adtyModelProbeMaxBodyBytes)
+	if target.isImage {
+		timeout = effectiveAdtyImageProbeTimeout(timeout)
+		limit = adtyImageProbeMaxBodyBytes
+		probeProtocol, probeEndpoint, imageKind, payload = deriveImageProbeTarget(channel, upstreamModel, protocol, endpoint)
+		if probeEndpoint == "" {
+			return nil, model.ErrMonitorConflict
+		}
+	} else {
+		probeProtocol, probeEndpoint, payload = deriveAdtyModelProbeTarget(channel, upstreamModel, protocol, endpoint)
+	}
+	if channel.Type == constant.ChannelTypeCustom {
+		// The template already specifies the full route for every media type.
+		probeEndpoint = endpoint
+	}
 	body, err := common.Marshal(payload)
 	if err != nil {
-		return model.AdtyModelProbeStatusDown, 0, "failed to encode probe payload"
+		return nil, model.ErrMonitorConflict
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, probeEndpoint, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, probeEndpoint, bytes.NewReader(body))
 	if err != nil {
-		return model.AdtyModelProbeStatusDown, 0, "failed to build probe request"
+		return nil, model.ErrMonitorConflict
 	}
+	// A static channel idempotency header must never turn a paid POST into
+	// a replayable request on a stale HTTP/1 connection or HTTP/2 stream.
+	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set(AdtyGroupProbeHeader, AdtyGroupProbeIdentity)
 	switch probeProtocol {
 	case adtyTranslationProtocolAnthropic:
 		req.Header.Set("anthropic-version", adtyTranslationAnthropicVer)
@@ -280,53 +388,142 @@ func dispatchAdtyModelProbeCtx(ctx context.Context, channel *model.Channel, upst
 	}
 
 	if err := applyAdtyProbeChannelHeaders(req, channel, key); err != nil {
-		return model.AdtyModelProbeStatusDown, 0, "invalid channel authentication configuration"
+		return nil, model.ErrMonitorConflict
 	}
-	client, closeClient, err := adtyProbeChannelHTTPClient(timeout, channel)
+	client, closeClient, err := adtyProbeChannelHTTPClient(timeout, channel, req)
 	if err != nil {
-		return model.AdtyModelProbeStatusDown, 0, "invalid channel proxy configuration"
+		return nil, model.ErrMonitorConflict
 	}
-	defer closeClient()
+	return &preparedAdtyProbe{
+		target: target, channel: channel, request: req, client: client, close: closeClient,
+		protocol: probeProtocol, imageKind: imageKind, embedding: isAdtyEmbeddingModel(upstreamModel), limit: limit,
+	}, nil
+}
+
+// A skipped request never reached the HTTP client. Any other outcome may
+// have incurred upstream cost, even if publication later fails.
+func (p *preparedAdtyProbe) dispatch(ctx context.Context) (status int, pingMs float64, message string, failure error) {
+	defer p.close()
+	reqCtx, cancel := context.WithTimeout(ctx, p.client.Timeout)
+	defer cancel()
+	reserved, err := p.target.reserve(reqCtx, p.channel)
+	if err != nil || !reserved {
+		return probeSkipped, 0, "", err
+	}
+	if err := reqCtx.Err(); err != nil {
+		return probeSkipped, 0, "", err
+	}
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := p.client.Do(p.request.WithContext(reqCtx))
 	elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		var netErr net.Error
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-			return model.AdtyModelProbeStatusDown, elapsedMs, "timeout"
+			return model.AdtyModelProbeStatusDown, elapsedMs, "timeout", nil
 		}
-		return model.AdtyModelProbeStatusDown, elapsedMs, classifyAdtyProbeNetworkError(err)
+		return model.AdtyModelProbeStatusDown, elapsedMs, classifyAdtyProbeNetworkError(err), nil
 	}
 	defer resp.Body.Close()
 
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, adtyModelProbeMaxErrorBodyBytes))
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return model.AdtyModelProbeStatusUp, elapsedMs, ""
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, p.limit+1))
+	elapsedMs = float64(time.Since(start)) / float64(time.Millisecond)
+	if err != nil || int64(len(raw)) > p.limit {
+		return model.AdtyModelProbeStatusDown, elapsedMs, "invalid probe response", nil
 	}
-
-	errCode, errType, errMsg := parseAdtyProbeErrorPayload(raw)
-
-	probeRes := AdtyGroupProbeResult{
-		StatusCode: resp.StatusCode,
-		ErrorCode:  errCode,
-		ErrorType:  errType,
-		Err:        fmt.Errorf("probe HTTP %d", resp.StatusCode),
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyProbeError(resp.StatusCode, raw), nil
 	}
-	outcome, _ := ClassifyAdtyGroupProbeOutcome(probeRes)
-	switch outcome {
-	case model.AdtyGroupHealthSuccess:
-		return model.AdtyModelProbeStatusUp, elapsedMs, ""
-	case model.AdtyGroupHealthCustomer:
-		if isAdtyModelMissingMessage(errCode, errType, errMsg) {
-			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: model not found", resp.StatusCode)
+	if p.target.isImage {
+		if !verifyAdtyImageResponsePayload(p.imageKind, raw) {
+			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no image returned", resp.StatusCode), nil
 		}
-		if isAdtyNonChatModel(upstreamModel) || isAdtyMaxTokensParamMismatch(errMsg) {
-			return model.AdtyModelProbeStatusUp, elapsedMs, ""
+	} else if !validModelProbeResult(p.protocol, p.embedding, raw) {
+		return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no model output", resp.StatusCode), nil
+	}
+	return model.AdtyModelProbeStatusUp, elapsedMs, "", nil
+}
+
+func validModelProbeResult(protocol string, embedding bool, raw []byte) bool {
+	var result struct {
+		Error   any `json:"error"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+				Refusal string `json:"refusal"`
+			} `json:"message"`
+			Finish string `json:"finish_reason"`
+		} `json:"choices"`
+		Data []struct {
+			Embedding []*float64 `json:"embedding"`
+		} `json:"data"`
+		Embedding struct {
+			Values []*float64 `json:"values"`
+		} `json:"embedding"`
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
+				} `json:"parts"`
+			} `json:"content"`
+			Finish string `json:"finishReason"`
+		} `json:"candidates"`
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if common.Unmarshal(raw, &result) != nil || result.Error != nil {
+		return false
+	}
+	switch protocol {
+	case adtyProbeProtocolGemini:
+		if embedding {
+			return validProbeVector(result.Embedding.Values)
 		}
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyProbeHTTPMessage(resp.StatusCode, errCode, errType)
+		for _, c := range result.Candidates {
+			if c.Finish != "" && c.Finish != "STOP" && c.Finish != "MAX_TOKENS" {
+				continue
+			}
+			for _, part := range c.Content.Parts {
+				if !part.Thought && strings.TrimSpace(part.Text) != "" {
+					return true
+				}
+			}
+		}
+	case adtyTranslationProtocolAnthropic:
+		if result.StopReason != "" && result.StopReason != "end_turn" && result.StopReason != "max_tokens" && result.StopReason != "stop_sequence" {
+			return false
+		}
+		for _, part := range result.Content {
+			if (part.Type == "" || part.Type == "text") && strings.TrimSpace(part.Text) != "" {
+				return true
+			}
+		}
 	default:
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyProbeHTTPMessage(resp.StatusCode, errCode, errType)
+		if embedding {
+			return len(result.Data) > 0 && validProbeVector(result.Data[0].Embedding)
+		}
+		for _, c := range result.Choices {
+			if (c.Finish == "" || c.Finish == "stop" || c.Finish == "length") && strings.TrimSpace(c.Message.Refusal) == "" && strings.TrimSpace(c.Message.Content) != "" {
+				return true
+			}
+		}
 	}
+	return false
+}
+
+func validProbeVector(values []*float64) bool {
+	if len(values) == 0 {
+		return false
+	}
+	for _, v := range values {
+		if v == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func classifyAdtyProbeNetworkError(err error) string {
@@ -387,401 +584,214 @@ func buildAdtyOpenAIImagePayload(upstreamModel string) map[string]any {
 	}
 }
 
-func adtyTextContainsImage(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
+func probeImageBytes(raw string) bool {
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
 		return false
 	}
-	if strings.Contains(strings.ToLower(trimmed), "data:image/") {
-		return true
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	// Bound decoded memory before validating the actual pixels.
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > (16<<20)/cfg.Height {
+		return false
 	}
-	return adtyMarkdownImageURLRegex.MatchString(trimmed)
+	_, _, err = image.Decode(bytes.NewReader(data))
+	return err == nil
+}
+
+func probeImageURL(value string) bool {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "data:image/") {
+		header, data, ok := strings.Cut(value, ",")
+		return ok && strings.HasSuffix(header, ";base64") && probeImageBytes(data)
+	}
+	u, err := url.Parse(value)
+	return err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http")
+}
+
+func adtyTextContainsImage(s string) bool {
+	if strings.HasPrefix(strings.TrimSpace(s), "data:image/") {
+		return probeImageURL(s)
+	}
+	for _, match := range adtyMarkdownImageURLRegex.FindAllStringSubmatch(s, -1) {
+		if probeImageURL(match[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func completedProbeOutput(m map[string]any) bool {
+	if m["error"] != nil || m["refusal"] != nil && m["refusal"] != "" {
+		return false
+	}
+	for _, field := range []string{"status", "task_status", "state"} {
+		if v, ok := m[field]; ok {
+			status, ok := v.(string)
+			if !ok {
+				return false
+			}
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "success", "succeeded", "completed", "finished", "done":
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func adtyImageAnyEntryHasImage(item any) bool {
-	switch v := item.(type) {
-	case string:
-		return strings.TrimSpace(v) != ""
-	case map[string]any:
-		for _, field := range []string{"url", "b64_json", "b64", "data"} {
-			if s, ok := v[field].(string); ok && strings.TrimSpace(s) != "" {
-				return true
-			}
-		}
-		if rawImgURL, exists := v["image_url"]; exists && rawImgURL != nil {
-			switch iv := rawImgURL.(type) {
-			case string:
-				if strings.TrimSpace(iv) != "" {
-					return true
-				}
-			case map[string]any:
-				if s, ok := iv["url"].(string); ok && strings.TrimSpace(s) != "" {
-					return true
-				}
-			}
-		}
-		for _, inlineKey := range []string{"inlineData", "inline_data"} {
-			if m, ok := v[inlineKey].(map[string]any); ok {
-				if s, ok := m["data"].(string); ok && strings.TrimSpace(s) != "" {
-					return true
-				}
-			}
-		}
-		for _, fileKey := range []string{"fileData", "file_data"} {
-			if m, ok := v[fileKey].(map[string]any); ok {
-				if s, ok := m["fileUri"].(string); ok && strings.TrimSpace(s) != "" {
-					return true
-				}
-				if s, ok := m["file_uri"].(string); ok && strings.TrimSpace(s) != "" {
-					return true
-				}
-			}
-		}
+	if s, ok := item.(string); ok {
+		return probeImageURL(s)
 	}
-	return false
-}
-
-func verifyAdtyOpenAIImagePayload(raw []byte) bool {
-	var decoded struct {
-		Data   common.RawMessage `json:"data"`
-		Images common.RawMessage `json:"images"`
-		Output common.RawMessage `json:"output"`
-	}
-	if err := common.Unmarshal(raw, &decoded); err != nil {
+	m, ok := item.(map[string]any)
+	if !ok || !completedProbeOutput(m) {
 		return false
 	}
-	if dataRaw := bytes.TrimSpace(decoded.Data); len(dataRaw) > 0 {
-		switch dataRaw[0] {
-		case '[':
-			var items []any
-			if err := common.Unmarshal(dataRaw, &items); err == nil {
-				for _, item := range items {
-					if adtyImageAnyEntryHasImage(item) {
-						return true
-					}
-				}
-			}
-		case '{':
-			var item map[string]any
-			if err := common.Unmarshal(dataRaw, &item); err == nil && adtyImageAnyEntryHasImage(item) {
-				return true
-			}
+	if s, ok := m["url"].(string); ok && probeImageURL(s) {
+		return true
+	}
+	for _, k := range []string{"b64_json", "b64"} {
+		if s, ok := m[k].(string); ok && probeImageBytes(s) {
+			return true
 		}
 	}
-	if outputRaw := bytes.TrimSpace(decoded.Output); len(outputRaw) > 0 && outputRaw[0] == '{' {
-		var output struct {
-			Results []struct {
-				URL     string `json:"url"`
-				B64JSON string `json:"b64_json"`
-			} `json:"results"`
-		}
-		if err := common.Unmarshal(outputRaw, &output); err == nil {
-			for _, item := range output.Results {
-				if strings.TrimSpace(item.URL) != "" || strings.TrimSpace(item.B64JSON) != "" {
-					return true
-				}
-			}
-		}
-	}
-	if imagesRaw := bytes.TrimSpace(decoded.Images); len(imagesRaw) > 0 && imagesRaw[0] == '[' {
-		var images []any
-		if err := common.Unmarshal(imagesRaw, &images); err == nil {
-			for _, item := range images {
-				if adtyImageAnyEntryHasImage(item) {
-					return true
-				}
-			}
-		}
+	switch img := m["image_url"].(type) {
+	case string:
+		return probeImageURL(img)
+	case map[string]any:
+		s, _ := img["url"].(string)
+		return probeImageURL(s)
 	}
 	return false
 }
 
-// verifyAdtyImageResponsePayload strictly checks that an HTTP 2xx image probe response
-// actually contains generated image data rather than an empty/text-only payload.
+func probeHasImage(data any) bool {
+	if list, ok := data.([]any); ok {
+		return slices.ContainsFunc(list, adtyImageAnyEntryHasImage)
+	}
+	return adtyImageAnyEntryHasImage(data)
+}
+
+// Validate the output of the chosen protocol only. A text response, pending
+// task, filtered candidate or non-image attachment is not an image sample.
 func verifyAdtyImageResponsePayload(kind string, raw []byte) bool {
-	if len(bytes.TrimSpace(raw)) == 0 {
+	var body map[string]any
+	if common.Unmarshal(raw, &body) != nil || !completedProbeOutput(body) {
 		return false
 	}
 	switch kind {
 	case "gemini-imagen":
-		var decoded struct {
-			Predictions []struct {
-				BytesBase64Encoded string `json:"bytesBase64Encoded"`
-				RaiFilteredReason  string `json:"raiFilteredReason"`
-			} `json:"predictions"`
-		}
-		if err := common.Unmarshal(raw, &decoded); err != nil {
-			return false
-		}
-		for _, p := range decoded.Predictions {
-			if strings.TrimSpace(p.BytesBase64Encoded) != "" && strings.TrimSpace(p.RaiFilteredReason) == "" {
+		predictions, _ := body["predictions"].([]any)
+		for _, item := range predictions {
+			p, _ := item.(map[string]any)
+			reason, _ := p["raiFilteredReason"].(string)
+			data, _ := p["bytesBase64Encoded"].(string)
+			if reason == "" && probeImageBytes(data) {
 				return true
 			}
 		}
-		return false
-
 	case "gemini-native":
-		var decoded struct {
-			Candidates []struct {
-				Content struct {
-					Parts []struct {
-						InlineData *struct {
-							Data string `json:"data"`
-						} `json:"inlineData"`
-						InlineDataSnake *struct {
-							Data string `json:"data"`
-						} `json:"inline_data"`
-						FileData *struct {
-							FileUri string `json:"fileUri"`
-						} `json:"fileData"`
-						FileDataSnake *struct {
-							FileUri string `json:"file_uri"`
-						} `json:"file_data"`
-					} `json:"parts"`
-				} `json:"content"`
-			} `json:"candidates"`
-		}
-		if err := common.Unmarshal(raw, &decoded); err != nil {
-			return false
-		}
-		for _, cand := range decoded.Candidates {
-			for _, part := range cand.Content.Parts {
-				if part.InlineData != nil && strings.TrimSpace(part.InlineData.Data) != "" {
-					return true
-				}
-				if part.InlineDataSnake != nil && strings.TrimSpace(part.InlineDataSnake.Data) != "" {
-					return true
-				}
-				if part.FileData != nil && strings.TrimSpace(part.FileData.FileUri) != "" {
-					return true
-				}
-				if part.FileDataSnake != nil && strings.TrimSpace(part.FileDataSnake.FileUri) != "" {
-					return true
-				}
+		candidates, _ := body["candidates"].([]any)
+		for _, item := range candidates {
+			candidate, _ := item.(map[string]any)
+			if finish := candidate["finishReason"]; finish != nil && finish != "STOP" && finish != "MAX_TOKENS" {
+				continue
 			}
-		}
-		return false
-
-	case "chat":
-		if verifyAdtyOpenAIImagePayload(raw) {
-			return true
-		}
-		var decoded struct {
-			Choices []struct {
-				Message struct {
-					Content any    `json:"content"`
-					Images  []any  `json:"images"`
-					URL     string `json:"url"`
-					B64JSON string `json:"b64_json"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := common.Unmarshal(raw, &decoded); err != nil {
-			return false
-		}
-		for _, ch := range decoded.Choices {
-			if strings.TrimSpace(ch.Message.URL) != "" || strings.TrimSpace(ch.Message.B64JSON) != "" {
-				return true
-			}
-			for _, img := range ch.Message.Images {
-				if adtyImageAnyEntryHasImage(img) {
-					return true
-				}
-			}
-			switch content := ch.Message.Content.(type) {
-			case string:
-				if adtyTextContainsImage(content) {
-					return true
-				}
-			case []any:
-				for _, part := range content {
-					if adtyImageAnyEntryHasImage(part) {
-						return true
+			content, _ := candidate["content"].(map[string]any)
+			parts, _ := content["parts"].([]any)
+			for _, part := range parts {
+				p, _ := part.(map[string]any)
+				for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
+					v, ok := p[key].(map[string]any)
+					if !ok {
+						continue
 					}
-					if m, ok := part.(map[string]any); ok {
-						if txt, ok := m["text"].(string); ok && adtyTextContainsImage(txt) {
+					mime, _ := v["mimeType"].(string)
+					if mime == "" {
+						mime, _ = v["mime_type"].(string)
+					}
+					if mime != "" && !strings.HasPrefix(mime, "image/") {
+						continue
+					}
+					if key == "inlineData" || key == "inline_data" {
+						data, _ := v["data"].(string)
+						if probeImageBytes(data) {
+							return true
+						}
+					} else {
+						uri, _ := v["fileUri"].(string)
+						if uri == "" {
+							uri, _ = v["file_uri"].(string)
+						}
+						if mime != "" && (probeImageURL(uri) || strings.HasPrefix(uri, "gs://") && len(uri) > 5) {
 							return true
 						}
 					}
 				}
 			}
 		}
-		return false
-
-	default:
-		return verifyAdtyOpenAIImagePayload(raw)
+	case "chat":
+		choices, _ := body["choices"].([]any)
+		for _, item := range choices {
+			choice, _ := item.(map[string]any)
+			if finish := choice["finish_reason"]; finish != nil && finish != "stop" && finish != "length" {
+				continue
+			}
+			msg, _ := choice["message"].(map[string]any)
+			if !completedProbeOutput(msg) {
+				continue
+			}
+			if adtyImageAnyEntryHasImage(msg) || probeHasImage(msg["images"]) {
+				return true
+			}
+			switch content := msg["content"].(type) {
+			case string:
+				if adtyTextContainsImage(content) {
+					return true
+				}
+			case []any:
+				for _, part := range content {
+					m, _ := part.(map[string]any)
+					text, _ := m["text"].(string)
+					if adtyImageAnyEntryHasImage(part) || adtyTextContainsImage(text) {
+						return true
+					}
+				}
+			}
+		}
+	case "openai":
+		output, _ := body["output"].(map[string]any)
+		return probeHasImage(body["data"]) || probeHasImage(body["images"]) || completedProbeOutput(output) && probeHasImage(output["results"])
 	}
+	return false
 }
 
-func doAdtyImageProbeHTTP(reqCtx context.Context, channel *model.Channel, authKind, targetURL, key string, payload map[string]any, clientTimeout time.Duration) (statusCode int, raw []byte, elapsedMs float64, errMsg string) {
-	body, err := common.Marshal(payload)
-	if err != nil {
-		return 0, nil, 0, "failed to encode probe payload"
-	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, 0, "failed to build probe request"
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set(AdtyGroupProbeHeader, AdtyGroupProbeIdentity)
-	if authKind == "gemini" {
-		if key != "" {
-			req.Header.Set("x-goog-api-key", key)
-		}
-	} else if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	if err := applyAdtyProbeChannelHeaders(req, channel, key); err != nil {
-		return 0, nil, 0, "invalid channel authentication configuration"
-	}
-	client, closeClient, err := adtyProbeChannelHTTPClient(clientTimeout, channel)
-	if err != nil {
-		return 0, nil, 0, "invalid channel proxy configuration"
-	}
-	defer closeClient()
-	start := time.Now()
-	resp, err := client.Do(req)
-	elapsedMs = float64(time.Since(start).Microseconds()) / 1000.0
-	if err != nil {
-		var netErr net.Error
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-			return 0, nil, elapsedMs, "timeout"
-		}
-		return 0, nil, elapsedMs, classifyAdtyProbeNetworkError(err)
-	}
-	defer resp.Body.Close()
-
-	raw, _ = io.ReadAll(io.LimitReader(resp.Body, adtyImageProbeMaxBodyBytes))
-	return resp.StatusCode, raw, elapsedMs, ""
-}
-
-func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upstreamModel, protocol, endpoint, key string, timeout time.Duration) (status int, pingMs float64, message string) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	imgTimeout := effectiveAdtyImageProbeTimeout(timeout)
-	reqCtx, cancel := context.WithTimeout(ctx, imgTimeout)
-	defer cancel()
-
-	lowerModel := strings.ToLower(strings.TrimSpace(upstreamModel))
-	isGemini := (channel != nil && channel.Type == constant.ChannelTypeGemini) || protocol == adtyProbeProtocolGemini
-
-	// 1. Gemini Imagen (:predict)
-	if isGemini && strings.Contains(lowerModel, "imagen") {
-		targetURL, ok := deriveAdtyGeminiEndpoint(endpoint, upstreamModel, ":predict")
-		if !ok {
-			return model.AdtyModelProbeStatusDown, 0, "invalid gemini endpoint"
-		}
-		payload := map[string]any{
-			"instances": []map[string]any{
-				{"prompt": "a white dot"},
-			},
-			"parameters": map[string]any{
-				"sampleCount": 1,
-			},
-		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
-		if errMsg != "" {
-			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
-		}
-		if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-			if verifyAdtyImageResponsePayload("gemini-imagen", raw) {
-				return model.AdtyModelProbeStatusUp, elapsedMs, ""
+func deriveImageProbeTarget(channel *model.Channel, upstreamModel, protocol, endpoint string) (auth, url, kind string, payload map[string]any) {
+	if (channel != nil && channel.Type == constant.ChannelTypeGemini) || protocol == adtyProbeProtocolGemini {
+		if strings.Contains(strings.ToLower(upstreamModel), "imagen") {
+			url, _ := deriveAdtyGeminiEndpoint(endpoint, upstreamModel, ":predict")
+			return adtyProbeProtocolGemini, url, "gemini-imagen", map[string]any{
+				"instances":  []map[string]any{{"prompt": "a white dot"}},
+				"parameters": map[string]any{"sampleCount": 1},
 			}
-			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no image returned", statusCode)
 		}
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyImageProbeError(statusCode, raw)
+		url, _ := deriveAdtyGeminiEndpoint(endpoint, upstreamModel, ":generateContent")
+		return adtyProbeProtocolGemini, url, "gemini-native", map[string]any{
+			"contents":         []map[string]any{{"role": "user", "parts": []map[string]string{{"text": "Generate a tiny plain white square image."}}}},
+			"generationConfig": map[string]any{"responseModalities": []string{"IMAGE", "TEXT"}},
+		}
 	}
-
-	// 2. Gemini Native Image (:generateContent with IMAGE modality)
-	if isGemini {
-		targetURL, ok := deriveAdtyGeminiEndpoint(endpoint, upstreamModel, ":generateContent")
-		if !ok {
-			return model.AdtyModelProbeStatusDown, 0, "invalid gemini endpoint"
-		}
-		payload := map[string]any{
-			"contents": []map[string]any{
-				{
-					"role":  "user",
-					"parts": []map[string]string{{"text": "Generate a tiny plain white square image."}},
-				},
-			},
-			"generationConfig": map[string]any{
-				"responseModalities": []string{"IMAGE", "TEXT"},
-			},
-		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
-		if errMsg != "" {
-			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
-		}
-		if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-			if verifyAdtyImageResponsePayload("gemini-native", raw) {
-				return model.AdtyModelProbeStatusUp, elapsedMs, ""
-			}
-			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no image returned", statusCode)
-		}
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyImageProbeError(statusCode, raw)
-	}
-
-	// 3. Volcengine / Ark (/api/v3/images/generations)
 	if channel != nil && channel.Type == constant.ChannelTypeVolcEngine {
-		targetURL := deriveAdtyVolcEngineImageEndpoint(endpoint)
-		payload := map[string]any{
-			"model":  upstreamModel,
-			"prompt": "a single white dot",
-			"n":      1,
+		return adtyTranslationProtocolOpenAI, deriveAdtyVolcEngineImageEndpoint(endpoint), "openai", map[string]any{
+			"model": upstreamModel, "prompt": "a single white dot", "n": 1,
 		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", targetURL, key, payload, imgTimeout)
-		if errMsg != "" {
-			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
+	}
+	if isAdtyChatStyleImageModel(upstreamModel) && !strings.HasSuffix(strings.TrimSuffix(endpoint, "/"), "/images/generations") {
+		return adtyTranslationProtocolOpenAI, deriveAdtyOpenAIChatEndpoint(endpoint), "chat", map[string]any{
+			"model": upstreamModel, "stream": false,
+			"messages": []map[string]string{{"role": "user", "content": "Generate a tiny white square image."}},
 		}
-		if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-			if verifyAdtyImageResponsePayload("openai", raw) {
-				return model.AdtyModelProbeStatusUp, elapsedMs, ""
-			}
-			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no image returned", statusCode)
-		}
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyImageProbeError(statusCode, raw)
 	}
-
-	// 4. OpenAI-compatible Image API (+ chat-completions fallback for chat-style image models)
-	imagesURL := deriveAdtyOpenAIImageEndpoint(endpoint)
-	payload := buildAdtyOpenAIImagePayload(upstreamModel)
-	statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", imagesURL, key, payload, imgTimeout)
-	if errMsg != "" {
-		return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
-	}
-
-	chatStyle := isAdtyChatStyleImageModel(upstreamModel)
-	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-		if verifyAdtyImageResponsePayload("openai", raw) {
-			return model.AdtyModelProbeStatusUp, elapsedMs, ""
-		}
-		if !chatStyle {
-			return model.AdtyModelProbeStatusDown, elapsedMs, fmt.Sprintf("HTTP %d: no image returned", statusCode)
-		}
-	} else if !chatStyle || (statusCode != http.StatusBadRequest && statusCode != http.StatusNotFound && statusCode != http.StatusMethodNotAllowed && statusCode != http.StatusUnprocessableEntity) {
-		return model.AdtyModelProbeStatusDown, elapsedMs, formatAdtyImageProbeError(statusCode, raw)
-	}
-
-	// Chat-style image model fallback via /chat/completions
-	chatURL := deriveAdtyOpenAIChatEndpoint(endpoint)
-	chatPayload := map[string]any{
-		"model":    upstreamModel,
-		"stream":   false,
-		"messages": []map[string]string{{"role": "user", "content": "Generate a tiny white square image."}},
-	}
-	fbStatusCode, fbRaw, fbElapsedMs, fbErrMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", chatURL, key, chatPayload, imgTimeout)
-	if fbErrMsg != "" {
-		return model.AdtyModelProbeStatusDown, fbElapsedMs, fbErrMsg
-	}
-	if fbStatusCode >= http.StatusOK && fbStatusCode < http.StatusMultipleChoices {
-		if verifyAdtyImageResponsePayload("chat", fbRaw) {
-			return model.AdtyModelProbeStatusUp, fbElapsedMs, ""
-		}
-		return model.AdtyModelProbeStatusDown, fbElapsedMs, fmt.Sprintf("HTTP %d: no image returned", fbStatusCode)
-	}
-	return model.AdtyModelProbeStatusDown, fbElapsedMs, formatAdtyImageProbeError(fbStatusCode, fbRaw)
+	return adtyTranslationProtocolOpenAI, deriveAdtyOpenAIImageEndpoint(endpoint), "openai", buildAdtyOpenAIImagePayload(upstreamModel)
 }

@@ -12,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -26,6 +28,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -180,6 +184,483 @@ func TestPG18ResponsesBackgroundIsDurableBeforeClientDisconnect(t *testing.T) {
 			assert.Equal(t, 900, user.Quota, "disconnecting does not undo accepted work")
 		})
 	}
+}
+
+func TestPG18PinnedFactoryUpgrade(t *testing.T) {
+	db, _, registry := setupPG18TaskPluginLifecycle(t)
+	for key, version := range map[string]string{
+		"alibaba": "1.5.1", "doubao": "1.5.1", "hailuo": "1.5.0", "jimeng": "1.2.0",
+		"kling": "1.2.1", "vertex-ai": "1.3.1", "vidu": "1.2.0", "xai": "1.2.0",
+	} {
+		source, err := os.ReadFile("../plugins/tasks/" + key + "/plugin.js")
+		require.NoError(t, err)
+		live, err := registry.RegisterFactory(string(source), jsplugin.Options{Key: key})
+		require.NoError(t, err)
+		pin := &model.TaskPluginSnapshot{Key: key, Version: version}
+		task := &model.Task{Platform: constant.TaskPlatform(key), PrivateData: model.TaskPrivateData{Execution: &model.TaskExecutionSnapshot{TaskPlugin: pin}}}
+		old, ok := relay.ResolveTaskPluginForTask(task, task.Platform)
+		require.True(t, ok, key)
+		assert.Equal(t, key, old.Meta.Key)
+		assert.Equal(t, version, old.Meta.Version)
+		assert.NotEqual(t, version, live.Meta.Version)
+		assert.NotNil(t, service.ResolveTaskPollingAdaptor(task, task.Platform))
+		current, ok := registry.Get(key)
+		require.True(t, ok)
+		assert.Same(t, live, current)
+	}
+	_, ok := relay.ResolveTaskPluginVersion("vidu", "1.0.99")
+	assert.False(t, ok)
+	// The archive is already warm. A read error must not be interpreted as
+	// evidence that there is no operator override.
+	require.NoError(t, db.Exec("ALTER TABLE task_plugins RENAME TO unavailable_plugins").Error)
+	_, ok = relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	assert.False(t, ok)
+	require.NoError(t, db.Exec("ALTER TABLE unavailable_plugins RENAME TO task_plugins").Error)
+	row := model.TaskPlugin{Key: "vidu", Version: "1.2.0", Source: "invalid source"}
+	require.NoError(t, db.Create(&row).Error)
+	for _, bad := range []string{"invalid source", "", wave2MinimalTaskPluginJS("vidu", "1.9.9"), wave2MinimalTaskPluginJS("different", "1.2.0")} {
+		require.NoError(t, db.Model(&row).Update("source", bad).Error)
+		_, ok = relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+		assert.False(t, ok)
+	}
+	require.NoError(t, db.Model(&row).Update("source", wave2MinimalTaskPluginJS("vidu", "1.2.0")).Error)
+	override, ok := relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	require.True(t, ok)
+	assert.Equal(t, "Wave2 StepUp Plugin", override.Meta.Name)
+	// A compiled override cannot mask a failed read, invalid replacement or deletion.
+	require.NoError(t, db.Exec("ALTER TABLE task_plugins RENAME TO unavailable_plugins").Error)
+	_, ok = relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	assert.False(t, ok)
+	require.NoError(t, db.Exec("ALTER TABLE unavailable_plugins RENAME TO task_plugins").Error)
+	require.NoError(t, db.Model(&row).Update("source", "invalid source").Error)
+	_, ok = relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	assert.False(t, ok)
+	_, err := model.DeleteTaskPluginVersion("vidu", "1.2.0")
+	require.NoError(t, err)
+	require.NoError(t, syncTaskPluginsOnce())
+	restored, ok := relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	require.True(t, ok)
+	assert.Equal(t, "Vidu", restored.Meta.Name)
+	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
+	cold, ok := relay.ResolveTaskPluginVersion("vidu", "1.2.0")
+	require.True(t, ok)
+	assert.True(t, cold.SameSource(restored))
+}
+
+func TestPG18PinnedNativeAndDownload(t *testing.T) {
+	db, _, registry := setupPG18TaskPluginLifecycle(t)
+	src, err := os.ReadFile("../plugins/tasks/hailuo/plugin.js")
+	require.NoError(t, err)
+	_, err = registry.RegisterFactory(string(src), jsplugin.Options{Key: "hailuo"})
+	require.NoError(t, err)
+	// The earlier override uses a different renderer name and public envelope.
+	source := strings.Replace(string(src), `version: "1.5.1"`, `version: "1.5.0"`, 1)
+	source = strings.ReplaceAll(source, "taskStatus", "earlierStatus")
+	source = strings.Replace(source, "earlierStatus: function (ctx, task) {", `earlierStatus: function (ctx, task) { return { historical: task.task_id };`, 1)
+	row := model.TaskPlugin{Key: "hailuo", Version: "1.5.0", Source: model.LongText(source)}
+	require.NoError(t, db.Create(&row).Error)
+	job := &model.Task{TaskID: "task_pin", Platform: "hailuo", UserId: 100, Status: model.TaskStatusSuccess, Action: constant.TaskActionTextToVideo, PrivateData: model.TaskPrivateData{Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: row.Key, Version: row.Version}}, ResultURL: "data:video/mp4;base64,YWJj"}, Data: []byte(`{"status":"Success","file_id":"123"}`)}
+	require.NoError(t, job.Insert())
+	const path = "/hailuo/v1/query/video_generation"
+	gen := registry.Generation()
+	binding, ok := gen.LookupDeclaredRoute(http.MethodGet, path)
+	require.True(t, ok)
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) { c.Set("id", job.UserId) })
+	engine.GET(path, func(c *gin.Context) {
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: binding.Plugin, Route: binding.Route, Generation: gen})
+	}, middleware.PrepareTaskPluginRoute())
+	engine.GET("/v1/videos/:task_id/content", VideoProxy)
+	engine.GET("/v1/tasks/:key/artifacts/:artifact_key/content", TaskArtifactContent)
+	query := path + "?task_id=" + job.TaskID
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, query, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"historical":"task_pin"}`, rec.Body.String())
+	require.NoError(t, db.Model(&row).Update("source", "invalid source").Error)
+	for _, endpoint := range []string{query, "/v1/videos/task_pin/content", "/v1/tasks/task_pin/artifacts/video/content"} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, endpoint, nil))
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, endpoint)
+	}
+}
+
+func TestPG18VertexStorageRetrieval(t *testing.T) {
+	_, _, reg := setupPG18TaskPluginLifecycle(t)
+	src, err := os.ReadFile("../plugins/tasks/vertex-ai/plugin.js")
+	require.NoError(t, err)
+	live, err := reg.RegisterFactory(string(src), jsplugin.Options{Key: "vertex-ai"})
+	require.NoError(t, err)
+	for _, version := range []string{"1.3.1", live.Meta.Version} {
+		id := strings.ReplaceAll(version, ".", "")
+		task := &model.Task{TaskID: "task_" + id, UserId: 100, Platform: "vertex-ai", Status: model.TaskStatusSuccess,
+			Properties:  model.Properties{OriginModelName: "veo-3.0-generate-001"},
+			PrivateData: model.TaskPrivateData{Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "vertex-ai", Version: version}}},
+			Data:        []byte(`{"name":"op","done":true,"response":{"videos":[{"gcsUri":"gs://bucket/movie.mp4"}]}}`)}
+		require.NoError(t, task.Insert())
+		engine := gin.New()
+		engine.Use(func(c *gin.Context) { c.Set("id", task.UserId) })
+		engine.GET("/v1/responses/:response_id", RetrieveTaskPluginResponse)
+		engine.GET("/v1/videos/:task_id/content", VideoProxy)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/responses/resp_"+id, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "gs://bucket/movie.mp4")
+		rec = httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/videos/"+task.TaskID+"/content", nil))
+		require.Equal(t, http.StatusSeeOther, rec.Code)
+		assert.Equal(t, "gs://bucket/movie.mp4", rec.Header().Get("Location"))
+	}
+}
+
+func TestPG18ArchivedViduDelivery(t *testing.T) {
+	db, _, registry := setupPG18TaskPluginLifecycle(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.BillingOperation{}, &model.AdtyFundAllocation{}, &model.QuotaData{},
+		&model.AdtyOperatingPrincipalEvent{}, &model.AdtySiteEarningEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyAnomalyDisposition{}))
+	source, err := os.ReadFile("../plugins/tasks/vidu/plugin.js")
+	require.NoError(t, err)
+	_, err = registry.RegisterFactory(string(source), jsplugin.Options{Key: "vidu"})
+	require.NoError(t, err)
+	cfg := config.GlobalConfig.Get("console_setting").(*console_setting.ConsoleSetting)
+	oldCfg, oldRedis, oldCache := *cfg, common.RedisEnabled, common.MemoryCacheEnabled
+	t.Cleanup(func() { *cfg, common.RedisEnabled, common.MemoryCacheEnabled = oldCfg, oldRedis, oldCache })
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	group := "archive-" + common.GetUUID()[:10]
+	cfg.UptimeKumaEnabled, cfg.TrafficEnabled = true, true
+	cfg.UptimeKumaGroups = `[{"groupId":"` + group + `","trafficScope":"group","monitorMode":"traffic"}]`
+	user := model.User{Id: 100, Username: "archive-vidu", Status: common.UserStatusEnabled, Quota: 1000}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, model.CreateAdtyFundBatchesWithSiteTx(db, user.Id, model.AdtyFundBatchSiteID(0), "archive-funds", 1000, 0))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/empty/creations") {
+			_, _ = io.WriteString(w, `{"state":"success","creations":[],"credits":4}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"state":"success","creations":[{"url":"https://cdn.example/old.mp4"}],"credits":4}`)
+	}))
+	defer upstream.Close()
+	if service.GetHttpClient() == nil {
+		service.InitHttpClient()
+	}
+	ch := model.Channel{Name: "archived", Type: constant.ChannelTypeTaskPlugin, BaseURL: &upstream.URL, Key: "account", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&ch).Error)
+	for _, id := range []string{"empty", "delivered"} {
+		op := "request:archive-" + id
+		_, err = model.ReserveBillingOperation(model.BillingOperation{OperationKey: op, UserId: user.Id, TaskDeliveryRequired: true}, 100)
+		require.NoError(t, err)
+		job := &model.Task{TaskID: "public-" + id, Platform: "vidu", UserId: user.Id, Group: group, ChannelId: ch.Id, Status: model.TaskStatusInProgress, Quota: 100,
+			Action: constant.TaskActionTextToVideo, Properties: model.Properties{OriginModelName: "viduq3-pro"},
+			PrivateData: model.TaskPrivateData{Key: ch.Key, UpstreamTaskID: id, BillingOperationKey: op,
+				Execution:      &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "vidu", Version: "1.2.0"}},
+				BillingContext: &model.TaskBillingContext{PerCallBilling: true}}}
+		require.NoError(t, job.Insert())
+		_, _, err = model.ApplyBillingSettlement(op)
+		require.NoError(t, err)
+		require.NoError(t, db.First(job, job.ID).Error)
+		service.DispatchPlatformUpdate(t.Context(), job.Platform, map[int][]string{ch.Id: {id}}, map[string]*model.Task{id: job})
+		var saved model.Task
+		require.NoError(t, db.First(&saved, job.ID).Error)
+		assert.False(t, saved.BillingPending)
+		if id == "empty" {
+			assert.EqualValues(t, model.TaskStatusFailure, saved.Status)
+			assert.Zero(t, saved.Quota)
+		} else {
+			assert.EqualValues(t, model.TaskStatusSuccess, saved.Status)
+			assert.Equal(t, 100, saved.Quota)
+			assert.Equal(t, "https://cdn.example/old.mp4", saved.PrivateData.ResultURL)
+		}
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 900, user.Quota)
+	rows, err := service.ReadMonitorTraffic(t.Context(), 0, group, "viduq3-pro", time.Now().Unix())
+	require.NoError(t, err)
+	var successes, failures int64
+	for _, row := range rows {
+		successes += row.Success
+		failures += row.Failure
+	}
+	assert.EqualValues(t, 1, successes)
+	assert.EqualValues(t, 1, failures)
+}
+
+func TestPG18ArchivedMediaWithoutDelivery(t *testing.T) {
+	db, _, reg := setupPG18TaskPluginLifecycle(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.BillingOperation{}, &model.AdtyFundAllocation{}, &model.QuotaData{}, &model.AdtyOperatingPrincipalEvent{}, &model.AdtySiteEarningEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyAnomalyDisposition{}))
+	cfg := config.GlobalConfig.Get("console_setting").(*console_setting.ConsoleSetting)
+	old, redis, cache := *cfg, common.RedisEnabled, common.MemoryCacheEnabled
+	t.Cleanup(func() { *cfg, common.RedisEnabled, common.MemoryCacheEnabled = old, redis, cache })
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	group := "empty-media-" + common.GetUUID()[:8]
+	cfg.UptimeKumaEnabled, cfg.TrafficEnabled = true, true
+	cfg.UptimeKumaGroups = `[{"groupId":"` + group + `","trafficScope":"group","monitorMode":"traffic"}]`
+	user := model.User{Id: 100, Username: "archive-outputs", Status: common.UserStatusEnabled, Quota: 1000}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, model.CreateAdtyFundBatchesWithSiteTx(db, user.Id, model.AdtyFundBatchSiteID(0), "output-funds", 1000, 0))
+	for _, tc := range []struct{ key, version, name, body string }{
+		{"alibaba", "1.5.1", "wan2.6-image", `{"output":{"task_status":"SUCCEEDED","choices":[{"message":{"content":[{"text":"no image"}]}}]}}`},
+		{"doubao", "1.5.1", "seedance", `{"status":"succeeded","content":{"last_frame_url":"https://cdn.example/frame.png"}}`},
+		{"hailuo", "1.5.0", "MiniMax-Hailuo-2.3", `{"status":"Success"}`},
+		{"jimeng", "1.2.0", "jimeng_vgfm_t2v_l20", `{"code":10000,"data":{"status":"done"}}`},
+		{"kling", "1.2.1", "kling-v1", `{"data":{"task_status":"succeed","task_result":{"videos":[]}}}`},
+		{"vertex-ai", "1.3.1", "veo-3.0-generate-001", `{"name":"op","done":true,"response":{"videos":[{"bytesBase64Encoded":{"invalid":true}}]}}`},
+		{"xai", "1.2.0", "grok-imagine-video", `{"status":"done"}`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			src, err := os.ReadFile("../plugins/tasks/" + tc.key + "/plugin.js")
+			require.NoError(t, err)
+			_, err = reg.RegisterFactory(string(src), jsplugin.Options{Key: tc.key})
+			require.NoError(t, err)
+			op := "request:empty-" + tc.key
+			_, err = model.ReserveBillingOperation(model.BillingOperation{OperationKey: op, UserId: user.Id, TaskDeliveryRequired: true}, 100)
+			require.NoError(t, err)
+			task := &model.Task{TaskID: "task_" + tc.key, Platform: constant.TaskPlatform(tc.key), UserId: user.Id, Group: group, ChannelId: 1, Quota: 100, Status: model.TaskStatusInProgress, Action: constant.TaskActionTextToVideo,
+				Properties: model.Properties{OriginModelName: tc.name}, PrivateData: model.TaskPrivateData{UpstreamTaskID: "vendor-" + tc.key, BillingOperationKey: op,
+					Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: tc.key, Version: tc.version}}, BillingContext: &model.TaskBillingContext{PerCallBilling: true}}}
+			if tc.key == "alibaba" {
+				task.Action = "text_to_image"
+			}
+			require.NoError(t, task.Insert())
+			_, _, err = model.ApplyBillingSettlement(op)
+			require.NoError(t, err)
+			require.NoError(t, db.First(task, task.ID).Error)
+			ad := service.ResolveTaskPollingAdaptor(task, task.Platform)
+			require.NotNil(t, ad)
+			ad.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeNewAPI, ApiKey: "local"}})
+			result, err := ad.ParseTaskResult(t.Context(), task, &http.Response{StatusCode: 200}, []byte(tc.body))
+			require.NoError(t, err)
+			require.NoError(t, service.ApplyPolledTaskResult(t.Context(), ad, task, 200, []byte(tc.body), result))
+			var saved model.Task
+			require.NoError(t, db.First(&saved, task.ID).Error)
+			assert.EqualValues(t, model.TaskStatusFailure, saved.Status)
+			assert.Zero(t, saved.Quota)
+			rows, err := service.ReadMonitorTraffic(t.Context(), 0, group, tc.name, time.Now().Unix())
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Zero(t, rows[0].Success)
+			assert.EqualValues(t, 1, rows[0].Failure)
+		})
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 1000, user.Quota)
+}
+
+func TestPG18ViduFirstDeliveryAcrossPolls(t *testing.T) {
+	db, _, registry := setupPG18TaskPluginLifecycle(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.BillingOperation{}, &model.AdtyFundAllocation{}, &model.QuotaData{},
+		&model.AdtyOperatingPrincipalEvent{}, &model.AdtySiteEarningEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyAnomalyDisposition{}))
+	require.NoError(t, model.EnsureTaskReferralFinalizationClock(db))
+	cfg := config.GlobalConfig.Get("console_setting").(*console_setting.ConsoleSetting)
+	oldCfg, oldRedis, oldCache := *cfg, common.RedisEnabled, common.MemoryCacheEnabled
+	t.Cleanup(func() { *cfg, common.RedisEnabled, common.MemoryCacheEnabled = oldCfg, oldRedis, oldCache })
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	group := "vidu-" + common.GetUUID()[:10]
+	cfg.UptimeKumaEnabled, cfg.TrafficEnabled = true, true
+	cfg.UptimeKumaGroups = `[{"groupId":"` + group + `","trafficScope":"group","monitorMode":"traffic"}]`
+	user := model.User{Id: 100, Username: "vidu-delivery", Status: common.UserStatusEnabled, Quota: 2000}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, model.CreateAdtyFundBatchesWithSiteTx(db, user.Id, model.AdtyFundBatchSiteID(0), "vidu-funds", 2000, 0))
+	source, err := os.ReadFile("../plugins/tasks/vidu/plugin.js")
+	require.NoError(t, err)
+	plugin, err := registry.RegisterFactory(string(source), jsplugin.Options{Key: "vidu"})
+	require.NoError(t, err)
+	const artifact = "https://cdn.example/video.mp4"
+	var requests atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/empty/creations") {
+			_, _ = io.WriteString(w, `{"state":"success","creations":[],"credits":1}`)
+			return
+		}
+		if requests.Add(1) > 1 {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, `{"state":"success","creations":[{"url":"`+artifact+`"}],"credits":1}`)
+	}))
+	defer upstream.Close()
+	if service.GetHttpClient() == nil {
+		service.InitHttpClient()
+	}
+	channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: "vidu", BaseURL: &upstream.URL, Key: "account-a", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	const expr = `u("credits") * 0.0002`
+	create := func(id, upstreamID, account string, ratio float64) *model.Task {
+		t.Helper()
+		op := "request:vidu-" + id
+		_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: op, UserId: user.Id, TaskDeliveryRequired: true}, 300)
+		require.NoError(t, err)
+		task := &model.Task{TaskID: id, UserId: user.Id, ChannelId: channel.Id, Platform: "vidu", Group: group, Status: model.TaskStatusSubmitted, Quota: 300,
+			Action: constant.TaskActionTextToVideo, SubmitTime: time.Now().Unix() - 5, Properties: model.Properties{OriginModelName: "viduq3-pro"},
+			PrivateData: model.TaskPrivateData{Key: account, UpstreamTaskID: upstreamID, BillingOperationKey: op,
+				Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "vidu", Version: plugin.Meta.Version}},
+				BillingContext: &model.TaskBillingContext{TieredSnapshot: &billingexpr.BillingSnapshot{ModelName: "viduq3-pro", PluginKey: "vidu", GroupRatio: ratio, TaskUsageBilling: true,
+					ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), UsageFacts: map[string]any{"credits": 3.0}}}}}
+		require.NoError(t, task.Insert())
+		_, _, err = model.ApplyBillingSettlement(op)
+		require.NoError(t, err)
+		require.NoError(t, db.First(task, task.ID).Error)
+		return task
+	}
+	first, replay := create("first", "shared", channel.Key, 1), create("replay", "shared", channel.Key, 2)
+	other := create("other", "shared", "account-b", 1)
+	poll := func(task *model.Task) error {
+		return service.UpdateVideoTasks(t.Context(), task.Platform, map[int][]string{channel.Id: {task.TaskID}}, map[string]*model.Task{task.TaskID: task})
+	}
+	done := make(chan error, 1)
+	go func() { done <- poll(first) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("poll returned before contacting local Vidu server: %v", err)
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	progressErr := db.Model(&model.Task{}).Where("id = ?", first.ID).Updates(map[string]any{"status": model.TaskStatusInProgress, "progress": "50%"}).Error
+	close(release)
+	require.NoError(t, progressErr)
+	require.NoError(t, <-done)
+	require.NoError(t, poll(replay)) // The stale second poll sees 410.
+	assert.EqualValues(t, 2, requests.Load())
+	// A newly accepted replay has no in-memory connection to the poll that
+	// won. Its 410 must recover the artifact and measured usage from storage.
+	late := create("late", "shared", channel.Key, 1)
+	require.NoError(t, poll(late))
+	expired := create("expired", "shared", channel.Key, 1)
+	oldTimeout, oldLimit := constant.TaskTimeoutMinutes, constant.TaskQueryLimit
+	t.Cleanup(func() { constant.TaskTimeoutMinutes, constant.TaskQueryLimit = oldTimeout, oldLimit })
+	constant.TaskTimeoutMinutes, constant.TaskQueryLimit = 72*60, 0
+	require.NoError(t, db.Model(expired).UpdateColumn("created_at", time.Now().Add(-73*time.Hour).Unix()).Error)
+	service.RunTaskPollingOnce(t.Context(), nil)
+	assert.EqualValues(t, 3, requests.Load())
+	for job, cost := range map[*model.Task]int{first: 100, replay: 200, late: 100, expired: 100} {
+		var saved model.Task
+		require.NoError(t, db.First(&saved, job.ID).Error)
+		assert.EqualValues(t, model.TaskStatusSuccess, saved.Status)
+		assert.Equal(t, artifact, saved.PrivateData.ResultURL)
+		assert.Contains(t, string(saved.Data), artifact)
+		assert.Equal(t, cost, saved.Quota)
+		assert.False(t, saved.BillingPending)
+	}
+	rows, err := service.ReadMonitorTraffic(t.Context(), 0, group, "viduq3-pro", time.Now().Unix())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.EqualValues(t, 1, rows[0].Success)
+	assert.Zero(t, rows[0].Failure)
+	require.NoError(t, db.First(other, other.ID).Error)
+	assert.EqualValues(t, model.TaskStatusSubmitted, other.Status)
+	require.NoError(t, poll(other))
+	empty, emptyReplay := create("empty-one", "empty", channel.Key, 1), create("empty-two", "empty", channel.Key, 1)
+	require.NoError(t, poll(empty))
+	for _, job := range []*model.Task{empty, emptyReplay, other} {
+		var saved model.Task
+		require.NoError(t, db.First(&saved, job.ID).Error)
+		assert.EqualValues(t, model.TaskStatusFailure, saved.Status)
+		assert.Zero(t, saved.Quota)
+		assert.False(t, saved.BillingPending)
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 1500, user.Quota)
+}
+
+func TestPG18PluginPollUsageReview(t *testing.T) {
+	db, _, registry := setupPG18TaskPluginLifecycle(t)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.BillingOperation{}, &model.AdtyFundAllocation{}, &model.QuotaData{},
+		&model.AdtyOperatingPrincipalEvent{}, &model.AdtySiteEarningEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyAnomalyDisposition{}))
+	require.NoError(t, model.EnsureTaskReferralFinalizationClock(db))
+	user := model.User{Id: 100, Username: "poll-billing", Status: common.UserStatusEnabled, Quota: 1000}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, model.CreateAdtyFundBatchesWithSiteTx(db, user.Id, model.AdtyFundBatchSiteID(0), "poll-funds", 1000, 0))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/single":
+			_, _ = io.WriteString(w, `{"id":"single","url":"https://cdn.example/single"}`)
+		case "/batch":
+			_, _ = io.WriteString(w, `[{"id":"good","url":"https://cdn.example/good"},{"id":"bad","url":"https://cdn.example/bad"}]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Name: "poll", BaseURL: &upstream.URL, Key: "poll-test-key", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	oldFactory := service.GetTaskAdaptorFunc
+	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor { return relay.GetTaskAdaptor(platform) }
+	t.Cleanup(func() { service.GetTaskAdaptorFunc = oldFactory })
+	const source = `export const meta={apiVersion:1, key:"poll-mode",name:"Polling",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"mode",
+  usageSchema:{seconds:{type:"number",unit:"second",description:{en:"Video generation unit price",zh:"视频生成单价"}}}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit"};}
+export function parseSubmitResponse(){return {taskId:"job"};}
+export function buildQueryRequest(ctx){return {url:ctx.baseUrl+"/single"};}
+export function buildBatchQueryRequest(ctx){return {url:ctx.baseUrl+"/batch"};}
+export function parseTaskResult(ctx,body){return {taskId:body.id,status:"SUCCESS",url:body.url,state:{step:2}};}
+export function parseBatchResult(ctx,body){return body.map(item=>Object.assign(parseTaskResult(ctx,item),{data:item}));}
+export function extractUsageOnComplete(ctx,result,body){
+  if(ctx.taskId==="single") throw new Error("private usage exception");
+  if(ctx.taskId==="bad") return {seconds:-1};
+  if(ctx.taskId!==body.id || ctx.data.step!==1 || ctx.state.step!==1 || result.plugin_state.step!==2) throw new Error("wrong context");
+  return {seconds:1};
+}`
+	jobs := map[string]*model.Task{}
+	const expression = `u("seconds") * 0.0002`
+	for _, mode := range []string{"per_task", "batch"} {
+		key := "poll-" + strings.ReplaceAll(mode, "_", "-")
+		script := strings.Replace(source, "poll-mode", key, 1)
+		plugin, err := registry.Register(strings.Replace(script, `fetchMode:"mode"`, `fetchMode:"`+mode+`"`, 1), jsplugin.Options{Key: key})
+		require.NoError(t, err)
+		ids := []string{"single"}
+		if mode == "batch" {
+			ids = []string{"bad", "good"}
+		}
+		for _, id := range ids {
+			op := "request:poll-" + id
+			_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: op, UserId: user.Id, TaskDeliveryRequired: true}, 200)
+			require.NoError(t, err)
+			task := &model.Task{TaskID: id, UserId: user.Id, Platform: constant.TaskPlatform(key), ChannelId: channel.Id, Status: model.TaskStatusInProgress, Quota: 200,
+				Properties: model.Properties{OriginModelName: "m"}, Data: []byte(`{"step":1}`), PrivateData: model.TaskPrivateData{BillingOperationKey: op, PluginState: []byte(`{"step":1}`),
+					Execution: &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: key, Version: plugin.Meta.Version}},
+					BillingContext: &model.TaskBillingContext{TieredSnapshot: &billingexpr.BillingSnapshot{ModelName: "m", PluginKey: key, GroupRatio: 1, TaskUsageBilling: true,
+						ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), UsageFacts: map[string]any{"seconds": 2.0}}}}}
+			require.NoError(t, task.Insert())
+			_, _, err = model.ApplyBillingSettlement(op)
+			require.NoError(t, err)
+			require.NoError(t, db.First(task, task.ID).Error)
+			jobs[id] = task
+		}
+		service.DispatchPlatformUpdate(t.Context(), constant.TaskPlatform(key), map[int][]string{channel.Id: ids}, jobs)
+	}
+	for id, job := range jobs {
+		var task model.Task
+		require.NoError(t, db.First(&task, job.ID).Error)
+		require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), task.Status, id)
+		assert.Equal(t, "100%", task.Progress)
+		assert.Positive(t, task.FinishTime)
+		assert.Equal(t, "https://cdn.example/"+id, task.PrivateData.ResultURL)
+		assert.JSONEq(t, `{"step":2}`, string(task.PrivateData.PluginState))
+		assert.JSONEq(t, `{"id":"`+id+`","url":"https://cdn.example/`+id+`"}`, string(task.Data))
+		assert.False(t, task.BillingPending)
+		require.NotNil(t, task.PrivateData.CompletionBilling)
+		if id == "good" {
+			assert.Empty(t, task.PrivateData.BillingReviewReason)
+			assert.Equal(t, 100, task.Quota)
+			assert.Equal(t, 1.0, task.PrivateData.CompletionBilling.UsageFacts["seconds"])
+		} else {
+			assert.Equal(t, 200, task.Quota)
+			assert.Contains(t, task.PrivateData.BillingReviewReason, "extractUsageOnComplete")
+			assert.NotContains(t, task.PrivateData.BillingReviewReason, "private usage exception")
+			assert.Zero(t, task.ReferralFinalizedAt)
+		}
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 500, user.Quota)
 }
 
 func TestPG18TaskPluginLogsOnlyDeclaredUsageFacts(t *testing.T) {

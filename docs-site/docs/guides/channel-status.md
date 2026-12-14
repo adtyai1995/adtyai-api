@@ -6,21 +6,13 @@ Sign in to the console and open **Channel Status** in the left navigation menu (
 
 ## Reading the Channel Status Dashboard
 
-Each group card shows the latest result for its configured primary probe in the past 24 hours. A successful probe displays **Healthy**, a failed probe displays **Abnormal**, and a dash means the group has no result.
+Check the source on each card. **Official service** describes a product, model, or region tracked by its vendor. **Site traffic** reflects completed requests on this site for the specified model or the entire group. Hybrid monitoring prioritizes recent local results and keeps vendor incidents visible. Active probes report tests of the selected model.
 
-The summary in the top right includes all monitored groups visible to you, even when you filter by platform. It shows **All operational** when every group succeeds, **Partial outage** when there are both successes and failures, and **Service disruption** when every group fails. If the available results cannot establish one of those states, it shows **Insufficient probe data**.
+- **History** covers 24 one-hour intervals. Hover over a bar or focus it with the keyboard to see that hour’s source and result. Current site health uses consecutive outcomes in the last 10 minutes. An hourly bar can still show failures after a route recovers. Gray means insufficient evidence. Filtering by vendor leaves the summary of all visible groups unchanged.
+- **Site success rate** is the fraction of eligible requests that succeeded in the last 24 hours. Retries count once. Each WebSocket turn counts separately. An asynchronous job counts when its outcome is first confirmed. Exhausted upstream credit and a final lack of available routes count as failures. Requests for models outside the group, invalid parameters, content refusals, insufficient customer balance, and client cancellations are excluded. If a write failure leaves gaps in the reporting window, the affected success rate is hidden. Small samples hide the percentage but repeated failures can still trigger a warning. Official availability uses the vendor’s stated period.
+- **Latency** distinguishes time to first token, full response time, image generation, and task completion time. Time to first token starts with the request and ends at the first output. Metadata frames do not count. Only comparable observations with enough samples contribute to the displayed average.
 
-### 1. 24-Hour Heartbeat Bars
-
-The strip shows up to 24 recent probes in chronological order. A green bar marks a successful probe and a red bar marks a failure. Gray bars fill unused slots. Hover over a recorded probe to see its time and latency when available.
-
-### 2. Latency Metrics
-
-Latency reflects how quickly the upstream route responds during health checks. Comparing latency across concrete groups helps you decide between ultra-responsive interactive coding routes (such as Claude Code or Codex CLI) and cost-optimized batch routes.
-
-### 3. Success Rate
-
-Success rate is the percentage of valid probes that succeeded in the past 24 hours. A group can have a high success rate and still show **Abnormal** if its latest probe failed.
+Refreshing reloads the latest collected readings; it does not trigger an immediate vendor request. Official feeds update on their configured interval. If a refresh fails or a reading remains stale, retry later and check the vendor’s status page for its latest report. If a vendor reports normal service while this route is failing, use the local warning when choosing a group. Local statistics remain available when the vendor feed expires.
 
 ## Choosing a Concrete Model Group for Your API Key
 

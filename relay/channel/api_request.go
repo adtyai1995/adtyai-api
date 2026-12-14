@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -356,6 +357,12 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 // request context, and reports a rejected handshake as a *types.NewAPIError
 // carrying the upstream status code (types.NewError preserves it).
 func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
+	return DialWebSocket(c.Request.Context(), a, c, info)
+}
+
+// DialWebSocket permits a Responses turn to cancel its own handshake without
+// cancelling the session or the request context needed for a refund.
+func DialWebSocket(ctx context.Context, a Adaptor, c *gin.Context, info *common.RelayInfo) (*websocket.Conn, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
@@ -398,27 +405,40 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if transport.TLSClientConfig != nil {
 		dialer.TLSClientConfig = transport.TLSClientConfig.Clone()
 	}
-	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
+	// Gorilla uses a deadline while reading the upgrade response. A client
+	// leaving before that deadline must also interrupt the blocking read.
+	var stopClose func() bool
+	dialCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		stopClose = context.AfterFunc(ctx, func() { _ = got.Conn.Close() })
+	}})
+	targetConn, resp, err := dialer.DialContext(dialCtx, fullRequestURL, targetHeader)
+	if stopClose != nil {
+		stopClose()
+	}
+	if ctx.Err() != nil && targetConn != nil {
+		_ = targetConn.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
 		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+			defer resp.Body.Close()
 		}
 		sanitizedErr := sanitizeDoRequestError(err, relayErrorSecrets(info)...)
-		if helper.ClientRequestCanceled(c) {
+		if errors.Is(ctx.Err(), context.Canceled) {
 			logger.LogWarn(c, common2.LogText("client request canceled during websocket dial to %s: %v", common.SanitizeURLForLog(fullRequestURL), sanitizedErr))
 			return nil, types.NewError(sanitizedErr, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("client closed request"))
 		}
-		statusCode := http.StatusInternalServerError
-		if resp != nil {
-			statusCode = resp.StatusCode
-		}
 		logger.LogError(c, common2.LogText("websocket dial failed to %s: %v", common.SanitizeURLForLog(fullRequestURL), sanitizedErr))
-		return nil, types.NewErrorWithStatusCode(
-			fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), sanitizedErr),
-			types.ErrorCodeDoRequestFailed,
-			statusCode,
-			types.ErrOptionWithHideErrMsg("upstream error: websocket dial failed"),
-		)
+		status := http.StatusInternalServerError
+		var body []byte
+		if resp != nil {
+			status = resp.StatusCode
+			if errors.Is(err, websocket.ErrBadHandshake) && resp.Body != nil {
+				// Gorilla retains at most the first KiB of a rejected upgrade.
+				body, _ = io.ReadAll(io.LimitReader(resp.Body, 1024))
+			}
+		}
+		return nil, service.WebSocketHandshakeError(status, body)
 	}
 	return targetConn, nil
 }

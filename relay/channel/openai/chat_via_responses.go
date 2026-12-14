@@ -62,6 +62,12 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	if failure := observeResponsesJSON(info, &responsesResp, body); failure != nil {
+		return nil, failure
+	}
+	if info.EmptyTerminal {
+		return nil, emptyConvertedTerminal()
+	}
 	info.ObserveResponseModel(responsesResp.Model)
 	countResponsesOutputTools(info, &responsesResp, body)
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
@@ -86,6 +92,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	}
 	commitBufferedResponsesTools(info, collected, nil)
 
+	if info.EmptyTerminal {
+		return nil, emptyConvertedTerminal()
+	}
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, collected.finalResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
@@ -97,6 +106,12 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 
 	writeBufferedJSONResponse(c, resp, responseBody)
 	return usage, nil
+}
+
+// A cancelled or incomplete Responses turn cannot be represented by an
+// empty successful Chat/Claude message. Do not submit that turn again.
+func emptyConvertedTerminal() *types.NewAPIError {
+	return types.NewOpenAIError(errors.New("upstream response ended without output"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }
 
 func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) (any, *dto.Usage, error) {
@@ -279,7 +294,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
-		service.ObserveResponsesOutcome(info, &streamResp)
+		observeResponsesOutput(info, &streamResp, sr.ReceivedAt)
+		service.ObserveResponsesOutcome(info, &streamResp, raw)
 		switch streamResp.Type {
 		case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 			if streamResp.Response != nil && !countedItemTools {
@@ -363,8 +379,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	if streamErr != nil {
 		hasDeliveredBillableOutput := state.UsageText() != "" ||
-			failedUsage != nil ||
-			service.ValidUsage(state.Usage()) ||
+			!info.TrafficFirstOutputTime.IsZero() ||
 			hasBillableToolOrImage()
 		if !hasWritten() || !hasDeliveredBillableOutput {
 			if isClientGone && hasWritten() {
@@ -412,7 +427,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		if info.StreamStatus != nil {
-			info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), string(streamErr.GetErrorType()), streamErr.StatusCode)
+			info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), streamErr.ToOpenAIError().Type, streamErr.StatusCode, streamErr.Error())
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
 		if !isClientGone {
@@ -431,6 +446,13 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
+	if !isClientGone && info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasBillableToolOrImage() && state.UsageText() == "" {
+		switch info.StreamStatus.OutcomeSnapshot().Response {
+		case relaycommon.ResponseOutcomeCancelled, relaycommon.ResponseOutcomeIncomplete:
+			return nil, emptyConvertedTerminal()
+		}
+		return nil, helper.EmptyResponse()
+	}
 	resolveDeliveredUsage := func() *dto.Usage {
 		if !imageCommitted {
 			imageCounter.Commit(info)

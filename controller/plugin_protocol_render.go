@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -60,6 +61,17 @@ func renderTaskPluginProtocolFinalResponse(
 	hookElapsed := deps.now().Sub(hookStarted)
 	if err != nil {
 		return nil, hookElapsed, err
+	}
+	if uri := taskjsplugin.New(pinned.Plugin).StorageURI(task); uri != "" {
+		// Keep the vendor metadata and include the storage destination in the
+		// canonical output, even for the archived presenter.
+		original, ok := payload.(map[string]any)
+		if !ok {
+			return nil, hookElapsed, errors.New("invalid Vertex response")
+		}
+		response := maps.Clone(original)
+		response["output"] = []any{map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "Video saved to " + uri, "annotations": []any{}, "logprobs": []any{}}}}}
+		payload = response
 	}
 	response, err := machine.FinalResponse(payload, string(task.Status))
 	if err != nil {

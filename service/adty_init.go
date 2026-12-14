@@ -241,6 +241,7 @@ func initAdtyMasterTasks() {
 		startAdtySystemEmailDeliveryTask,
 		startAdtyHourlySettlementTask,
 		StartAdtyModelProbes,
+		startOfficialStatusTask,
 		startAdtySiteCloseTask,
 		startAdtySiteCloseMailRetryTask,
 		startAdtySiteSettlementSheetTask,

@@ -17,14 +17,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type {
-  ModelProbeGroupResult,
-  ModelProbeHeartbeat,
+  ModelProbeHealth,
+  ModelProbeLatencyKind,
+  ModelProbeTrafficScope,
   ModelProbePlatform,
   ModelProbeType,
 } from '@/features/model-status/api'
 import dayjs, { formatShanghai } from '@/lib/dayjs'
 
-export type ChannelPlatformFilter = 'all' | ModelProbePlatform
+import {
+  type ChannelReading,
+  hasGroupSnapshot,
+  hasReading,
+  nonNegative,
+  resolveMonitoring,
+} from './channel-monitoring'
+
+export type ChannelPlatformFilter = ModelProbePlatform | null
 
 export type ChannelSortKey = 'ratio' | 'uptime' | 'avgPingMs' | 'status'
 
@@ -32,8 +41,12 @@ export type ChannelSortDirection = 'asc' | 'desc'
 
 export type AggregateHealthState =
   | 'operational'
+  | 'officialFallback'
+  | 'conflict'
+  | 'error'
   | 'partial'
   | 'disrupted'
+  | 'maintenance'
   | 'unknown'
 
 export interface ChannelPlatformMeta {
@@ -78,7 +91,7 @@ export const DEFAULT_SORT_DIRECTIONS: Record<
   status: 'asc',
 }
 
-export interface ChannelStatusCardItem {
+export type ChannelStatusCardItem = ReturnType<typeof resolveMonitoring> & {
   key: string
   index: number
   groupId?: string
@@ -89,23 +102,26 @@ export interface ChannelStatusCardItem {
   probeModel: string
   groupRatio: number | null
   status: 'up' | 'down' | 'unknown'
-  uptime: number | null
-  avgPingMs: number | null
-  lastCheckedAt: string | number | null
-  heartbeats: ModelProbeHeartbeat[]
+  trafficScope?: ModelProbeTrafficScope
+  officialName?: string
+  officialPeriod?: string
+  latencyKind?: ModelProbeLatencyKind
 }
 
 export function isKnownPlatform(value: unknown): value is ModelProbePlatform {
-  return (
-    typeof value === 'string' &&
-    PLATFORM_META_BY_ID.has(value as ModelProbePlatform)
-  )
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 export function getPlatformMeta(
   platform: ModelProbePlatform
 ): ChannelPlatformMeta {
-  return PLATFORM_META_BY_ID.get(platform) ?? FALLBACK_PLATFORM_META
+  return (
+    PLATFORM_META_BY_ID.get(platform) ?? {
+      id: platform,
+      labelKey: platform,
+      lobeIcon: null,
+    }
+  )
 }
 
 export function inferChannelPlatform(
@@ -152,102 +168,39 @@ export function inferChannelPlatform(
   return 'other'
 }
 
-function computeAvgPingFromHeartbeats(
-  heartbeats: ModelProbeHeartbeat[]
-): number | null {
-  let sum = 0
-  let count = 0
-  for (const hb of heartbeats) {
-    if (
-      hb.status === 1 &&
-      hb.ping != null &&
-      Number.isFinite(hb.ping) &&
-      hb.ping >= 0
-    ) {
-      sum += hb.ping
-      count++
-    }
-  }
-  if (count === 0) return null
-  return sum / count
-}
-
-function normalizeFiniteNumber(
-  value: number | null | undefined
-): number | null {
-  if (value == null || !Number.isFinite(value)) return null
-  return value
-}
-
 export function resolveChannelCard(
-  group: ModelProbeGroupResult,
+  group: ChannelReading,
   index: number,
   resolveGroupName: (id: string) => string
 ): ChannelStatusCardItem {
   // Older responses only identified the primary model by its position.
   // A current response without a probe model can still list secondary models.
   const legacyModelName =
-    group.status === undefined && group.statusLabel === undefined
+    !hasGroupSnapshot(group) && !group.statusLabel
       ? (group.models?.[0]?.model ?? group.monitors?.[0]?.name)
       : undefined
   const probeModel = group.probeModel?.trim() || legacyModelName?.trim() || ''
-  const primaryModel = group.models?.find((item) => item.model === probeModel)
-  const primaryMonitor = group.monitors?.find(
-    (item) => item.name === probeModel
-  )
-
   const groupId = group.groupId?.trim() || undefined
   const localizedName = groupId ? resolveGroupName(groupId) : ''
   let displayName =
     group.categoryName?.trim() || groupId || `Group ${index + 1}`
-  if (groupId && localizedName && localizedName !== groupId) {
+  if (
+    groupId &&
+    localizedName &&
+    localizedName !== groupId &&
+    localizedName !== '—'
+  ) {
     displayName = localizedName
   }
 
-  const platform: ModelProbePlatform = isKnownPlatform(group.platform)
-    ? group.platform
+  const supplied = group.platform?.trim()
+  const platform = supplied
+    ? (PLATFORM_META_BY_ID.get(supplied.toLowerCase())?.id ?? supplied)
     : inferChannelPlatform(probeModel, displayName, groupId)
-
-  const probeType: ModelProbeType =
-    group.probeType === 'image' ? 'image' : 'text'
-
-  const rawRatio = normalizeFiniteNumber(group.groupRatio)
-  const groupRatio = rawRatio !== null && rawRatio >= 0 ? rawRatio : null
-
-  const history =
-    group.heartbeats ?? primaryModel?.heartbeats ?? primaryMonitor?.heartbeats
-  const heartbeats =
-    history?.filter((hb) => hb.status === 0 || hb.status === 1) ?? []
-  const latest = heartbeats.at(-1)
-  const checkedAt = group.lastCheckedAt ?? primaryModel?.lastCheckedAt
-  const lastCheckedAt =
-    latest?.time || (history === undefined ? checkedAt : null) || null
-  const summaryCode =
-    group.status ?? primaryModel?.status ?? primaryMonitor?.status
-  const summaryLabel = group.statusLabel ?? primaryModel?.statusLabel
-  const result =
-    latest?.status ??
-    (lastCheckedAt ? (summaryCode ?? summaryLabel) : undefined)
+  const monitoring = resolveMonitoring(group, probeModel)
   let status: ChannelStatusCardItem['status'] = 'unknown'
-  if (result === 1 || result === 'up') status = 'up'
-  if (result === 0 || result === 'down') status = 'down'
-
-  const rawUptime =
-    status === 'unknown'
-      ? null
-      : normalizeFiniteNumber(
-          group.uptime ?? primaryModel?.uptime ?? primaryMonitor?.uptime
-        )
-  const uptime = rawUptime !== null ? Math.min(1, Math.max(0, rawUptime)) : null
-
-  const rawPing =
-    status === 'unknown'
-      ? null
-      : normalizeFiniteNumber(group.avgPingMs ?? primaryModel?.avgPingMs)
-  const avgPingMs =
-    rawPing !== null && rawPing >= 0
-      ? rawPing
-      : computeAvgPingFromHeartbeats(heartbeats)
+  if (monitoring.health === 'operational') status = 'up'
+  else if (hasReading(monitoring.health)) status = 'down'
 
   return {
     key: groupId || group.categoryName || `group-${index}`,
@@ -256,14 +209,15 @@ export function resolveChannelCard(
     displayName,
     description: group.description?.trim() || undefined,
     platform,
-    probeType,
+    probeType: group.probeType ?? 'text',
     probeModel,
-    groupRatio,
+    groupRatio: nonNegative(group.groupRatio),
     status,
-    uptime,
-    avgPingMs,
-    lastCheckedAt,
-    heartbeats,
+    ...monitoring,
+    trafficScope: group.trafficScope,
+    officialName: group.officialName?.trim(),
+    officialPeriod: group.officialPeriod?.trim(),
+    latencyKind: group.latencyKind,
   }
 }
 
@@ -271,16 +225,33 @@ export function computeAggregateHealth(
   items: ChannelStatusCardItem[]
 ): AggregateHealthState {
   if (items.length === 0) return 'unknown'
-  let down = 0
-  let up = 0
-  for (const item of items) {
-    if (item.status === 'down') down++
-    if (item.status === 'up') up++
+  const conflict = items.some(
+    (item) =>
+      item.monitorMode === 'hybrid' &&
+      item.health === 'operational' &&
+      [item.officialStatus, item.trafficStatus].some(
+        (status) => hasReading(status) && status !== 'operational'
+      )
+  )
+  if (items.every((item) => item.health === 'operational')) {
+    if (conflict) return 'conflict'
+    return items.some((item) => item.officialFallback)
+      ? 'officialFallback'
+      : 'operational'
   }
-  if (down === items.length) return 'disrupted'
-  if (up === items.length) return 'operational'
-  if (up > 0 && down > 0) return 'partial'
-  return 'unknown'
+  if (items.every((item) => item.health === 'major_outage')) return 'disrupted'
+  if (items.every((item) => item.health === 'maintenance')) return 'maintenance'
+  const known = new Set(items.map((item) => item.health).filter(hasReading))
+  if (
+    known.size > 1 ||
+    known.has('major_outage') ||
+    known.has('partial_outage') ||
+    known.has('degraded')
+  ) {
+    return 'partial'
+  }
+  if (conflict) return 'conflict'
+  return known.has('maintenance') ? 'maintenance' : 'unknown'
 }
 
 export function formatLatency(ms: number | null | undefined): string {
@@ -327,13 +298,14 @@ export function getSuccessRateToneClass(
   return 'text-destructive'
 }
 
-function getStatusSortRank(
-  status: ChannelStatusCardItem['status'],
-  direction: ChannelSortDirection
-): number {
-  if (status === 'unknown') return 2
-  const first = direction === 'asc' ? 'up' : 'down'
-  return status === first ? 0 : 1
+const HEALTH_RANK: Record<ModelProbeHealth, number | null> = {
+  operational: 0,
+  degraded: 1,
+  maintenance: 2,
+  partial_outage: 3,
+  major_outage: 4,
+  stale: null,
+  unknown: null,
 }
 
 function compareNullableNumbers(
@@ -365,9 +337,11 @@ export function sortChannelCards(
         diff = compareNullableNumbers(a.avgPingMs, b.avgPingMs, direction)
         break
       case 'status':
-        diff =
-          getStatusSortRank(a.status, direction) -
-          getStatusSortRank(b.status, direction)
+        diff = compareNullableNumbers(
+          HEALTH_RANK[a.health],
+          HEALTH_RANK[b.health],
+          direction
+        )
         break
     }
     if (diff !== 0) return diff

@@ -121,13 +121,14 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			stopStream(sr, streamErr)
 			return
 		}
-		if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-			if failResponsesStream(fmt.Errorf("%s", claudeError.Message)) {
-				stopStream(sr, streamErr)
+		if failure := claudeFailure(&claudeResponse, common.StringToByteSlice(data)); failure != nil {
+			sr.Error(failure)
+			if !info.TrafficFirstOutputTime.IsZero() && failResponsesStream(failure) {
+				sr.Stop(nil)
 				return
 			}
-			streamErr = types.WithClaudeError(*claudeError, http.StatusInternalServerError)
-			stopStream(sr, streamErr)
+			streamErr = failure
+			sr.Stop(nil)
 			return
 		}
 
@@ -137,7 +138,18 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
 			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 		}
+		if claudeStreamContent(&claudeResponse) {
+			if claudeResponse.ContentBlock != nil && claudeResponse.ContentBlock.Type == "image" {
+				info.ImageOutput = true
+			}
+			info.MarkTrafficOutput(sr.ReceivedAt)
+		}
 		if claudeResponse.Type == "message_stop" {
+			if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection {
+				streamErr = helper.EmptyResponse()
+				sr.Stop(streamErr)
+				return
+			}
 			info.StreamStatus.MarkCompleted()
 		}
 		if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
@@ -196,6 +208,12 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return c.Request.Context().Err()
 		}
 		return errors.New("client closed request")
+	}
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !clientGone {
+		if streamErr != nil {
+			return nil, streamErr
+		}
+		return nil, helper.EmptyResponse()
 	}
 	if (clientGone || streamErr != nil) && hasWritten() {
 		HandleStreamFinalResponse(c, info, claudeInfo)

@@ -140,7 +140,7 @@ describe('channel-status helpers', () => {
     [[], 'unknown'],
     [[-1], 'unknown'],
     [[1, -1], 'unknown'],
-    [[0, -1], 'unknown'],
+    [[0, -1], 'partial'],
     [[1, 1], 'operational'],
     [[0, 0], 'disrupted'],
     [[1, 0], 'partial'],
@@ -215,5 +215,222 @@ describe('channel-status helpers', () => {
     expect(
       sortChannelCards(cards, 'status', 'desc').map((c) => c.groupId)
     ).toEqual(['c', 'a', 'b'])
+  })
+})
+
+describe('group monitoring', () => {
+  function card(group: Partial<ModelProbeGroupResult>, index = 0) {
+    return resolveChannelCard(
+      { categoryName: 'Channel', ...group },
+      index,
+      () => '—'
+    )
+  }
+
+  it('keeps a group snapshot separate from hourly history and legacy primary data', () => {
+    const result = card({
+      groupId: 'group',
+      platform: 'NewVendor',
+      probeModel: 'gpt-test',
+      monitorMode: 'hybrid',
+      health: 'degraded',
+      statusReason: 'traffic',
+      officialStatus: 'operational',
+      officialUptime: 1,
+      trafficStatus: 'degraded',
+      uptime: 0.89,
+      avgPingMs: null,
+      lastCheckedAt: '2026-12-11T12:56:00Z',
+      heartbeats: [
+        {
+          time: '2026-12-11T11:00:00Z',
+          status: -1,
+          source: 'unknown',
+          health: 'unknown',
+          ping: null,
+        },
+        {
+          time: '2026-12-11T12:00:00Z',
+          status: 1,
+          source: 'official',
+          health: 'operational',
+          ping: null,
+        },
+      ],
+      monitors: [{ name: 'gpt-test', status: 1, uptime: 1 }],
+    })
+    expect(result).toMatchObject({
+      displayName: 'Channel',
+      platform: 'NewVendor',
+      health: 'degraded',
+      uptime: 0.89,
+      avgPingMs: null,
+      officialUptime: 1,
+      lastCheckedAt: '2026-12-11T12:56:00Z',
+    })
+    expect(result.heartbeats.map((hour) => hour.health)).toEqual([
+      'unknown',
+      'operational',
+    ])
+  })
+
+  it.each(['unknown', 'stale'] as const)(
+    'hides %s official percentages and ignores old green status',
+    (health) => {
+      const result = card({
+        monitorMode: 'official',
+        status: 1,
+        health,
+        officialStatus: health,
+        officialUptime: 0,
+        uptime: 1,
+        avgPingMs: 250,
+        heartbeats: [
+          {
+            status: 1,
+            time: '2026-12-12T12:00:00Z',
+            source: 'official',
+            health,
+            ping: null,
+          },
+        ],
+      })
+      expect(result).toMatchObject({
+        health,
+        status: 'unknown',
+        officialUptime: null,
+        uptime: null,
+        avgPingMs: null,
+      })
+      expect(computeAggregateHealth([result])).toBe('unknown')
+    }
+  )
+
+  it('does not rank official uptime as local success and preserves a real zero for failed traffic', () => {
+    const cards = [
+      card(
+        {
+          monitorMode: 'official',
+          officialStatus: 'operational',
+          officialUptime: 1,
+        },
+        0
+      ),
+      card({ monitorMode: 'traffic', health: 'major_outage', uptime: 0 }, 1),
+      card(
+        {
+          monitorMode: 'hybrid',
+          health: 'operational',
+          officialStatus: 'operational',
+          trafficStatus: 'unknown',
+          uptime: null,
+          avgPingMs: null,
+        },
+        2
+      ),
+    ]
+    expect(cards.map((c) => c.uptime)).toEqual([null, 0, null])
+    for (const direction of ['asc', 'desc'] as const) {
+      expect(
+        sortChannelCards(cards, 'uptime', direction).map((c) => c.index)
+      ).toEqual([1, 0, 2])
+    }
+  })
+
+  it('orders incidents by severity and leaves stale and unknown groups last in both directions', () => {
+    const states = [
+      'stale',
+      'major_outage',
+      'degraded',
+      'unknown',
+      'partial_outage',
+      'operational',
+      'maintenance',
+    ] as const
+    const cards = states.map((health, i) =>
+      card({ monitorMode: 'official', health, officialStatus: health }, i)
+    )
+    expect(
+      sortChannelCards(cards, 'status', 'asc').map((c) => c.index)
+    ).toEqual([5, 2, 6, 4, 1, 0, 3])
+    expect(
+      sortChannelCards(cards, 'status', 'desc').map((c) => c.index)
+    ).toEqual([1, 4, 6, 2, 5, 0, 3])
+    expect(computeAggregateHealth([cards[0], cards[5]])).toBe('unknown')
+    expect(computeAggregateHealth([cards[2], cards[5]])).toBe('partial')
+    expect(computeAggregateHealth([cards[6]])).toBe('maintenance')
+  })
+
+  it('sorts a quiet group by its valid 24h figures without counting it as operational', () => {
+    const quiet = card({
+      monitorMode: 'traffic',
+      health: 'unknown',
+      trafficStatus: 'unknown',
+      statusReason: 'unknown',
+      uptime: 1,
+      avgPingMs: 110,
+    })
+    const busy = card(
+      {
+        monitorMode: 'traffic',
+        health: 'operational',
+        trafficStatus: 'operational',
+        uptime: 0.98,
+        avgPingMs: 200,
+      },
+      1
+    )
+    const cards = [busy, quiet]
+    expect(sortChannelCards(cards, 'uptime', 'desc')[0]).toBe(quiet)
+    expect(sortChannelCards(cards, 'avgPingMs', 'asc')[0]).toBe(quiet)
+    expect(sortChannelCards(cards, 'status', 'desc')[0]).toBe(busy)
+    expect(computeAggregateHealth(cards)).toBe('unknown')
+  })
+  it.each([
+    'disabled',
+    'unavailable',
+    'no_data',
+    'insufficient_samples',
+  ] as const)(
+    'does not reuse a success or local metrics when traffic data is %s',
+    (trafficDataStatus) => {
+      const result = card({
+        monitorMode: 'traffic',
+        health: 'operational',
+        statusReason: 'traffic',
+        trafficDataStatus,
+        uptime: 1,
+        avgPingMs: 30,
+      })
+      expect(result).toMatchObject({
+        health: 'unknown',
+        trafficStatus: 'unknown',
+        status: 'unknown',
+        uptime: null,
+        avgPingMs: null,
+      })
+    }
+  )
+
+  it('preserves a confirmed incident below the 24h minimum even with a healthy official source', () => {
+    const result = card({
+      monitorMode: 'hybrid',
+      health: 'degraded',
+      statusReason: 'traffic',
+      trafficStatus: 'degraded',
+      trafficDataStatus: 'insufficient_samples',
+      officialStatus: 'operational',
+    })
+    expect(result).toMatchObject({
+      health: 'degraded',
+      status: 'down',
+      uptime: null,
+    })
+  })
+
+  it('never infers a live active check from 24h uptime alone', () => {
+    expect(card({ monitorMode: 'active', status: 1, uptime: 1 }).health).toBe(
+      'unknown'
+    )
   })
 })

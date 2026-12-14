@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -883,4 +884,59 @@ func TestHailuoAndJimengTransientPollErrors(t *testing.T) {
 			assert.Equal(t, "UNKNOWN", val.(map[string]any)["status"])
 		}
 	})
+}
+
+func TestMediaTaskRequiresRequestedArtifact(t *testing.T) {
+	for _, tc := range []struct{ plugin, model, body, status string }{
+		{"vidu", "viduq3-pro", `{"state":"success","creations":[{"url":" "}]}`, "FAILURE"},
+		{"vidu", "viduq3-pro", `{"state":"success","creations":[{}, {"url":"https://cdn.example/out.mp4"}]}`, "SUCCESS"},
+		{"alibaba", "wan2.6-image", `{"output":{"task_status":"SUCCEEDED","choices":[{"message":{"content":[{"text":"no output"},{"image":" "}]}}]}}`, "FAILURE"},
+		{"alibaba", "wan2.6-t2v", `{"output":{"task_status":"SUCCEEDED"}}`, "FAILURE"},
+		{"doubao", "seedance", `{"status":"succeeded","content":{"last_frame_url":"frame.png","file_url":"asset"}}`, "FAILURE"},
+		{"hailuo", "MiniMax-Hailuo-2.3", `{"status":"Success"}`, "FAILURE"},
+		{"hailuo", "MiniMax-Hailuo-2.3", `{"status":"Success","file_id":"123"}`, "SUCCESS"},
+		{"jimeng", "jimeng_vgfm_t2v_l20", `{"code":10000,"data":{"status":"done","video_url":" "}}`, "FAILURE"},
+		{"kling", "kling-v1", `{"data":{"task_status":"succeed","task_result":{"videos":[]}}}`, "FAILURE"},
+		{"kling", "kling-4.0", `{"data":[{"id":"job","status":"succeeded","outputs":[{"type":"image","url":"frame.png"}]}]}`, "FAILURE"},
+		{"vertex-ai", "veo-3.0-generate-001", `{"name":"operation","done":true,"response":{"videos":[{"mimeType":"video/mp4"}]}}`, "FAILURE"},
+		{"vertex-ai", "veo-3.0-generate-001", `{"name":"operation","done":true,"response":{"videos":[{"gcsUri":"gs://bucket/video.mp4"}]}}`, "SUCCESS"},
+		{"vertex-ai", "gemini-omni-1.2-flash", `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"video"}]}]}`, "FAILURE"},
+	} {
+		t.Run(tc.plugin+"/"+tc.model+"/"+tc.status, func(t *testing.T) {
+			plugin := loadPluginForTest(t, tc.plugin)
+			var body any
+			require.NoError(t, common.UnmarshalJsonStr(tc.body, &body))
+			var result struct {
+				Status string `json:"status"`
+			}
+			query := map[string]any{"model": tc.model, "upstreamModel": tc.model, "taskId": "job"}
+			if tc.model == "kling-4.0" {
+				query["state"] = map[string]any{"resolution": "1080p", "dynamic_range": "sdr"}
+			}
+			require.NoError(t, plugin.Engine.CallInto(t.Context(), &result, "parseTaskResult", query, body))
+			assert.Equal(t, tc.status, result.Status)
+		})
+	}
+}
+
+func TestImmediateImageTaskRequiresOutput(t *testing.T) {
+	for _, tc := range []struct {
+		plugin, model     string
+		request, response map[string]any
+	}{
+		{"doubao", "doubao-seedream-5-5-261028", map[string]any{"prompt": "a bird"}, map[string]any{"data": []any{map[string]any{"url": " "}}}},
+		{"alibaba", "wan2.6-image", map[string]any{"prompt": "a bird", "enable_interleave": true, "metadata": map[string]any{"upstream_mode": "sync"}}, map[string]any{"output": map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": []any{map[string]any{"text": "no image"}}}}}}}},
+	} {
+		t.Run(tc.plugin, func(t *testing.T) {
+			plugin := loadPluginForTest(t, tc.plugin)
+			var parsed struct {
+				Immediate struct {
+					Status string `json:"status"`
+				} `json:"immediate"`
+			}
+			ctx := map[string]any{"model": tc.model, "upstreamModel": tc.model, "publicTaskId": "public-image", "action": "text_to_image", "requestBody": tc.request}
+			require.NoError(t, plugin.Engine.CallInto(t.Context(), &parsed, "parseSubmitResponse", ctx, map[string]any{"body": tc.response}))
+			assert.Equal(t, "FAILURE", parsed.Immediate.Status)
+		})
+	}
 }

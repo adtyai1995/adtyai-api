@@ -450,6 +450,24 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 }
 
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	return preWssConsumeQuota(ctx, relayInfo, usage, false)
+}
+
+// A terminal without usage can be followed by a measured terminal for the
+// same ID. Charge the estimate now, but freeze the per-turn tier only when
+// we have the measurement or the socket has drained.
+func PreWssEstimatedQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
+	return preWssConsumeQuota(ctx, relayInfo, usage, true)
+}
+
+func FinalizeRealtimeEstimate(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) {
+	if isRealtimeLengthTieredExpr(relayInfo) {
+		_, quota, res := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage))
+		recordRealtimeTieredTurn(ctx, relayInfo, usage, quota, res)
+	}
+}
+
+func preWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage, provisional bool) error {
 	// R3-P1-11: Record completed length-tiered realtime turns BEFORE
 	// RevalidateRealtimeTurnAccess so an access denial after turn N completes
 	// still bills turns 1..N during PostWssConsumeQuota instead of zero-billing turn N.
@@ -459,7 +477,9 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		if tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, buildRealtimeTieredParams(relayInfo, usage)); tieredOk {
 			tieredSettled = true
 			quota = tieredQuota
-			recordRealtimeTieredTurn(ctx, relayInfo, usage, tieredQuota, tieredRes)
+			if !provisional {
+				recordRealtimeTieredTurn(ctx, relayInfo, usage, tieredQuota, tieredRes)
+			}
 		}
 	}
 	if err := RevalidateRealtimeTurnAccess(ctx, relayInfo); err != nil {

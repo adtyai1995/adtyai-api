@@ -20,6 +20,7 @@ import (
 	appmodel "github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 const responsesWSEventTypeResponseCreate = "response.create"
@@ -38,11 +40,12 @@ const responsesWSWriteTimeout = 30 * time.Second
 type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) *types.NewAPIError
 
 type responsesWSCreateEvent struct {
-	Type     string            `json:"type"`
-	EventID  string            `json:"event_id,omitempty"`
-	StreamID common.RawMessage `json:"stream_id,omitempty"`
-	Generate common.RawMessage `json:"generate,omitempty"`
-	Request  common.RawMessage `json:"response,omitempty"`
+	ResponseID string            `json:"response_id,omitempty"`
+	Type       string            `json:"type"`
+	EventID    string            `json:"event_id,omitempty"`
+	StreamID   common.RawMessage `json:"stream_id,omitempty"`
+	Generate   common.RawMessage `json:"generate,omitempty"`
+	Request    common.RawMessage `json:"response,omitempty"`
 }
 
 type responsesWSCreateRequest struct {
@@ -62,25 +65,45 @@ type responsesWSErrorEvent struct {
 }
 
 type responsesWSMessage struct {
-	kind int
-	body []byte
-	err  error
+	received time.Time
+	kind     int
+	body     []byte
+	err      error
 }
 
 // responsesWSControl is a client control event (response.cancel) whose
 // envelope the read loop already parsed.
 type responsesWSControl struct {
-	body              []byte
-	eventID, streamID string
+	body                          []byte
+	eventID, streamID, responseID string
+}
+
+// A control can be in flight for a previous response on this socket. Only
+// cancellation of the active generation excludes that turn from monitoring.
+func (control *responsesWSControl) targets(streamID, responseID string, completed map[string]bool) bool {
+	if control == nil || control.streamID != "" && control.streamID != streamID {
+		return false
+	}
+	if control.responseID == "" {
+		return true
+	}
+	if responseID == "" {
+		return !completed[control.responseID]
+	}
+	return control.responseID == responseID
 }
 
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
-	inbox    chan responsesWSMessage
-	controls chan responsesWSControl
-	done     chan struct{}
-	terminal *responsesWSMessage
+	started    time.Time
+	streamID   string
+	dialCtx    context.Context
+	cancelDial context.CancelFunc
+	inbox      chan responsesWSMessage
+	controls   chan responsesWSControl
+	done       chan struct{}
+	terminal   *responsesWSMessage
 	// A nonzero closeCode ends the connection after this request.
 	closeCode   int
 	closeReason string
@@ -110,14 +133,16 @@ type responsesWSSession struct {
 
 	// These fields belong to the serial request worker and describe the actual
 	// established connection. Per-request token/user data is never stored here.
-	lastResponseID  string
-	lockedModel     string
-	lockedChannelID int
-	lockedGroup     string
-	lockedKey       string
-	lockedKeyIndex  int
-	lockedContext   map[appconstant.ContextKey]any
-	lockedRoute     appdto.AdvancedCustomRoute
+	completedResponses map[string]bool
+	controlIDs         map[string]bool
+	itemOwners         map[string]string
+	lockedModel        string
+	lockedChannelID    int
+	lockedGroup        string
+	lockedKey          string
+	lockedKeyIndex     int
+	lockedContext      map[appconstant.ContextKey]any
+	lockedRoute        appdto.AdvancedCustomRoute
 }
 
 const (
@@ -203,6 +228,7 @@ var responsesWSBillingSensitiveJSONPaths = []string{
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner) *types.NewAPIError {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	s := &responsesWSSession{ctx: ctx, cancel: cancel, client: client, runner: runner,
+		completedResponses: make(map[string]bool), controlIDs: make(map[string]bool), itemOwners: make(map[string]string),
 		request: c.Request.Clone(ctx), requestID: c.GetString(common.RequestIdKey)}
 	if s.requestID == "" {
 		s.requestID = common.NewRequestId()
@@ -244,6 +270,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 	for {
 		_ = client.SetReadDeadline(time.Now().Add(responsesWSIdleReadTimeout))
 		_, message, err := client.ReadMessage()
+		received := time.Now()
 		if err != nil {
 			return nil
 		}
@@ -269,7 +296,12 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			}
 			consecutiveInvalid = 0
 			select {
-			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
+			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID, responseID: envelope.ResponseID}:
+				// An unaddressed cancel applies to the sole active create. A
+				// control targeting a previous response must not stop a new dial.
+				if (streamID == "" || streamID == state.streamID) && envelope.ResponseID == "" {
+					state.cancelDial()
+				}
 			case <-state.done:
 			case <-s.ctx.Done():
 				return nil
@@ -279,14 +311,22 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			continue
 		}
 		consecutiveInvalid = 0
-		state := &responsesWSCallState{inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1), done: make(chan struct{})}
+		dialCtx, cancelDial := context.WithCancel(s.ctx)
+		state := &responsesWSCallState{
+			started: received, streamID: streamID, dialCtx: dialCtx, cancelDial: cancelDial,
+			inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1), done: make(chan struct{}),
+		}
 		if !s.tryReserveCurrent(state) {
+			cancelDial()
 			s.sendError(envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
 			continue
 		}
 		requestID := fmt.Sprintf("%s-ws-%d", s.requestID, s.nextEventIndex)
 		s.nextEventIndex++
-		s.workers.Go(func() { s.runRequest(state, message, envelope, streamID, requestID) })
+		s.workers.Go(func() {
+			defer cancelDial()
+			s.runRequest(state, message, envelope, streamID, requestID)
+		})
 	}
 }
 
@@ -346,15 +386,65 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	}
 }
 
+// Native Responses deltas can identify only the output item. Keep its owner
+// for this socket, including after the originating response was settled.
+func (s *responsesWSSession) ownsOutput(event *dto.ResponsesStreamResponse, requestID string) bool {
+	itemID := event.ItemID
+	if itemID == "" && event.Item != nil {
+		itemID = event.Item.ID
+	}
+	if itemID != "" {
+		if owner, ok := s.itemOwners[itemID]; ok && owner != requestID {
+			return false
+		}
+		s.itemOwners[itemID] = requestID
+	}
+	if event.Response != nil {
+		for _, item := range event.Response.Output {
+			if item.ID != "" {
+				s.itemOwners[item.ID] = requestID
+			}
+		}
+	}
+	return true
+}
+
+func (s *responsesWSSession) sendControl(control *responsesWSControl) {
+	if control.eventID != "" {
+		s.controlIDs[control.eventID] = true
+	}
+	if err := s.writeTarget(websocket.TextMessage, control.body); err != nil {
+		s.shutdown(websocket.CloseInternalServerErr, "")
+	}
+}
+
 func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState, create responsesWSCreateRequest) (apiErr *types.NewAPIError) {
 	policy := service.RequestPolicy(c)
 	modelName := create.Request.Model
 	var info *relaycommon.RelayInfo
 	billingPrepared := false
+	var terminalAt time.Time
+	var responseID string
+	var pendingControl, sentControl *responsesWSControl
+	accepted := false
+	warmup := bytes.Equal(bytes.TrimSpace(create.Generate), []byte("false"))
+	measured := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
+		}
+		if responseID != "" {
+			s.completedResponses[responseID] = true
+		}
+		// A queued cancel can precede acceptance or even the first upgrade.
+		// A rejected control clears sentControl and the generation continues.
+		cancelled := sentControl.targets(create.StreamID, responseID, s.completedResponses) || pendingControl.targets(create.StreamID, responseID, s.completedResponses)
+		if !warmup && !cancelled && (accepted || state.dialCtx.Err() == nil) {
+			if terminalAt.IsZero() {
+				terminalAt = time.Now()
+			}
+			service.RecordResponsesWSTraffic(c, info, apiErr, terminalAt)
 		}
 		// Settlement already marks the request policy successful, and nothing
 		// reads a termination decision after this point on the WebSocket path,
@@ -373,7 +463,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		return apiErr
 	}
 	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, modelName)
-	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, time.Now())
+	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, state.started)
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
 	if s.lockedChannelID != 0 {
@@ -399,6 +489,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0), UseCostRetryPlan: true}
 		for ; ; retry.IncreaseRetry() {
+			if state.dialCtx.Err() != nil {
+				return types.NewError(context.Canceled, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry())
+			}
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
 			if apiErr != nil {
@@ -462,14 +555,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 			}
 			adaptor.Init(info)
-			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
+			target, dialErr := relaychannel.DialWebSocket(state.dialCtx, adaptor, c, info)
 			if dialErr != nil {
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
-				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
+				if apiErr.GetErrorCode() == types.ErrorCodeRequestCancelled {
+					return apiErr
+				}
 				info.LastError = apiErr
 				service.MarkChannelFailedForRequest(c, channel.Id)
 				service.RecordChannelFailureCooldown(c, channel.Id, apiErr)
 				decision := service.DecideRelayRetry(c, apiErr, retry.HasAvailableChannelRetry())
+				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
 				if decision.Action == "retry" {
@@ -513,6 +609,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	settle := func() *types.NewAPIError {
+		// generate:false can prime the connection without inference. Release
+		// the reservation without estimating a prompt or charging a fixed fee.
+		if warmup && !measured && info.TrafficFirstOutputTime.IsZero() {
+			if err := service.SettleBilling(c, info, 0); err != nil {
+				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+			}
+			return nil
+		}
+		return ConsumeResponsesQuota(c, info, accumulator.Finish())
+	}
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	info.StreamStatus.RequireTerminal()
 	common.SetContextKey(c, appconstant.ContextKeyResponseStreamStatus, info.StreamStatus)
@@ -522,208 +629,200 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 	idle := time.NewTimer(timeout)
 	defer idle.Stop()
-	accepted := false
-	var pendingControl []byte
-	var sentControl []byte
-	var responseID string
 	for {
 		select {
 		case incoming := <-state.inbox:
-			idle.Reset(timeout)
+			received := incoming.received
 			if incoming.err != nil {
+				terminalAt = received
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
 				state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream connection closed"
 				if !accepted {
 					return types.NewError(incoming.err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 				}
-				return ConsumeResponsesQuota(c, info, accumulator.Finish())
+				return settle()
 			}
 			info.SetFirstResponseTime()
 			var event struct {
 				dto.ResponsesStreamResponse
-				StreamID string `json:"stream_id"`
+				StreamID   string `json:"stream_id"`
+				ResponseID string `json:"response_id"`
 			}
 			if err := common.Unmarshal(incoming.body, &event); err != nil {
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
-				if event.Type != "error" && event.StreamID != "" && event.StreamID != create.StreamID {
+				if event.Type != "error" && event.Type != "response.error" && event.StreamID != "" && event.StreamID != create.StreamID {
 					if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 						s.shutdown(websocket.CloseInternalServerErr, "")
 					}
 					continue
 				}
-				// A repeated terminal from the previous response must never finish
-				// a subsequent request on this persistent connection.
-				if event.Response != nil && event.Response.ID != "" && event.Response.ID == s.lastResponseID {
-					continue
+				id := event.ResponseID
+				if id == "" && event.Response != nil {
+					id = event.Response.ID
 				}
-				if event.Type == "error" {
+				// Reject old or foreign frames before accepting, timing or billing
+				// them. A cancel rejection can legitimately refer to an older ID.
+				foreign := id != "" && (responseID != "" && id != responseID || responseID == "" && s.completedResponses[id])
+				if event.Type == "error" || event.Type == "response.error" {
 					var rejection responsesWSErrorEvent
 					_ = common.Unmarshal(incoming.body, &rejection)
-					if rejection.ResponseID != "" && rejection.ResponseID == s.lastResponseID {
-						continue
+					rejection.ResponseID = id
+					if ref := gjson.GetBytes(incoming.body, "error.event_id").String(); ref != "" {
+						rejection.EventID = ref
 					}
-					terminal, ambiguous, controlError := responsesWSErrorEndsRequest(rejection, create.StreamID, responseID, sentControl)
+					terminal := false
+					switch {
+					case s.controlIDs[rejection.EventID] && (sentControl == nil || rejection.EventID != sentControl.eventID):
+						// Delayed and repeated rejections remain control frames.
+					case sentControl.rejectedBy(rejection, responseID):
+						sentControl = nil
+					case foreign:
+						continue
+					case event.StreamID == "" || event.StreamID == create.StreamID:
+						terminal = true
+					}
 					if !terminal {
 						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 							s.shutdown(websocket.CloseInternalServerErr, "")
 						}
-						// Only a control error in this stream resolves its pending control.
-						if controlError {
-							sentControl = nil
-						}
 						continue
 					}
-					if accepted {
-						if rejection.Error != nil {
-							code := ""
-							if rejection.Error.Code != nil {
-								code = fmt.Sprint(rejection.Error.Code)
-							}
-							info.StreamStatus.MarkFailed(code, rejection.Error.Type, rejection.Status)
-						}
-						accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
-						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-						s.lastResponseID = responseID
-						state.terminal = &incoming
-						if ambiguous {
-							state.closeCode = websocket.CloseInternalServerErr
-						}
-						return ConsumeResponsesQuota(c, info, accumulator.Finish())
+					// Only an unaddressed error for this generation's cancel is
+					// ambiguous enough to require closing the connection.
+					if id == "" && sentControl.targets(create.StreamID, responseID, s.completedResponses) {
+						state.closeCode = websocket.CloseInternalServerErr
 					}
-					if rejection.Error == nil {
-						// An error frame without an error object still describes the
-						// rejected request; keep the client-facing type stable.
-						rejection.Error = &types.OpenAIError{Type: "invalid_request_error", Message: event.Message, Code: event.Code}
-					}
-					rejected := types.WithOpenAIError(*rejection.Error, rejection.Status, types.ErrOptionWithSkipRetry())
-					if rejected.StatusCode < 400 || rejected.StatusCode > 599 {
-						rejected.StatusCode = http.StatusBadRequest
-					}
-					return rejected
+				} else if foreign || !s.ownsOutput(&event.ResponsesStreamResponse, info.RequestId) {
+					continue
 				}
-				if !accepted && (event.Type == "response.failed" || event.Type == "response.error") {
-					var rejection responsesWSErrorEvent
-					_ = common.Unmarshal(incoming.body, &rejection)
-					var oaiErr types.OpenAIError
-					if event.Response != nil && event.Response.GetOpenAIError() != nil {
-						oaiErr = *event.Response.GetOpenAIError()
-					} else if rejection.Error != nil {
-						oaiErr = *rejection.Error
-					} else {
-						oaiErr = types.OpenAIError{Type: "server_error", Message: event.Message, Code: event.Code}
+				idle.Reset(timeout)
+				if id != "" && (event.Type == "error" || strings.HasPrefix(event.Type, "response.")) {
+					responseID = id
+				}
+				if event.Response != nil && event.Response.Usage != nil {
+					u := event.Response.Usage
+					measured = measured || max(u.InputTokens, u.OutputTokens, u.PromptTokens, u.CompletionTokens, u.TotalTokens) > 0
+				}
+				observed := event.ResponsesStreamResponse
+				if measured && (event.Type == "error" || event.Type == "response.error") {
+					observed.Type = "response.failed"
+				}
+				if !accepted && (event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error") {
+					terminalAt = received
+					oaiErr, statusCode := service.ObserveResponsesFailure(info.StreamStatus, &event.ResponsesStreamResponse, incoming.body)
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+					if statusCode == 0 {
+						statusCode = http.StatusBadGateway
+						if oaiErr.Type == "invalid_request_error" || event.Type == "error" && oaiErr.Type == "" {
+							statusCode = http.StatusBadRequest
+						}
+					}
+					if oaiErr.Type == "" {
+						oaiErr.Type = "server_error"
+						if statusCode == http.StatusBadRequest {
+							oaiErr.Type = "invalid_request_error"
+						}
 					}
 					if strings.TrimSpace(oaiErr.Message) == "" {
 						oaiErr.Message = "upstream responses stream failed"
 					}
-					statusCode := rejection.Status
-					if statusCode < 400 || statusCode > 599 {
-						if oaiErr.Type == "invalid_request_error" {
-							statusCode = http.StatusBadRequest
-						} else {
-							statusCode = http.StatusBadGateway
+					// Keep the first-frame rejection envelope while settling the
+					// same measured usage as a failure after response.created.
+					if measured {
+						accumulator.Observe(&observed, incoming.body)
+						if err := settle(); err != nil {
+							return err
 						}
-					}
-					code := ""
-					if oaiErr.Code != nil {
-						code = fmt.Sprint(oaiErr.Code)
-					}
-					info.StreamStatus.MarkFailed(code, oaiErr.Type, statusCode)
-					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
-					if event.Response != nil && event.Response.ID != "" {
-						s.lastResponseID = event.Response.ID
 					}
 					return types.WithOpenAIError(oaiErr, statusCode, types.ErrOptionWithSkipRetry())
 				}
 				if strings.HasPrefix(event.Type, "response.") {
+					openai.ObserveResponsesWSOutput(info, &event.ResponsesStreamResponse, received)
 					if !accepted {
 						// Like HTTP, bind the session only once upstream accepted the request.
 						service.RecordChannelAffinity(c, s.lockedChannelID)
 					}
 					accepted = true
-					if event.Response != nil && event.Response.ID != "" {
-						responseID = event.Response.ID
-					}
 				}
-				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
+				accumulator.Observe(&observed, incoming.body)
 			}
 			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "response.cancelled", "response.canceled":
-				if event.Response != nil {
-					s.lastResponseID = event.Response.ID
-				}
+			case "error", "response.completed", "response.done", "response.incomplete", "response.failed", "response.error", "response.cancelled", "response.canceled":
+				terminalAt = received
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				state.terminal = &incoming
-				return ConsumeResponsesQuota(c, info, accumulator.Finish())
+				return settle()
 			}
 			if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 				s.shutdown(websocket.CloseInternalServerErr, "")
 			}
 			if accepted && pendingControl != nil {
-				if err := s.writeTarget(websocket.TextMessage, pendingControl); err != nil {
-					s.shutdown(websocket.CloseInternalServerErr, "")
+				s.sendControl(pendingControl)
+				if pendingControl.targets(create.StreamID, responseID, s.completedResponses) {
+					sentControl = pendingControl
 				}
-				sentControl = pendingControl
 				pendingControl = nil
 			}
 		case control := <-state.controls:
+			// A late cancel is still forwarded, but cannot occupy the current
+			// generation's only pending control or suppress its outcome.
+			if !control.targets(create.StreamID, responseID, s.completedResponses) {
+				s.sendControl(&control)
+				continue
+			}
 			if pendingControl != nil || sentControl != nil {
 				s.sendError(control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				continue
 			}
 			if !accepted {
-				pendingControl = control.body
+				pendingControl = &control
 				continue
 			}
-			if err := s.writeTarget(websocket.TextMessage, control.body); err != nil {
-				s.shutdown(websocket.CloseInternalServerErr, "")
-			}
-			sentControl = control.body
+			s.sendControl(&control)
+			sentControl = &control
 		case <-idle.C:
+			terminalAt = time.Now()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
 			state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream response timed out"
 			if !accepted {
 				return types.NewErrorWithStatusCode(context.DeadlineExceeded, types.ErrorCodeBadResponse, http.StatusGatewayTimeout, types.ErrOptionWithSkipRetry())
 			}
-			return ConsumeResponsesQuota(c, info, accumulator.Finish())
+			return settle()
 		case <-s.ctx.Done():
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, s.ctx.Err())
 			if !accepted {
 				return types.NewError(s.ctx.Err(), types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry())
 			}
-			return ConsumeResponsesQuota(c, info, accumulator.Finish())
+			return settle()
 		}
 	}
 }
 
-// A single generation is active, but a cancel can fail independently. Correlate
-// available IDs first; uncorrelated control/server errors require a bounded
-// connection close because continuing could leave the generation stuck forever.
-func responsesWSErrorEndsRequest(event responsesWSErrorEvent, streamID, responseID string, control []byte) (terminal, ambiguous, controlError bool) {
-	if len(control) > 0 {
-		var pending struct {
-			EventID    string `json:"event_id"`
-			StreamID   string `json:"stream_id"`
-			ResponseID string `json:"response_id"`
+// A rejected cancel leaves the generation active. Prefer explicit event and
+// response IDs over the generic codes returned by some compatible servers.
+func (control *responsesWSControl) rejectedBy(event responsesWSErrorEvent, responseID string) bool {
+	if control == nil {
+		return false
+	}
+	if event.EventID != "" && event.EventID == control.eventID {
+		return true
+	}
+	if event.ResponseID != "" && control.responseID != "" {
+		if event.ResponseID != control.responseID {
+			return false
 		}
-		_ = common.Unmarshal(control, &pending)
-		if event.EventID != "" && event.EventID == pending.EventID {
-			return false, false, true
-		}
-		if event.ResponseID != "" && event.ResponseID == pending.ResponseID && event.ResponseID != responseID {
-			return false, false, true
-		}
-		if (event.StreamID == "" || event.StreamID == pending.StreamID) && event.Error != nil && event.Error.Type == "invalid_request_error" {
-			switch event.Error.Code {
-			case "response_not_found", "response_not_active", "response_already_completed":
-				return false, false, true
-			}
+		if event.ResponseID != responseID {
+			return true
 		}
 	}
-	if event.StreamID != "" && event.StreamID != streamID || responseID != "" && event.ResponseID != "" && event.ResponseID != responseID {
-		return false, false, false
+	if (event.StreamID == "" || event.StreamID == control.streamID) && event.Error != nil && event.Error.Type == "invalid_request_error" {
+		switch event.Error.Code {
+		case "response_not_found", "response_not_active", "response_already_completed":
+			return true
+		}
 	}
-	return true, len(control) > 0 && event.ResponseID == "", false
+	return false
 }
 
 func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model string) *types.NewAPIError {
@@ -829,7 +928,7 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 	s.workers.Go(func() {
 		for {
 			kind, body, err := target.ReadMessage()
-			incoming := responsesWSMessage{kind: kind, body: body, err: err}
+			incoming := responsesWSMessage{received: time.Now(), kind: kind, body: body, err: err}
 			if state := s.getCurrent(); state != nil {
 				select {
 				case state.inbox <- incoming:

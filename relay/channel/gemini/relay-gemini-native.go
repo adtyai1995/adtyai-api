@@ -22,7 +22,7 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	defer service.CloseResponseBodyGracefully(resp)
 
 	// 读取响应体
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -36,6 +36,7 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(gjson.GetBytes(responseBody, "modelVersion").Str)
+	observeGeminiCandidates(info, &geminiResponse, nil)
 
 	if len(geminiResponse.Candidates) == 0 {
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
@@ -54,6 +55,9 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 		return nil, types.NewOpenAIError(fmt.Errorf("gemini stopped abnormally: finishReason=%s", reason), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 
+	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection {
+		return nil, helper.EmptyResponse()
+	}
 	if len(geminiResponse.Candidates) > 0 {
 		var grounding geminiGroundingCounter
 		grounding.observe(&geminiResponse)
@@ -69,10 +73,19 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	return &usage, nil
 }
 
+func validGeminiEmbeddings(items []*dto.ContentEmbedding) bool {
+	for _, item := range items {
+		if item == nil || len(item.Values) == 0 {
+			return false
+		}
+	}
+	return len(items) > 0
+}
+
 func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -86,12 +99,18 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		if !validGeminiEmbeddings(geminiResponse.Embeddings) {
+			return nil, helper.EmptyResponse()
+		}
 		metadata = geminiResponse.UsageMetadata
 	} else {
 		var geminiResponse dto.GeminiEmbeddingResponse
 		err := common.Unmarshal(responseBody, &geminiResponse)
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		}
+		if len(geminiResponse.Embedding.Values) == 0 {
+			return nil, helper.EmptyResponse()
 		}
 		metadata = geminiResponse.UsageMetadata
 	}

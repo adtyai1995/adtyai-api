@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -24,9 +25,9 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
-	//var requestBody io.Reader
-	//firstWssRequest, _ := c.Get("first_wss_request")
-	//requestBody = bytes.NewBuffer(firstWssRequest.([]byte))
+	// A hijacked HTTP request does not observe a peer close until a socket
+	// read. Keep one client reader across all upstream attempts.
+	openai.StartRealtimeInput(c, info.ClientWs)
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 	resp, err := adaptor.DoRequest(c, info, nil)
@@ -44,9 +45,11 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 		}
 		info.TargetWs = wsConn
 		defer info.TargetWs.Close()
+		traffic := service.RealtimeTrafficFor(c)
 		var closeOnce sync.Once
 		unregister := wsmanager.Register(info.ChannelId, wsmanager.KindRealtime, func(reason string) {
 			closeOnce.Do(func() {
+				traffic.End(false)
 				deadline := time.Now().Add(time.Second)
 				closeMessage := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason)
 				_ = info.ClientWs.WriteControl(websocket.CloseMessage, closeMessage, deadline)

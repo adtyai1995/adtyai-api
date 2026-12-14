@@ -301,9 +301,37 @@ func completionUsageExtractTimeout(pollCtx context.Context, reserve time.Duratio
 	return min(completionUsageExtractMaxTimeout, available), true
 }
 
+// Keep the original TaskQueryContext (including the previous state) and raw
+// usage body in memory until the task's terminal CAS has committed. The host
+// persists only validated facts or a fixed review reason, never a JS exception.
+func (a *TaskAdaptor) completionUsageHook(query map[string]any, body any, batch bool) func(context.Context, *relaycommon.TaskInfo) error {
+	return func(ctx context.Context, result *relaycommon.TaskInfo) error {
+		reserve := singleCompletionUsageExtractMargin
+		if batch {
+			reserve = batchCompletionUsageExtractReserve
+		}
+		budget, ok := completionUsageExtractTimeout(ctx, reserve, !batch)
+		if !ok {
+			return errors.New("extractUsageOnComplete timed out")
+		}
+		usageCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		facts, err := a.plugin.Engine.Call(usageCtx, "extractUsageOnComplete", query, jsonValue(result), body)
+		if err != nil {
+			return errors.New("extractUsageOnComplete failed")
+		}
+		upstreamModel, _ := query["upstreamModel"].(string)
+		originModel, _ := query["model"].(string)
+		if err := a.applyCompletionUsageFacts(result, facts, upstreamModel, originModel); err != nil {
+			return errors.New("extractUsageOnComplete invalid usage")
+		}
+		return nil
+	}
+}
+
 func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.Task, resp *http.Response, body []byte) (map[string]*service.BatchTaskResult, error) {
-	expected := make(map[string]struct{}, len(tasks))
-	for _, task := range tasks {
+	expected := make(map[string]int, len(tasks))
+	for i, task := range tasks {
 		if task == nil {
 			return nil, fmt.Errorf("nil task in polling batch")
 		}
@@ -311,7 +339,7 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 		if _, exists := expected[id]; id == "" || exists {
 			return nil, fmt.Errorf("ambiguous task id in polling batch")
 		}
-		expected[id] = struct{}{}
+		expected[id] = i
 	}
 	started := time.Now()
 	input := any(string(body))
@@ -354,7 +382,7 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 		logger.LogDebug(pollCtx, "task_plugin subsystem=adaptor event=parse_batch_failed plugin=%q reason=%s body_bytes=%d elapsed_ms=%d", a.plugin.Meta.Key, reason, len(body), time.Since(started).Milliseconds())
 		return nil, err
 	}
-	seen := make(map[string]struct{}, len(parsed))
+	counts := make(map[string]int, len(parsed))
 	for _, item := range parsed {
 		if strings.TrimSpace(item.TaskID) == "" {
 			continue
@@ -362,18 +390,20 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 		if _, ok := expected[item.TaskID]; !ok {
 			return nil, fmt.Errorf("unknown task id in batch response")
 		}
-		if _, exists := seen[item.TaskID]; exists {
-			return nil, fmt.Errorf("duplicate task id in batch response")
-		}
-		seen[item.TaskID] = struct{}{}
+		counts[item.TaskID]++
 	}
 	results := make(map[string]*service.BatchTaskResult, len(parsed))
 	hasCompletionUsage := a.hasHook(pollCtx, "extractUsageOnComplete")
 	for _, item := range parsed {
-		if errors.Is(pollCtx.Err(), context.Canceled) {
-			return nil, pollCtx.Err()
-		}
 		if strings.TrimSpace(item.TaskID) == "" {
+			continue
+		}
+		if counts[item.TaskID] > 1 {
+			// Do not choose between conflicting responses or discard valid
+			// deliveries for other IDs in this account's batch.
+			results[item.TaskID] = &service.BatchTaskResult{TaskInfo: relaycommon.TaskInfo{
+				TaskID: item.TaskID, Status: string(model.TaskStatusUnknown), Reason: "duplicate task id in batch response",
+			}}
 			continue
 		}
 		info := relaycommon.TaskInfo{TaskID: item.TaskID, Status: item.Status, Progress: item.Progress, Reason: item.Reason, Url: item.URL}
@@ -390,44 +420,7 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 			if usageBody == nil {
 				usageBody = jsonValue(item)
 			}
-			itemCtx := ctx
-			for _, taskCtx := range taskContexts {
-				if fmt.Sprint(taskCtx["taskId"]) == item.TaskID {
-					itemCtx = taskCtx
-					break
-				}
-			}
-			// Isolate per-item extractUsageOnComplete failures and timeouts so one slow/bad
-			// task never poisons other tasks in the batch or turns SUCCESS into recordPollFailure.
-			budget, hasBudget := completionUsageExtractTimeout(pollCtx, batchCompletionUsageExtractReserve, false)
-			if !hasBudget {
-				if errors.Is(pollCtx.Err(), context.Canceled) {
-					return nil, pollCtx.Err()
-				}
-				logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete skipped due to exhausted poll budget for task %s", a.plugin.Meta.Key, item.TaskID))
-				info.UsageExtractError = fmt.Sprintf("extractUsageOnComplete failed: %v", context.DeadlineExceeded)
-				info.UsageExtractRetryable = true
-			} else {
-				usageCtx, cancelUsage := context.WithTimeout(pollCtx, budget)
-				facts, hookErr := a.plugin.Engine.Call(pluginruntime.WithFetcher(usageCtx, a.hookFetcher(baseURL, proxy)), "extractUsageOnComplete", itemCtx, jsonValue(&info), usageBody)
-				cancelUsage()
-				if hookErr != nil {
-					if errors.Is(pollCtx.Err(), context.Canceled) {
-						return nil, pollCtx.Err()
-					}
-					logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete failed for task %s: %v", a.plugin.Meta.Key, item.TaskID, hookErr))
-					info.UsageExtractError = fmt.Sprintf("extractUsageOnComplete failed: %v", hookErr)
-					info.UsageExtractRetryable = true
-				} else {
-					upstreamModel, _ := itemCtx["upstreamModel"].(string)
-					originModel, _ := itemCtx["model"].(string)
-					if usageErr := a.applyCompletionUsageFacts(&info, facts, upstreamModel, originModel); usageErr != nil {
-						logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete invalid usage for task %s: %v", a.plugin.Meta.Key, item.TaskID, usageErr))
-						info.UsageExtractError = fmt.Sprintf("extractUsageOnComplete invalid usage: %v", usageErr)
-						info.UsageExtractRetryable = false
-					}
-				}
-			}
+			info.ExtractUsage = a.completionUsageHook(taskContexts[expected[item.TaskID]], usageBody, true)
 		}
 		results[item.TaskID] = &service.BatchTaskResult{TaskInfo: info, Action: item.Action, SubmitTime: item.SubmitTime, StartTime: item.StartTime, FinishTime: item.FinishTime, Data: item.Data}
 	}
@@ -440,9 +433,6 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 		hasCompletionUsage,
 		time.Since(started).Milliseconds(),
 	)
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return nil, pollCtx.Err()
-	}
 	return results, nil
 }
 
@@ -460,6 +450,12 @@ func (a *TaskAdaptor) ParseTaskResult(pollCtx context.Context, task *model.Task,
 	ctx, err := a.queryContext(task, key, baseURL, proxy)
 	if err != nil {
 		return nil, err
+	}
+	data, _ := input.(map[string]any)
+	if task != nil && data != nil {
+		if err = a.selectFactoryOutput(data, task.GetUpstreamTaskID(), task.Action); err != nil {
+			return nil, err
+		}
 	}
 	value, err := a.plugin.Engine.Call(pluginruntime.WithFetcher(pollCtx, a.hookFetcher(baseURL, proxy)), "parseTaskResult", ctx, input, hookHTTPResponse(resp))
 	if err != nil {
@@ -489,42 +485,11 @@ func (a *TaskAdaptor) ParseTaskResult(pollCtx context.Context, task *model.Task,
 			result.PluginState = pluginState
 		}
 	}
-	// The raw polling response only exists at this boundary. Capture upstream
-	// units here so the host settlement path can consume them from TaskInfo.
-	// Once upstream reports SUCCESS, never surface usage-hook failures or
-	// timeouts as a generic poll error (which would eventually mark a succeeded
-	// task FAILURE and refund it); instead pass the failure detail on TaskInfo
-	// for bounded retry / manual billing review in service/task_polling.go.
-	if a.hasHook(pollCtx, "extractUsageOnComplete") && model.TaskStatus(result.Status) == model.TaskStatusSuccess {
-		budget, hasBudget := completionUsageExtractTimeout(pollCtx, singleCompletionUsageExtractMargin, true)
-		if !hasBudget {
-			if errors.Is(pollCtx.Err(), context.Canceled) {
-				return nil, pollCtx.Err()
-			}
-			logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete skipped due to exhausted poll budget", a.plugin.Meta.Key))
-			result.UsageExtractError = fmt.Sprintf("extractUsageOnComplete failed: %v", context.DeadlineExceeded)
-			result.UsageExtractRetryable = true
-		} else {
-			usageCtx, cancelUsage := context.WithTimeout(pollCtx, budget)
-			facts, hookErr := a.plugin.Engine.Call(pluginruntime.WithFetcher(usageCtx, a.hookFetcher(baseURL, proxy)), "extractUsageOnComplete", ctx, jsonValue(result), input)
-			cancelUsage()
-			if hookErr != nil {
-				if errors.Is(pollCtx.Err(), context.Canceled) {
-					return nil, pollCtx.Err()
-				}
-				logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete failed: %v", a.plugin.Meta.Key, hookErr))
-				result.UsageExtractError = fmt.Sprintf("extractUsageOnComplete failed: %v", hookErr)
-				result.UsageExtractRetryable = true
-			} else {
-				upstreamModel, _ := ctx["upstreamModel"].(string)
-				originModel, _ := ctx["model"].(string)
-				if usageErr := a.applyCompletionUsageFacts(result, facts, upstreamModel, originModel); usageErr != nil {
-					logger.LogWarn(pollCtx, common.LogText("task plugin %s extractUsageOnComplete invalid usage: %v", a.plugin.Meta.Key, usageErr))
-					result.UsageExtractError = fmt.Sprintf("extractUsageOnComplete invalid usage: %v", usageErr)
-					result.UsageExtractRetryable = false
-				}
-			}
-		}
+	if result.Status == model.TaskStatusSuccess && !a.delivered(task, data, result) {
+		return relaycommon.FailTaskInfo("task succeeded without the requested media"), nil
+	}
+	if result.Status == model.TaskStatusSuccess && a.hasHook(pollCtx, "extractUsageOnComplete") {
+		result.ExtractUsage = a.completionUsageHook(ctx, input, false)
 	}
 	taskStatus := model.TaskStatus(result.Status)
 	logger.LogDebug(
@@ -535,9 +500,6 @@ func (a *TaskAdaptor) ParseTaskResult(pollCtx context.Context, task *model.Task,
 		len(body),
 		time.Since(started).Milliseconds(),
 	)
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return nil, pollCtx.Err()
-	}
 	return result, nil
 }
 
@@ -572,6 +534,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	}
 	// Keep provider extensions intact while the host owns the public task's
 	// identity and lifecycle, including completion timestamps after settlement.
+	if uri := a.StorageURI(task); uri != "" {
+		rendered["video_url"] = uri
+	}
 	host := task.ToOpenAIVideo()
 	rendered["id"] = host.ID
 	rendered["object"] = host.Object
@@ -592,7 +557,7 @@ func (a *TaskAdaptor) ListArtifacts(task *model.Task) ([]channel.TaskArtifact, e
 	if !a.hasHook(context.Background(), "listArtifacts") {
 		return nil, nil
 	}
-	ctx, err := taskArtifactContext(task)
+	ctx, err := a.taskArtifactContext(task)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +578,7 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 	if !taskArtifactKeyPattern.MatchString(artifactKey) {
 		return nil, fmt.Errorf("invalid artifact key")
 	}
-	hookContext, err := taskArtifactContext(task)
+	hookContext, err := a.taskArtifactContext(task)
 	if err != nil {
 		return nil, err
 	}
@@ -645,6 +610,13 @@ func (a *TaskAdaptor) BuildContentRequest(ctx context.Context, task *model.Task,
 		}
 		if len(descriptor.Headers) != 0 || descriptor.Body != nil {
 			return nil, fmt.Errorf("credentialless artifact requests cannot contain headers or a body")
+		}
+		if a.factory == "alibaba" && strings.HasPrefix(artifactKey, "image-") && mediaURL(descriptor.URL) == "" && validInline(descriptor.URL) {
+			inline := descriptor.URL
+			if !strings.HasPrefix(inline, "data:") {
+				inline = "data:application/octet-stream;base64," + inline
+			}
+			return &channel.TaskContentRequest{URL: inline, Method: method, Credentialless: true}, nil
 		}
 		parsedURL, parseErr := url.Parse(descriptor.URL)
 		if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
@@ -774,7 +746,7 @@ func (a *TaskAdaptor) headerOverrideInfo(key string) *relaycommon.RelayInfo {
 	}}
 }
 
-func taskArtifactContext(task *model.Task) (map[string]any, error) {
+func (a *TaskAdaptor) taskArtifactContext(task *model.Task) (map[string]any, error) {
 	if task == nil {
 		return nil, fmt.Errorf("task is required")
 	}
@@ -782,6 +754,11 @@ func taskArtifactContext(task *model.Task) (map[string]any, error) {
 	if len(task.Data) > 0 {
 		if err := common.Unmarshal(task.Data, &data); err != nil {
 			return nil, fmt.Errorf("task data is invalid")
+		}
+	}
+	if obj, ok := data.(map[string]any); ok {
+		if err := a.selectFactoryOutput(obj, task.GetUpstreamTaskID(), task.Action); err != nil {
+			return nil, err
 		}
 	}
 	producerVersion := ""
@@ -794,14 +771,23 @@ func taskArtifactContext(task *model.Task) (map[string]any, error) {
 			return nil, fmt.Errorf("plugin state is invalid")
 		}
 	}
-	return map[string]any{
+	if a.factory == "vertex-ai" {
+		body, _ := data.(map[string]any)
+		selection, _ := state.(map[string]any)
+		selectStoredVertexVideo(body, selection)
+	}
+	ctx := map[string]any{
 		"taskId":          task.TaskID,
 		"status":          string(task.Status),
 		"action":          task.Action,
 		"data":            data,
 		"state":           state,
 		"producerVersion": producerVersion,
-	}, nil
+	}
+	if a.factory == "kling" {
+		ctx["upstreamTaskId"] = task.GetUpstreamTaskID()
+	}
+	return ctx, nil
 }
 
 func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string) (map[string]any, error) {

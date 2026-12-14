@@ -56,6 +56,7 @@ services:
       ADTY_ALLOW_PG_NEWER: ${ADTY_ALLOW_PG_NEWER:-false}
       # 同域白标静态文档目录（优先读宿主机 ./data/docs 热覆盖，为空自动使用镜像内置 /app/docs VitePress 产物；设 off 强制关闭）
       ADTY_DOCS_DIR: ${ADTY_DOCS_DIR:-/data/docs}
+      ADTY_OFFICIAL_STATUS_HOSTS: ${ADTY_OFFICIAL_STATUS_HOSTS:-}
       # Telegram 出站总开关：本期暂缓，默认 0（禁用外部投递且不启动空转重试协程）；后续正式启用时改为 1 即可。
       ADTY_TELEGRAM_ALLOW_NETWORK: ${ADTY_TELEGRAM_ALLOW_NETWORK:-0}
       NODE_TYPE: ${NODE_TYPE:-master}

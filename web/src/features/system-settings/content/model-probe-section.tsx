@@ -16,15 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useIsMutating } from '@tanstack/react-query'
 import { Check, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -34,11 +39,15 @@ import {
   getAdminGroups,
   type AdminGroup,
 } from '@/features/groups/api'
-import {
-  triggerModelProbe,
-  MODEL_PROBE_STATUS_QUERY_KEY,
-  type ModelProbeResponseData,
+import type {
+  ModelProbeRequest,
+  ProbeTargetResult,
 } from '@/features/model-status/api'
+import {
+  officialReading,
+  useMonitorDeadlines,
+  type Expiry,
+} from '@/features/model-status/hooks/use-monitor-deadlines'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
@@ -47,29 +56,46 @@ import {
   type ContentLang,
 } from '@/lib/adty-lang'
 import { compareGroupNames } from '@/lib/group-name-order'
-import { handleServerError } from '@/lib/handle-server-error'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import { createIdempotencyKey } from '@/lib/idempotency'
+import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  useBatchUpdateOptions,
-  useUpdateOption,
-} from '../hooks/use-update-option'
+import { SettingsPageFormActions } from '../components/settings-page-context'
+import { useMonitorOptions } from '../hooks/use-monitor-options'
+import { usePaidProbe, type ProbeConfirmation } from '../hooks/use-paid-probe'
+import { getOptionValue } from '../hooks/use-system-options'
 import { ModelProbeConfigCard } from './model-probe-config-card'
+import { monitorDefaults } from './model-probe-defaults'
 import { ModelProbeGroupsEditor } from './model-probe-groups-editor'
 import {
+  monitorSchema,
+  monitorKey,
+  fetchMonitorOptions,
+  type MonitorSnapshot,
+  monitorUpdates,
+  monitorValues,
+  type MonitorValues,
+} from './model-probe-options'
+import { SourceList } from './model-probe-source-list'
+import {
+  fetchSources,
+  withDiagnostics,
+  canBindSource,
+  fetchStatistics,
+  sourceConfig,
+  sourcesKey,
+  statisticsKey,
+  type OfficialSource,
+  type SourceData,
+} from './model-probe-sources'
+import {
   buildEditableGroupFromAdmin,
-  buildModelProbeOptionEntries,
+  groupError,
+  serializeGroups,
   fetchAvailableProbeModels,
-  formatImageIntervalInput,
-  formatIntervalInput,
-  formatTimeoutInput,
   MAX_GROUPS,
   parseGroups,
-  summarizeProbeResult,
-  MODEL_PROBE_OPTION_KEYS,
-  validateProbeSettings,
+  rebaseSourceBindings,
   type EditableProbeGroup,
-  type ModelProbeSectionProps,
 } from './model-probe-types'
 
 interface AddProbeGroupDialogProps {
@@ -78,6 +104,9 @@ interface AddProbeGroupDialogProps {
   groupSearch: string
   onGroupSearchChange: (value: string) => void
   isLoading: boolean
+  modelsReady: boolean
+  onRetry: () => void
+  failed: boolean
   availableAdminGroups: AdminGroup[]
   hasUnaddedGroups: boolean
   modelsByGroup: Record<string, string[]>
@@ -90,7 +119,14 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
   const { t } = useTranslation()
 
   let groupDialogBody: ReactNode
-  if (props.isLoading) {
+  if (props.failed) {
+    groupDialogBody = (
+      <ErrorState
+        title={t('Failed to load group models')}
+        onRetry={props.onRetry}
+      />
+    )
+  } else if (props.isLoading) {
     groupDialogBody = <LoadingState message={t('Loading groups...')} />
   } else if (props.availableAdminGroups.length === 0) {
     groupDialogBody = (
@@ -109,11 +145,13 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
             const desc = pickContentText(adminGroup.descs, props.contentLang)
             const modelCount = (props.modelsByGroup[adminGroup.id] ?? []).length
             return (
-              <button
+              <Button
+                variant='outline'
                 key={adminGroup.id}
                 type='button'
+                disabled={!props.modelsReady || modelCount === 0}
                 onClick={() => props.onSelectAdminGroup(adminGroup)}
-                className='hover:bg-muted/60 border-border flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors'
+                className='hover:bg-muted/60 border-border flex h-auto w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors'
               >
                 <div className='min-w-0 flex-1'>
                   <div className='flex items-center gap-2'>
@@ -138,7 +176,7 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
                   </Badge>
                   <Check className='text-muted-foreground size-4 opacity-50' />
                 </div>
-              </button>
+              </Button>
             )
           })}
         </div>
@@ -152,7 +190,7 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
       onOpenChange={props.onOpenChange}
       title={t('Select Group')}
       description={t(
-        'Choose a system group to enable built-in channel health probing'
+        'Choose a group. Check the suggested official service before saving.'
       )}
       contentHeight='auto'
       bodyClassName='space-y-3'
@@ -163,6 +201,7 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
           <Input
             value={props.groupSearch}
             onChange={(e) => props.onGroupSearchChange(e.target.value)}
+            aria-label={t('Search system groups...')}
             placeholder={t('Search system groups...')}
             className='pl-8'
           />
@@ -172,6 +211,7 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
             type='button'
             variant='outline'
             size='sm'
+            disabled={!props.modelsReady}
             onClick={props.onAddAllGroups}
             className='shrink-0'
           >
@@ -186,81 +226,146 @@ function AddProbeGroupDialog(props: AddProbeGroupDialogProps) {
   )
 }
 
-export function ModelProbeSection(props: ModelProbeSectionProps) {
+const emptyDiagnostics: SourceData = {
+  sources: [],
+  groups: [],
+  allowedHosts: [],
+}
+
+export function ModelProbeSection() {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const { t } = useTranslation()
+  const [generation, setGeneration] = useState(0)
+  const options = useAuthQuery({
+    queryKey: monitorKey,
+    queryFn: fetchMonitorOptions,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  const sources = useAuthQuery({
+    queryKey: sourcesKey,
+    queryFn: fetchSources,
+    retry: false,
+  })
+  if (!options.data) {
+    if (options.isError) {
+      return (
+        <ErrorState
+          title={t('Failed to load settings')}
+          onRetry={() => {
+            void sources.refetch()
+            void options.refetch()
+          }}
+        />
+      )
+    }
+    return <LoadingState message={t('Loading monitoring settings...')} />
+  }
+  return (
+    <MonitorEditor
+      key={`${userId}-${generation}`}
+      diagnosticsAt={sources.dataUpdatedAt}
+      retryDiagnostics={() => void sources.refetch()}
+      diagnosticsFailed={sources.isError}
+      initial={options.data}
+      diagnostics={sources.isError ? undefined : sources.data}
+      refreshing={options.isFetching}
+      onReload={async () => {
+        const result = await options.refetch()
+        if (result.isSuccess) {
+          setGeneration((prev) => prev + 1)
+          void sources.refetch()
+        }
+      }}
+    />
+  )
+}
+
+function MonitorEditor(props: {
+  initial: MonitorSnapshot
+  diagnostics?: SourceData
+  diagnosticsAt: number
+  diagnosticsFailed: boolean
+  retryDiagnostics: () => void
+  refreshing: boolean
+  onReload: () => Promise<void>
+}) {
   const { t, i18n } = useTranslation()
   const contentLang = toContentLang(i18n.resolvedLanguage || i18n.language)
-  const queryClient = useQueryClient()
-  const updateOption = useUpdateOption()
-  const { updateBatch, isPending: saving } = useBatchUpdateOptions()
-
-  const [isEnabled, setIsEnabled] = useState(props.enabled)
-  const [intervalInput, setIntervalInput] = useState(() =>
-    formatIntervalInput(props.intervalMinutes)
+  const { save, snapshot, conflict, handleConflict, requireReload, saving } =
+    useMonitorOptions(props.initial)
+  const saved = useMemo(
+    () =>
+      monitorValues(
+        getOptionValue(
+          Object.entries(snapshot.values).map(([key, value]) => ({
+            key,
+            value,
+          })),
+          monitorDefaults
+        )
+      ),
+    [snapshot.values]
   )
-  const [imageIntervalInput, setImageIntervalInput] = useState(() =>
-    formatImageIntervalInput(props.imageIntervalMinutes)
+  const readSource = useMemo(
+    () => (source: OfficialSource, expired: Expiry) => {
+      const until =
+        source.validUntil ??
+        (source.lastCheckedAt
+          ? source.lastCheckedAt + saved.status_stale_minutes * 60
+          : undefined)
+      const status = source.lastError
+        ? 'unknown'
+        : officialReading(source.status, until, source.officialImpacts, expired)
+      return { ...source, status }
+    },
+    [saved.status_stale_minutes]
   )
-  const [timeoutInput, setTimeoutInput] = useState(() =>
-    formatTimeoutInput(props.timeoutSeconds)
+  const readings = useMonitorDeadlines(
+    props.diagnostics?.sources,
+    props.diagnosticsAt,
+    readSource
   )
-  const [groups, setGroups] = useState<EditableProbeGroup[]>(() =>
-    parseGroups(props.data)
+  const data = useMemo(
+    () =>
+      withDiagnostics(snapshot.sources, {
+        ...(props.diagnostics ?? emptyDiagnostics),
+        sources: readings,
+      }),
+    [snapshot.sources, props.diagnostics, readings]
   )
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
-  const [intervalDirty, setIntervalDirty] = useState(false)
-  const [imageIntervalDirty, setImageIntervalDirty] = useState(false)
-  const [timeoutDirty, setTimeoutDirty] = useState(false)
-  const [groupsDirty, setGroupsDirty] = useState(false)
-  const dirtyFlagsRef = useRef({
-    interval: false,
-    imageInterval: false,
-    timeout: false,
-    groups: false,
+  const form = useForm<MonitorValues>({
+    resolver: zodResolver(monitorSchema),
+    defaultValues: saved,
   })
-  dirtyFlagsRef.current = {
-    interval: intervalDirty,
-    imageInterval: imageIntervalDirty,
-    timeout: timeoutDirty,
-    groups: groupsDirty,
-  }
-  const [probingAll, setProbingAll] = useState(false)
-  const [probingGroupIds, setProbingGroupIds] = useState<
-    Record<string, boolean>
-  >({})
-
+  const baseline = useMemo(
+    () => parseGroups(snapshot.groups),
+    [snapshot.groups]
+  )
+  const [draft, setDraft] = useState<EditableProbeGroup[]>()
+  const groups = draft ?? baseline
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() =>
+    baseline[0] ? { [baseline[0].localId]: true } : {}
+  )
   const [showAddGroupDialog, setShowAddGroupDialog] = useState(false)
   const [groupSearch, setGroupSearch] = useState('')
-
-  useEffect(() => {
-    setIsEnabled(props.enabled)
-  }, [props.enabled])
-
-  useEffect(() => {
-    if (dirtyFlagsRef.current.interval) return
-    setIntervalInput(formatIntervalInput(props.intervalMinutes))
-  }, [props.intervalMinutes])
-
-  useEffect(() => {
-    if (dirtyFlagsRef.current.imageInterval) return
-    setImageIntervalInput(formatImageIntervalInput(props.imageIntervalMinutes))
-  }, [props.imageIntervalMinutes])
-
-  useEffect(() => {
-    if (dirtyFlagsRef.current.timeout) return
-    setTimeoutInput(formatTimeoutInput(props.timeoutSeconds))
-  }, [props.timeoutSeconds])
-
-  useEffect(() => {
-    if (dirtyFlagsRef.current.groups) return
-    const parsed = parseGroups(props.data)
-    setGroups(parsed)
-    setExpandedIds((prev) => {
-      if (Object.keys(prev).length > 0) return prev
-      const initial: Record<string, boolean> = {}
-      if (parsed[0]) initial[parsed[0].localId] = true
-      return initial
-    })
-  }, [props.data])
+  const [confirmation, setConfirmation] = useState<
+    { save: MonitorValues } | ProbeConfirmation
+  >()
+  const statistics = useAuthQuery({
+    queryKey: statisticsKey,
+    queryFn: fetchStatistics,
+    refetchOnMount: 'always',
+    retry: false,
+  })
+  const syncing = useIsMutating({ mutationKey: sourcesKey }) > 0
+  const probe = usePaidProbe(handleConflict)
+  const busy =
+    saving || syncing || probe.isPending || props.refreshing || conflict
+  const hasChanges =
+    !!draft || Object.keys(form.formState.dirtyFields).length > 0
+  useDraftNavigation(hasChanges)
 
   const adminGroupsQuery = useAuthQuery({
     queryKey: adminGroupsQueryKey,
@@ -271,6 +376,8 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
   const systemModelsQuery = useAuthQuery({
     queryKey: ['model-probe', 'available-models'],
     queryFn: fetchAvailableProbeModels,
+    // A conflict reload can switch the saved target and its assigned models.
+    refetchOnMount: 'always',
     staleTime: 60 * 1000,
   })
 
@@ -319,22 +426,26 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     })
   }, [contentLang, groupSearch, unaddedAdminGroups])
 
-  const hasChanges =
-    intervalDirty || imageIntervalDirty || timeoutDirty || groupsDirty
-  useDraftNavigation(hasChanges)
-
-  const handleToggleEnabled = async (checked: boolean) => {
-    try {
-      await updateOption.mutateAsync({
-        key: MODEL_PROBE_OPTION_KEYS.enabled,
-        value: checked,
-      })
-      setIsEnabled(checked)
-      void queryClient.invalidateQueries({
-        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
-      })
-    } catch {
-      // Handled by useUpdateOption onError.
+  const modelsReady =
+    systemModelsQuery.isSuccess &&
+    !systemModelsQuery.isFetching &&
+    adminGroupsQuery.isSuccess &&
+    !adminGroupsQuery.isFetching
+  const assigned = unaddedAdminGroups.filter(
+    (group) => systemModelsQuery.data?.[group.id]?.length
+  )
+  function suggestedBinding(id: string) {
+    const suggestion = data.suggestions?.[id]
+    if (
+      !suggestion ||
+      suggestion === 'vertex-gemini' ||
+      suggestion === 'azure-openai'
+    ) {
+      return
+    }
+    const source = data.sources.find((item) => item.id === suggestion)
+    if (source && !source.requiresRegion && canBindSource(source)) {
+      return suggestion
     }
   }
 
@@ -355,19 +466,21 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
 
   const handleSelectAdminGroup = (adminGroup: AdminGroup) => {
     const groupModels = systemModelsQuery.data?.[adminGroup.id] ?? []
+    if (!modelsReady || !groupModels.length) return
     const newGroup = buildEditableGroupFromAdmin(
       adminGroup,
       contentLang,
-      groupModels
+      groupModels,
+      0,
+      suggestedBinding(adminGroup.id)
     )
-    setGroups((prev) => [...prev, newGroup])
+    setDraft([...groups, newGroup])
     setExpandedIds((prev) => ({ ...prev, [newGroup.localId]: true }))
-    setGroupsDirty(true)
     setShowAddGroupDialog(false)
   }
 
   const handleAddAllGroups = () => {
-    if (unaddedAdminGroups.length === 0) return
+    if (!modelsReady || assigned.length === 0) return
     const remainingSlots = Math.max(0, MAX_GROUPS - groups.length)
     if (remainingSlots === 0) {
       toast.error(
@@ -377,21 +490,21 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
       )
       return
     }
-    const batch = unaddedAdminGroups
+    const batch = assigned
       .slice(0, remainingSlots)
       .map((adminGroup, idx) =>
         buildEditableGroupFromAdmin(
           adminGroup,
           contentLang,
           systemModelsQuery.data?.[adminGroup.id] ?? [],
-          idx
+          idx,
+          suggestedBinding(adminGroup.id)
         )
       )
-    setGroups((prev) => [...prev, ...batch])
+    setDraft([...groups, ...batch])
     if (batch[0]) {
       setExpandedIds((prev) => ({ ...prev, [batch[0].localId]: true }))
     }
-    setGroupsDirty(true)
     setShowAddGroupDialog(false)
     toast.success(
       t('Added {{count}} groups. Click Save Settings to apply.', {
@@ -400,203 +513,396 @@ export function ModelProbeSection(props: ModelProbeSectionProps) {
     )
   }
 
-  const handleUpdateGroup = (next: EditableProbeGroup) => {
-    setGroups((prev) =>
-      prev.map((item) => (item.localId === next.localId ? next : item))
-    )
-    setGroupsDirty(true)
-  }
-
-  const handleDeleteGroup = (localId: string) => {
-    setGroups((prev) => prev.filter((item) => item.localId !== localId))
-    setGroupsDirty(true)
-  }
-
-  const showProbeSummaryToast = (data: ModelProbeResponseData | undefined) => {
-    const summary = summarizeProbeResult(data)
-    if (summary.hasCounts) {
-      toast.success(
-        t('Probe finished: {{probed}} checked, {{up}} up, {{down}} down', {
-          probed: summary.probed,
-          up: summary.up,
-          down: summary.down,
-        })
+  const modelsByGroup = systemModelsQuery.data ?? {}
+  const enabled = saved.uptime_kuma_enabled && saved.active_probe_enabled
+  const canProbe =
+    !probe.receipt &&
+    enabled &&
+    !!snapshot.version &&
+    systemModelsQuery.isSuccess &&
+    !systemModelsQuery.isFetching
+  const savedTargets = baseline.filter(
+    (group) =>
+      group.enabled && group.monitorMode === 'active' && group.probeModel
+  )
+  const allTargetsReady =
+    savedTargets.length > 0 &&
+    savedTargets.every((group) =>
+      modelsByGroup[group.groupId || group.categoryName]?.includes(
+        group.probeModel
       )
+    )
+  function confirmProbe(probe: ModelProbeRequest) {
+    setConfirmation({ probe, idempotencyKey: createIdempotencyKey() })
+  }
+  function confirmGroupProbe(group: EditableProbeGroup) {
+    const target = savedTargets.find((item) => item.localId === group.localId)
+    if (!canProbe || hasChanges || !target?.groupId || !target.probeModel) {
       return
     }
-    toast.success(t('Model connectivity probe completed'))
+    confirmProbe({
+      expected_version: snapshot.version,
+      group_id: target.groupId,
+      model: target.probeModel,
+    })
   }
-
-  const handleProbeNow = async () => {
-    if (hasChanges) return
-    setProbingAll(true)
-    try {
-      const res = requireServerSuccess(await triggerModelProbe())
-      showProbeSummaryToast(res.data)
-      void queryClient.invalidateQueries({
-        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
-      })
-    } catch (error) {
-      handleServerError(error, t('Failed to run connectivity probe'))
-    } finally {
-      setProbingAll(false)
-    }
+  let confirmationText = t(
+    'Scheduled probes send real model requests and may incur charges, including image generation. Save these settings?'
+  )
+  if (confirmation && 'probe' in confirmation) {
+    const request = confirmation.probe
+    confirmationText = request.all
+      ? t(
+          'Probe all enabled active groups now? Each request may incur charges.'
+        )
+      : t(
+          'Probe {{model}} in group {{group}} only? This request may incur charges.',
+          {
+            model: request.model,
+            group: request.group_id,
+          }
+        )
   }
+  const referenced = new Set(
+    [...baseline, ...groups].map((group) => group.sourceId).filter(Boolean)
+  )
 
-  const handleProbeGroup = async (group: EditableProbeGroup) => {
-    if (hasChanges) return
-    const groupId = group.groupId.trim()
-    if (!groupId) return
-    setProbingGroupIds((prev) => ({ ...prev, [group.localId]: true }))
-    try {
-      const res = requireServerSuccess(
-        await triggerModelProbe({ group_id: groupId })
+  async function saveSources(sources: OfficialSource[]) {
+    const next = await save({
+      'console_setting.official_status_sources': JSON.stringify(
+        sources.map(sourceConfig)
+      ),
+    })
+    if (!next) return false
+    if (draft) {
+      const merged = rebaseSourceBindings(
+        baseline,
+        draft,
+        parseGroups(next.groups),
+        next.sources
       )
-      showProbeSummaryToast(res.data)
-      void queryClient.invalidateQueries({
-        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
-      })
-    } catch (error) {
-      handleServerError(error, t('Failed to run connectivity probe'))
-    } finally {
-      setProbingGroupIds((prev) => ({ ...prev, [group.localId]: false }))
+      if (merged) setDraft(merged)
+      else requireReload()
+    }
+    return true
+  }
+
+  async function saveSettings(values: MonitorValues) {
+    const payload = draft && serializeGroups(draft, groupDisplayNames)
+    if (await save(monitorUpdates(values, saved, JSON.stringify(payload)))) {
+      form.reset(values)
+      setDraft(undefined)
     }
   }
 
-  const handleSaveAll = async () => {
-    if (groupsDirty && systemModelsQuery.data) {
-      const stale = groups.find((group) => {
-        const groupKey = group.groupId || group.categoryName.trim()
-        return (
-          group.probeModel &&
-          !systemModelsQuery.data?.[groupKey]?.includes(group.probeModel)
-        )
-      })
-      if (stale) {
+  const submit = form.handleSubmit(async (values) => {
+    if (busy || !hasChanges) return
+    if (draft) {
+      if (groups.length > MAX_GROUPS) {
         toast.error(
-          t(
-            'The selected model is no longer supported by this group. Select another model to resume probing.'
-          )
+          t('Monitored groups cannot exceed {{count}} entries', {
+            count: MAX_GROUPS,
+          })
         )
-        setExpandedIds((current) => ({ ...current, [stale.localId]: true }))
         return
       }
+      for (const group of sortedProbeGroups) {
+        const error = groupError(
+          group,
+          sortedProbeGroups,
+          data.sources,
+          systemModelsQuery.isSuccess ? systemModelsQuery.data : undefined,
+          t,
+          baseline
+        )
+        if (error) {
+          setExpandedIds((prev) => ({ ...prev, [group.localId]: true }))
+          toast.error(error)
+          return
+        }
+      }
     }
-    const {
-      error: validationError,
-      interval,
-      imageInterval,
-      timeout,
-    } = validateProbeSettings({
-      intervalInput,
-      imageIntervalInput,
-      timeoutInput,
-      groups,
-      t,
-    })
-    if (validationError) {
-      toast.error(validationError)
+    const willRun =
+      values.uptime_kuma_enabled &&
+      values.active_probe_enabled &&
+      groups.some((g) => g.enabled && g.monitorMode === 'active')
+    if (
+      (values.active_probe_enabled && !saved.active_probe_enabled) ||
+      (willRun &&
+        (!enabled ||
+          !!draft ||
+          values.model_probe_interval_minutes !==
+            saved.model_probe_interval_minutes ||
+          values.image_probe_interval_minutes !==
+            saved.image_probe_interval_minutes))
+    ) {
+      setConfirmation({ save: values })
       return
     }
-    const entries = buildModelProbeOptionEntries({
-      intervalDirty,
-      imageIntervalDirty,
-      timeoutDirty,
-      groupsDirty,
-      interval,
-      imageInterval,
-      timeout,
-      groups,
-      groupDisplayNames,
-    })
-    const { savedKeys } = await updateBatch(entries, {
-      notifyNoChanges: true,
-      errorMessage: t('Failed to save model probe settings'),
-      onItemSaved: (entry) => {
-        if (entry.key === MODEL_PROBE_OPTION_KEYS.intervalMinutes) {
-          setIntervalDirty(false)
-        } else if (entry.key === MODEL_PROBE_OPTION_KEYS.imageIntervalMinutes) {
-          setImageIntervalDirty(false)
-        } else if (entry.key === MODEL_PROBE_OPTION_KEYS.timeoutSeconds) {
-          setTimeoutDirty(false)
-        } else if (entry.key === MODEL_PROBE_OPTION_KEYS.groups) {
-          setGroupsDirty(false)
-        }
-      },
-    })
-    if (savedKeys.length > 0) {
-      void queryClient.invalidateQueries({
-        queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
-      })
-    }
-  }
-
-  const modelsByGroup = systemModelsQuery.data ?? {}
+    await saveSettings(values)
+  })
 
   return (
-    <div className='flex min-w-0 flex-col gap-8'>
-      <ModelProbeConfigCard
-        isEnabled={isEnabled}
-        onToggleEnabled={(checked) => void handleToggleEnabled(checked)}
-        intervalInput={intervalInput}
-        onIntervalChange={(value) => {
-          setIntervalInput(value)
-          setIntervalDirty(true)
+    <>
+      {conflict && (
+        <MonitorConflict busy={props.refreshing} onReload={props.onReload} />
+      )}
+      <SettingsPageFormActions
+        onSave={() => void submit()}
+        saveLabel='Save Settings'
+        onReset={() => {
+          form.reset(saved)
+          setDraft(undefined)
         }}
-        imageIntervalInput={imageIntervalInput}
-        onImageIntervalChange={(value) => {
-          setImageIntervalInput(value)
-          setImageIntervalDirty(true)
-        }}
-        timeoutInput={timeoutInput}
-        onTimeoutChange={(value) => {
-          setTimeoutInput(value)
-          setTimeoutDirty(true)
-        }}
-        hasChanges={hasChanges}
-        saving={saving}
-        isUpdatingToggle={updateOption.isPending}
-        probingAll={probingAll}
-        onSaveAll={() => void handleSaveAll()}
-        onProbeNow={() => void handleProbeNow()}
+        isResetDisabled={!hasChanges || busy}
+        isSaveDisabled={!hasChanges || busy}
+        isSaving={saving}
       />
-
-      <ModelProbeGroupsEditor
-        groups={sortedProbeGroups}
-        groupDisplayNames={groupDisplayNames}
-        expandedIds={expandedIds}
-        modelsLoaded={systemModelsQuery.isSuccess}
-        modelsByGroup={modelsByGroup}
-        probingAll={probingAll}
-        probingGroupIds={probingGroupIds}
-        hasChanges={hasChanges}
-        hasUnaddedGroups={unaddedAdminGroups.length > 0}
-        onOpenAddGroup={handleOpenAddGroup}
-        onAddAllGroups={handleAddAllGroups}
-        onToggleExpand={(localId) =>
-          setExpandedIds((prev) => ({
-            ...prev,
-            [localId]: !prev[localId],
-          }))
+      {probe.receipt?.results && (
+        <PartialProbeReport
+          results={probe.receipt.results}
+          onReviewed={probe.reviewed}
+        />
+      )}
+      {probe.receipt && !probe.receipt.results && !probe.isPending && (
+        <Alert>
+          <AlertTitle>{t('Paid probe result unknown')}</AlertTitle>
+          <AlertDescription className='flex min-w-0 flex-col gap-2'>
+            <span className='text-foreground font-mono wrap-anywhere'>
+              {probe.receipt.probe.all
+                ? t('All enabled active groups at confirmation')
+                : `${probe.receipt.probe.group_id} / ${probe.receipt.probe.model}`}
+            </span>
+            <span>
+              {t(
+                'Retry with the original confirmation to retrieve the result. If the first request never arrived, this may start a paid probe.'
+              )}
+            </span>
+            <div className='flex flex-wrap gap-2'>
+              <Button size='sm' disabled={busy} onClick={probe.retry}>
+                {t('Retry original request')}
+              </Button>
+              <Button size='sm' variant='outline' onClick={probe.reviewed}>
+                {t('I have verified delivery separately')}
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+      <fieldset disabled={busy} className='flex min-w-0 flex-col gap-4'>
+        <ModelProbeConfigCard
+          form={form}
+          busy={busy}
+          probing={probe.isPending}
+          canProbe={canProbe && allTargetsReady}
+          hasChanges={hasChanges}
+          onProbeNow={() =>
+            confirmProbe({ expected_version: snapshot.version, all: true })
+          }
+        />
+        {props.diagnosticsFailed && (
+          <ErrorState
+            className='min-h-0'
+            title={t('Failed to load monitoring sources')}
+            onRetry={props.retryDiagnostics}
+          />
+        )}
+        <SourceList
+          data={data}
+          conflict={
+            conflict ? (
+              <MonitorConflict
+                busy={props.refreshing}
+                onReload={props.onReload}
+              />
+            ) : undefined
+          }
+          referenced={referenced}
+          busy={busy}
+          diagnosticsAvailable={!!props.diagnostics}
+          syncEnabled={
+            saved.uptime_kuma_enabled && saved.official_status_enabled
+          }
+          save={saveSources}
+        />
+        {statistics.isError && (
+          <ErrorState
+            className='min-h-0'
+            title={t('Traffic statistics unavailable')}
+            onRetry={() => void statistics.refetch()}
+          />
+        )}
+        <ModelProbeGroupsEditor
+          groups={sortedProbeGroups}
+          sources={data.sources}
+          statistics={
+            statistics.isSuccess && !statistics.isFetching
+              ? statistics.data
+              : []
+          }
+          baseline={baseline}
+          suggestions={data.suggestions}
+          modelsReady={modelsReady}
+          activeEnabled={enabled}
+          groupDisplayNames={groupDisplayNames}
+          expandedIds={expandedIds}
+          modelsLoaded={systemModelsQuery.isSuccess}
+          modelsByGroup={modelsByGroup}
+          probing={probe.isPending}
+          canProbe={canProbe}
+          hasChanges={hasChanges}
+          hasUnaddedGroups={
+            unaddedAdminGroups.length > 0 &&
+            (!modelsReady || assigned.length > 0)
+          }
+          onOpenAddGroup={handleOpenAddGroup}
+          onAddAllGroups={handleAddAllGroups}
+          onToggleExpand={(localId) =>
+            setExpandedIds((prev) => ({ ...prev, [localId]: !prev[localId] }))
+          }
+          onUpdateGroup={(next) =>
+            setDraft(
+              groups.map((item) =>
+                item.localId === next.localId ? next : item
+              )
+            )
+          }
+          onDeleteGroup={(id) =>
+            setDraft(groups.filter((item) => item.localId !== id))
+          }
+          onProbeGroup={confirmGroupProbe}
+        />
+      </fieldset>
+      <ConfirmDialog
+        open={!!confirmation}
+        onOpenChange={(open) => {
+          if (!open) setConfirmation(undefined)
+        }}
+        disabled={busy}
+        title={t('Confirm paid probes')}
+        desc={confirmationText}
+        confirmText={
+          confirmation && 'save' in confirmation
+            ? t('Confirm and save')
+            : t('Run paid probe')
         }
-        onUpdateGroup={handleUpdateGroup}
-        onDeleteGroup={handleDeleteGroup}
-        onProbeGroup={(group) => void handleProbeGroup(group)}
+        handleConfirm={() => {
+          if (!confirmation || busy) return
+          setConfirmation(undefined)
+          if ('save' in confirmation) void saveSettings(confirmation.save)
+          else probe.run(confirmation)
+        }}
       />
-
       <AddProbeGroupDialog
         open={showAddGroupDialog}
         onOpenChange={setShowAddGroupDialog}
         groupSearch={groupSearch}
         onGroupSearchChange={setGroupSearch}
-        isLoading={adminGroupsQuery.isLoading}
+        isLoading={!modelsReady}
+        failed={adminGroupsQuery.isError || systemModelsQuery.isError}
+        modelsReady={modelsReady}
+        onRetry={() => {
+          void adminGroupsQuery.refetch()
+          void systemModelsQuery.refetch()
+        }}
         availableAdminGroups={availableAdminGroups}
-        hasUnaddedGroups={unaddedAdminGroups.length > 0}
+        hasUnaddedGroups={
+          unaddedAdminGroups.length > 0 && (!modelsReady || assigned.length > 0)
+        }
         modelsByGroup={modelsByGroup}
         contentLang={contentLang}
         onSelectAdminGroup={handleSelectAdminGroup}
         onAddAllGroups={handleAddAllGroups}
       />
-    </div>
+    </>
+  )
+}
+
+function PartialProbeReport(props: {
+  results: ProbeTargetResult[]
+  onReviewed: () => void
+}) {
+  const { t } = useTranslation()
+  const report = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    report.current?.focus()
+  }, [])
+  const labels = {
+    up: t('Sent · Healthy'),
+    down: t('Sent · Abnormal'),
+    skipped: t('Not sent'),
+    unconfirmed: t('Unconfirmed'),
+  }
+  return (
+    <Alert
+      ref={report}
+      tabIndex={-1}
+      className='focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none'
+    >
+      <AlertTitle>{t('Paid probe run partially completed')}</AlertTitle>
+      <AlertDescription className='min-w-0 space-y-2'>
+        <span>
+          {t(
+            'Repeating the batch may incur duplicate charges. Only retry targets confirmed as not sent.'
+          )}
+        </span>
+        {props.results.length > 0 && (
+          <ul className='divide-border divide-y'>
+            {props.results.map((target) => (
+              <li
+                key={`${target.groupId}:${target.model}`}
+                className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5'
+              >
+                <span className='text-foreground min-w-0 font-mono wrap-anywhere'>
+                  {target.groupId} / {target.model}
+                </span>
+                <Badge
+                  variant={
+                    target.status === 'unconfirmed' ? 'warning' : 'outline'
+                  }
+                >
+                  {target.sent && target.status === 'unconfirmed'
+                    ? t('Sent · Result unconfirmed')
+                    : labels[target.status]}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          onClick={props.onReviewed}
+        >
+          {t('I have reviewed the results')}
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function MonitorConflict(props: {
+  busy: boolean
+  onReload: () => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <Alert variant='destructive'>
+      <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+        {t(
+          'Monitoring settings changed. Reloading discards all unsaved monitoring changes.'
+        )}
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          disabled={props.busy}
+          onClick={() => void props.onReload()}
+        >
+          {t('Reload monitoring settings')}
+        </Button>
+      </AlertDescription>
+    </Alert>
   )
 }

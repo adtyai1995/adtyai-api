@@ -662,30 +662,6 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, valErr)
 			return
 		}
-	case "console_setting.uptime_kuma_groups":
-		err = console_setting.ValidateConsoleSettings(option.Value.(string), "UptimeKumaGroups")
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "console_setting.model_probe_interval_minutes":
-		err = console_setting.ValidateModelProbeIntervalMinutes(option.Value.(string))
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "console_setting.image_probe_interval_minutes":
-		err = console_setting.ValidateImageProbeIntervalMinutes(option.Value.(string))
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "console_setting.model_probe_timeout_seconds":
-		err = console_setting.ValidateModelProbeTimeoutSeconds(option.Value.(string))
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
 	}
 	valueStr := option.Value.(string)
 	if err := adty_setting.ValidateEpaySettingOption(option.Key, valueStr); err != nil {
@@ -841,14 +817,6 @@ func UpdateOption(c *gin.Context) {
 	}
 	if option.Key == "ServerAddress" || option.Key == "adty_site_setting.api_base_url" {
 		service.InvalidateAdtySiteCache()
-	}
-	switch option.Key {
-	case "console_setting.uptime_kuma_enabled",
-		"console_setting.uptime_kuma_groups",
-		"console_setting.model_probe_interval_minutes",
-		"console_setting.image_probe_interval_minutes",
-		"console_setting.model_probe_timeout_seconds":
-		InvalidateUptimeStatusCache()
 	}
 	deliverCommittedAudits(c, []model.AuditLog{auditEvent})
 	response := gin.H{"success": true, "message": ""}

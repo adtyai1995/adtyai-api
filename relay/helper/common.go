@@ -435,6 +435,26 @@ func ObjectData(c *gin.Context, object any) error {
 	return StringData(c, string(jsonData))
 }
 
+// WriteStreamError closes a committed SSE response without appending a second HTTP body.
+func WriteStreamError(c *gin.Context, format types.RelayFormat, err *types.NewAPIError) {
+	urls := common.UpstreamAddresses(c)
+	switch format {
+	case types.RelayFormatClaude:
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: err.ToClaudeError(urls...)})
+	case types.RelayFormatOpenAIResponses:
+		e := err.ToOpenAIError(urls...)
+		data, _ := common.Marshal(gin.H{"type": "error", "code": e.Code, "message": e.Message, "param": e.Param})
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(data))
+	default:
+		_ = ObjectData(c, gin.H{"error": err.ToOpenAIError(urls...)})
+		Done(c)
+	}
+}
+
+func EmptyResponse() *types.NewAPIError {
+	return types.NewOpenAIError(errors.New("upstream returned no generated output"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
+}
+
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
 }

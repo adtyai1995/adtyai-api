@@ -21,32 +21,37 @@ import type { TFunction } from 'i18next'
 import type { AdminGroup } from '@/features/groups/api'
 import type {
   ModelProbeGroupConfig,
-  ModelProbePlatform,
   ModelProbeResponseData,
   ModelProbeType,
 } from '@/features/model-status/api'
-import { isKnownPlatform } from '@/features/model-status/lib/channel-status'
 import { pickContentText, type ContentLang } from '@/lib/adty-lang'
 import { api, type ApiResponse } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import {
+  monitorSlug,
+  missingRegion,
+  type OfficialSource,
+} from './model-probe-sources'
+
 export interface EditableProbeGroup {
   localId: string
+  implicitId?: boolean
+  autoSource?: boolean
+  legacy?: Pick<
+    ModelProbeGroupConfig,
+    'url' | 'slug' | 'monitorMap' | 'models' | 'probeModel'
+  >
   groupId: string
   categoryName: string
-  platform: ModelProbePlatform | ''
+  platform: string
+  monitorMode: NonNullable<ModelProbeGroupConfig['monitorMode']>
+  sourceId: string
+  trafficScope: NonNullable<ModelProbeGroupConfig['trafficScope']>
   probeType: ModelProbeType | ''
   probeModel: string
   enabled: boolean
   description: string
-}
-
-export interface ModelProbeSectionProps {
-  enabled: boolean
-  intervalMinutes: number
-  imageIntervalMinutes: number
-  timeoutSeconds: number
-  data: string
 }
 
 export interface ProbeResultSummary {
@@ -56,115 +61,21 @@ export interface ProbeResultSummary {
   hasCounts: boolean
 }
 
-export interface ProbeValidationResult {
-  error: string | null
-  interval: number
-  imageInterval: number
-  timeout: number
-}
-
 export const MAX_GROUPS = 50
-const DEFAULT_INTERVAL_MINUTES = 10
-export const MIN_INTERVAL_MINUTES = 1
-export const MAX_INTERVAL_MINUTES = 60
-const DEFAULT_IMAGE_INTERVAL_MINUTES = 60
-export const MIN_IMAGE_INTERVAL_MINUTES = 15
-export const MAX_IMAGE_INTERVAL_MINUTES = 360
-const DEFAULT_TIMEOUT_SECONDS = 15
-export const MIN_TIMEOUT_SECONDS = 5
-export const MAX_TIMEOUT_SECONDS = 60
 
-export const MODEL_PROBE_OPTION_KEYS = {
-  enabled: 'console_setting.uptime_kuma_enabled',
-  intervalMinutes: 'console_setting.model_probe_interval_minutes',
-  imageIntervalMinutes: 'console_setting.image_probe_interval_minutes',
-  timeoutSeconds: 'console_setting.model_probe_timeout_seconds',
-  groups: 'console_setting.uptime_kuma_groups',
-} as const
-
-function clampInteger(
-  value: number | undefined,
-  fallback: number,
-  min: number,
-  max: number
-): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  const rounded = Math.round(value)
-  if (rounded < min || rounded > max) return fallback
-  return rounded
+export function usesSource(mode: EditableProbeGroup['monitorMode']) {
+  return mode === 'official' || mode === 'hybrid'
 }
 
-export function formatIntervalInput(value: number | undefined): string {
-  return String(
-    clampInteger(
-      value,
-      DEFAULT_INTERVAL_MINUTES,
-      MIN_INTERVAL_MINUTES,
-      MAX_INTERVAL_MINUTES
-    )
+export function usesTraffic(mode: EditableProbeGroup['monitorMode']) {
+  return mode === 'traffic' || mode === 'hybrid'
+}
+
+export function needsModel(group: EditableProbeGroup) {
+  return (
+    group.monitorMode === 'active' ||
+    (usesTraffic(group.monitorMode) && group.trafficScope === 'model')
   )
-}
-
-export function formatImageIntervalInput(value: number | undefined): string {
-  return String(
-    clampInteger(
-      value,
-      DEFAULT_IMAGE_INTERVAL_MINUTES,
-      MIN_IMAGE_INTERVAL_MINUTES,
-      MAX_IMAGE_INTERVAL_MINUTES
-    )
-  )
-}
-
-export function formatTimeoutInput(value: number | undefined): string {
-  return String(
-    clampInteger(
-      value,
-      DEFAULT_TIMEOUT_SECONDS,
-      MIN_TIMEOUT_SECONDS,
-      MAX_TIMEOUT_SECONDS
-    )
-  )
-}
-
-export function buildModelProbeOptionEntries(params: {
-  intervalDirty: boolean
-  imageIntervalDirty: boolean
-  timeoutDirty: boolean
-  groupsDirty: boolean
-  interval: number
-  imageInterval: number
-  timeout: number
-  groups: EditableProbeGroup[]
-  groupDisplayNames: Map<string, string>
-}): Array<{ key: string; value: number | string }> {
-  const entries: Array<{ key: string; value: number | string }> = []
-  if (params.intervalDirty) {
-    entries.push({
-      key: MODEL_PROBE_OPTION_KEYS.intervalMinutes,
-      value: params.interval,
-    })
-  }
-  if (params.imageIntervalDirty) {
-    entries.push({
-      key: MODEL_PROBE_OPTION_KEYS.imageIntervalMinutes,
-      value: params.imageInterval,
-    })
-  }
-  if (params.timeoutDirty) {
-    entries.push({
-      key: MODEL_PROBE_OPTION_KEYS.timeoutSeconds,
-      value: params.timeout,
-    })
-  }
-  if (params.groupsDirty) {
-    const serialized = serializeGroups(params.groups, params.groupDisplayNames)
-    entries.push({
-      key: MODEL_PROBE_OPTION_KEYS.groups,
-      value: JSON.stringify(serialized),
-    })
-  }
-  return entries
 }
 
 export function parseProbeType(value: unknown): ModelProbeType | '' {
@@ -172,13 +83,16 @@ export function parseProbeType(value: unknown): ModelProbeType | '' {
   return ''
 }
 
-export function parseGroups(raw: string): EditableProbeGroup[] {
+export function parseGroups(
+  raw: string | ModelProbeGroupConfig[]
+): EditableProbeGroup[] {
   try {
-    const parsed: unknown = JSON.parse(raw || '[]')
+    const parsed: unknown =
+      typeof raw === 'string' ? JSON.parse(raw || '[]') : raw
     if (!Array.isArray(parsed)) return []
     return parsed
       .filter(
-        (item): item is Record<string, unknown> =>
+        (item): item is ModelProbeGroupConfig =>
           typeof item === 'object' && item !== null
       )
       .map((item, idx) => {
@@ -193,13 +107,34 @@ export function parseGroups(raw: string): EditableProbeGroup[] {
         const probeModel = explicitProbeModel || legacyModels[0] || ''
 
         return {
+          legacy: {
+            url: item.url,
+            slug: item.slug,
+            monitorMap: item.monitorMap,
+            models: legacyModels,
+            probeModel,
+          },
           localId: `group-${idx}-${String(item.groupId ?? item.categoryName ?? idx)}`,
-          groupId: typeof item.groupId === 'string' ? item.groupId.trim() : '',
+          groupId: item.groupId?.trim() || item.categoryName?.trim() || '',
+          implicitId: !item.groupId?.trim(),
           categoryName:
             typeof item.categoryName === 'string'
               ? item.categoryName.trim()
               : '',
-          platform: isKnownPlatform(item.platform) ? item.platform : '',
+          platform:
+            typeof item.platform === 'string' ? item.platform.trim() : '',
+          monitorMode:
+            item.monitorMode === 'active' ||
+            item.monitorMode === 'official' ||
+            item.monitorMode === 'hybrid'
+              ? item.monitorMode
+              : 'traffic',
+          sourceId:
+            typeof item.sourceId === 'string' ? item.sourceId.trim() : '',
+          trafficScope:
+            item.trafficScope === 'group' || (!item.trafficScope && !probeModel)
+              ? 'group'
+              : 'model',
           probeType: parseProbeType(item.probeType),
           probeModel,
           enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
@@ -212,7 +147,87 @@ export function parseGroups(raw: string): EditableProbeGroup[] {
   }
 }
 
-function serializeGroups(
+// Saving only sources can change an inferred legacy binding. Keep local edits
+// to other fields, but never combine two different edits to the same binding.
+export function rebaseSourceBindings(
+  baseline: EditableProbeGroup[],
+  draft: EditableProbeGroup[],
+  saved: EditableProbeGroup[],
+  sources: OfficialSource[]
+): EditableProbeGroup[] | undefined {
+  if (baseline.length !== saved.length) return
+  const merged = draft.map((group) => {
+    if (
+      !group.autoSource ||
+      sources.some(
+        (source) =>
+          source.id === group.sourceId && source.enabled && source.presetMatch
+      )
+    ) {
+      return group
+    }
+    return {
+      ...group,
+      monitorMode: 'traffic' as const,
+      sourceId: '',
+      autoSource: false,
+    }
+  })
+  for (const previous of baseline) {
+    const next = saved.find((group) => group.groupId === previous.groupId)
+    if (!next) return
+    const pos = merged.findIndex((group) => group.groupId === previous.groupId)
+    if (pos < 0) continue // Deleted in the draft.
+    const edited = merged[pos]
+    if (edited === previous) {
+      merged[pos] = next
+      continue
+    }
+    const changed =
+      next.monitorMode !== previous.monitorMode ||
+      next.sourceId !== previous.sourceId
+    if (!changed) continue
+    if (
+      edited.monitorMode === previous.monitorMode &&
+      edited.sourceId === previous.sourceId
+    ) {
+      merged[pos] = {
+        ...edited,
+        monitorMode: next.monitorMode,
+        sourceId: next.sourceId,
+        autoSource: false,
+      }
+    } else if (
+      edited.monitorMode !== next.monitorMode ||
+      edited.sourceId !== next.sourceId
+    ) {
+      return
+    }
+  }
+  return merged
+}
+
+// The server falls back to models[0]. Replacing or clearing the primary
+// replaces the old list, otherwise validate exactly what we will send.
+function configuredModels(group: EditableProbeGroup): string[] {
+  const primary = group.probeModel.trim()
+  if (!primary) return []
+  if (group.legacy?.models?.length && primary === group.legacy.probeModel) {
+    return group.legacy.models
+  }
+  return [primary]
+}
+
+export function unassignedSecondaryModels(
+  group: EditableProbeGroup,
+  assigned: string[]
+) {
+  return configuredModels(group).filter(
+    (model) => model !== group.probeModel && !assigned.includes(model)
+  )
+}
+
+export function serializeGroups(
   groups: EditableProbeGroup[],
   groupDisplayNames: Map<string, string>
 ): ModelProbeGroupConfig[] {
@@ -223,16 +238,26 @@ function serializeGroups(
       (trimmedGroupId ? groupDisplayNames.get(trimmedGroupId) : undefined) ||
       trimmedGroupId
     const categoryName = group.categoryName.trim() || fallbackName
+    const { url, slug, monitorMap } = group.legacy ?? {}
     const payload: ModelProbeGroupConfig = {
+      url,
+      slug,
+      monitorMap,
       categoryName,
       enabled: group.enabled,
-      models: trimmedProbeModel ? [trimmedProbeModel] : [],
+      monitorMode: group.monitorMode,
+      trafficScope: group.trafficScope,
+      models: configuredModels(group),
     }
-    if (trimmedGroupId) {
+    if (
+      trimmedGroupId &&
+      (!group.implicitId || categoryName !== trimmedGroupId)
+    ) {
       payload.groupId = trimmedGroupId
     }
-    if (group.platform) {
-      payload.platform = group.platform
+    if (usesSource(group.monitorMode)) payload.sourceId = group.sourceId
+    if (group.platform.trim()) {
+      payload.platform = group.platform.trim().toLowerCase()
     }
     if (group.probeType) {
       payload.probeType = group.probeType
@@ -274,7 +299,12 @@ export function summarizeProbeResult(
     let up = 0
     let down = 0
     for (const group of data.results) {
-      if (group.models && group.models.length > 0) {
+      if ('sent' in group) {
+        if (!group.sent) continue
+        probed++
+        if (group.status === 'up') up++
+        if (group.status === 'down') down++
+      } else if (group.models && group.models.length > 0) {
         for (const item of group.models) {
           probed++
           if (item.status === 1) up++
@@ -295,7 +325,8 @@ export function buildEditableGroupFromAdmin(
   adminGroup: AdminGroup,
   contentLang: ContentLang,
   groupModels: string[],
-  indexOffset = 0
+  indexOffset = 0,
+  suggestedSource?: string
 ): EditableProbeGroup {
   const displayName =
     pickContentText(adminGroup.names, contentLang) || adminGroup.id
@@ -305,6 +336,10 @@ export function buildEditableGroupFromAdmin(
     groupId: adminGroup.id,
     categoryName: displayName.slice(0, 50),
     platform: '',
+    monitorMode: suggestedSource ? 'hybrid' : 'traffic',
+    sourceId: suggestedSource ?? '',
+    autoSource: !!suggestedSource,
+    trafficScope: groupModels.length ? 'model' : 'group',
     probeType: '',
     probeModel: groupModels[0] ?? '',
     enabled: true,
@@ -334,108 +369,65 @@ export async function fetchAvailableProbeModels(): Promise<
   return requireServerSuccess(res.data).data
 }
 
-export function validateProbeSettings(params: {
-  intervalInput: string
-  imageIntervalInput: string
-  timeoutInput: string
-  groups: EditableProbeGroup[]
-  t: TFunction
-}): ProbeValidationResult {
-  const { intervalInput, imageIntervalInput, timeoutInput, groups, t } = params
-  const parsedInterval = Number(intervalInput.trim())
+export function groupError(
+  group: EditableProbeGroup,
+  groups: EditableProbeGroup[],
+  sources: OfficialSource[],
+  modelsByGroup: Record<string, string[]> | undefined,
+  t: TFunction,
+  baseline: EditableProbeGroup[] = []
+): string | undefined {
+  const index = groups.indexOf(group) + 1
   if (
-    !Number.isInteger(parsedInterval) ||
-    parsedInterval < MIN_INTERVAL_MINUTES ||
-    parsedInterval > MAX_INTERVAL_MINUTES
+    group.platform.trim() &&
+    !monitorSlug.test(group.platform.trim().toLowerCase())
   ) {
-    return {
-      error: t(
-        'Probe interval must be a whole number between {{min}} and {{max}} minutes',
-        { min: MIN_INTERVAL_MINUTES, max: MAX_INTERVAL_MINUTES }
-      ),
-      interval: DEFAULT_INTERVAL_MINUTES,
-      imageInterval: DEFAULT_IMAGE_INTERVAL_MINUTES,
-      timeout: DEFAULT_TIMEOUT_SECONDS,
-    }
+    return t(
+      'Use up to 64 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.'
+    )
   }
-
-  const parsedImageInterval = Number(imageIntervalInput.trim())
+  if (!group.groupId && !group.categoryName.trim()) {
+    return t('Group #{{index}} requires a group ID or display name', { index })
+  }
   if (
-    !Number.isInteger(parsedImageInterval) ||
-    parsedImageInterval < MIN_IMAGE_INTERVAL_MINUTES ||
-    parsedImageInterval > MAX_IMAGE_INTERVAL_MINUTES
+    group.groupId &&
+    groups.some((other) => other !== group && other.groupId === group.groupId)
   ) {
-    return {
-      error: t(
-        'Image probe interval must be a whole number between {{min}} and {{max}} minutes',
-        { min: MIN_IMAGE_INTERVAL_MINUTES, max: MAX_IMAGE_INTERVAL_MINUTES }
-      ),
-      interval: parsedInterval,
-      imageInterval: DEFAULT_IMAGE_INTERVAL_MINUTES,
-      timeout: DEFAULT_TIMEOUT_SECONDS,
+    return t('Group #{{index}} duplicates another monitored group', { index })
+  }
+  const key = group.groupId || group.categoryName.trim()
+  if (usesSource(group.monitorMode)) {
+    const source = sources.find((item) => item.id === group.sourceId)
+    if (!source) return t('Select an official source for this group.')
+    const existing = baseline.some(
+      (original) =>
+        (original.groupId || original.categoryName.trim()) === key &&
+        usesSource(original.monitorMode) &&
+        original.sourceId === group.sourceId &&
+        (original.enabled || !group.enabled)
+    )
+    if (!existing && !source.enabled) {
+      return t('This official source is disabled.')
+    }
+    if (!existing && missingRegion(source)) {
+      return t('Set a region on this source before binding it.')
     }
   }
-
-  const parsedTimeout = Number(timeoutInput.trim())
-  if (
-    !Number.isInteger(parsedTimeout) ||
-    parsedTimeout < MIN_TIMEOUT_SECONDS ||
-    parsedTimeout > MAX_TIMEOUT_SECONDS
-  ) {
-    return {
-      error: t(
-        'Probe timeout must be a whole number between {{min}} and {{max}} seconds',
-        { min: MIN_TIMEOUT_SECONDS, max: MAX_TIMEOUT_SECONDS }
-      ),
-      interval: parsedInterval,
-      imageInterval: parsedImageInterval,
-      timeout: DEFAULT_TIMEOUT_SECONDS,
-    }
+  if (!group.enabled) return
+  if (modelsByGroup && !modelsByGroup[key]?.length) {
+    return t('Group {{group}} has no assigned models', { group: key })
   }
-
-  if (groups.length > MAX_GROUPS) {
-    return {
-      error: t('Monitored groups cannot exceed {{count}} entries', {
-        count: MAX_GROUPS,
-      }),
-      interval: parsedInterval,
-      imageInterval: parsedImageInterval,
-      timeout: parsedTimeout,
-    }
+  if (!needsModel(group) && !group.probeModel) return
+  if (!group.probeModel) return t('Select a model for this monitoring mode.')
+  if (modelsByGroup && !modelsByGroup[key]?.includes(group.probeModel)) {
+    return t(
+      'The selected model is no longer supported by this group. Select another model to resume probing.'
+    )
   }
-
-  const seenGroupIds = new Set<string>()
-  for (const [idx, g] of groups.entries()) {
-    const gId = g.groupId.trim()
-    if (!gId && !g.categoryName.trim()) {
-      return {
-        error: t('Group #{{index}} requires a group ID or display name', {
-          index: idx + 1,
-        }),
-        interval: parsedInterval,
-        imageInterval: parsedImageInterval,
-        timeout: parsedTimeout,
-      }
+  if (modelsByGroup) {
+    const stale = unassignedSecondaryModels(group, modelsByGroup[key])
+    if (stale.length) {
+      return t('Unassigned models: {{models}}', { models: stale.join(', ') })
     }
-    if (gId) {
-      if (seenGroupIds.has(gId)) {
-        return {
-          error: t('Group #{{index}} duplicates another monitored group', {
-            index: idx + 1,
-          }),
-          interval: parsedInterval,
-          imageInterval: parsedImageInterval,
-          timeout: parsedTimeout,
-        }
-      }
-      seenGroupIds.add(gId)
-    }
-  }
-
-  return {
-    error: null,
-    interval: parsedInterval,
-    imageInterval: parsedImageInterval,
-    timeout: parsedTimeout,
   }
 }

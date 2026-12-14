@@ -16,14 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Activity } from 'lucide-react'
 import {
-  Activity,
-  Clock,
-  Image as ImageIcon,
-  Loader2,
-  Save,
-  Timer,
-} from 'lucide-react'
+  Controller,
+  useWatch,
+  type FieldPathByValue,
+  type UseFormReturn,
+} from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
@@ -32,175 +31,175 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import {
-  MAX_IMAGE_INTERVAL_MINUTES,
-  MAX_INTERVAL_MINUTES,
-  MAX_TIMEOUT_SECONDS,
-  MIN_IMAGE_INTERVAL_MINUTES,
-  MIN_INTERVAL_MINUTES,
-  MIN_TIMEOUT_SECONDS,
-} from './model-probe-types'
+import { monitorSchema, type MonitorValues } from './model-probe-options'
 
-export interface ModelProbeConfigCardProps {
-  isEnabled: boolean
-  onToggleEnabled: (checked: boolean) => void
-  intervalInput: string
-  onIntervalChange: (value: string) => void
-  imageIntervalInput: string
-  onImageIntervalChange: (value: string) => void
-  timeoutInput: string
-  onTimeoutChange: (value: string) => void
-  hasChanges: boolean
-  saving: boolean
-  isUpdatingToggle: boolean
-  probingAll: boolean
-  onSaveAll: () => void
+interface ConfigProps {
+  form: UseFormReturn<MonitorValues>
+  busy: boolean
   onProbeNow: () => void
+  canProbe: boolean
+  probing: boolean
+  hasChanges: boolean
 }
 
-export function ModelProbeConfigCard(props: ModelProbeConfigCardProps) {
+export function ModelProbeConfigCard(props: ConfigProps) {
   const { t } = useTranslation()
-
-  return (
-    <SettingsSection
-      title={t('Channel Status Monitor')}
-      description={t(
-        'Configure built-in scheduled health probes with a primary probe model per group for Overview and Channel Status pages'
+  const form = props.form
+  const failure = useWatch({
+    control: form.control,
+    name: 'status_failure_threshold',
+  })
+  const toggle = (
+    name: FieldPathByValue<MonitorValues, boolean>,
+    label: string,
+    description: string
+  ) => (
+    <Controller
+      name={name}
+      control={form.control}
+      render={({ field }) => (
+        <SettingsSwitchField
+          controlId={name}
+          label={label}
+          description={description}
+          checked={field.value}
+          onCheckedChange={field.onChange}
+          disabled={props.busy}
+        />
       )}
-      bodyClassName='space-y-5'
-    >
-      <SettingsSwitchField
-        checked={props.isEnabled}
-        onCheckedChange={props.onToggleEnabled}
-        label={t('Enable Channel Status Monitor')}
-        description={t(
-          "Periodically probe each group's primary model and display 24h channel health across Overview and Channel Status pages"
-        )}
-        className='py-0'
-      />
-
-      <div className='border-border grid max-w-4xl gap-5 border-t pt-5 sm:grid-cols-3'>
-        <div className='space-y-1.5'>
-          <Label
-            htmlFor='model-probe-interval-minutes'
-            className='flex items-center gap-1.5 text-[13.5px] leading-snug font-semibold'
-          >
-            <Clock className='text-muted-foreground size-3.5' />
-            {t('Probe Interval (minutes)')}
-          </Label>
-          <Input
-            id='model-probe-interval-minutes'
-            type='number'
-            min={MIN_INTERVAL_MINUTES}
-            max={MAX_INTERVAL_MINUTES}
-            step={1}
-            value={props.intervalInput}
-            onChange={(e) => props.onIntervalChange(e.target.value)}
-            className='tabular-nums sm:max-w-40'
-          />
-          <p className='text-dim text-[12.5px] leading-relaxed'>
-            {t(
-              'Interval between automatic probe cycles ({{min}}–{{max}} min)',
-              {
-                min: MIN_INTERVAL_MINUTES,
-                max: MAX_INTERVAL_MINUTES,
-              }
-            )}
-          </p>
-        </div>
-
-        <div className='space-y-1.5'>
-          <Label
-            htmlFor='image-probe-interval-minutes'
-            className='flex items-center gap-1.5 text-[13.5px] leading-snug font-semibold'
-          >
-            <ImageIcon className='text-muted-foreground size-3.5' />
-            {t('Image Probe Interval (minutes)')}
-          </Label>
-          <Input
-            id='image-probe-interval-minutes'
-            type='number'
-            min={MIN_IMAGE_INTERVAL_MINUTES}
-            max={MAX_IMAGE_INTERVAL_MINUTES}
-            step={1}
-            value={props.imageIntervalInput}
-            onChange={(e) => props.onImageIntervalChange(e.target.value)}
-            className='tabular-nums sm:max-w-40'
-          />
-          <p className='text-dim text-[12.5px] leading-relaxed'>
-            {t(
-              'Image models run real minimal image generation probes on this longer interval to control cost ({{min}}–{{max}} min)',
-              {
-                min: MIN_IMAGE_INTERVAL_MINUTES,
-                max: MAX_IMAGE_INTERVAL_MINUTES,
-              }
-            )}
-          </p>
-        </div>
-
-        <div className='space-y-1.5'>
-          <Label
-            htmlFor='model-probe-timeout-seconds'
-            className='flex items-center gap-1.5 text-[13.5px] leading-snug font-semibold'
-          >
-            <Timer className='text-muted-foreground size-3.5' />
-            {t('Probe Timeout (seconds)')}
-          </Label>
-          <Input
-            id='model-probe-timeout-seconds'
-            type='number'
-            min={MIN_TIMEOUT_SECONDS}
-            max={MAX_TIMEOUT_SECONDS}
-            step={1}
-            value={props.timeoutInput}
-            onChange={(e) => props.onTimeoutChange(e.target.value)}
-            className='tabular-nums sm:max-w-40'
-          />
-          <p className='text-dim text-[12.5px] leading-relaxed'>
-            {t('Per-model probe request timeout ({{min}}–{{max}} sec)', {
-              min: MIN_TIMEOUT_SECONDS,
-              max: MAX_TIMEOUT_SECONDS,
-            })}
-          </p>
-        </div>
+    />
+  )
+  const numberField = (
+    name: FieldPathByValue<MonitorValues, number>,
+    label: string
+  ) => {
+    const rule = monitorSchema.shape[name]
+    const min = rule.minValue ?? undefined
+    const max = rule.maxValue ?? undefined
+    const error = form.formState.errors[name]
+    return (
+      <div className='min-w-0 space-y-1.5'>
+        <Label htmlFor={name}>{label}</Label>
+        <Input
+          id={name}
+          type='number'
+          step={1}
+          min={min}
+          max={max}
+          aria-invalid={!!error}
+          aria-describedby={`${name}-hint`}
+          {...form.register(name, { valueAsNumber: true })}
+        />
+        <p
+          id={`${name}-hint`}
+          className={error ? 'text-destructive text-xs' : 'text-dim text-xs'}
+        >
+          {t('Whole number from {{min}} to {{max}}', { min, max })}
+        </p>
       </div>
-
-      <div className='flex flex-wrap items-center gap-2 pt-1'>
-        <Button
-          type='button'
-          variant='brand'
-          size='sm'
-          onClick={props.onSaveAll}
-          disabled={!props.hasChanges || props.saving || props.isUpdatingToggle}
-        >
-          <Save className='size-4' aria-hidden='true' />
-          {props.saving ? t('Saving...') : t('Save Settings')}
-        </Button>
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          onClick={props.onProbeNow}
-          disabled={props.probingAll || props.saving || props.hasChanges}
-          title={
-            props.hasChanges
-              ? t('Please save settings before probing')
-              : undefined
-          }
-        >
-          {props.probingAll ? (
-            <Loader2 className='size-4 animate-spin' aria-hidden='true' />
-          ) : (
-            <Activity className='size-4' aria-hidden='true' />
+    )
+  }
+  return (
+    <>
+      <SettingsSection
+        title={t('Monitoring methods')}
+        bodyClassName='divide-y py-1 sm:py-1'
+      >
+        {toggle(
+          'uptime_kuma_enabled',
+          t('Enable Channel Status Monitor'),
+          t('Show monitored groups on Overview and Channel Status.')
+        )}
+        {toggle(
+          'official_status_enabled',
+          t('Official status'),
+          t('Read provider status feeds without calling models.')
+        )}
+        {toggle(
+          'traffic_enabled',
+          t('Real traffic'),
+          t(
+            'Use the results of actual requests without sending extra requests.'
+          )
+        )}
+        {toggle(
+          'active_probe_enabled',
+          t('Paid active probes'),
+          t(
+            'Active groups send real model requests on a schedule. Image generation can incur additional costs.'
+          )
+        )}
+      </SettingsSection>
+      <SettingsSection title={t('Status rules')} bodyClassName='space-y-4'>
+        <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
+          {numberField(
+            'official_status_interval_minutes',
+            t('Official refresh interval (minutes)')
           )}
-          {props.probingAll ? t('Probing...') : t('Probe Now')}
-        </Button>
-        {props.hasChanges && (
-          <span className='text-muted-foreground text-xs'>
-            {t('Please save settings before probing')}
+          {numberField(
+            'status_stale_minutes',
+            t('Mark data stale after (minutes)')
+          )}
+          {numberField('status_min_samples', t('Minimum traffic samples'))}
+          {numberField(
+            'status_failure_threshold',
+            t('Consecutive failures for degraded status')
+          )}
+          {numberField(
+            'status_recovery_threshold',
+            t('Consecutive successes for recovery')
+          )}
+        </div>
+        <p className='text-dim text-sm'>
+          {t(
+            'Below the sample minimum, success rates and latency are hidden. Consecutive failures can still trigger alerts.'
+          )}{' '}
+          {monitorSchema.shape.status_failure_threshold.safeParse(failure)
+            .success &&
+            t(
+              'Down after {{count}} consecutive failures, two more than degraded.',
+              { count: failure + 2 }
+            )}
+        </p>
+      </SettingsSection>
+      <SettingsSection
+        title={t('Active probe schedule')}
+        bodyClassName='space-y-4'
+      >
+        <div className='grid gap-4 sm:grid-cols-3'>
+          {numberField(
+            'model_probe_interval_minutes',
+            t('Probe Interval (minutes)')
+          )}
+          {numberField(
+            'image_probe_interval_minutes',
+            t('Image Probe Interval (minutes)')
+          )}
+          {numberField(
+            'model_probe_timeout_seconds',
+            t('Probe Timeout (seconds)')
+          )}
+        </div>
+        <div className='flex flex-wrap items-center gap-3'>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={props.onProbeNow}
+            disabled={props.busy || !props.canProbe || props.hasChanges}
+          >
+            <Activity aria-hidden='true' />
+            {props.probing ? t('Probing...') : t('Probe all active groups')}
+          </Button>
+          <span className='text-dim text-xs'>
+            {props.hasChanges
+              ? t('Please save settings before probing')
+              : t(
+                  'Manual probes use enabled active groups and may incur charges.'
+                )}
           </span>
-        )}
-      </div>
-    </SettingsSection>
+        </div>
+      </SettingsSection>
+    </>
   )
 }

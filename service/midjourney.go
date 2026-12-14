@@ -20,6 +20,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -51,6 +52,16 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	// on Midjourney requests identically to standard relay billing.
 	if len(contexts) > 0 && contexts[0] != nil && AdtyTeamPriceBlocked(contexts[0]) {
 		return false, ErrAdtyTeamInvalid
+	}
+	// Interactive actions can be free and still create a monitored job.
+	var snap *model.RequestPriceSnapshot
+	if len(contexts) > 0 {
+		snap = AdtyFrozenPriceSnapshot(contexts[0])
+		if snap != nil {
+			if encoded, err := model.EncodeRequestPriceSnapshot(snap); err == nil {
+				task.BillingPriceSnapshot = encoded
+			}
+		}
 	}
 	if !shouldBill {
 		return false, nil
@@ -90,10 +101,7 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 			task.BillingSiteOwnerUserId = contexts[0].GetInt(AdtySiteOwnerContextKey)
 			task.BillingSiteMarkup, task.BillingSiteCostFactor = k, d
 		}
-		if snap := AdtyFrozenPriceSnapshot(contexts[0]); snap != nil {
-			if encoded, err := model.EncodeRequestPriceSnapshot(snap); err == nil {
-				task.BillingPriceSnapshot = encoded
-			}
+		if snap != nil {
 			if task.BillingSiteId == 0 && snap.SiteId > 0 {
 				task.BillingSiteId = snap.SiteId
 				task.BillingSiteOwnerUserId = snap.SiteOwnerUserId
@@ -182,13 +190,17 @@ func SettleAmbiguousMidjourneyTaskBilling(task *model.Midjourney, quota int) {
 	if err != nil || op == nil || op.State != model.BillingReserved {
 		return
 	}
-	if err := model.QueueBillingSettlement(key, quota, false); err != nil {
+	if err := task.QueueUnboundSettlement(quota); err != nil {
 		common.SysError(common.LogText("queue ambiguous midjourney billing settlement failed: %s", err.Error()))
 		return
 	}
-	if _, _, err := model.ApplyBillingSettlement(key); err != nil {
+	settled, applied, err := model.ApplyBillingSettlement(key)
+	if err != nil {
 		common.SysError(common.LogText("apply ambiguous midjourney billing settlement failed: %s", err.Error()))
 		return
+	}
+	if applied && settled.State == model.BillingSettled {
+		recordMidjourneyBillingLog(task, settled, model.LogTypeConsume, "")
 	}
 	projectBillingEarnings(key)
 }
@@ -215,7 +227,7 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 	key, err := model.QueueMidjourneyBillingOperation(task, false)
 	if err != nil {
 		if errors.Is(err, model.ErrBillingOperationConflict) && task != nil && task.Id > 0 {
-			// R7-22: Keep billing_charge_pending = true to block polling/auto-refund,
+			// R7-22: Keep billing_charge_pending = true to block auto-refund,
 			// but stamp a conflict marker so RecoverBillingOperations does not starve
 			// healthy tasks on every tick.
 			common.SysError(common.LogText("billing recovery: permanent conflict queuing Midjourney charge id=%d: %s", task.Id, err.Error()))
@@ -223,7 +235,7 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 		}
 		return false, err
 	}
-	op, _, err := model.ApplyBillingSettlement(key)
+	op, applied, err := model.ApplyBillingSettlement(key)
 	if err != nil {
 		return false, err
 	}
@@ -244,9 +256,34 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 		}
 	}
 	task.Quota, task.BillingTokenQuota = op.AppliedQuota, op.TokenAppliedQuota
-	task.BillingChargePending, task.BillingPending = false, false
+	task.BillingChargePending = false
+	task.BillingPending = task.Status == model.TaskStatusFailure && (task.Quota > 0 || task.BillingTokenQuota > 0)
 	projectBillingEarnings(key)
-	return op.State == model.BillingSettled, nil
+	return applied && op.State == model.BillingSettled, nil
+}
+
+// ApplyMidjourneyUpdate gives the winning transition sole responsibility
+// for recording the outcome and refunding the original payer. A stale poll
+// must not change the in-memory state used by the timeout sweep either.
+func ApplyMidjourneyUpdate(ctx context.Context, current *model.Midjourney, next model.Midjourney, refundReason string) error {
+	won, peers, err := next.UpdateDelivery(current.Status)
+	if err != nil || !won {
+		return err
+	}
+	*current = next
+	CompleteMidjourneyDeliveries(ctx, append(peers, current), refundReason)
+	return nil
+}
+
+// CompleteMidjourneyDeliveries runs after commit. Only the first row owns the
+// sample. Failed charges still in flight keep their durable refund intent.
+func CompleteMidjourneyDeliveries(ctx context.Context, completed []*model.Midjourney, reason string) {
+	for _, task := range completed {
+		RecordMidjourneyTraffic(task)
+		if task.Status == model.TaskStatusFailure && !task.BillingChargePending && (task.Quota > 0 || task.BillingTokenQuota > 0) {
+			RefundMidjourneyQuota(ctx, task, reason)
+		}
+	}
 }
 
 // FailMidjourneyTasksWithoutChannel 在渠道消失或没有 mj_id 时把任务收成失败并退预扣。
@@ -258,16 +295,11 @@ func FailMidjourneyTasksWithoutChannel(ctx context.Context, tasks []*model.Midjo
 		if task == nil {
 			continue
 		}
-		oldStatus := task.Status
-		task.Status = "FAILURE"
-		task.Progress = "100%"
-		task.FailReason = reason
-		won, err := task.UpdateWithStatus(oldStatus)
-		if err != nil || !won {
-			continue
-		}
-		if task.Quota != 0 {
-			RefundMidjourneyQuota(ctx, task, reason)
+		next := *task
+		next.Status, next.Progress = model.TaskStatusFailure, "100%"
+		next.FailReason, next.FinishTime = reason, time.Now().UnixMilli()
+		if err := ApplyMidjourneyUpdate(ctx, task, next, reason); err != nil {
+			logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
 		}
 	}
 }
@@ -295,17 +327,30 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	if !applied || op.ReservedQuota == 0 {
 		return true
 	}
-	quota := op.ReservedQuota
+	recordMidjourneyBillingLog(task, op, model.LogTypeRefund, reason)
+	return true
+}
 
-	var billingGroup string
-	if snapshot := op.RequestPriceSnapshot(); snapshot != nil {
-		billingGroup = snapshot.BillingGroup
+func recordMidjourneyBillingLog(task *model.Midjourney, op *model.BillingOperation, logType int, reason string) {
+	group, name := "", CovertMjpActionToModelName(task.Action)
+	snapshot := op.RequestPriceSnapshot()
+	if snapshot == nil {
+		snapshot = model.DecodeRequestPriceSnapshot(task.BillingPriceSnapshot)
 	}
-	billingChannelId := task.GetBillingChannelId()
+	if snapshot != nil {
+		group = snapshot.BillingGroup
+		if snapshot.ModelName != "" {
+			name = snapshot.ModelName
+		}
+	}
 	other := model.NewLogOther()
-	other.SetAdmin("billing_operation_key", key)
+	other.SetAdmin("billing_operation_key", op.OperationKey)
 	other.SetPublic("task_id", task.MjId)
-	other.SetPublic("reason", reason)
+	quota := op.AppliedQuota
+	if logType == model.LogTypeRefund {
+		quota = op.ReservedQuota
+		other.SetPublic("reason", reason)
+	}
 	if task.BillingSiteId > 0 && adtyEarningFactorsUsable(task.BillingSiteMarkup, task.BillingSiteCostFactor) {
 		other.SetAdmin("site_id", task.BillingSiteId)
 		other.SetAdmin("site_owner_user_id", task.BillingSiteOwnerUserId)
@@ -313,17 +358,9 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		other.SetAdmin("site_cost_factor", task.BillingSiteCostFactor)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		Group:     billingGroup,
-		ChannelId: billingChannelId,
-		ModelName: CovertMjpActionToModelName(task.Action),
-		Quota:     quota,
-		TokenId:   task.TokenId,
-		Other:     other,
+		UserId: task.UserId, LogType: logType, Group: group, ChannelId: task.GetBillingChannelId(),
+		ModelName: name, Quota: quota, TokenId: op.TokenId, Other: other,
 	})
-
-	return true
 }
 
 func GetMjRequestModel(relayMode int, midjRequest *dto.MidjourneyRequest) (string, *dto.MidjourneyResponse, bool) {
@@ -480,6 +517,13 @@ func ConvertSimpleChangeParams(content string) *dto.MidjourneyRequest {
 	return changeParams
 }
 
+// A gateway timeout with an accepted job ID can still be reconciled by
+// polling or by a later replay. Its HTTP status is not a delivery result.
+func MidjourneyTimeoutWithJob(response *dto.MidjourneyResponseWithStatusCode) bool {
+	return operation_setting.IsAmbiguousTimeoutStatusCode(response.StatusCode) &&
+		model.AcceptedMidjourneyCode(response.Response.Code) && strings.TrimSpace(response.Response.Result) != ""
+}
+
 // RecordMidjourneyPolicyResponse distinguishes accepted tasks from errors inside
 // HTTP 200 responses. Submissions are single-attempt: an ambiguous transport
 // failure must never create a duplicate task on another channel.
@@ -487,12 +531,17 @@ func RecordMidjourneyPolicyResponse(c *gin.Context, response *dto.MidjourneyResp
 	if response == nil {
 		response = MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "empty_response", http.StatusBadGateway)
 	}
-	accepted := requestErr == nil && response.StatusCode == http.StatusOK && (response.Response.Code == 1 || response.Response.Code == 21 || response.Response.Code == 22)
+	accepted := requestErr == nil && response.StatusCode == http.StatusOK && model.AcceptedMidjourneyCode(response.Response.Code)
 	if accepted {
 		properties, _ := response.Response.Properties.(map[string]any)
 		if properties["status"] != "FAILURE" {
 			return true
 		}
+	}
+	// Code 24 rejects the customer's prompt. Accepted jobs are observed only
+	// after the winning terminal write, including immediate failures.
+	if !accepted && !MidjourneyTimeoutWithJob(response) && response.Response.Code != 24 && !errors.Is(requestErr, context.Canceled) && trafficFailure(response.StatusCode, "", "") {
+		RecordUnavailableTraffic(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
 	}
 	state := RequestPolicy(c)
 	event := PolicyEvent{ChannelID: c.GetInt("channel_id"), Status: response.StatusCode, ErrorCode: strconv.Itoa(response.Response.Code), ErrorSource: "upstream", Decision: PolicyDecision{Action: "failure", Reason: "upstream_failure", Source: "upstream"}}
@@ -675,9 +724,10 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		err = common.Unmarshal(responseBody, &midjResponse)
 		if err != nil {
 			err2 := common.Unmarshal(responseBody, &midjourneyUploadsResponse)
-			if err2 != nil {
+			if err2 != nil || !strings.HasSuffix(c.Request.URL.Path, "/submit/upload-discord-images") {
 				return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "unmarshal_response_body_failed", statusCode), responseBody, err
 			}
+			midjResponse.Code, midjResponse.Description = midjourneyUploadsResponse.Code, midjourneyUploadsResponse.Description
 		}
 	}
 	//for k, v := range resp.Header {
@@ -686,5 +736,6 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	return &dto.MidjourneyResponseWithStatusCode{
 		StatusCode: statusCode,
 		Response:   midjResponse,
+		UploadURLs: midjourneyUploadsResponse.Result,
 	}, responseBody, nil
 }

@@ -42,6 +42,30 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
         dotClass: 'bg-success',
         textClass: 'text-success',
       }
+    case 'error':
+      return {
+        labelKey: 'Refresh failed',
+        dotClass: 'bg-destructive',
+        textClass: 'text-destructive',
+      }
+    case 'conflict':
+      return {
+        labelKey: 'Conflicting status reports',
+        dotClass: 'bg-warning',
+        textClass: 'text-warning',
+      }
+    case 'officialFallback':
+      return {
+        labelKey: 'Includes official fallback',
+        dotClass: 'bg-info',
+        textClass: 'text-info',
+      }
+    case 'maintenance':
+      return {
+        labelKey: 'Maintenance',
+        dotClass: 'bg-info',
+        textClass: 'text-info',
+      }
     case 'partial':
       return {
         labelKey: 'Partial outage',
@@ -158,6 +182,9 @@ export function AutoRefreshControls(props: AutoRefreshControlsProps) {
         onClick={props.onRefresh}
         disabled={props.isFetching}
         aria-label={t('Refresh')}
+        title={t(
+          'Refresh reloads collected readings; official status updates on its configured schedule.'
+        )}
         className='size-8 rounded-full shadow-none'
       >
         <RotateCw

@@ -21,7 +21,7 @@ import (
 func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -32,6 +32,7 @@ func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(gjson.GetBytes(responseBody, "modelVersion").Str)
+	observeGeminiCandidates(info, &geminiResponse, nil)
 	if len(geminiResponse.Candidates) == 0 {
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
@@ -62,6 +63,9 @@ func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		return nil, types.NewOpenAIError(fmt.Errorf("gemini stopped abnormally: finishReason=%s", reason), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 
+	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection {
+		return nil, helper.EmptyResponse()
+	}
 	var grounding geminiGroundingCounter
 	grounding.observe(&geminiResponse)
 	grounding.commit(info)
@@ -181,10 +185,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return sendChunk(geminiResponse)
 	})
 	if streamAPIError != nil {
-		if hasWritten() {
+		if hasWritten() && !info.TrafficFirstOutputTime.IsZero() {
 			logger.LogError(c, common.LogText("gemini responses stream error after output was delivered, billing delivered usage: %s", streamAPIError.Error()))
 			_ = failResponsesStream(streamAPIError)
-			if info != nil && info.StreamStatus != nil {
+			if info != nil && info.StreamStatus != nil && !info.StreamStatus.ResponseFailed() {
 				info.StreamStatus.MarkFailed(string(streamAPIError.GetErrorCode()), "server_error", streamAPIError.StatusCode)
 			}
 			return usage, nil
@@ -230,7 +234,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		if !hasWritten() {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 		}
-		if info.StreamStatus != nil {
+		if info.StreamStatus != nil && !info.StreamStatus.ResponseFailed() {
 			info.StreamStatus.MarkFailed(string(types.ErrorCodeEmptyResponse), "server_error", http.StatusInternalServerError)
 		}
 		failResponsesStream(err)

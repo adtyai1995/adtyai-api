@@ -171,6 +171,25 @@ func taskPluginResponsesBackground(c *gin.Context) bool {
 	return background
 }
 
+// The distributor may switch providers within the admitted generation. Use
+// the successful attempt's endpoint for both ownership checks and rendering.
+func submittedProtocolEndpoint(c *gin.Context, initial pluginruntime.PinnedEndpoint, outcome *taskSubmissionOutcome, userID int) (pluginruntime.PinnedEndpoint, bool) {
+	pinned := initial
+	if current, ok := common.GetContextKeyType[pluginruntime.PinnedEndpoint](c, pluginruntime.ContextKeyPinnedEndpoint); ok {
+		pinned = current
+	}
+	if pinned.Plugin == nil || pinned.Generation != initial.Generation || pinned.Protocol != initial.Protocol ||
+		pinned.Operation.Name != initial.Operation.Name || pinned.Model != initial.Model ||
+		outcome == nil || outcome.RelayInfo == nil || outcome.Task == nil || outcome.Task.UserId != userID ||
+		outcome.Task.Platform != constant.TaskPlatform(pinned.Plugin.Meta.Key) {
+		return pinned, false
+	}
+	if saved := outcome.Task.TaskPluginSnapshot(); saved != nil && (saved.Key != pinned.Plugin.Meta.Key || saved.Version != pinned.Plugin.Meta.Version) {
+		return pinned, false
+	}
+	return pinned, true
+}
+
 func serveTaskPluginProtocol(
 	c *gin.Context,
 	pinned pluginruntime.PinnedEndpoint,
@@ -319,14 +338,14 @@ func serveTaskPluginProtocol(
 		respondPluginProtocolSubmissionError(c, taskErr)
 		return
 	}
-	if outcome == nil || outcome.Task == nil || outcome.RelayInfo == nil ||
-		outcome.Task.UserId != relayInfo.UserId ||
-		outcome.Task.Platform != constant.TaskPlatform(pinned.Plugin.Meta.Key) {
+	pinned, ok = submittedProtocolEndpoint(c, pinned, outcome, relayInfo.UserId)
+	if !ok {
 		logger.LogError(c, common.LogText("task protocol submission returned an invalid durable outcome"))
 		logger.LogDebug(c, "task_plugin subsystem=protocol event=submission_failed generation=%d plugin=%q reason=invalid_durable_outcome", generation, pluginKey)
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Task protocol request failed")
 		return
 	}
+	pluginKey = pinned.Plugin.Meta.Key
 	logger.LogDebug(
 		c,
 		"task_plugin subsystem=protocol event=submission_durable generation=%d plugin=%q public_task_id=%q status=%q stream=%t",

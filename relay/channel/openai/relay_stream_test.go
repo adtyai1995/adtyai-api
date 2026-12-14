@@ -241,3 +241,177 @@ func TestOpenAIImageStreamHandlerSingleParseEventAndErrorDetection(t *testing.T)
 		assert.Contains(t, apiErr.Error(), "upstream boom")
 	})
 }
+
+func TestChatTrafficRequiresAllChoices(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		frames            []string
+		requested         int
+		completed, output bool
+	}{
+		{"audio metadata", []string{`{"index":0,"delta":{"audio":{"id":"a"}},"finish_reason":"stop"}`}, 1, true, false},
+		{"audio data", []string{`{"index":0,"delta":{"audio":{"data":"AAAA"}},"finish_reason":"stop"}`}, 1, true, true},
+		{"legacy function", []string{`{"index":0,"delta":{"function_call":{"name":"lookup"}},"finish_reason":"function_call"}`}, 1, true, true},
+		{"refusal with content", []string{`{"index":0,"delta":{"refusal":"declined","content":"declined"},"finish_reason":"stop"}`}, 1, true, false},
+		{"null refusal", []string{`{"index":0,"delta":{"refusal":null,"content":"refusal"},"finish_reason":"stop"}`}, 1, true, true},
+		{"role only", []string{`{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}`}, 1, true, false},
+		{"requested but absent", []string{`{"index":0,"delta":{"content":"one"},"finish_reason":"stop"}`}, 2, false, true},
+		{"later choice unfinished", []string{`{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}`, `{"index":1,"delta":{"reasoning_content":"thinking"}}`}, 1, false, true},
+		{"empty second candidate", []string{`{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}`, `{"index":1,"delta":{},"finish_reason":"stop"}`}, 2, false, true},
+		{"both finished", []string{`{"index":1,"delta":{"tool_calls":[{"function":{"name":"lookup"}}]}}`, `{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}`, `{"index":1,"delta":{},"finish_reason":"tool_calls"}`}, 2, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				Request: &dto.GeneralOpenAIRequest{N: &tc.requested}, IsStream: true,
+				RelayMode: relayconstant.RelayModeChatCompletions, RelayFormat: types.RelayFormatOpenAI,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+			}
+			var body strings.Builder
+			for _, choice := range tc.frames {
+				body.WriteString(`data: {"choices":[` + choice + `]}` + "\n\n")
+			}
+			body.WriteString(`data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}` + "\n\ndata: [DONE]\n\n")
+			usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body.String()))})
+			if !tc.output && !info.PerformanceBusinessRejection {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+				assert.Nil(t, usage)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 10, usage.TotalTokens)
+			assert.Equal(t, tc.completed, info.StreamStatus.OutcomeSnapshot().Response == relaycommon.ResponseOutcomeCompleted)
+			assert.Equal(t, tc.output, !info.TrafficFirstOutputTime.IsZero())
+		})
+	}
+}
+
+func TestHTTPChatTrafficRequiresCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		mode   int
+		body   string
+		failed bool
+	}{
+		{relayconstant.RelayModeChatCompletions, `{"choices":[],"usage":{"prompt_tokens":4,"total_tokens":4}}`, true},
+		{relayconstant.RelayModeChatCompletions, `{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"total_tokens":4}}`, false},
+		{relayconstant.RelayModeEmbeddings, `{"data":[{"embedding":[0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}`, false},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := &relaycommon.RelayInfo{RelayMode: tc.mode, RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+		usage, apiErr := OpenaiHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))})
+		if tc.failed {
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+			assert.Nil(t, usage)
+			assert.Empty(t, w.Body.String())
+			continue
+		}
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Equal(t, 4, usage.PromptTokens)
+		assert.JSONEq(t, tc.body, w.Body.String())
+		assert.Equal(t, tc.failed, info.StreamStatus.ResponseFailed(), tc.body)
+	}
+}
+
+func TestResponsesTrafficJSONTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		status  string
+		outcome relaycommon.ResponseOutcome
+	}{
+		{"failed", relaycommon.ResponseOutcomeFailed},
+		{"cancelled", relaycommon.ResponseOutcomeCancelled},
+		{"canceled", relaycommon.ResponseOutcomeCancelled},
+		{"incomplete", relaycommon.ResponseOutcomeIncomplete},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			body := `{"status":"` + tc.status + `","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":4,"output_tokens":1,"total_tokens":5}}`
+			usage, apiErr := OaiResponsesHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.status == "failed" {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.Empty(t, w.Body.String())
+				assert.True(t, info.StreamStatus.ResponseFailed())
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.TotalTokens)
+			assert.Contains(t, w.Body.String(), `"status":"`+tc.status+`"`)
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.Equal(t, tc.outcome, outcome.Response)
+			if tc.status == "incomplete" {
+				assert.Equal(t, "max_output_tokens", outcome.IncompleteReason)
+			}
+		})
+	}
+}
+
+func TestTrafficMetadataAndPartialOutput(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"status":"in_progress"}}` + "\n\n"
+	const audio = `data: {"type":"speech.audio.delta","audio":"AAAA"}` + "\n\n"
+	const image = `data: {"type":"image_generation.completed","b64_json":"AAAA"}` + "\n\n"
+	for _, tc := range []struct {
+		name    string
+		handler func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		body    string
+		output  bool
+		outcome relaycommon.ResponseOutcome
+		code    string
+	}{
+		{"response metadata", OaiResponsesStreamHandler, created + `data: {"type":"response.completed","response":{"status":"completed"}}`, false, relaycommon.ResponseOutcomeCompleted, ""},
+		{"refusal delta", OaiResponsesStreamHandler, created + `data: {"type":"response.refusal.delta","delta":"declined"}` + "\n\n" + `data: {"type":"response.completed","response":{"status":"completed"}}`, false, relaycommon.ResponseOutcomeCompleted, ""},
+		{"response text", OaiResponsesStreamHandler, created + `data: {"type":"response.output_text.delta","delta":"x"}` + "\n\n" + `data: {"type":"response.completed","response":{"status":"completed"}}`, true, relaycommon.ResponseOutcomeCompleted, ""},
+		{"image refusal with top-level code", OpenaiImageStreamHandler, image + `data: {"type":"error","code":"content_filter","message":"blocked"}`, true, relaycommon.ResponseOutcomeFailed, "content_filter"},
+		{"image policy refusal after output", OpenaiImageStreamHandler, image + `data: {"type":"error","error":{"message":"rejected","type":"invalid_request_error","code":"content_policy_violation"}}`, true, relaycommon.ResponseOutcomeFailed, "content_policy_violation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			info := &relaycommon.RelayInfo{IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body + "\n\n"))}
+			_, apiErr := tc.handler(c, info, resp)
+			if tc.name == "response metadata" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+				assert.Zero(t, info.TrafficFirstOutputTime)
+				return
+			}
+			require.Nil(t, apiErr)
+			status := info.StreamStatus.OutcomeSnapshot()
+			assert.Equal(t, tc.outcome, status.Response)
+			assert.Equal(t, tc.code, status.ErrorCode)
+			assert.Equal(t, tc.output, !info.TrafficFirstOutputTime.IsZero())
+		})
+	}
+	for _, tc := range []struct {
+		name, tail string
+		outcome    relaycommon.ResponseOutcome
+	}{
+		{"audio EOF", "", relaycommon.ResponseOutcomeFailed},
+		{"audio terminal", `data: {"type":"speech.audio.done","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}`, relaycommon.ResponseOutcomeCompleted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/audio/speech", nil)
+			info := &relaycommon.RelayInfo{IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+			info.SetEstimatePromptTokens(2)
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(audio + tc.tail + "\n\n"))}
+			usage, apiErr := OpenaiTTSHandler(c, resp, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 2, usage.PromptTokens)
+			assert.Equal(t, tc.outcome, info.StreamStatus.OutcomeSnapshot().Response)
+			assert.NotZero(t, info.TrafficFirstOutputTime)
+		})
+	}
+}

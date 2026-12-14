@@ -1,6 +1,9 @@
 package types
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
 
 type TaskInfo struct {
 	Code                  int             `json:"code"`
@@ -15,7 +18,11 @@ type TaskInfo struct {
 	UsageFacts            map[string]any  `json:"usage_facts,omitempty"`
 	PluginState           json.RawMessage `json:"plugin_state,omitempty"`
 	UsageExtractError     string          `json:"usage_extract_error,omitempty"`     // 上游已 SUCCESS 但用量提取/校验失败的原因
-	UsageExtractRetryable bool            `json:"usage_extract_retryable,omitempty"` // 短暂 hook/网络异常标记，允许有限次轮询重试
+	UsageExtractRetryable bool            `json:"usage_extract_retryable,omitempty"` // Historical snapshots only. Never poll a completed task again.
+
+	// The winning poller alone consumes this hook with its original, in-memory
+	// query context and response. Neither credentials nor callbacks are persisted.
+	ExtractUsage func(context.Context, *TaskInfo) error `json:"-"`
 }
 
 func FailTaskInfo(reason string) *TaskInfo {

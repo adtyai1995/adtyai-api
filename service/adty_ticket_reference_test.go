@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/stretchr/testify/assert"
@@ -335,6 +336,8 @@ func TestAdtyTicketRequestAudienceBillingLogs(t *testing.T) {
 		teamID  int64
 	}{
 		{"task", model.LogTypeConsume, model.BillingPayerPersonal, 0},
+		{"mj_refund", model.LogTypeRefund, model.BillingPayerTeam, team.Id},
+		{"mj_charge", model.LogTypeConsume, model.BillingPayerPersonal, 0},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			snap := &model.RequestPriceSnapshot{SchemaVersion: model.RequestPriceSnapshotVersion, ModelName: "frozen-model",
@@ -347,18 +350,34 @@ func TestAdtyTicketRequestAudienceBillingLogs(t *testing.T) {
 				Kind: "request", PayerKind: tc.payer, PayerTeamId: tc.teamID, PriceSnapshot: price}
 			task := model.Task{UserId: member.Id, TaskID: "job-" + tc.kind, SubmitTime: accepted,
 				PrivateData: model.TaskPrivateData{TokenId: token.Id, BillingContext: &model.TaskBillingContext{PriceSnapshot: snap}}}
+			if tc.kind != "task" {
+				root.Kind, root.OperationKey = "mj_charge", "mj:initial-"+tc.kind
+				task.Platform = constant.TaskPlatformMidjourney
+				task.PrivateData.MidjourneyBilling = &model.MidjourneyBillingPrivateData{TokenId: token.Id,
+					BillingOperationKey: root.OperationKey, BillingPayerKind: tc.payer, BillingPayerTeamId: tc.teamID, BillingPriceSnapshot: price}
+			}
 			task.PrivateData.BillingOperationKey = root.OperationKey
 			require.NoError(t, db.Create(&task).Error)
 			root.ReferenceId = task.ID
 			require.NoError(t, db.Create(&root).Error)
 			op := root
-			op.Kind, op.EarningRootKey = tc.kind, root.OperationKey
-			op.OperationKey = "task:" + strconv.FormatInt(task.ID, 10) + ":adjust:20"
-			require.NoError(t, db.Create(&op).Error)
-			other := taskBillingOther(&task)
-			other.SetAdmin("billing_operation_key", op.OperationKey)
-			model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: member.Id, TokenId: token.Id,
-				LogType: tc.logType, Quota: 10, Other: other})
+			if tc.kind != "mj_charge" {
+				op.Kind, op.EarningRootKey = tc.kind, root.OperationKey
+				op.OperationKey = "task:" + strconv.FormatInt(task.ID, 10) + ":adjust:20"
+				if tc.kind == "mj_refund" {
+					op.OperationKey = "mj:" + strconv.FormatInt(task.ID, 10) + ":refund"
+				}
+				require.NoError(t, db.Create(&op).Error)
+			}
+			if tc.kind == "task" {
+				other := taskBillingOther(&task)
+				other.SetAdmin("billing_operation_key", op.OperationKey)
+				model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: member.Id, TokenId: token.Id,
+					LogType: tc.logType, Quota: 10, Other: other})
+			} else {
+				op.ReservedQuota, op.AppliedQuota = 10, 10
+				recordMidjourneyBillingLog(task.Midjourney(), &op, tc.logType, "")
+			}
 			var log model.Log
 			require.NoError(t, model.LOG_DB.Last(&log).Error)
 			require.NotEmpty(t, log.RequestId)

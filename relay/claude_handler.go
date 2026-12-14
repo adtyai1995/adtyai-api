@@ -77,6 +77,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		service.ShouldUseOpenAIResponsesMode(info) {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
+		info.MarkTrafficResponse()
 		if newApiErr != nil {
 			return newApiErr
 		}
@@ -154,6 +155,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
+	info.MarkTrafficResponse()
 	if newAPIError != nil {
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)

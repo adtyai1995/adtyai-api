@@ -31,6 +31,7 @@ func (r *Registry) register(source string, options Options, factory bool) (*Load
 	if factory {
 		factoryPlugins[plugin.Meta.Key] = plugin
 	} else {
+		plugin.registered = r
 		overridePlugins[plugin.Meta.Key] = plugin
 	}
 	generation, routingErrors, err := r.prepareGeneration(filterDisabledFactory(factoryPlugins, r.disabledFactory), overridePlugins, r.masterEnabled.Load(), false, nil)
@@ -89,7 +90,7 @@ func CompilePluginContext(ctx context.Context, source string, options Options) (
 	}
 	engine.key = meta.Key
 	engine.version = meta.Version
-	requiredHooks := []string{"buildSubmitRequest", "parseSubmitResponse", "parseTaskResult"}
+	requiredHooks := []string{"buildSubmitRequest", "parseSubmitResponse"}
 	if slices.Contains(meta.SubmitResponseTypes, "sse") {
 		if UsesSubmitEventDelta(meta, engine) {
 			requiredHooks = append(requiredHooks, "parseSubmitEventDelta")
@@ -100,7 +101,7 @@ func CompilePluginContext(ctx context.Context, source string, options Options) (
 	if meta.FetchMode == "batch" {
 		requiredHooks = append(requiredHooks, "buildBatchQueryRequest", "parseBatchResult")
 	} else {
-		requiredHooks = append(requiredHooks, "buildQueryRequest")
+		requiredHooks = append(requiredHooks, "buildQueryRequest", "parseTaskResult")
 	}
 	for _, hook := range requiredHooks {
 		has, hasErr := engine.HasCallablePath(ctx, hook)
@@ -280,5 +281,5 @@ func CompilePluginContext(ctx context.Context, source string, options Options) (
 			return nil, fmt.Errorf("plugin %s export %q is no longer supported", meta.Key, removed)
 		}
 	}
-	return &LoadedPlugin{Meta: meta, Engine: engine}, nil
+	return &LoadedPlugin{Meta: meta, Engine: engine, source: source}, nil
 }

@@ -130,6 +130,10 @@ function usdFromQuota(quota: number): string {
   return formatUsdUnits(BigInt(quota) * 200n)
 }
 
+function isMidjourney(platform: string): boolean {
+  return ['mj', 'midjourney'].includes(platform.toLowerCase())
+}
+
 function midjourneySettlementQuota(review: Review): number {
   const initial = review.operations?.find(
     (operation) =>
@@ -302,7 +306,7 @@ function TaskBillingReviewDialog(props: {
   })
   const current = view ?? detail.data
   const resolution = recorded ?? current?.resolution
-  const fixedAmount = current?.platform.toLowerCase() === 'midjourney'
+  const fixedAmount = current && isMidjourney(current.platform)
   let amountInput = amount
   if (fixedAmount && current) {
     amountInput = usdFromQuota(midjourneySettlementQuota(current))
@@ -375,7 +379,7 @@ function TaskBillingReviewDialog(props: {
         }
         const checkedQuota = decision === 'refund' ? 0 : finalQuota
         if (
-          latest.platform.toLowerCase() === 'midjourney' &&
+          isMidjourney(latest.platform) &&
           decision === 'settle' &&
           checkedQuota !== midjourneySettlementQuota(latest)
         ) {

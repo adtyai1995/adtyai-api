@@ -51,6 +51,7 @@ type RequestPolicyState struct {
 	RuleName          string
 	Successful        bool
 	OutcomeRecorded   bool
+	trafficOnce       sync.Once // spans all attempts, unlike OutcomeRecorded
 	mu                sync.Mutex
 	events            []PolicyEvent
 }

@@ -40,9 +40,9 @@ import { useAuthStore } from '@/stores/auth-store'
 import { AutoRefreshControls } from './components/auto-refresh-controls'
 import { ChannelStatusCard } from './components/channel-status-card'
 import {
-  CHANNEL_PLATFORMS,
   computeAggregateHealth,
   DEFAULT_SORT_DIRECTIONS,
+  getPlatformMeta,
   resolveChannelCard,
   sortChannelCards,
   type AutoRefreshInterval,
@@ -100,7 +100,7 @@ export function ModelStatusPage() {
     useState<AutoRefreshInterval>(60)
   const [refreshCycleKey, setRefreshCycleKey] = useState(0)
   const [selectedPlatform, setSelectedPlatform] =
-    useState<ChannelPlatformFilter>('all')
+    useState<ChannelPlatformFilter>(null)
   const [sortKey, setSortKey] = useState<ChannelSortKey | null>(null)
   const [sortDirection, setSortDirection] = useState<ChannelSortDirection>(
     DEFAULT_SORT_DIRECTIONS.ratio
@@ -126,23 +126,17 @@ export function ModelStatusPage() {
   }, [cards])
 
   const visiblePlatforms = useMemo(
-    () =>
-      CHANNEL_PLATFORMS.filter(
-        (platform) => (platformCounts.get(platform.id) ?? 0) > 0
-      ),
+    () => Array.from(platformCounts.keys(), getPlatformMeta),
     [platformCounts]
   )
-
-  const activePlatform: ChannelPlatformFilter = useMemo(() => {
-    if (selectedPlatform === 'all') return 'all'
-    return (platformCounts.get(selectedPlatform) ?? 0) > 0
+  const activePlatform =
+    selectedPlatform && platformCounts.has(selectedPlatform)
       ? selectedPlatform
-      : 'all'
-  }, [platformCounts, selectedPlatform])
+      : null
 
   const filteredAndSortedCards = useMemo(() => {
     const filtered =
-      activePlatform === 'all'
+      activePlatform === null
         ? cards
         : cards.filter((card) => card.platform === activePlatform)
     if (!sortKey) {
@@ -157,7 +151,7 @@ export function ModelStatusPage() {
 
   const handleManualRefresh = useCallback(() => {
     setRefreshCycleKey((prev) => prev + 1)
-    void refetch()
+    void refetch({ cancelRefetch: false })
   }, [refetch])
 
   const handleSortToggle = useCallback(
@@ -188,7 +182,7 @@ export function ModelStatusPage() {
   let bodyContent: React.ReactNode
   if (isLoading) {
     bodyContent = <LoadingState message={t('Loading channel status...')} />
-  } else if (isError && groups.length === 0) {
+  } else if (isError) {
     bodyContent = (
       <ErrorState
         title={t('Failed to load uptime status')}
@@ -219,15 +213,16 @@ export function ModelStatusPage() {
           <div
             role='group'
             aria-label={t('Platform')}
-            className='flex flex-wrap items-center gap-1.5'
+            className='flex min-w-0 flex-wrap items-center gap-1.5'
           >
-            <button
+            <Button
+              variant='outline'
               type='button'
-              aria-pressed={activePlatform === 'all'}
-              onClick={() => setSelectedPlatform('all')}
+              aria-pressed={activePlatform === null}
+              onClick={() => setSelectedPlatform(null)}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
-                activePlatform === 'all'
+                'h-auto max-w-full gap-1.5 rounded-full px-3 py-1.5 text-xs',
+                activePlatform === null
                   ? 'border-brand/50 bg-brand-soft text-brand-ink'
                   : 'border-border bg-card text-foreground hover:bg-muted/60'
               )}
@@ -236,26 +231,27 @@ export function ModelStatusPage() {
               <span
                 className={cn(
                   'font-mono text-[11px] tabular-nums',
-                  activePlatform === 'all'
+                  activePlatform === null
                     ? 'text-brand-ink/80'
                     : 'text-muted-foreground'
                 )}
               >
                 {formatNumber(cards.length, locale)}
               </span>
-            </button>
+            </Button>
 
             {visiblePlatforms.map((platform) => {
               const isActive = activePlatform === platform.id
               const count = platformCounts.get(platform.id) ?? 0
               return (
-                <button
+                <Button
+                  variant='outline'
                   key={platform.id}
                   type='button'
                   aria-pressed={isActive}
                   onClick={() => setSelectedPlatform(platform.id)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                    'h-auto max-w-full gap-1.5 rounded-full px-3 py-1.5 text-xs',
                     isActive
                       ? 'border-brand/50 bg-brand-soft text-brand-ink'
                       : 'border-border bg-card text-foreground hover:bg-muted/60'
@@ -269,7 +265,9 @@ export function ModelStatusPage() {
                       {getLobeIcon(platform.lobeIcon, 14)}
                     </span>
                   )}
-                  <span>{t(platform.labelKey)}</span>
+                  <span className='truncate' title={platform.labelKey}>
+                    {platform.id === 'other' ? t('Other') : platform.labelKey}
+                  </span>
                   <span
                     className={cn(
                       'font-mono text-[11px] tabular-nums',
@@ -278,7 +276,7 @@ export function ModelStatusPage() {
                   >
                     {formatNumber(count, locale)}
                   </span>
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -302,13 +300,14 @@ export function ModelStatusPage() {
                 isActive && effectiveDir === 'asc' ? ChevronUp : ChevronDown
 
               return (
-                <button
+                <Button
+                  variant='outline'
                   key={option.key}
                   type='button'
                   aria-pressed={isActive}
                   onClick={() => handleSortToggle(option.key)}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs transition-colors',
+                    'h-auto gap-1 rounded-full px-2.5 py-1.5 text-xs font-normal',
                     isActive
                       ? 'border-brand/50 bg-brand-soft text-brand-ink font-medium'
                       : 'border-border bg-card text-muted-foreground hover:bg-muted/60 hover:text-foreground'
@@ -326,7 +325,7 @@ export function ModelStatusPage() {
                     {dirLabel}
                   </span>
                   <SortChevron className='size-3 shrink-0' aria-hidden='true' />
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -344,7 +343,7 @@ export function ModelStatusPage() {
                 type='button'
                 variant='outline'
                 size='sm'
-                onClick={() => setSelectedPlatform('all')}
+                onClick={() => setSelectedPlatform(null)}
               >
                 {t('Clear filters')}
               </Button>
@@ -376,7 +375,7 @@ export function ModelStatusPage() {
       </SectionPageLayout.Description>
       <SectionPageLayout.Actions>
         <AutoRefreshControls
-          aggregateHealth={aggregateHealth}
+          aggregateHealth={isError ? 'error' : aggregateHealth}
           intervalSeconds={intervalSeconds}
           isFetching={isFetching}
           refreshCycleKey={refreshCycleKey}

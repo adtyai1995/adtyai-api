@@ -45,11 +45,6 @@ type BatchTaskPollingAdaptor interface {
 const taskPollTimeout = 30 * time.Second
 const taskPollMaxResponseBytes = 8 << 20
 
-// taskUsageExtractMaxRetries bounds how many polling passes a transient
-// extractUsageOnComplete failure may retry while upstream is already SUCCESS
-// before finalizing as SUCCESS with the reserved quota held for manual review.
-const taskUsageExtractMaxRetries = 3
-
 // TaskPollContext bounds the entire query, including plugin hooks and body reads.
 func TaskPollContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, taskPollTimeout)
@@ -152,6 +147,8 @@ func expireUnconfirmedTask(ctx context.Context, taskID, cutoff int64) (bool, err
 	var settled *model.BillingOperation
 	var collector *model.AdtyPostCommitTierRefreshCollector
 	var refundQuota int
+	var completedPeers []*model.Midjourney
+	var inherited bool
 	won := false
 	reason := "Task timed out"
 	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -168,7 +165,7 @@ func expireUnconfirmedTask(ctx context.Context, taskID, cutoff int64) (bool, err
 		submitTime, finishTime := task.SubmitTime, time.Now().Unix()
 		if task.Platform == constant.TaskPlatformMidjourney {
 			submitTime /= 1000
-			finishTime *= 1000
+			finishTime = time.Now().UnixMilli()
 		}
 		accepted := task.CreatedAt
 		if accepted <= 0 {
@@ -176,6 +173,19 @@ func expireUnconfirmedTask(ctx context.Context, taskID, cutoff int64) (bool, err
 		}
 		if accepted <= 0 || accepted >= cutoff {
 			return nil
+		}
+		if task.Platform != constant.TaskPlatformMidjourney {
+			source, err := model.FirstPluginDeliveryTx(tx, task)
+			if err != nil {
+				return err
+			}
+			if source != nil {
+				if task.BillingInitialPending || extractingPluginUsage(source) {
+					return nil
+				}
+				inherited = true
+				return savePluginDeliveryTx(tx, task, source)
+			}
 		}
 		fromStatus := task.Status
 		isLegacy := submitTime > 0 && submitTime < model.TaskRefundLegacyCutoff
@@ -198,18 +208,34 @@ func expireUnconfirmedTask(ctx context.Context, taskID, cutoff int64) (bool, err
 		if write.RowsAffected != 1 {
 			return model.ErrBillingOperationConflict
 		}
+		task.Status, task.FinishTime, task.FailReason = model.TaskStatusFailure, finishTime, reason
+		if task.Platform == constant.TaskPlatformMidjourney && !isLegacy {
+			completedPeers, err = model.FinishExpiredMidjourneyTx(tx, task)
+			if err != nil {
+				return err
+			}
+		}
 		won = true
 		return nil
 	})
+	if err == nil && inherited {
+		finalizeTerminalTask(ctx, nil, task, task.PrivateData.CompletionBilling)
+	}
 	if err != nil || !won {
 		return false, err
 	}
+	if !task.PrivateData.SubmitTrafficExcluded {
+		RecordTerminalTaskTraffic(task, time.Time{})
+	}
+	CompleteMidjourneyDeliveries(ctx, completedPeers, reason)
 	model.FlushAdtyPostCommitTierRefresh(collector)
 	model.RefreshBillingSettlement(settled)
 	if settled != nil {
 		projectBillingEarnings(settled.OperationKey)
 	}
-	if refundQuota > 0 {
+	if refundQuota > 0 && task.Platform == constant.TaskPlatformMidjourney {
+		recordMidjourneyBillingLog(task.Midjourney(), settled, model.LogTypeRefund, reason)
+	} else if refundQuota > 0 {
 		other := taskBillingOther(task)
 		other.SetAdmin("billing_operation_key", settled.OperationKey)
 		other.SetPublic("reason", reason)
@@ -232,21 +258,11 @@ func FailTasksWithoutChannel(ctx context.Context, tasks []*model.Task, reason st
 		if task == nil {
 			continue
 		}
-		oldStatus := task.Status
-		task.Status = model.TaskStatusFailure
-		task.Progress = "100%"
-		task.FailReason = reason
-		task.FinishTime = time.Now().Unix()
-		won, err := task.UpdateWithStatus(oldStatus)
-		if err != nil {
+		if !TaskReadyForPolling(task) {
+			continue
+		}
+		if err := failTaskFromPoll(ctx, nil, task, task.Status, reason); err != nil {
 			logger.LogError(ctx, common.LogText("fail task without channel %s: %s", task.TaskID, err.Error()))
-			continue
-		}
-		if !won {
-			continue
-		}
-		if task.Quota != 0 {
-			RefundTaskQuota(ctx, task, reason)
 		}
 	}
 }
@@ -282,7 +298,7 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 
 	common.SysLog(common.LogText("task progress polling started"))
 	sweepTimedOutTasks(ctx)
-	if GetTaskAdaptorFunc == nil {
+	if GetTaskAdaptorFunc == nil && GetTaskAdaptorForTaskFunc == nil {
 		return summary
 	}
 	allTasks, err := model.NextUnfinishedTaskPollPage(ctx, constant.TaskQueryLimit)
@@ -353,7 +369,10 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 		// MJ 轮询由其自身处理，这里预留入口
 		return
 	}
-	adaptor := GetTaskAdaptorFunc(platform)
+	var adaptor TaskPollingAdaptor
+	if GetTaskAdaptorFunc != nil {
+		adaptor = GetTaskAdaptorFunc(platform)
+	}
 	defaultBatchAdaptor, defaultIsBatch := adaptor.(BatchTaskPollingAdaptor)
 	defaultIsBatch = defaultIsBatch && defaultBatchAdaptor.FetchMode() == "batch"
 
@@ -361,8 +380,9 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 	singleTaskChannelM := make(map[int][]string)
 	for channelID, taskIds := range taskChannelM {
 		for _, id := range taskIds {
+			task := taskM[id]
 			isBatch := defaultIsBatch
-			if task := taskM[id]; task.TaskPluginSnapshot() != nil {
+			if task.TaskPluginSnapshot() != nil {
 				pinned := ResolveTaskPollingAdaptor(task, task.Platform)
 				if pinned == nil {
 					logger.LogWarn(ctx, common.LogText("task %s is waiting for its pinned plugin version", task.TaskID))
@@ -370,6 +390,14 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 				}
 				batch, ok := pinned.(BatchTaskPollingAdaptor)
 				isBatch = ok && batch.FetchMode() == "batch"
+			}
+			if task != nil && taskAwaitingDelivery(task) {
+				if handled, err := inheritCommittedDelivery(ctx, task); err != nil {
+					logger.LogError(ctx, err.Error())
+					continue
+				} else if handled {
+					continue
+				}
 			}
 			if isBatch {
 				batchTaskChannelM[channelID] = append(batchTaskChannelM[channelID], id)
@@ -500,6 +528,19 @@ func ResolveTaskChannelPollKey(ch *model.Channel, taskKey string) (string, error
 	return "", fmt.Errorf("no enabled key available for channel %d", ch.Id)
 }
 
+// TaskReadyForPolling applies the same settlement and retry gates to the
+// scheduled poller and to synchronous waits for asynchronous images.
+func TaskReadyForPolling(task *model.Task) bool {
+	return taskAwaitingDelivery(task) && task.PrivateData.PollRetryAt <= time.Now().Unix()
+}
+
+// Backoff limits new requests, never the publication of an in-flight result.
+func taskAwaitingDelivery(task *model.Task) bool {
+	return task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure &&
+		!task.BillingInitialPending && !task.BillingPending && task.BillingResolution.Data == nil &&
+		strings.TrimSpace(task.PrivateData.BillingReviewReason) == ""
+}
+
 func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, channelId int, taskIds []string, taskM map[string]*model.Task) error {
 	logger.LogInfo(ctx, common.LogText("channel #%d has %d unfinished tasks", channelId, len(taskIds)))
 	if ctx.Err() != nil {
@@ -523,21 +564,18 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 		baseURL = constant.GetChannelBaseURL(ch.Type)
 	}
 	tasks := make([]*model.Task, 0, len(taskIds))
-	channelTasks := make(map[string]*model.Task, len(taskIds))
 	for _, upstreamID := range taskIds {
 		if task := taskM[upstreamID]; task != nil {
 			if task.ChannelId != channelId {
 				return fmt.Errorf("task does not belong to polling channel %d", channelId)
 			}
-			if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" ||
-				task.PrivateData.PollRetryAt > time.Now().Unix() {
+			if !TaskReadyForPolling(task) {
 				continue
 			}
-			id := task.GetUpstreamTaskID()
-			if _, exists := channelTasks[id]; id == "" || exists {
-				return fmt.Errorf("ambiguous upstream task id in polling channel %d", channelId)
+			if task.GetUpstreamTaskID() == "" {
+				FailTasksWithoutChannel(ctx, []*model.Task{task}, "task id is empty")
+				continue
 			}
-			channelTasks[id] = task
 			tasks = append(tasks, task)
 		}
 	}
@@ -563,8 +601,14 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 	if adaptor == nil {
 		return fmt.Errorf("batch task adaptor not found for channel %d", channelId)
 	}
-	keyOrder := make([]string, 0, 1)
-	tasksByKey := make(map[string][]*model.Task, 1)
+	// Upstream IDs are unique only within a user's concrete account and
+	// pinned driver. Never let a response select a task in another bucket.
+	type batchKey struct {
+		user    int
+		account string
+	}
+	keyOrder := make([]batchKey, 0, 1)
+	tasksByKey := make(map[batchKey][]*model.Task, 1)
 	for _, task := range tasks {
 		pollKey, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
 		if keyErr != nil {
@@ -573,17 +617,19 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 			}
 			continue
 		}
-		if _, exists := tasksByKey[pollKey]; !exists {
-			keyOrder = append(keyOrder, pollKey)
+		key := batchKey{task.UserId, pollKey}
+		if _, exists := tasksByKey[key]; !exists {
+			keyOrder = append(keyOrder, key)
 		}
-		tasksByKey[pollKey] = append(tasksByKey[pollKey], task)
+		tasksByKey[key] = append(tasksByKey[key], task)
 	}
 	var firstErr error
-	for _, pollKey := range keyOrder {
+	for _, key := range keyOrder {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		bucketTasks := tasksByKey[pollKey]
+		pollKey := key.account
+		bucketTasks := tasksByKey[key]
 		bucketInfo := &relaycommon.RelayInfo{
 			ChannelMeta: &relaycommon.ChannelMeta{
 				ChannelType:     ch.Type,
@@ -595,7 +641,7 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 			},
 		}
 		adaptor.Init(bucketInfo)
-		if err := pollBatchTaskBucket(ctx, adaptor, channelId, baseURL, pollKey, proxy, bucketTasks, channelTasks); err != nil {
+		if err := pollBatchTaskBucket(ctx, adaptor, channelId, baseURL, pollKey, proxy, bucketTasks); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -613,11 +659,19 @@ func pollBatchTaskBucket(
 	channelId int,
 	baseURL, pollKey, proxy string,
 	tasks []*model.Task,
-	channelTasks map[string]*model.Task,
 ) error {
+	channelTasks := make(map[string]*model.Task, len(tasks))
+	unique := make([]*model.Task, 0, len(tasks))
+	for _, task := range tasks {
+		id := task.GetUpstreamTaskID()
+		if channelTasks[id] == nil {
+			channelTasks[id] = task
+			unique = append(unique, task)
+		}
+	}
 	pollCtx, cancel := TaskPollContext(ctx)
 	defer cancel()
-	resp, err := adaptor.FetchBatchTasks(pollCtx, baseURL, pollKey, tasks, proxy)
+	resp, err := adaptor.FetchBatchTasks(pollCtx, baseURL, pollKey, unique, proxy)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -653,18 +707,9 @@ func pollBatchTaskBucket(
 	case pollClassTransient:
 		return recordPollFailureForTasks(ctx, adaptor, tasks, pollClassTransient, resp.StatusCode, "")
 	}
-	responseItems, err := adaptor.ParseBatchResult(pollCtx, tasks, resp, responseBody)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return pollCtx.Err()
-	}
+	responseItems, err := adaptor.ParseBatchResult(pollCtx, unique, resp, responseBody)
 	if err != nil {
 		return recordPollFailureForTasks(ctx, adaptor, tasks, pollClassHookError, resp.StatusCode, err.Error())
-	}
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return pollCtx.Err()
 	}
 	// Validate the complete batch before publishing any result.
 	for upstreamID, item := range responseItems {
@@ -672,14 +717,16 @@ func pollBatchTaskBucket(
 			return fmt.Errorf("batch response contains an unknown or empty task result")
 		}
 	}
-	for upstreamID, responseItem := range responseItems {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	// Publish every parsed terminal result before any completion hook can
+	// consume the batch's remaining time or block another delivery.
+	var completed []pluginDelivery
+	var firstErr error
+	for _, task := range tasks {
+		upstreamID := task.GetUpstreamTaskID()
+		responseItem := responseItems[upstreamID]
+		if responseItem == nil {
+			continue
 		}
-		if errors.Is(pollCtx.Err(), context.Canceled) {
-			return pollCtx.Err()
-		}
-		task := channelTasks[upstreamID]
 		snap := task.Snapshot()
 		httpClass := classifyPollHTTP(resp.StatusCode)
 		parsedStatus := model.TaskStatus(responseItem.TaskInfo.Status)
@@ -695,41 +742,38 @@ func pollBatchTaskBucket(
 			}
 			continue
 		}
-		if parsedStatus == model.TaskStatusSuccess && strings.TrimSpace(responseItem.TaskInfo.UsageExtractError) != "" {
-			deferred, deferErr := deferSuccessForUsageExtractRetry(ctx, task, snap.Status, &responseItem.TaskInfo)
-			if deferErr != nil {
-				common.SysLog(common.LogText("UpdateBatchTasks defer usage retry error for task %s: %s", task.TaskID, deferErr.Error()))
-			}
-			if deferred {
+		if isNonTerminalPollStatus(parsedStatus) {
+			if ctx.Err() != nil {
 				continue
 			}
-			task.PrivateData.BillingReviewReason = strings.TrimSpace(responseItem.TaskInfo.UsageExtractError)
+			if handled, err := inheritCommittedDelivery(ctx, task); handled || err != nil {
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
 		}
-		if isNonTerminalPollStatus(parsedStatus) {
-			task.PrivateData.PollFailures = 0
-			task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
+		// Publishing a terminal commits all matching local rows at once.
+		if !isNonTerminalPollStatus(parsedStatus) && channelTasks[upstreamID] != task {
+			continue
 		}
+		task.PrivateData.PollFailures = 0
+		task.PrivateData.TrafficOutcomeExcluded = false
+		task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
 		if len(responseItem.TaskInfo.PluginState) > 0 {
 			task.PrivateData.PluginState = responseItem.TaskInfo.PluginState
 		}
-		task.Status = lo.If(parsedStatus != "", parsedStatus).Else(task.Status)
+		task.Status = parsedStatus
 		task.FailReason = ""
-		if parsedStatus == model.TaskStatusFailure {
+		if batchPollMarksFailure(task.Status) {
 			task.FailReason = responseItem.TaskInfo.Reason
+			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, model.PublicTaskFailureReason(task.FailReason, task.PrivateData.Key)))
 		}
 		task.SubmitTime = lo.If(responseItem.SubmitTime != 0, responseItem.SubmitTime).Else(task.SubmitTime)
 		task.StartTime = lo.If(responseItem.StartTime != 0, responseItem.StartTime).Else(task.StartTime)
 		task.FinishTime = lo.If(responseItem.FinishTime != 0, responseItem.FinishTime).Else(task.FinishTime)
 		if responseItem.TaskInfo.Progress != "" {
 			task.Progress = responseItem.TaskInfo.Progress
-		}
-		if batchPollMarksFailure(task.Status) {
-			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, model.PublicTaskFailureReason(task.FailReason, task.PrivateData.Key)))
-			task.Status = model.TaskStatusFailure
-			task.Progress = "100%"
-		}
-		if responseItem.TaskInfo.Status == model.TaskStatusSuccess {
-			task.Progress = "100%"
 		}
 		if responseItem.Data != nil {
 			task.SetData(responseItem.Data)
@@ -743,31 +787,26 @@ func pollBatchTaskBucket(
 			task.PrivateData.ResultURL = responseItem.TaskInfo.Url
 		}
 
-		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
-		terminalTransition := isDone && snap.Status != task.Status
-		if terminalTransition {
-			task.PrivateData.CompletionBilling = (*hosttypes.TaskInfo)(&responseItem.TaskInfo)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if errors.Is(pollCtx.Err(), context.Canceled) {
-			return pollCtx.Err()
-		}
-		won, updateErr := task.UpdateWithStatus(snap.Status)
-		if updateErr != nil {
-			common.SysLog(common.LogText("UpdateBatchTasks task error: %s", updateErr.Error()))
+		if isNonTerminalPollStatus(parsedStatus) {
+			if _, err := task.UpdateWithStatus(snap.Status); err != nil && firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		if !won {
-			logger.LogWarn(ctx, common.LogText("Batch task %s already transitioned by another process, skip billing", task.TaskID))
-			continue
+		delivery, err := commitPolledTerminal(task, &responseItem.TaskInfo)
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
-		if terminalTransition {
-			finalizeTerminalTask(pollCtx, adaptor, task, &responseItem.TaskInfo)
+		if len(delivery) != 0 {
+			completed = append(completed, delivery)
 		}
 	}
-	return nil
+	for _, delivery := range completed {
+		if err := settlePolledTerminal(pollCtx, adaptor, delivery); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // batchPollMarksFailure is true only when the parsed status is already FAILURE.
@@ -824,7 +863,10 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		}
 		return fmt.Errorf("ResolvePollingChannel failed: %w", err)
 	}
-	adaptor := GetTaskAdaptorFunc(platform)
+	var adaptor TaskPollingAdaptor
+	if GetTaskAdaptorFunc != nil {
+		adaptor = GetTaskAdaptorFunc(platform)
+	}
 	if adaptor != nil {
 		chBaseURL := cacheGetChannel.GetBaseURL()
 		if chBaseURL == "" {
@@ -879,8 +921,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, common.LogText("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
-	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" ||
-		task.PrivateData.PollRetryAt > time.Now().Unix() {
+	if !TaskReadyForPolling(task) {
 		return nil
 	}
 	key, keyErr := ResolveTaskChannelPollKey(ch, task.PrivateData.Key)
@@ -944,7 +985,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	taskResult := &relaycommon.TaskInfo{}
 	isPluginTask := task.PrivateData.Execution != nil && task.PrivateData.Execution.TaskPlugin != nil
 	// try parse as New API response format for non-plugin adaptors only; JS plugins
-	// handle both vendor and new_api payloads in ParseTaskResult and run extractUsageOnComplete.
+	// handle both vendor and new_api payloads and prepare their usage hook.
 	var responseItems taskdto.TaskResponse[model.Task]
 	if !isPluginTask && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() && responseItems.Data.Status != "" {
 		t := responseItems.Data
@@ -962,12 +1003,6 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassHookError, resp.StatusCode, err.Error())
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return pollCtx.Err()
-	}
 	return applyPolledTaskResult(ctx, pollCtx, adaptor, task, resp.StatusCode, responseBody, taskResult)
 }
 
@@ -979,7 +1014,7 @@ func ApplyPolledTaskResult(ctx context.Context, adaptor TaskPollingAdaptor, task
 	if task == nil {
 		return fmt.Errorf("empty task")
 	}
-	if task.BillingInitialPending || task.BillingPending || strings.TrimSpace(task.PrivateData.BillingReviewReason) != "" {
+	if !taskAwaitingDelivery(task) {
 		return nil
 	}
 	pollCtx, cancel := TaskPollContext(ctx)
@@ -1004,26 +1039,22 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 	if classifyPollHTTP(statusCode) == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus) {
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, statusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
 	}
-	if parsedStatus == model.TaskStatusSuccess && strings.TrimSpace(taskResult.UsageExtractError) != "" {
-		deferred, deferErr := deferSuccessForUsageExtractRetry(ctx, task, snap.Status, taskResult)
-		if deferred || deferErr != nil {
-			return deferErr
+	if isNonTerminalPollStatus(parsedStatus) {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		task.PrivateData.BillingReviewReason = strings.TrimSpace(taskResult.UsageExtractError)
+		if handled, err := inheritCommittedDelivery(ctx, task); handled || err != nil {
+			return err
+		}
 	}
-
 	task.Data = redactVideoResponseBody(responseBody)
 	if len(taskResult.PluginState) > 0 {
 		task.PrivateData.PluginState = taskResult.PluginState
 	}
-	if isNonTerminalPollStatus(parsedStatus) {
-		task.PrivateData.PollFailures = 0
-		task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
-	}
-
+	task.PrivateData.PollFailures = 0
+	task.PrivateData.TrafficOutcomeExcluded = false
+	task.PrivateData.PollRetryAt, task.PrivateData.PollReviewReason = 0, ""
 	now := time.Now().Unix()
-	shouldFinalizeBilling := false
-
 	task.Status = parsedStatus
 	switch parsedStatus {
 	case model.TaskStatusSubmitted:
@@ -1036,10 +1067,7 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 			task.StartTime = now
 		}
 	case model.TaskStatusSuccess:
-		task.Progress = taskcommon.ProgressComplete
-		if task.FinishTime == 0 {
-			task.FinishTime = now
-		}
+		task.FailReason = ""
 		if strings.HasPrefix(taskResult.Url, "data:") {
 			// data: URI (e.g. Vertex base64 encoded video) — keep in Data, not in ResultURL
 			task.PrivateData.ResultURL = BuildTaskVideoProxyURL(task)
@@ -1050,53 +1078,272 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 			// No URL from adaptor — construct proxy URL using public task ID
 			task.PrivateData.ResultURL = BuildTaskVideoProxyURL(task)
 		}
-		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
-		task.Status = model.TaskStatusFailure
-		task.Progress = taskcommon.ProgressComplete
-		if task.FinishTime == 0 {
-			task.FinishTime = now
-		}
 		task.FailReason = taskResult.Reason
 		logger.LogInfo(ctx, common.LogText("Task %s failed: %s", task.TaskID, task.PublicFailReason()))
-		taskResult.Progress = taskcommon.ProgressComplete
-		shouldFinalizeBilling = true
 	}
-	if taskResult.Progress != "" {
-		task.Progress = taskResult.Progress
+	if isNonTerminalPollStatus(parsedStatus) {
+		if taskResult.Progress != "" {
+			task.Progress = taskResult.Progress
+		}
+		if !snap.Equal(task.Snapshot()) {
+			_, err := task.UpdateWithStatus(snap.Status)
+			return err
+		}
+		return nil
 	}
+	delivery, err := commitPolledTerminal(task, taskResult)
+	if err != nil || len(delivery) == 0 {
+		return err
+	}
+	return settlePolledTerminal(pollCtx, adaptor, delivery)
+}
 
-	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(pollCtx.Err(), context.Canceled) {
-		return pollCtx.Err()
-	}
-	if isDone && snap.Status != task.Status {
-		task.PrivateData.CompletionBilling = (*hosttypes.TaskInfo)(taskResult)
-		won, err := task.UpdateWithStatus(snap.Status)
+// ExcludeTaskSubmitFailure classifies the original provider envelope before
+// a plugin error is sanitized. Only the exclusion decision survives review.
+func ExcludeTaskSubmitFailure(status int, body []byte) bool {
+	code, typ := taskUpstreamError(body)
+	return !taskTrafficFailure(status, code, typ)
+}
+
+// PersistPluginSubmission serializes retained submissions with polling and
+// review. A replay keeps its own charge and public ID, including when the new
+// response is only a queue acknowledgement or conflicts with the first result.
+func PersistPluginSubmission(ctx context.Context, task *model.Task, info *relaycommon.RelayInfo, omit ...string) error {
+	var peers pluginDelivery
+	first := false
+	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := model.LockPluginDeliveryTx(tx, task); err != nil {
+			return err
+		}
+		source, err := model.FirstPluginDeliveryTx(tx, task)
 		if err != nil {
-			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
-			shouldFinalizeBilling = false
-		} else if !won {
-			logger.LogWarn(ctx, common.LogText("Task %s CAS lost or no-op update, skip billing", task.TaskID))
-			shouldFinalizeBilling = false
+			return err
 		}
-	} else if !snap.Equal(task.Snapshot()) {
-		if _, err := task.UpdateWithStatus(snap.Status); err != nil {
-			logger.LogError(ctx, common.LogText("Failed to update task %s: %s", task.TaskID, err.Error()))
+		if source != nil {
+			task.PrivateData.BillingReviewReason = ""
+			task.Quota = info.PriceData.Quota
+			if extractingPluginUsage(source) {
+				// The result is durable but its measured cost is not. A
+				// subsequent observation will inherit it without a new poll.
+				task.Status, task.Progress, task.FinishTime, task.FailReason = model.TaskStatusSubmitted, taskcommon.ProgressSubmitted, 0, ""
+				task.Data, task.PrivateData.ResultURL, task.PrivateData.CompletionBilling = nil, "", nil
+			} else {
+				copyPluginDelivery(task, source)
+				if task.Status == model.TaskStatusFailure {
+					task.Quota = 0
+				}
+			}
+		} else {
+			first = task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		}
-	} else {
-		// No changes, skip update
-		logger.LogDebug(ctx, "No update needed for task %s", task.TaskID)
+		if task.Status == model.TaskStatusSuccess && task.PrivateData.BillingReviewReason == "" {
+			if snap := info.TieredBillingSnapshot; snap != nil && task.PrivateData.CompletionBilling != nil && len(task.PrivateData.CompletionBilling.UsageFacts) > 0 {
+				charge, facts, err := EvaluateTaskCompletionUsage(snap, task.PrivateData.CompletionBilling.UsageFacts)
+				if err != nil {
+					task.Quota = info.PriceData.Quota
+					task.PrivateData.BillingReviewReason = "completion usage billing evaluation failed"
+				} else {
+					task.Quota = charge.ActualQuotaAfterGroup
+					snap.UsageFacts, snap.EstimatedTier = facts, charge.MatchedTier
+					if info.QuotaClamp == nil {
+						info.QuotaClamp = charge.Clamp
+					}
+				}
+			}
+		}
+		if task.PrivateData.ResultDiscarded {
+			task.PrivateData.CompletionBilling = nil
+		}
+		if err := task.InsertTx(tx, omit...); err != nil {
+			return err
+		}
+		if !first {
+			return nil
+		}
+		peers, err = model.LockPluginPeersTx(tx, task)
+		if err != nil {
+			return err
+		}
+		return peers.save(tx, task)
+	})
+	if err != nil {
+		return err
 	}
-
-	if shouldFinalizeBilling {
-		finalizeTerminalTask(pollCtx, adaptor, task, taskResult)
+	if first {
+		RecordTerminalTaskTraffic(task, info.StartTime)
+		for _, peer := range peers {
+			finalizeTerminalTask(ctx, nil, peer, peer.PrivateData.CompletionBilling)
+		}
 	}
-
 	return nil
+}
+
+// The raw response and query context cannot be reconstructed on recovery. A
+// crash between delivery and the facts write must leave a reviewable charge.
+const interruptedTaskUsage = model.InterruptedTaskUsage
+
+// One delivery may settle several reservations with the same measured usage.
+type pluginDelivery []*model.Task
+
+// A late submission may have missed the publishing transaction. Check before
+// sending another request and again when an in-flight poll returns progress.
+func inheritCommittedDelivery(ctx context.Context, task *model.Task) (bool, error) {
+	if task.GetUpstreamTaskID() == "" || task.ID == 0 {
+		return false, nil
+	}
+	source, err := model.FirstPluginDeliveryTx(model.DB.WithContext(ctx), task)
+	if err != nil || source == nil {
+		return false, err
+	}
+	if extractingPluginUsage(source) {
+		return true, nil
+	}
+	delivery, err := commitPolledTerminal(task, nil)
+	if err != nil || len(delivery) == 0 {
+		return true, err
+	}
+	return true, settlePolledTerminal(ctx, nil, delivery)
+}
+
+// A poll owns the delivery only after locking the persisted rows. The result
+// may race a progress update, another poll, a timeout or a human decision.
+// Publish every ready submission together, before any usage hook runs.
+func commitPolledTerminal(task *model.Task, result *relaycommon.TaskInfo) (pluginDelivery, error) {
+	var delivery pluginDelivery
+	var first bool
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		current, peers, err := model.LockPluginPollRowsTx(tx, task)
+		if err != nil {
+			return err
+		}
+		if !taskAwaitingDelivery(current) {
+			*task = *current
+			return nil
+		}
+		source, err := model.FirstPluginDeliveryTx(tx, current)
+		if err != nil {
+			return err
+		}
+		first = source == nil
+		if first && result == nil {
+			return model.ErrBillingOperationConflict
+		}
+		if first {
+			source = task
+			if source.FinishTime == 0 {
+				source.FinishTime = time.Now().Unix()
+			}
+			completion := *result
+			completion.UsageExtractRetryable = false
+			if source.Status == model.TaskStatusSuccess && completion.UsageExtractError == "" && completion.ExtractUsage != nil {
+				completion.UsageExtractError = interruptedTaskUsage
+			} else {
+				completion.ExtractUsage = nil
+			}
+			source.PrivateData.CompletionBilling = &completion
+		} else if extractingPluginUsage(source) {
+			// A later submission will inherit the validated facts once published.
+			*task = *current
+			return nil
+		}
+		delivery = append(pluginDelivery{current}, peers...)
+		return delivery.save(tx, source)
+	})
+	if err != nil || len(delivery) == 0 {
+		return nil, err
+	}
+	*task = *delivery[0]
+	delivery[0] = task
+	if first {
+		RecordTerminalTaskTraffic(task, time.Time{})
+	}
+	return delivery, nil
+}
+
+func extractingPluginUsage(source *model.Task) bool {
+	result := source.PrivateData.CompletionBilling
+	return source.BillingPending && result != nil && result.UsageExtractError == interruptedTaskUsage
+}
+
+func (delivery pluginDelivery) save(tx *gorm.DB, source *model.Task) error {
+	for _, row := range delivery {
+		if err := savePluginDeliveryTx(tx, row, source); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func savePluginDeliveryTx(tx *gorm.DB, row, source *model.Task) error {
+	from := row.Status
+	copyPluginDelivery(row, source)
+	won, err := row.UpdateWithStatusTx(tx, from)
+	if err == nil && !won {
+		return model.ErrBillingOperationConflict
+	}
+	return err
+}
+
+// Copy delivery facts only. Each row retains its own public ID, payer, charge,
+// group, price snapshot and pinned plugin. A host URL belongs to one public ID.
+func copyPluginDelivery(row, source *model.Task) {
+	row.Status, row.FailReason, row.Data = source.Status, source.FailReason, source.Data
+	row.FinishTime, row.Progress = source.FinishTime, taskcommon.ProgressComplete
+	row.PrivateData.PollFailures, row.PrivateData.PollRetryAt, row.PrivateData.PollReviewReason = 0, 0, ""
+	result := source.PrivateData.CompletionBilling
+	if result == nil {
+		result = &hosttypes.TaskInfo{Status: string(source.Status), Reason: source.FailReason, UsageExtractError: source.PrivateData.BillingReviewReason}
+	}
+	if row.ID == source.ID {
+		row.SubmitTime = source.SubmitTime
+		if source.StartTime != 0 {
+			row.StartTime = source.StartTime
+		}
+	}
+	if len(result.PluginState) > 0 {
+		row.PrivateData.PluginState = result.PluginState
+	} else if row.ID != source.ID && len(source.PrivateData.PluginState) > 0 {
+		row.PrivateData.PluginState = source.PrivateData.PluginState
+	}
+	row.PrivateData.ResultURL = source.PrivateData.ResultURL
+	if row.ID != source.ID && strings.HasSuffix(source.PrivateData.ResultURL, "/v1/videos/"+source.TaskID+"/content") {
+		row.PrivateData.ResultURL = BuildTaskVideoProxyURL(row)
+	}
+	row.PrivateData.CompletionBilling = result
+	if result.ExtractUsage != nil {
+		row.BillingPending = true
+	} else if result.UsageExtractError != "" {
+		row.PrivateData.BillingReviewReason = result.UsageExtractError
+	}
+}
+
+func settlePolledTerminal(ctx context.Context, adaptor TaskPollingAdaptor, delivery pluginDelivery) error {
+	result := delivery[0].PrivateData.CompletionBilling
+	extract := result.ExtractUsage
+	if extract != nil {
+		result.ExtractUsage, result.UsageExtractError = nil, ""
+		if err := extract(ctx, result); err != nil {
+			result.UsageExtractError = err.Error()
+		}
+	}
+	var firstErr error
+	for _, task := range delivery {
+		if extract != nil && result.UsageExtractError == "" {
+			// A late hook cannot supersede recovery or an operator's decision.
+			write := model.TaskWithoutBillingResolution(model.DB.Model(task)).
+				Where("status = ? AND billing_pending = ?", model.TaskStatusSuccess, true).
+				Update("private_data", task.PrivateData)
+			if write.Error != nil || write.RowsAffected == 0 {
+				if firstErr == nil {
+					firstErr = write.Error
+				}
+				continue
+			}
+		}
+		finalizeTerminalTask(ctx, adaptor, task, result)
+	}
+	return firstErr
 }
 
 // finalizeTerminalTask 终态统一收尾：先结算，失败时再兜底退款。
@@ -1174,29 +1421,14 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 	}
 	if reviewReason := taskUsageBillingReviewReason(task, taskResult); reviewReason != "" {
 		logger.LogWarn(ctx, common.LogText("task %s completion usage extraction failed, keeping the pre-consumed quota for manual review: %s", task.TaskID, reviewReason))
-		if strings.TrimSpace(task.PrivateData.BillingReviewReason) == "" {
-			task.PrivateData.BillingReviewReason = reviewReason
-		}
-		// R5-02: Only clear billing_pending once RecalculateTaskQuota actually
-		// commits the settlement (preserving transient recovery retries on DB error).
-		if !recalculateTaskQuotaResult(ctx, task, task.Quota, common.NewMessage("Kept the reserved task charge pending manual billing review")) {
-			return true
-		}
-		common.SysError(common.LogText("task billing review: %s, task %s platform %s user %d keeps its reserved charge and is flagged for manual review",
-			reviewReason, task.TaskID, task.Platform, task.UserId))
-		if task.ID > 0 && model.DB != nil {
-			if err := model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ?", task.ID).
-				Updates(map[string]any{"private_data": task.PrivateData, "billing_pending": false}).Error; err != nil {
-				common.SysError(common.LogText("task billing review: failed to persist BillingReviewReason for task %s: %s", task.TaskID, err.Error()))
-			}
-		}
+		flagTaskBillingManualReview(ctx, task, reviewReason)
 		return true
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		result, usageFacts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, taskResult.UsageFacts)
 		if err != nil {
 			logger.LogWarn(ctx, common.LogText("task %s expression settlement failed, keeping the pre-consumed quota: %v", task.TaskID, err))
-			RecalculateTaskQuota(ctx, task, task.Quota, common.NewMessage("Kept the reserved task charge after expression failure"))
+			flagTaskBillingManualReview(ctx, task, "completion usage billing evaluation failed")
 			return true
 		}
 		if result.Clamp != nil {
@@ -1213,9 +1445,11 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		return false
 	}
 	// 优先让 adaptor 决定最终额度。
-	if actualQuota := adaptor.AdjustBillingOnComplete(ctx, task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("Adjusted by the channel adaptor"))
-		return true
+	if adaptor != nil {
+		if actualQuota := adaptor.AdjustBillingOnComplete(ctx, task, taskResult); actualQuota > 0 {
+			RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("Adjusted by the channel adaptor"))
+			return true
+		}
 	}
 	// 回退到 token 重算。
 	tokens := taskResult.TotalTokens
@@ -1240,32 +1474,6 @@ func taskUsageBillingReviewReason(task *model.Task, taskResult *relaycommon.Task
 		}
 	}
 	return ""
-}
-
-// deferSuccessForUsageExtractRetry retries transient extractUsageOnComplete
-// failures for a succeeded upstream task up to taskUsageExtractMaxRetries
-// times without ever transitioning the task to FAILURE or refunding it.
-func deferSuccessForUsageExtractRetry(ctx context.Context, task *model.Task, fromStatus model.TaskStatus, taskInfo *relaycommon.TaskInfo) (bool, error) {
-	if task == nil || taskInfo == nil {
-		return false, nil
-	}
-	reason := strings.TrimSpace(taskInfo.UsageExtractError)
-	if reason == "" {
-		return false, nil
-	}
-	if !taskInfo.UsageExtractRetryable || task.PrivateData.PollFailures >= taskUsageExtractMaxRetries {
-		return false, nil
-	}
-	if ctx.Err() != nil {
-		return true, ctx.Err()
-	}
-	task.PrivateData.PollFailures++
-	logger.LogWarn(ctx, common.LogText("task %s completion usage extraction failed transiently (failures=%d/%d), retrying without failing succeeded task: %s",
-		task.TaskID, task.PrivateData.PollFailures, taskUsageExtractMaxRetries, reason))
-	if _, err := task.UpdateWithStatus(fromStatus); err != nil {
-		return true, err
-	}
-	return true, nil
 }
 
 func classifyPollHTTP(statusCode int) string {
@@ -1321,6 +1529,9 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if handled, err := inheritCommittedDelivery(ctx, task); handled || err != nil {
+		return err
+	}
 	task.PrivateData.PollFailures++
 	// TASK_POLL_MAX_FAILURES <= 0 disables the consecutive-failure cutoff, matching
 	// TASK_TIMEOUT_MINUTES semantics; the 72h sweep (TASK_TIMEOUT_MINUTES default
@@ -1332,7 +1543,10 @@ func recordPollFailure(ctx context.Context, adaptor TaskPollingAdaptor, task *mo
 	// back off its polling and record the reason for operators. The task stays
 	// in the poll set, so an upstream recovery still completes it, and the 72h
 	// timeout sweep remains the terminal backstop.
-	nonRefundablePollClass := class == pollClassAuth || class == pollClassTransient || class == pollClassTransport
+	if class == pollClassHookError {
+		task.PrivateData.TrafficOutcomeExcluded = true
+	}
+	nonRefundablePollClass := class == pollClassAuth || class == pollClassTransient || class == pollClassTransport || class == pollClassHookError
 	if giveUp || class == pollClassUnrecognized || class == pollClassHookError {
 		// The redacted body is intentionally not persisted to Task.Data on these
 		// paths, and the fail reason of a task that is given up is a fixed
@@ -1376,22 +1590,16 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	now := time.Now().Unix()
-	task.Status = model.TaskStatusFailure
-	task.Progress = taskcommon.ProgressComplete
-	if task.FinishTime == 0 {
-		task.FinishTime = now
-	}
-	task.FailReason = reason
-	won, err := task.UpdateWithStatus(fromStatus)
-	if err != nil {
-		return err
-	}
-	if !won {
+	if fromStatus == model.TaskStatusSuccess || fromStatus == model.TaskStatusFailure {
 		return nil
 	}
-	finalizeTerminalTask(ctx, adaptor, task, relaycommon.FailTaskInfo(reason))
-	return nil
+	task.PrivateData.TrafficOutcomeExcluded = false
+	task.Status, task.FailReason = model.TaskStatusFailure, reason
+	delivery, err := commitPolledTerminal(task, relaycommon.FailTaskInfo(reason))
+	if err != nil || len(delivery) == 0 {
+		return err
+	}
+	return settlePolledTerminal(ctx, adaptor, delivery)
 }
 
 func failTasksFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, tasks []*model.Task, reason string) error {

@@ -45,9 +45,8 @@ func OpenaiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	normalizeOpenAIUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
 
-	perImageBilling := info != nil && (info.PriceData.UsePrice || (info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil))
 	imageCount := openaiImageResponseCount(responseBody)
-	if imageCount == 0 && (perImageBilling || !service.ValidUsage(&usageResp.Usage)) {
+	if imageCount == 0 {
 		return nil, types.NewError(errors.New("empty image response"), types.ErrorCodeEmptyResponse)
 	}
 	info.UpdateImageCount(imageCount)
@@ -97,7 +96,7 @@ func openaiImageResponseCount(responseBody []byte) int64 {
 // non-empty string value for field.
 func openaiImageDataHasField(item gjson.Result, field string) bool {
 	value := item.Get(field)
-	return value.Type == gjson.String && value.Raw != `""`
+	return value.Type == gjson.String && strings.TrimSpace(value.Str) != ""
 }
 
 // normalizeOpenAIUsage maps the OpenAI Images usage shape (input_tokens /
@@ -159,7 +158,6 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	var completedImages int64
 	var streamErr *types.NewAPIError
 	var lastErrorEventErr *types.NewAPIError
-	var sawErrorEvent bool
 	clientWriteFailed := helper.ClientRequestCanceled(c)
 	detachDrain := info != nil && !info.IsChannelTest
 	scanFn := helper.StreamScannerHandler
@@ -179,18 +177,27 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 			payloadType := strings.ToLower(strings.TrimSpace(chunk.Type))
 			_, hasError := isNonEmptyOpenAIImageErrorRaw(chunk.Error)
 			if payloadType == "error" || payloadType == "upstream_error" || hasError {
-				sawErrorEvent = true
 				errMsg := extractOpenAIImageStreamErrorMessage(raw)
 				eventErr := buildOpenAIImageStreamError(raw, errMsg)
 				lastErrorEventErr = eventErr
 				if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) && completedImages == 0 && !service.ValidUsage(usage) {
 					streamErr = eventErr
 					sr.Stop(streamErr)
+				} else {
+					sr.Error(eventErr)
+				}
+				// Code-only refusals have the same meaning before and after delivery.
+				// Keep the existing client error and retry behavior.
+				code := gjson.Get(data, "error.code").String()
+				if code == "" {
+					code = gjson.Get(data, "code").String()
+				}
+				if code != "" {
+					info.StreamStatus.MarkFailed(code, "", 0, errMsg)
+				}
+				if streamErr != nil {
 					return
 				}
-				// Record the error as a soft error; the scanner drives the final
-				// EndReason. HasErrors() flags the failure for logging/handling.
-				sr.Error(fmt.Errorf("%s", errMsg))
 			}
 			if len(chunk.Usage) > 0 && string(bytes.TrimSpace(chunk.Usage)) != "null" {
 				var parsedUsage dto.Usage
@@ -201,8 +208,11 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 					}
 				}
 			}
-			if chunk.Type == "image_generation.completed" || chunk.Type == "image_edit.completed" {
-				completedImages++
+			if strings.TrimSpace(gjson.Get(data, "b64_json").Str) != "" || strings.TrimSpace(gjson.Get(data, "url").Str) != "" {
+				info.MarkTrafficOutput(sr.ReceivedAt)
+				if payloadType == "image_generation.completed" || payloadType == "image_edit.completed" {
+					completedImages++
+				}
 			}
 		}
 		if !clientWriteFailed && helper.ClientRequestCanceled(c) {
@@ -226,31 +236,24 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		}
 	})
 
+	info.StreamStatus.RequireTerminal()
+	if clientWriteFailed {
+		info.StreamStatus.MarkCancelled()
+	} else if completedImages > 0 {
+		info.StreamStatus.MarkCompleted()
+	}
 	if streamErr != nil {
 		return nil, streamErr
 	}
 
-	// Preserve the ClientGone anti-abuse billing rule for image generation;
-	// for non-canceled streams, reject empty or error-only streams without
-	// delivered images/usage so retries or full refunds can run.
-	perImageBilling := info != nil && (info.PriceData.UsePrice || (info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil))
-	clientGone := clientWriteFailed || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone) || helper.ClientRequestCanceled(c)
-	if !clientGone {
-		if len(lastStreamData) == 0 {
-			return nil, types.NewOpenAIError(fmt.Errorf("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
+	// Usage and revised prompts alone do not prove image delivery. A client
+	// disconnect still drains and settles the request under the existing rule.
+	clientGone := clientWriteFailed || info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone || helper.ClientRequestCanceled(c)
+	if !clientGone && completedImages == 0 {
+		if lastErrorEventErr != nil {
+			return nil, lastErrorEventErr
 		}
-		if completedImages == 0 && perImageBilling {
-			return nil, types.NewOpenAIError(fmt.Errorf("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
-		}
-		if sawErrorEvent && completedImages == 0 && !service.ValidUsage(usage) {
-			if lastErrorEventErr != nil {
-				return nil, lastErrorEventErr
-			}
-			return nil, types.NewOpenAIError(fmt.Errorf("upstream image stream returned error event"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
-		}
-		if completedImages == 0 && !service.ValidUsage(usage) {
-			return nil, types.NewOpenAIError(fmt.Errorf("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
-		}
+		return nil, types.NewOpenAIError(errors.New("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
 	}
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
@@ -263,6 +266,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// For token-billed image models (e.g. gpt-image-2*), if the client disconnected
 	// and upstream still ended without reporting usage, fall back to the request's
 	// pre-consume token estimates instead of collapsing to 1 prompt token (R12-P1-02).
+	perImageBilling := info != nil && (info.PriceData.UsePrice || (info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount != nil))
 	if clientGone && !perImageBilling && !service.ValidUsage(usage) && info != nil {
 		if estPrompt := info.GetEstimatePromptTokens(); estPrompt > usage.PromptTokens {
 			usage.PromptTokens = estPrompt
@@ -344,17 +348,20 @@ func extractOpenAIImageStreamErrorMessage(data []byte) string {
 }
 
 func buildOpenAIImageStreamError(raw []byte, fallbackMsg string) *types.NewAPIError {
-	var payload struct {
-		Error *types.OpenAIError `json:"error"`
-	}
-	if err := common.Unmarshal(raw, &payload); err == nil && payload.Error != nil && (strings.TrimSpace(payload.Error.Message) != "" || strings.TrimSpace(payload.Error.Type) != "") {
-		oaiErr := *payload.Error
-		if strings.TrimSpace(oaiErr.Message) == "" {
-			oaiErr.Message = fallbackMsg
+	if upstream, status := ExtractEmbeddedOpenAIError(raw, http.StatusBadGateway); upstream != nil {
+		if strings.TrimSpace(upstream.Message) == "" {
+			upstream.Message = fallbackMsg
 		}
-		return types.WithOpenAIError(oaiErr, http.StatusBadGateway)
+		return types.WithOpenAIError(*upstream, status)
 	}
-	return types.NewOpenAIError(fmt.Errorf("%s", fallbackMsg), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	if code := gjson.GetBytes(raw, "code"); code.Exists() {
+		status := parseEmbeddedHTTPStatus(gjson.GetBytes(raw, "status_code").Value(), code.Value())
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		return types.WithOpenAIError(types.OpenAIError{Code: code.Value(), Message: fallbackMsg}, status)
+	}
+	return types.NewOpenAIError(errors.New(fallbackMsg), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 }
 
 func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -420,6 +427,9 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	if info != nil {
 		info.SetFirstResponseTime()
+		if len(emittableImages) > 0 {
+			info.MarkTrafficOutput(time.Now())
+		}
 	}
 
 	emitted := 0

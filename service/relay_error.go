@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -46,7 +47,10 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, hasAlternativeChan
 	if RelayErrorSource(err) == "local" {
 		return PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"}
 	}
-	code := err.StatusCode
+	code := err.OriginalStatusCode
+	if code == 0 {
+		code = err.StatusCode
+	}
 	if code != http.StatusTooManyRequests && isUpstreamBalanceInsufficient(err) {
 		return PolicyDecision{Action: "stop", Reason: "upstream_balance_insufficient", Source: "upstream"}
 	}
@@ -60,8 +64,18 @@ func isUpstreamBalanceInsufficient(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
-	code := strings.ToLower(string(err.GetErrorCode()))
-	message := strings.ToLower(err.Error())
+	if _, ok := errors.AsType[upstreamBalanceFailure](err); ok {
+		return true
+	}
+	if upstream, ok := err.RelayError.(types.OpenAIError); ok && upstreamBalanceInsufficient("", upstream.Type) {
+		return true
+	}
+	return upstreamBalanceInsufficient(string(err.GetErrorCode()), err.Error())
+}
+
+func upstreamBalanceInsufficient(code, message string) bool {
+	code = strings.ToLower(code)
+	message = strings.ToLower(message)
 	for _, marker := range []string{"insufficient_balance", "balance_insufficient", "insufficient_quota", "insufficient funds", "insufficient balance", "balance is insufficient", "balance not enough", "not enough balance", "insufficient credits", "credit balance is too low", "余额不足", "额度不足"} {
 		if strings.Contains(code, marker) || strings.Contains(message, marker) {
 			return true

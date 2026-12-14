@@ -123,6 +123,8 @@ func (m Properties) Value() (driver.Value, error) {
 
 type TaskPrivateData struct {
 	Key string `json:"key,omitempty"`
+	// A structured rejection can outlive the HTTP request until review or expiry.
+	SubmitTrafficExcluded bool `json:"submit_traffic_excluded,omitempty"`
 	// UpstreamAddresses preserves the submission's private address boundary
 	// when a channel is edited or removed before task completion.
 	UpstreamAddresses []string `json:"upstream_addresses,omitempty"`
@@ -151,6 +153,8 @@ type TaskPrivateData struct {
 	// PluginState is plugin-owned cross-round data. Unlike Task.Data it is
 	// only replaced when a hook explicitly returns state.
 	PluginState json.RawMessage `json:"plugin_state,omitempty"`
+	// TrafficOutcomeExcluded keeps local plugin parsing failures out of provider health metrics.
+	TrafficOutcomeExcluded bool `json:"traffic_outcome_excluded,omitempty"`
 	// PollFailures counts consecutive unrecognized or transient poll outcomes.
 	PollFailures int `json:"poll_failures,omitempty"`
 	// PollRetryAt delays the next poll after repeated auth, transient or
@@ -440,13 +444,21 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return out
 }
 
-// timeoutTaskScope is independent of polling eligibility: an unknown submission
-// still expires while billing is pending, under review, or at 100% progress.
+// An unconfirmed submission can expire even at 100% progress. A dead MJ
+// debit, however, needs an operator. Exclude its entire delivery family
+// before LIMIT so a free replay cannot starve later jobs or cause a refund.
 func timeoutTaskScope(db *gorm.DB, cutoffUnix int64) *gorm.DB {
+	const owner = `COALESCE(NULLIF(CAST(data ->> 'delivery_owner_id' AS TEXT), '0'), CAST(id AS TEXT))`
+	deadCharges := db.Model(&BillingOperation{}).Select("reference_id").
+		Where("kind = ? AND state = ?", "mj_charge", BillingDead)
+	held := db.Model(&Task{}).Select(owner).
+		Where("platform = ? AND id IN (?)", constant.TaskPlatformMidjourney, deadCharges)
 	return TaskWithoutBillingResolution(db.Model(&Task{})).
+		Scopes(excludeBlockedPluginTimeouts).
 		Where("status NOT IN ?", []TaskStatus{TaskStatusFailure, TaskStatusSuccess}).
 		Where(`CASE WHEN created_at > 0 THEN created_at
-			WHEN platform = ? THEN submit_time / 1000 ELSE submit_time END BETWEEN 1 AND ?`, constant.TaskPlatformMidjourney, cutoffUnix-1)
+			WHEN platform = ? THEN submit_time / 1000 ELSE submit_time END BETWEEN 1 AND ?`, constant.TaskPlatformMidjourney, cutoffUnix-1).
+		Where("platform <> ? OR "+owner+" NOT IN (?)", constant.TaskPlatformMidjourney, held)
 }
 
 func GetTaskTimeoutCandidates(ctx context.Context, cutoffUnix int64, limit int) ([]*Task, error) {
@@ -630,39 +642,44 @@ func (Task *Task) Insert() error {
 // while the in-memory task keeps its values for presentation.
 func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if Task.PrivateData.BillingOperationKey != "" {
-			if _, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: Task.PrivateData.BillingOperationKey}); err != nil {
-				return err
-			}
-		}
-		if bc := Task.PrivateData.BillingContext; bc != nil && bc.SiteId > 0 {
-			owner := BillingOperation{OperationKey: "task-accept", EarningRootKey: Task.PrivateData.BillingOperationKey, UserId: Task.UserId, SiteId: bc.SiteId}
-			if err := freezeBillingSiteOwnerTx(tx, &owner, true); err != nil {
-				return err
-			}
-			bc.SiteOwnerUserId = owner.SiteOwnerUserId
-		}
-		Task.BillingInitialPending = Task.PrivateData.BillingOperationKey != ""
-		insert := tx
-		if len(omitColumns) > 0 {
-			insert = insert.Omit(omitColumns...)
-		}
-		if err := insert.Create(Task).Error; err != nil {
+		return Task.InsertTx(tx, omitColumns...)
+	})
+}
+
+// InsertTx attaches the initial charge in the same transaction as the task.
+func (Task *Task) InsertTx(tx *gorm.DB, omitColumns ...string) error {
+	if Task.PrivateData.BillingOperationKey != "" {
+		if _, _, err := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: Task.PrivateData.BillingOperationKey}); err != nil {
 			return err
 		}
-		if !Task.BillingInitialPending {
-			return nil
+	}
+	if bc := Task.PrivateData.BillingContext; bc != nil && bc.SiteId > 0 {
+		owner := BillingOperation{OperationKey: "task-accept", EarningRootKey: Task.PrivateData.BillingOperationKey, UserId: Task.UserId, SiteId: bc.SiteId}
+		if err := freezeBillingSiteOwnerTx(tx, &owner, true); err != nil {
+			return err
 		}
-		result := tx.Model(&BillingOperation{}).Where("operation_key = ? AND user_id = ? AND state = ?", Task.PrivateData.BillingOperationKey, Task.UserId, BillingReserved).
-			Updates(map[string]any{"reference_id": Task.ID, "actual_quota": Task.Quota, "state": BillingSettlePending})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrBillingOperationConflict
-		}
+		bc.SiteOwnerUserId = owner.SiteOwnerUserId
+	}
+	Task.BillingInitialPending = Task.PrivateData.BillingOperationKey != ""
+	insert := tx
+	if len(omitColumns) > 0 {
+		insert = insert.Omit(omitColumns...)
+	}
+	if err := insert.Create(Task).Error; err != nil {
+		return err
+	}
+	if !Task.BillingInitialPending {
 		return nil
-	})
+	}
+	result := tx.Model(&BillingOperation{}).Where("operation_key = ? AND user_id = ? AND state = ?", Task.PrivateData.BillingOperationKey, Task.UserId, BillingReserved).
+		Updates(map[string]any{"reference_id": Task.ID, "actual_quota": Task.Quota, "state": BillingSettlePending})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrBillingOperationConflict
+	}
+	return nil
 }
 
 type taskSnapshot struct {
@@ -715,6 +732,10 @@ func (Task *Task) Update() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
+	return t.UpdateWithStatusTx(DB, fromStatus)
+}
+
+func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, error) {
 	fromTerminal := fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure
 	if fromTerminal && t.Status != fromStatus {
 		return false, fmt.Errorf("cannot transition task %s out of terminal status %s to %s", t.TaskID, fromStatus, t.Status)
@@ -727,7 +748,7 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)
 		}
 	}
-	result := TaskWithoutBillingResolution(DB.Model(t)).Where("status = ?", fromStatus).Select("*").Updates(t)
+	result := TaskWithoutBillingResolution(tx.Model(t)).Where("status = ?", fromStatus).Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

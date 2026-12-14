@@ -1,13 +1,20 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
-	"gorm.io/gorm"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 func GetTaskBillingReview(target model.TaskBillingTarget) (*model.TaskBillingReview, error) {
@@ -37,6 +44,8 @@ func ResolveTaskBillingReviewForActor(request model.TaskBillingResolutionRequest
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
 	var resolution *model.TaskBillingResolution
+	var completedTask *model.Task
+	var completedPeers []*model.Midjourney
 	var settled *model.BillingOperation
 	var auditEvent *model.AuditLog
 	var collector *model.AdtyPostCommitTierRefreshCollector
@@ -69,9 +78,39 @@ func ResolveTaskBillingReviewForActor(request model.TaskBillingResolutionRequest
 		if before.Fingerprint != request.ExpectedFingerprint || !model.TaskBillingNeedsReview(task, ops) {
 			return model.ErrBillingOperationConflict
 		}
+		// The locked status determines who owns the sample. A billing-only
+		// correction to an already completed task must not count it again.
+		wasTerminal := task != nil && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure)
+		if !wasTerminal && task != nil && task.Platform != constant.TaskPlatformMidjourney {
+			first, err := model.FirstPluginDeliveryTx(tx, task)
+			if err != nil {
+				return err
+			}
+			if first != nil {
+				// Resolve this charge without replacing a committed delivery.
+				if extractingPluginUsage(first) || (request.Decision == "settle") != (first.Status == model.TaskStatusSuccess) {
+					return model.ErrBillingOperationConflict
+				}
+				if err := savePluginDeliveryTx(tx, task, first); err != nil {
+					return err
+				}
+				wasTerminal = true
+			} else if request.Decision == "settle" && !manualTaskHasDelivery(task) {
+				return model.ErrBillingOperationConflict
+			}
+		}
 		task, settled, err = model.ApplyReviewedTaskBillingTx(tx, task, ops, request)
 		if err != nil {
 			return err
+		}
+		if !wasTerminal {
+			completedTask = task
+			if task.Platform == constant.TaskPlatformMidjourney {
+				completedPeers, err = model.FinishMidjourneyPeersTx(tx, task)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		resolution = &model.TaskBillingResolution{RequestDigest: digest, IdempotencyKey: request.IdempotencyKey, Decision: request.Decision, FinalQuota: request.FinalQuota,
 			Reason: request.Reason, Evidence: request.Evidence, ActorID: actorID, OperationKey: settled.OperationKey, ActualQuota: settled.ActualQuota, AppliedQuota: settled.AppliedQuota,
@@ -101,6 +140,10 @@ func ResolveTaskBillingReviewForActor(request model.TaskBillingResolutionRequest
 		return nil, false, err
 	}
 	if !replayed {
+		if completedTask != nil && !completedTask.PrivateData.SubmitTrafficExcluded {
+			RecordTerminalTaskTraffic(completedTask, time.Time{})
+			CompleteMidjourneyDeliveries(context.Background(), completedPeers, "Composition failed")
+		}
 		model.FlushAdtyPostCommitTierRefresh(collector)
 		model.RefreshBillingSettlement(settled)
 		if auditEvent != nil {
@@ -108,6 +151,103 @@ func ResolveTaskBillingReviewForActor(request model.TaskBillingResolutionRequest
 		}
 	}
 	return resolution, replayed, nil
+}
+
+// Check the locked result, never the operator's free text, a request URL,
+// or a synthetic content link. Existing terminal tasks only need accounting.
+func manualTaskHasDelivery(task *model.Task) bool {
+	plugin := taskTrafficPluginKey(task)
+	name := taskModelName(task)
+	kind := "video"
+	if taskTrafficLatencyKind(task, plugin, name) == "image" {
+		kind = "image"
+	} else if plugin == "" && task.Action == "" && name == "" && task.PrivateData.Execution == nil {
+		// Legacy non-media reviews have no artifact protocol.
+		return true
+	}
+	if task.PrivateData.ResultDiscarded {
+		return false
+	}
+	// A presenter can enumerate redacted media using only its MIME type.
+	// First confirmation needs evidence from the unconfirmed snapshot.
+	if plugin == "vertex-ai" {
+		return vertexTaskHasMedia(task.Data)
+	}
+	// Direct results predate the artifact interface. A proxy URL can exist
+	// even for a task that has never returned a byte of output.
+	if u, err := url.Parse(strings.TrimSpace(task.PrivateData.ResultURL)); err == nil &&
+		(u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+		!strings.HasSuffix(u.Path, "/v1/videos/"+task.TaskID+"/content") {
+		return true
+	}
+	if len(task.Data) == 0 {
+		return false
+	}
+	// The pinned plugin lists the artifacts it can actually serve. Ask it
+	// about a candidate view without changing the task or running a poll.
+	if provider, ok := ResolveTaskPollingAdaptor(task, task.Platform).(interface {
+		ListArtifacts(*model.Task) ([]types.TaskArtifact, error)
+	}); ok {
+		candidate := *task
+		candidate.Status = model.TaskStatusSuccess
+		artifacts, err := provider.ListArtifacts(&candidate)
+		if err != nil {
+			return false
+		}
+		for _, artifact := range artifacts {
+			if artifact.Type == kind {
+				return true
+			}
+		}
+		return false
+	}
+	// Older Vidu rows can retain only the native creations response.
+	if plugin == "vidu" {
+		return strings.TrimSpace(gjson.GetBytes(task.Data, "creations.0.watermarked_url").Str) != "" ||
+			strings.TrimSpace(gjson.GetBytes(task.Data, "creations.0.url").Str) != ""
+	}
+	return false
+}
+
+func vertexTaskHasMedia(data []byte) bool {
+	if gjson.GetBytes(data, "error").Exists() {
+		return false
+	}
+	if done := gjson.GetBytes(data, "done"); done.Exists() {
+		if done.Type != gjson.True {
+			return false
+		}
+		video := gjson.GetBytes(data, "response.videos.0")
+		return vertexVideoEvidence(video.Get("gcsUri").Str, video.Get("bytesBase64Encoded").Str)
+	}
+	if gjson.GetBytes(data, "status").Str != "completed" {
+		return false
+	}
+	for _, step := range gjson.GetBytes(data, "steps").Array() {
+		if step.Get("type").Str != "model_output" {
+			continue
+		}
+		for _, part := range step.Get("content").Array() {
+			if part.Get("type").Str == "video" && vertexVideoEvidence(part.Get("uri").Str, part.Get("data").Str) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func vertexVideoEvidence(location, value string) bool {
+	uri, err := url.Parse(strings.TrimSpace(location))
+	if err == nil && uri.Scheme == "gs" && uri.User == nil && uri.Hostname() != "" && strings.Trim(uri.Path, "/") != "" && uri.RawQuery == "" && uri.Fragment == "" && !strings.ContainsAny(uri.Path, " \t\r\n") {
+		return true
+	}
+	value = strings.TrimSpace(value)
+	encoding := base64.StdEncoding
+	if len(value)%4 != 0 {
+		encoding = base64.RawStdEncoding
+	}
+	raw, err := encoding.DecodeString(value)
+	return err == nil && len(raw) > 0
 }
 
 func validTaskBillingResolutionRequest(request model.TaskBillingResolutionRequest) bool {

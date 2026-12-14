@@ -368,6 +368,8 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		return types.NewError(cancelErr, types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry())
 	}
 
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamStatus.RequireTerminal()
 	headersWritten := false
 	wroteAudio := false
 	receivedAudio := false
@@ -376,6 +378,12 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		msg, recvErr := ReceiveMessage(conn)
 		if recvErr != nil {
+			if reqCtx.Err() != nil {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, reqCtx.Err())
+			} else {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, recvErr)
+				info.StreamStatus.MarkFailed("missing_audio_terminal", "upstream_error", 0)
+			}
 			if receivedAudio {
 				break
 			}
@@ -394,6 +402,8 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 
 		switch msg.MsgType {
 		case MsgTypeError:
+			info.StreamStatus.MarkFailed(fmt.Sprint(msg.ErrorCode), "upstream_error", 0)
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, nil)
 			if receivedAudio {
 				return &dto.Usage{
 					PromptTokens:     info.GetEstimatePromptTokens(),
@@ -413,8 +423,10 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 			continue
 		case MsgTypeAudioOnlyServer:
 			if len(msg.Payload) > 0 {
+				info.MarkTrafficOutput(time.Now())
 				receivedAudio = true
 				if !clientWriteFailed && helper.ClientRequestCanceled(c) {
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, reqCtx.Err())
 					if detached {
 						logger.LogWarn(c, common.LogText("volcengine TTS client disconnected after upstream dispatch, continuing upstream read to settle billing"))
 						clientWriteFailed = true
@@ -431,6 +443,7 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 						headersWritten = true
 					}
 					if _, writeErr := c.Writer.Write(msg.Payload); writeErr != nil {
+						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 						if detached {
 							logger.LogWarn(c, common.LogText("volcengine TTS client write failed after upstream dispatch, continuing upstream read to settle billing: %v", writeErr))
 							clientWriteFailed = true
@@ -464,6 +477,8 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 				if !receivedAudio {
 					break
 				}
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+				info.StreamStatus.MarkCompleted()
 				usage = &dto.Usage{
 					PromptTokens:     info.GetEstimatePromptTokens(),
 					CompletionTokens: 0,

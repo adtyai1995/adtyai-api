@@ -141,6 +141,15 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 		var task Task
 		var mjTask Task
 		var mj *Midjourney
+		// Insert failures keep the reservation under its original request key.
+		// A later manual refund must reverse usage that was actually booked.
+		if row.Kind == "request" && row.BillingContext != "" && strings.HasPrefix(row.OperationKey, "mj:") {
+			var saved midjourneyOrphan
+			if err := common.UnmarshalJsonStr(row.BillingContext, &saved); err != nil {
+				return err
+			}
+			mj = &Midjourney{BillingChannelId: saved.ChannelID}
+		}
 		if row.Kind == "task" || row.Kind == "request" && row.ReferenceId > 0 {
 			if err := lockForUpdate(tx).First(&task, row.ReferenceId).Error; err != nil {
 				return err
@@ -183,7 +192,7 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 			if err := lockForUpdate(tx).First(&mjTask, row.ReferenceId).Error; err != nil {
 				return err
 			}
-			mj = taskToMidjourney(mjTask)
+			mj = mjTask.Midjourney()
 			if mj.UserId != row.UserId {
 				return ErrBillingOperationConflict
 			}
@@ -205,7 +214,10 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 					return ErrBillingOperationConflict
 				}
 			}
-			if row.Kind == "mj_refund" && !mj.BillingChargePending {
+			if row.Kind == "mj_refund" {
+				if mj.BillingChargePending {
+					return ErrBillingOperationConflict
+				}
 				base = mj.Quota
 				if row.TokenId > 0 {
 					tokenBase = mj.Quota
@@ -240,16 +252,16 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 		balance := 0
 		var user User
 		if teamPaid {
-			if row.PayerTeamId > 0 && delta != 0 {
+			if row.PayerTeamId > 0 && (delta != 0 || mj != nil) {
 				var preTeam AdtyTeam
 				if err := lockForUpdate(tx).Select("id").Where("id = ?", row.PayerTeamId).Limit(1).Find(&preTeam).Error; err != nil {
 					return err
 				}
 			}
-			// R5-007: When a team task or mj_refund updates users.used_quota below,
+			// R5-007: When a team task or Midjourney operation updates users.used_quota below,
 			// lock User right after AdtyTeam (before Token and AdtySiteWallet) to match
 			// canonical lock order AdtyTeam -> User -> Token -> AdtySiteWallet.
-			if (row.Kind == "task" && delta != 0) || (row.Kind == "mj_refund" && base > 0) {
+			if (row.Kind == "task" && delta != 0) || mj != nil {
 				var usedQuotaUser User
 				if err := lockForUpdate(tx).Select("id").Where("id = ?", row.UserId).Limit(1).Find(&usedQuotaUser).Error; err != nil {
 					return err
@@ -548,7 +560,7 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 			return err
 		}
 		if row.Kind == "task" || row.Kind == "request" && row.ReferenceId > 0 {
-			if row.BillingContext != "" {
+			if row.BillingContext != "" && mj == nil {
 				var bc TaskBillingContext
 				if err := common.UnmarshalJsonStr(row.BillingContext, &bc); err != nil {
 					return err
@@ -583,22 +595,37 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 			mjTask.PrivateData.TokenId = row.TokenId
 			mjTask.PrivateData.MidjourneyBilling.TokenId = row.TokenId
 			mjTask.PrivateData.MidjourneyBilling.BillingTokenQuota = row.TokenAppliedQuota
+			// Recovery can settle the initial debit after delivery has already
+			// failed. Preserve the refund obligation until its own commit.
+			needsRefund := row.Kind == "mj_charge" && mj.Status == TaskStatusFailure && (row.AppliedQuota > 0 || row.TokenAppliedQuota > 0)
 			if err := tx.Model(&mjTask).Updates(map[string]any{
-				"quota":                   row.AppliedQuota,
-				"private_data":            mjTask.PrivateData,
-				"billing_initial_pending": false,
-				"billing_pending":         false,
+				"quota": row.AppliedQuota, "private_data": mjTask.PrivateData,
+				"billing_initial_pending": false, "billing_pending": needsRefund,
 			}).Error; err != nil {
 				return err
 			}
-			if row.Kind == "mj_refund" && base > 0 {
-				if err := tx.Model(&User{}).Where("id = ?", row.UserId).UpdateColumn("used_quota", gorm.Expr("used_quota - ?", base)).Error; err != nil {
+		}
+		if mj != nil {
+			// The worker which commits the charge also owns usage accounting.
+			// An HTTP caller may have disappeared before recovery runs.
+			usage := row.AppliedQuota
+			fields := map[string]any{}
+			if row.Kind == "mj_refund" {
+				usage = -base
+			} else if row.State == BillingSettlePending {
+				fields["request_count"] = gorm.Expr("request_count + 1")
+			}
+			if usage != 0 {
+				fields["used_quota"] = gorm.Expr("used_quota + ?", usage)
+			}
+			if len(fields) > 0 {
+				if err := tx.Model(&User{}).Where("id = ?", row.UserId).UpdateColumns(fields).Error; err != nil {
 					return err
 				}
-				if channelId := mj.GetBillingChannelId(); channelId > 0 {
-					if err := tx.Model(&Channel{}).Where("id = ?", channelId).UpdateColumn("used_quota", gorm.Expr("used_quota - ?", base)).Error; err != nil {
-						return err
-					}
+			}
+			if channelID := mj.GetBillingChannelId(); usage != 0 && channelID > 0 {
+				if err := tx.Model(&Channel{}).Where("id = ?", channelID).UpdateColumn("used_quota", gorm.Expr("used_quota + ?", usage)).Error; err != nil {
+					return err
 				}
 			}
 		}

@@ -19,9 +19,38 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { describe, expect, it } from 'vitest'
 
-import { sortSelectableModels } from '../content/model-probe-types'
+import {
+  parseGroups,
+  serializeGroups,
+  sortSelectableModels,
+} from '../content/model-probe-types'
 
 describe('model probe choices', () => {
+  it('uses traffic for legacy data and keeps a custom platform and the first model on save', () => {
+    const groups = parseGroups(
+      '[{"categoryName":"Legacy","platform":"private-ai","models":["local"]}]'
+    )
+    expect(serializeGroups(groups, new Map())).toEqual([
+      {
+        categoryName: 'Legacy',
+        platform: 'private-ai',
+        probeModel: 'local',
+        models: ['local'],
+        enabled: true,
+        monitorMode: 'traffic',
+        trafficScope: 'model',
+      },
+    ])
+  })
+  it('uses group scope for legacy groups that have no primary model', () => {
+    const groups = parseGroups([{ categoryName: 'Legacy', models: [] }])
+    expect(groups[0].trafficScope).toBe('group')
+    expect(serializeGroups(groups, new Map())[0]).toMatchObject({
+      monitorMode: 'traffic',
+      trafficScope: 'group',
+      models: [],
+    })
+  })
   it('excludes models from another group and obsolete selections', () => {
     expect(
       sortSelectableModels(

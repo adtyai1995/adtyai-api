@@ -27,6 +27,7 @@ import (
 type channelCacheSnapshot struct {
 	invalid                      bool
 	group2model2channels         map[string]map[string][]int // enabled channels
+	assignedModels               map[string]map[string]bool  // also includes temporarily disabled channels
 	channelsIDM                  map[int]*Channel            // all channels including disabled
 	channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
 }
@@ -157,19 +158,22 @@ func InitChannelCache() error {
 		}
 	}
 	newGroup2model2channels := make(map[string]map[string][]int)
+	assigned := make(map[string]map[string]bool)
 	for _, channel := range channels {
-		if channel.Status != common.ChannelStatusEnabled {
-			continue // skip disabled channels
-		}
+		models := channel.GetModels()
 		for _, group := range channel.GetGroups() {
-			group = strings.TrimSpace(group)
-			if group == "" {
+			if assigned[group] == nil {
+				assigned[group] = make(map[string]bool)
+			}
+			for _, name := range models {
+				assigned[group][strings.TrimSpace(name)] = true
+			}
+			if channel.Status != common.ChannelStatusEnabled {
 				continue
 			}
 			if newGroup2model2channels[group] == nil {
 				newGroup2model2channels[group] = make(map[string][]int)
 			}
-			models := channel.GetModels()
 			for _, model := range models {
 				if _, ok := newGroup2model2channels[group][model]; !ok {
 					newGroup2model2channels[group][model] = make([]int, 0)
@@ -232,6 +236,7 @@ func InitChannelCache() error {
 	channelCacheSnap.Store(&channelCacheSnapshot{
 		invalid:                      false,
 		group2model2channels:         newGroup2model2channels,
+		assignedModels:               assigned,
 		channelsIDM:                  newChannelId2channel,
 		channel2advancedCustomConfig: newChannel2advancedCustomConfig,
 	})
@@ -566,6 +571,7 @@ func CacheUpdateChannelStatus(id int, status int) {
 	}
 	channelCacheSnap.Store(&channelCacheSnapshot{
 		invalid:                      prev.invalid,
+		assignedModels:               prev.assignedModels,
 		group2model2channels:         nextG2M,
 		channelsIDM:                  nextIDM,
 		channel2advancedCustomConfig: prev.channel2advancedCustomConfig,
@@ -590,10 +596,12 @@ func CacheUpdateChannel(channel *Channel) {
 	var nextIDM map[int]*Channel
 	var nextAdv map[int]*dto.AdvancedCustomConfig
 	var nextG2M map[string]map[string][]int
+	var assigned map[string]map[string]bool
 	invalid := false
 	if prev != nil {
 		invalid = prev.invalid
 		nextG2M = prev.group2model2channels
+		assigned = prev.assignedModels
 		nextIDM = maps.Clone(prev.channelsIDM)
 		nextAdv = maps.Clone(prev.channel2advancedCustomConfig)
 	}
@@ -615,6 +623,7 @@ func CacheUpdateChannel(channel *Channel) {
 	}
 	channelCacheSnap.Store(&channelCacheSnapshot{
 		invalid:                      invalid,
+		assignedModels:               assigned,
 		group2model2channels:         nextG2M,
 		channelsIDM:                  nextIDM,
 		channel2advancedCustomConfig: nextAdv,

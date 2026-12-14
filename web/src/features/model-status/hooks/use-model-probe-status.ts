@@ -16,13 +16,70 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
-
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getModelProbeStatus, MODEL_PROBE_STATUS_QUERY_KEY } from '../api'
+import type { ChannelReading } from '../lib/channel-monitoring'
+import {
+  officialReading,
+  useMonitorDeadlines,
+  type Expiry,
+} from './use-monitor-deadlines'
+
+function currentReading(
+  group: ChannelReading,
+  expired: Expiry
+): ChannelReading {
+  const currentExpired = expired(group.validUntil)
+  const trafficExpired = expired(group.trafficValidUntil)
+  const activeExpired = expired(group.activeMetricsValidUntil)
+  const official =
+    group.statusReason === 'official' || group.monitorMode === 'official'
+  const officialStatus = officialReading(
+    group.officialStatus ?? (official ? group.health : undefined),
+    group.officialValidUntil ?? (official ? group.validUntil : undefined),
+    group.officialImpacts,
+    expired
+  )
+  const siteReading =
+    group.statusReason === 'traffic' || group.monitorMode === 'traffic'
+  const lostSupport =
+    trafficExpired &&
+    siteReading &&
+    (group.health ?? group.trafficStatus) === 'operational'
+  let health = group.health
+  if (currentExpired || lostSupport) health = 'stale'
+  // A lower-severity incident may still be live after the selected one ends.
+  if (
+    official &&
+    officialStatus &&
+    (group.officialImpacts || !currentExpired)
+  ) {
+    health = officialStatus
+  }
+  if (
+    !currentExpired &&
+    !trafficExpired &&
+    !activeExpired &&
+    officialStatus === group.officialStatus &&
+    health === group.health
+  ) {
+    return group
+  }
+  return {
+    ...group,
+    health,
+    officialStatus,
+    trafficExpired,
+    activeExpired,
+    trafficStatus:
+      trafficExpired && group.trafficStatus === 'operational'
+        ? 'stale'
+        : group.trafficStatus,
+  }
+}
 
 export function useModelProbeStatus(options?: {
   enabled?: boolean
@@ -31,8 +88,8 @@ export function useModelProbeStatus(options?: {
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
   const query = useAuthQuery({
     queryKey: MODEL_PROBE_STATUS_QUERY_KEY,
-    queryFn: async () => {
-      const res = requireServerSuccess(await getModelProbeStatus())
+    queryFn: async ({ signal }) => {
+      const res = requireServerSuccess(await getModelProbeStatus(signal))
       return res.data ?? []
     },
     staleTime: 30 * 1000,
@@ -42,7 +99,10 @@ export function useModelProbeStatus(options?: {
     meta: { errorToast: false },
   })
 
-  const groups = useMemo(() => query.data ?? [], [query.data])
+  // A refetch error leaves the previous success in the query cache. It is no
+  // longer evidence of current health, including while the user retries.
+  const data = query.isError ? undefined : query.data
+  const groups = useMonitorDeadlines(data, query.dataUpdatedAt, currentReading)
 
   return {
     groups,

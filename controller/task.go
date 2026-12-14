@@ -94,7 +94,7 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 		return
 	}
-	artifacts, err := projectTaskArtifacts(task)
+	_, artifacts, err := projectTaskArtifacts(task)
 	if err != nil {
 		writeTaskArtifactProjectionError(c, err)
 		return
@@ -183,23 +183,24 @@ func legacySunoAudioClips(data common.RawMessage) []map[string]any {
 	return clips
 }
 
-func projectTaskArtifacts(task *model.Task) ([]relaychannel.TaskArtifact, error) {
+func projectTaskArtifacts(task *model.Task) (relaychannel.TaskAdaptor, []relaychannel.TaskArtifact, error) {
 	if task == nil || task.Status != model.TaskStatusSuccess || !taskHasPluginExecution(task) || !task.ResultRetrievable() {
-		return []relaychannel.TaskArtifact{}, nil
+		return nil, nil, nil
 	}
 	adaptor := relay.GetTaskAdaptorForTask(task, task.Platform)
 	if adaptor == nil {
-		return nil, errTaskArtifactPluginUnavailable
+		return nil, nil, errTaskArtifactPluginUnavailable
 	}
 	provider, ok := adaptor.(relaychannel.TaskArtifactProvider)
 	if !ok {
-		return []relaychannel.TaskArtifact{}, nil
+		return adaptor, nil, nil
 	}
-	artifacts, err := provider.ListArtifacts(task)
+	items, err := provider.ListArtifacts(task)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errTaskArtifactPlugin, err)
+		return nil, nil, fmt.Errorf("%w: %v", errTaskArtifactPlugin, err)
 	}
-	return validateProjectedTaskArtifacts(artifacts)
+	items, err = validateProjectedTaskArtifacts(items)
+	return adaptor, items, err
 }
 
 func validateProjectedTaskArtifacts(artifacts []relaychannel.TaskArtifact) ([]relaychannel.TaskArtifact, error) {
@@ -231,21 +232,14 @@ func validateProjectedTaskArtifacts(artifacts []relaychannel.TaskArtifact) ([]re
 	return artifacts, nil
 }
 
-func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error) {
-	if task == nil || !taskHasPluginExecution(task) {
-		return nil, errTaskArtifactPluginUnavailable
-	}
+func initTaskArtifactAdaptor(task *model.Task, adaptor relaychannel.TaskAdaptor) error {
 	channelModel, err := model.CacheGetChannel(task.ChannelId)
 	if err != nil {
-		return nil, fmt.Errorf("%w: channel unavailable", errTaskArtifactPluginUnavailable)
-	}
-	adaptor := relay.GetTaskAdaptorForTask(task, task.Platform)
-	if adaptor == nil {
-		return nil, errTaskArtifactPluginUnavailable
+		return fmt.Errorf("%w: channel unavailable", errTaskArtifactPluginUnavailable)
 	}
 	pluginKey, keyErr := service.ResolveTaskChannelPollKey(channelModel, task.PrivateData.Key)
 	if keyErr != nil {
-		return nil, fmt.Errorf("%w: %v", errTaskArtifactPluginUnavailable, keyErr)
+		return fmt.Errorf("%w: %v", errTaskArtifactPluginUnavailable, keyErr)
 	}
 	baseURL := channelModel.GetBaseURL()
 	if baseURL == "" {
@@ -260,14 +254,12 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 			HeadersOverride: channelModel.GetHeaderOverride(),
 		},
 	})
-	return adaptor, nil
+	return nil
 }
 
 func taskHasPluginExecution(task *model.Task) bool {
-	return task != nil &&
-		task.PrivateData.Execution != nil &&
-		task.PrivateData.Execution.TaskPlugin != nil &&
-		strings.TrimSpace(task.PrivateData.Execution.TaskPlugin.Key) != ""
+	pin := task.TaskPluginSnapshot()
+	return pin != nil && (pin.Key != "" || pin.Version != "")
 }
 
 func legacyVideoAvailable(task *model.Task) bool {
@@ -392,19 +384,40 @@ func TaskArtifactContent(c *gin.Context) {
 		}
 		return
 	}
-	artifacts, err := projectTaskArtifacts(task)
+	servePluginArtifact(c, task, artifactKey)
+}
+
+// Resolve once so listing and content always use the same verified source.
+// An empty key selects the first video for the OpenAI Video endpoint.
+func servePluginArtifact(c *gin.Context, task *model.Task, artifactKey string) {
+	adaptor, artifacts, err := projectTaskArtifacts(task)
 	if err != nil {
 		writeTaskArtifactProjectionError(c, err)
 		return
 	}
 	found := false
 	for _, artifact := range artifacts {
-		if artifact.Key == artifactKey {
+		if artifact.Key == artifactKey || (artifactKey == "" && artifact.Type == "video") {
+			artifactKey = artifact.Key
 			found = true
 			break
 		}
 	}
 	if !found {
+		if artifactKey == "" || artifactKey == "video" {
+			if storage, ok := adaptor.(interface{ StorageURI(*model.Task) string }); ok {
+				if uri := storage.StorageURI(task); uri != "" {
+					c.Header("Cache-Control", "private, no-store")
+					c.Header("Location", uri)
+					c.Status(http.StatusSeeOther)
+					return
+				}
+			}
+		}
+		if artifactKey == "" {
+			videoProxyError(c, http.StatusGone, "artifact_gone", "Artifact content is no longer available")
+			return
+		}
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 		return
 	}
@@ -414,7 +427,7 @@ func TaskArtifactContent(c *gin.Context) {
 		return
 	}
 
-	adaptor, err := initTaskArtifactAdaptor(task)
+	err = initTaskArtifactAdaptor(task, adaptor)
 	if err != nil {
 		writeTaskArtifactProjectionError(c, err)
 		return

@@ -97,6 +97,29 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		}
 	}
 	ai := float64(max(usage.PromptTokensDetails.AudioTokens, 0))
+	// Realtime includes cached audio in both audio_tokens and cached_tokens.
+	// When both are priced, keep the intersection at the cache rate only.
+	if details := usage.PromptTokensDetails.CachedTokensDetails; !isClaudeUsageSemantic && usedVars["ai"] && usedVars["cr"] && details != nil && details.AudioTokens != nil {
+		cachedAudio := *details.AudioTokens
+		audio := usage.PromptTokensDetails.AudioTokens
+		valid := cachedAudio >= 0 && cachedAudio <= audio && cachedTokens <= promptTokens &&
+			cachedAudio <= cachedTokens && audio-cachedAudio <= promptTokens-cachedTokens
+		remaining := cachedTokens - cachedAudio
+		for _, count := range []*int{details.TextTokens, details.ImageTokens} {
+			if count != nil {
+				if *count < 0 || *count > remaining {
+					valid = false
+					break
+				}
+				remaining -= *count
+			}
+		}
+		if valid {
+			ai -= float64(cachedAudio)
+		} else {
+			common.SysError(common.LogText("invalid audio cache token breakdown; using aggregate cache billing"))
+		}
+	}
 	imgO := float64(max(usage.CompletionTokenDetails.ImageTokens, 0))
 	ao := float64(max(usage.CompletionTokenDetails.AudioTokens, 0))
 

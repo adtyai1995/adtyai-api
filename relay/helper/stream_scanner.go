@@ -53,6 +53,65 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
+// EventScanner joins data fields of a single SSE event. JSON objects may be
+// split across lines; join them with JSON whitespace so downstream writers
+// never emit an unprefixed SSE line. A complete single-line object can be
+// forwarded immediately even if the provider omits the blank separator.
+type EventScanner struct {
+	lines    *bufio.Scanner
+	jsonBody bool
+	limit    int
+	err      error
+	data     string
+}
+
+func NewEventScanner(resp *http.Response) *EventScanner {
+	return &EventScanner{lines: NewStreamScanner(resp.Body), limit: getScannerBufferSize(), jsonBody: strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json")}
+}
+
+func (s *EventScanner) Scan() bool {
+	var pending strings.Builder
+	for s.lines.Scan() {
+		text := strings.TrimSpace(s.lines.Text())
+		if text == "" {
+			if pending.Len() != 0 && !s.jsonBody {
+				break
+			}
+			continue
+		}
+		payload, prefixed := strings.CutPrefix(text, "data:")
+		if !prefixed && text != "[DONE]" && !s.jsonBody {
+			continue
+		}
+		payload = strings.TrimSpace(payload)
+		if payload == "" {
+			continue
+		}
+		if pending.Len() == 0 && (!strings.HasPrefix(payload, "{") || strings.HasSuffix(payload, "}") && common.Valid(common.StringToByteSlice(payload))) {
+			s.data = payload
+			return true
+		}
+		if pending.Len()+len(payload)+1 > s.limit {
+			s.err = errors.New("upstream SSE event too large")
+			return false
+		}
+		if pending.Len() > 0 {
+			pending.WriteByte(' ')
+		}
+		pending.WriteString(payload)
+	}
+	s.data = pending.String()
+	return s.data != "" && s.lines.Err() == nil
+}
+
+func (s *EventScanner) Text() string { return s.data }
+func (s *EventScanner) Err() error {
+	if s.err != nil {
+		return s.err
+	}
+	return s.lines.Err()
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
@@ -149,7 +208,7 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
-		scanner     = NewStreamScanner(resp.Body)
+		scanner     = NewEventScanner(resp)
 		ticker      = time.NewTicker(streamingTimeout)
 		pingTicker  *time.Ticker
 		writeMutex  sync.Mutex     // Mutex to protect concurrent writes
@@ -200,7 +259,6 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// Ensure gin.Context is not returned to Gin's pool while any stream goroutine can still use it.
 	defer cleanup()
 
-	scanner.Split(bufio.ScanLines)
 	if !detachClientCancel || !ClientRequestCanceled(c) {
 		copyCodexSSEHeaders(c, resp)
 		SetEventStreamHeaders(c)
@@ -261,7 +319,11 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		})
 	}
 
-	dataChan := make(chan string, 10)
+	type streamFrame struct {
+		data       string
+		receivedAt time.Time
+	}
+	dataChan := make(chan streamFrame, 10)
 	sr := newStreamResult(info.StreamStatus)
 
 	wg.Add(1)
@@ -274,12 +336,13 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			stop()
 			wg.Done()
 		}()
-		for data := range dataChan {
+		for frame := range dataChan {
 			sr.reset()
+			sr.ReceivedAt = frame.receivedAt
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
-				dataHandler(data, sr)
+				dataHandler(frame.data, sr)
 			}()
 			if sr.IsStopped() {
 				return
@@ -315,11 +378,6 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			data := scanner.Text()
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
-			data, hasDataPrefix := strings.CutPrefix(data, "data:")
-			data = strings.TrimSpace(data)
-			if !hasDataPrefix && data != "[DONE]" {
-				continue
-			}
 			if data == "" {
 				continue
 			}
@@ -328,7 +386,7 @@ func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				info.ReceivedResponseCount++
 
 				select {
-				case dataChan <- data:
+				case dataChan <- streamFrame{data: data, receivedAt: time.Now()}:
 				case <-ctx.Done():
 					return
 				case <-stopChan:

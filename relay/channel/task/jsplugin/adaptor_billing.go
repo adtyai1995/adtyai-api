@@ -101,50 +101,10 @@ func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskDat
 	return ratios
 }
 
-func (a *TaskAdaptor) AdjustBillingOnComplete(ctx context.Context, task *model.Task, result *relaycommon.TaskInfo) int {
-	if result != nil && (len(result.UsageFacts) > 0 || result.TotalTokens > 0) {
-		return 0
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	key, baseURL, proxy := a.queryCredentials()
-	if !a.hasHook(ctx, "extractUsageOnComplete") {
-		return 0
-	}
-	budget, hasBudget := completionUsageExtractTimeout(ctx, singleCompletionUsageExtractMargin, true)
-	if !hasBudget {
-		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete skipped due to exhausted timeout budget", a.plugin.Meta.Key))
-		return 0
-	}
-	usageCtx, cancelUsage := context.WithTimeout(ctx, budget)
-	defer cancelUsage()
-	usageCtx = pluginruntime.WithFetcher(usageCtx, a.hookFetcher(baseURL, proxy))
-	queryCtx, err := a.queryContext(task, key, baseURL, proxy)
-	if err != nil {
-		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete queryContext failed: %v", a.plugin.Meta.Key, err))
-		return 0
-	}
-	var rawBody any
-	if task != nil && len(task.Data) > 0 {
-		if err := common.Unmarshal(task.Data, &rawBody); err != nil {
-			rawBody = string(task.Data)
-		}
-	}
-	value, err := a.plugin.Engine.Call(usageCtx, "extractUsageOnComplete", queryCtx, jsonValue(result), rawBody)
-	if err != nil {
-		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete extractUsageOnComplete failed: %v", a.plugin.Meta.Key, err))
-		return 0
-	}
-	if task == nil {
-		if applyErr := a.applyCompletionUsageFacts(result, value); applyErr != nil {
-			logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete invalid usage: %v", a.plugin.Meta.Key, applyErr))
-		}
-		return 0
-	}
-	if applyErr := a.applyCompletionUsageFacts(result, value, task.Properties.UpstreamModelName, task.Properties.OriginModelName); applyErr != nil {
-		logger.LogWarn(ctx, common.LogText("task plugin %s AdjustBillingOnComplete invalid usage: %v", a.plugin.Meta.Key, applyErr))
-	}
+// Completion facts (including token counts) are captured once by the winning
+// poller. Empty facts are valid. Neither adjustment nor recovery can reconstruct
+// the original hook arguments from a redacted task snapshot.
+func (*TaskAdaptor) AdjustBillingOnComplete(context.Context, *model.Task, *relaycommon.TaskInfo) int {
 	return 0
 }
 

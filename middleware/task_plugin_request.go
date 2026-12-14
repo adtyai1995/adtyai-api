@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay"
 	taskjsplugin "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -403,7 +404,7 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 		ChannelId: channel.Id,
 		Source:    dto.PinSourceOriginTask,
 		Rank:      dto.PinRankOriginTask,
-		RetryMode: dto.PinRetrySameChannel,
+		RetryMode: dto.PinRetrySingleAttempt,
 	})
 	common.SetContextKey(c, constant.ContextKeyOriginTasks, tasks)
 	return nil
@@ -474,6 +475,7 @@ func renderTaskPluginQuery(
 	}
 	views := make([]dto.TaskView, 0, len(taskIDs))
 	orderedTasks := make([]*model.Task, 0, len(taskIDs))
+	livePlugin := pinned.Plugin
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
 		if task == nil || !task.ResultRetrievable() {
@@ -488,7 +490,41 @@ func renderTaskPluginQuery(
 			abortTaskPluginRouteError(c, http.StatusNotFound)
 			return
 		}
-		view, viewErr := service.BuildTaskPluginView(task)
+		// The live route identifies the request. Its renderer may have changed
+		// since submission, even when the vendor path has stayed the same.
+		plugin := livePlugin
+		if pin := task.TaskPluginSnapshot(); pin != nil && pin.Version != "" {
+			if pin.Key != pinned.Plugin.Meta.Key {
+				abortTaskPluginRouteError(c, http.StatusNotFound)
+				return
+			}
+			var ok bool
+			plugin, ok = relay.ResolveTaskPluginVersion(pin.Key, pin.Version)
+			if !ok {
+				abortTaskPluginRouteError(c, http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if len(orderedTasks) == 0 {
+			bindings := pluginruntime.PluginRouteBindings(plugin)
+			idx := slices.IndexFunc(bindings, func(binding pluginruntime.RouteBinding) bool {
+				r := binding.Route
+				return r.Method == pinned.Route.Method && r.Path == pinned.Route.Path && r.Type == pinned.Route.Type && r.TaskIDParam == pinned.Route.TaskIDParam
+			})
+			if idx < 0 {
+				abortTaskPluginRouteError(c, http.StatusServiceUnavailable)
+				return
+			}
+			pinned.Plugin = plugin
+			pinned.Route = bindings[idx].Route
+			renderer = pinned.Route.Render
+			c.Set(pluginruntime.ContextKeyPinnedRoute, pinned)
+		} else if !plugin.SameSource(pinned.Plugin) {
+			// A single native envelope cannot be rendered by two different drivers.
+			abortTaskPluginRouteError(c, http.StatusConflict)
+			return
+		}
+		view, viewErr := taskjsplugin.New(plugin).NativeView(task)
 		if viewErr != nil {
 			abortTaskPluginRouteError(c, http.StatusInternalServerError)
 			return
@@ -507,7 +543,7 @@ func renderTaskPluginQuery(
 		return
 	}
 	rendererContext := requestContext.JSValue()
-	if !multiple && len(orderedTasks) == 1 {
+	if len(orderedTasks) == 1 {
 		attachTaskPluginQueryArtifacts(c, pinned.Plugin, orderedTasks[0], rendererContext)
 	}
 	renderStarted := time.Now()

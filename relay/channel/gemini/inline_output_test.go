@@ -1,9 +1,11 @@
 package gemini
 
 import (
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,4 +90,51 @@ func TestGeminiInlineOutputPR8193Fixes(t *testing.T) {
 			assert.NotEqual(t, "AUDIO", detail.Modality, "stale AUDIO modality must be cleared when only images were estimated")
 		}
 	})
+}
+
+func TestNativeGeminiTraffic(t *testing.T) {
+	const first = `{"index":0,"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}`
+	const other = `{"index":0,"content":{"parts":[{"text":"partial"}]},"finishReason":"OTHER"}`
+	const safety = `{"index":0,"content":{"parts":[{"text":"partial"}]},"finishReason":"SAFETY"}`
+	for _, tc := range []struct {
+		name, candidates                 string
+		stream, failed, rejected, output bool
+	}{
+		{"partial stream", first + `,{"index":1,"content":{"parts":[{"text":"unfinished"}]}}`, true, true, false, true},
+		{"second empty", first + `,{"index":1,"finishReason":"STOP"}`, true, true, false, true},
+		{"two terminals", first + `,{"index":1,"content":{"parts":[{"text":"world"}]},"finishReason":"STOP"}`, true, false, false, true},
+		{"stream OTHER", other, true, true, false, true},
+		{"JSON OTHER", other, false, true, false, false},
+		{"JSON safety", safety, false, false, true, false},
+		{"stream thought", `{"content":{"parts":[{"thought":true,"text":"idea"}]},"finishReason":"STOP"}`, true, false, false, true},
+		{"stream metadata", `{"finishReason":"STOP"}`, true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			info := &relaycommon.RelayInfo{IsStream: tc.stream, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini"}}
+			body := `{"candidates":[` + tc.candidates + `],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}`
+			handler := GeminiTextGenerationHandler
+			if tc.stream {
+				body = "data: {\"modelVersion\":\"gemini\"}\n\ndata: " + body + "\n\n"
+				handler = GeminiTextGenerationStreamHandler
+			}
+			usage, apiErr := handler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.name == "stream metadata" {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.Zero(t, info.TrafficFirstOutputTime)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 6, usage.TotalTokens)
+			assert.Equal(t, tc.rejected, info.PerformanceBusinessRejection)
+			assert.Equal(t, tc.failed, info.StreamStatus.ResponseFailed())
+			assert.Equal(t, tc.output, !info.TrafficFirstOutputTime.IsZero())
+			if tc.stream && !tc.failed {
+				assert.Equal(t, relaycommon.ResponseOutcomeCompleted, info.StreamStatus.OutcomeSnapshot().Response)
+			}
+		})
+	}
 }

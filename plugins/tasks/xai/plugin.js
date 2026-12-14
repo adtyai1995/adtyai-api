@@ -77,7 +77,7 @@ export const meta = {
     en: "xAI Grok Imagine video generation (text-to-video, image-to-video, reference-to-video, video editing, and video extension)",
     zh: "xAI Grok Imagine 视频生成（文生视频、图生视频、参考生视频、视频编辑、视频延长）",
   },
-  version: "1.2.0",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [48], // xAI-type channels serve the video API with the same key
   baseUrl: "https://api.x.ai",
@@ -348,7 +348,8 @@ function moderationNotice(data) {
 
 function videoURL(data) {
   const video = plainObject(data) && data.status === "done" ? plainObject(data.video) : null;
-  return video && video.respect_moderation !== false ? trimmed(video.url) : "";
+  const url = video && video.respect_moderation !== false && typeof video.url === "string" ? video.url.trim() : "";
+  return /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(url) ? url : "";
 }
 
 function failureReason(data) {
@@ -389,7 +390,7 @@ export const native = {
   videoStatus: function (ctx, task) {
     const data = plainObject(task.data);
     // The poller can fail a task whose last snapshot was still pending.
-    if (data && typeof data.status === "string" && !(task.status === "FAILURE" && data.status === "pending")) {
+    if (data && typeof data.status === "string" && (task.status !== "FAILURE" || data.status === "failed")) {
       const output = Object.assign({}, data);
       delete output.request_id;
       // The gateway's upstream cost is not the caller's price.
@@ -480,6 +481,7 @@ export function parseTaskResult(ctx, body, response) {
   // A moderated output is done without a video. xAI still bills it, and only
   // a SUCCESS task keeps its charge.
   if (status === "done") {
+    if (!filteredOutput(data) && !videoURL(data)) return { status: "FAILURE", reason: "video task succeeded without a video" };
     const result = { status: "SUCCESS" };
     // An edit or extension is billed by the resolution of its output, which
     // only the file reveals; an unreadable file keeps the reserved cap.

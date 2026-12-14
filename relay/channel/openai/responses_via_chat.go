@@ -38,6 +38,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	info.ObserveResponseModel(chatResp.Model)
+	if err := observeChatResponse(c, info, &chatResp, body); err != nil {
+		return nil, err
+	}
 	if responseID := helper.GetResponseID(c); responseID != "" {
 		chatResp.Id = responseID
 	}
@@ -105,6 +108,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	var upstreamFailure *types.NewAPIError
 	wroteToClient := false
 	clientGone := false
+	terminals := make(relaycommon.CandidateTerminals)
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var lastStreamData string
@@ -254,7 +258,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			vendorUsageFrame = data
 		}
 		info.ObserveResponseModel(chunk.Model)
-		observeStreamChoices(info, &chunk, seenStreamToolCalls, &streamFunctionCallNames)
+		observeChatChunk(info, terminals, &chunk, data, sr.ReceivedAt)
+		observeStreamChoices(&chunk, seenStreamToolCalls, &streamFunctionCallNames)
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {
@@ -281,8 +286,12 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 
-	if info != nil && info.StreamStatus != nil {
-		info.StreamStatus.RequireTerminal()
+	terminals.Finish(info)
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !clientGone && streamErr == nil {
+		if upstreamFailure != nil {
+			return nil, upstreamFailure
+		}
+		return nil, helper.EmptyResponse()
 	}
 
 	isClientGone := clientGone || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)

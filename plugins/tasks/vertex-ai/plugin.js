@@ -47,7 +47,7 @@ export const meta = {
     en: "Google Veo and Gemini Omni Flash video generation on Vertex AI (text-to-video and image-to-video)",
     zh: "Google Veo 与 Gemini Omni Flash 视频生成（文生视频、图生视频），Vertex AI 版本",
   },
-  version: "1.3.1",
+  version: "1.3.2",
   channelTypes: [41],
   author: { name: "QuantumNous" },
   models: [
@@ -239,7 +239,17 @@ function isInteraction(body) {
 // step holds it inline (data) or at a Cloud Storage uri. Like an inline Veo
 // video, the stored interaction keeps its media type only, so the path
 // addresses the bytes for a download that fetches the interaction again.
-function omniVideo(body) {
+function storageURI(value) {
+  return typeof value === "string" && /^gs:\/\/[^\s/?#@]+\/[^\s?#]+$/.test(value.trim()) ? value.trim() : "";
+}
+
+function inlineVideo(value) {
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  return text.length > 1 && text.length % 4 !== 1 && /^[A-Za-z0-9+/]+={0,2}$/.test(text);
+}
+
+function omniVideo(body, requirePayload = false, selection = null) {
   const steps = Array.isArray(body.steps) ? body.steps : [];
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -247,7 +257,9 @@ function omniVideo(body) {
     for (let j = 0; j < step.content.length; j++) {
       const part = step.content[j];
       if (!plainObject(part) || part.type !== "video") continue;
-      return { path: ["steps", i, "content", j, "data"], mimeType: trimmed(part.mime_type) || "video/mp4", uri: trimmed(part.uri) };
+      if (selection && (selection.step !== i || selection.part !== j)) continue;
+      if (requirePayload && !storageURI(part.uri) && !inlineVideo(part.data)) continue;
+      return { path: ["steps", i, "content", j, "data"], mimeType: trimmed(part.mime_type) || "video/mp4", uri: storageURI(part.uri) };
     }
   }
   return null;
@@ -263,9 +275,10 @@ function omniTaskResult(body) {
     return { status: "FAILURE", progress: "100%", reason: reason || status };
   }
   if (status !== "completed") return { status: "UNKNOWN", reason: "unrecognized interaction state" };
-  const video = omniVideo(body);
+  const video = omniVideo(body, true);
   if (!video) return { status: "FAILURE", progress: "100%", reason: "interaction completed without a video" };
   const result = { status: "SUCCESS", progress: "100%" };
+  result.state = { step: video.path[1], part: video.path[3] };
   if (video.uri) result.remoteUrl = video.uri;
   return result;
 }
@@ -439,6 +452,8 @@ export const native = {
     const output = Object.assign({}, data, {
       name: "projects/" + params.project + "/locations/" + params.location + "/publishers/google/models/" + model + "/operations/" + task.task_id,
     });
+    delete output.video_artifact;
+    if (task.status === "SUCCESS" && ctx.artifacts && ctx.artifacts.video) output.video_artifact = true;
     if (task.status === "FAILURE" && !(plainObject(data.error) && data.error.message)) {
       output.done = true;
       output.error = { message: task.fail_reason || "task failed" };
@@ -541,8 +556,13 @@ export function parseTaskResult(ctx, body) {
   if (!String(body.name || "").trim()) return { status: "UNKNOWN", reason: "unrecognized operation state" };
   if (body.done !== true) return { status: "IN_PROGRESS", progress: "50%" };
   const result = { status: "SUCCESS", progress: "100%" };
-  const gcsUri = trimmed(firstVideo(body).gcsUri);
+  const video = firstVideo(body);
+  const gcsUri = storageURI(video.gcsUri);
+  // A gateway strips inline bytes and exposes the video by its task ID.
+  if (!gcsUri && !inlineVideo(video.bytesBase64Encoded) && !(viaGateway(ctx) && body.video_artifact === true))
+    return { status: "FAILURE", reason: "operation completed without a video" };
   if (gcsUri) result.remoteUrl = gcsUri;
+  else result.state = { inline: true };
   return result;
 }
 // A video written to Cloud Storage stays there. An inline video is too large
@@ -550,18 +570,19 @@ export function parseTaskResult(ctx, body) {
 // fetches the operation again.
 export function listArtifacts(task) {
   if (isInteraction(task && task.data)) {
-    const omni = omniVideo(task.data);
+    const omni = omniVideo(task.data, false, task.state);
     if (task.status !== "SUCCESS" || !omni || omni.uri) return [];
     return [{ key: "video", type: "video", mimeType: omni.mimeType }];
   }
   const video = firstVideo(task && task.data);
-  if (task.status !== "SUCCESS" || !Object.keys(video).length || trimmed(video.gcsUri)) return [];
+  if (task.status !== "SUCCESS" || storageURI(video.gcsUri)) return [];
+  if (!(task.state && task.state.inline) && !inlineVideo(video.bytesBase64Encoded) && !/^video\//.test(typeof video.mimeType === "string" ? video.mimeType : "")) return [];
   return [{ key: "video", type: "video", mimeType: trimmed(video.mimeType) || "video/mp4" }];
 }
 export function buildContentRequest(ctx) {
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
   if (isInteraction(ctx && ctx.data)) {
-    const omni = omniVideo(ctx.data);
+    const omni = omniVideo(ctx.data, false, ctx.state);
     if (!omni) throw new Error("artifact_not_found");
     return {
       url: interactionsURL(ctx, ctx.upstreamTaskId),
@@ -588,7 +609,16 @@ export function buildContentRequest(ctx) {
     mimeType: trimmed(firstVideo(ctx.data).mimeType) || "video/mp4",
   });
 }
+function remoteVideo(task) {
+  if (!task || task.status !== "SUCCESS" || !task.data) return "";
+  if (!isInteraction(task.data)) return storageURI(firstVideo(task.data).gcsUri);
+  const video = omniVideo(task.data, true);
+  return video ? video.uri : "";
+}
+
 function completionMessage(ctx, task) {
+  const uri = remoteVideo(task);
+  if (uri) return "Video saved to " + uri;
   const request = (ctx && ctx.requestBody) || {};
   const props = (task && task.properties) || {};
   const model = trimmed(request.model) || trimmed(props.origin_model_name) || "veo-3.0-generate-001";
@@ -704,7 +734,10 @@ export const protocols = {
     render: function (ctx, task) {
       const opts = { useOriginModel: true, defaultModel: "veo-3.0-generate-001" };
       if (Number(task.updated_at) > 0) opts.completedAt = Number(task.updated_at);
-      return P.renderVideoFinal(task, opts);
+      const output = P.renderVideoFinal(task, opts);
+      const uri = remoteVideo(task);
+      if (uri) output.video_url = uri;
+      return output;
     },
   },
 };

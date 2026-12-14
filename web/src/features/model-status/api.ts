@@ -18,16 +18,30 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-export type ModelProbePlatform =
-  | 'openai'
-  | 'anthropic'
-  | 'gemini'
-  | 'zhipu'
-  | 'deepseek'
-  | 'moonshot'
-  | 'xai'
-  | 'azure'
-  | 'other'
+export type ModelProbePlatform = string
+export type ModelProbeMonitorMode = 'official' | 'traffic' | 'hybrid' | 'active'
+export type ModelProbeTrafficScope = 'model' | 'group'
+export type MonitorDataStatus =
+  | 'disabled'
+  | 'no_data'
+  | 'unavailable'
+  | 'available'
+export type TrafficDataStatus = MonitorDataStatus | 'insufficient_samples'
+export type ModelProbeSource = 'official' | 'traffic' | 'active' | 'unknown'
+export type ModelProbeHealth =
+  | 'operational'
+  | 'degraded'
+  | 'partial_outage'
+  | 'major_outage'
+  | 'maintenance'
+  | 'unknown'
+  | 'stale'
+export type ModelProbeLatencyKind =
+  | 'ttft'
+  | 'response'
+  | 'image'
+  | 'task'
+  | 'mixed'
 
 export type ModelProbeType = 'text' | 'image'
 
@@ -37,6 +51,8 @@ export interface ModelProbeHeartbeat {
   status: number
   time: string
   ping: number | null
+  health?: ModelProbeHealth
+  source?: ModelProbeSource
 }
 
 interface ModelProbeMonitor {
@@ -64,9 +80,30 @@ export interface ModelProbeGroupResult {
   categoryName: string
   description?: string
   platform?: ModelProbePlatform
+  monitorMode?: ModelProbeMonitorMode
+  trafficScope?: ModelProbeTrafficScope
   probeType?: ModelProbeType
   probeModel?: string
   groupRatio?: number | null
+  health?: ModelProbeHealth
+  statusReason?: ModelProbeSource
+  officialStatus?: ModelProbeHealth
+  officialDataStatus?: MonitorDataStatus
+  activeDataStatus?: MonitorDataStatus
+  officialName?: string
+  officialUptime?: number | null
+  officialPeriod?: string
+  trafficStatus?: ModelProbeHealth
+  trafficDataStatus?: TrafficDataStatus
+  /** Exclusive server deadline for the current reading, in Unix seconds. */
+  serverTime?: number
+  officialImpacts?: Record<string, number>
+  activeMetricsValidUntil?: number
+  validUntil?: number
+  officialValidUntil?: number
+  /** Exclusive deadline for the rolling 24h site metrics, in Unix seconds. */
+  trafficValidUntil?: number
+  latencyKind?: ModelProbeLatencyKind
   status?: number
   statusLabel?: ModelProbeStatusLabel
   uptime?: number | null
@@ -82,16 +119,28 @@ export interface ModelProbeGroupConfig {
   groupId?: string
   categoryName: string
   platform?: ModelProbePlatform
+  monitorMode?: ModelProbeMonitorMode
+  trafficScope?: ModelProbeTrafficScope
   probeType?: ModelProbeType
   probeModel?: string
+  sourceId?: string
   enabled?: boolean
   description?: string
   models?: string[]
+  url?: string
+  slug?: string
+  monitorMap?: Record<string, string>
 }
 
-export interface ModelProbeRequest {
-  group_id?: string
-  model?: string
+export type ModelProbeRequest =
+  | { expected_version: string; group_id: string; model: string; all?: never }
+  | { expected_version: string; all: true; group_id?: never; model?: never }
+
+export interface ProbeTargetResult {
+  groupId: string
+  model: string
+  sent: boolean
+  status: 'up' | 'down' | 'skipped' | 'unconfirmed'
 }
 
 export interface ModelProbeResponseData {
@@ -104,38 +153,37 @@ export interface ModelProbeResponseData {
   checked_at?: number
   group_id?: string
   duration_ms?: number
-  results?: ModelProbeGroupResult[]
+  partial?: boolean
+  results?: ProbeTargetResult[] | ModelProbeGroupResult[]
 }
 
 export const MODEL_PROBE_STATUS_QUERY_KEY = ['model-probe', 'status'] as const
 
-/** Fetch built-in model/image probe status across configured channel groups. */
-export async function getModelProbeStatus() {
+/** Fetch group health, source-specific metrics and hourly history. */
+export async function getModelProbeStatus(signal?: AbortSignal) {
   const res = await api.get<{
     success: boolean
     data?: ModelProbeGroupResult[]
     message?: string
     message_key?: string
     message_params?: Record<string, unknown>
-  }>('/api/uptime/status')
+  }>('/api/uptime/status', { signal })
   return res.data
 }
 
 /** Trigger an immediate built-in connectivity probe (Root only). */
-export async function triggerModelProbe(params?: ModelProbeRequest) {
-  const body: ModelProbeRequest = {}
-  if (params?.group_id?.trim()) {
-    body.group_id = params.group_id.trim()
-  }
-  if (params?.model?.trim()) {
-    body.model = params.model.trim()
-  }
+export async function triggerModelProbe(
+  body: ModelProbeRequest,
+  idempotencyKey: string
+) {
   const res = await api.post<{
     success: boolean
     data?: ModelProbeResponseData
     message?: string
     message_key?: string
     message_params?: Record<string, unknown>
-  }>('/api/uptime/probe', body)
+  }>('/api/uptime/probe', body, {
+    headers: { 'Idempotency-Key': idempotencyKey },
+  })
   return res.data
 }

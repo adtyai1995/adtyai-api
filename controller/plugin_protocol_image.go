@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -88,7 +88,8 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 		respondTaskPluginImageError(c, taskErr)
 		return
 	}
-	if outcome == nil || outcome.Task == nil || outcome.Task.Platform != constant.TaskPlatform(pinned.Plugin.Meta.Key) {
+	pinned, ok = submittedProtocolEndpoint(c, pinned, outcome, relayInfo.UserId)
+	if !ok {
 		logger.LogError(c, common.LogText("task protocol submission returned an invalid durable outcome"))
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Task protocol request failed")
 		return
@@ -132,8 +133,13 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 		return
 	}
 	response, ok := payload.(map[string]any)
-	data, hasData := response["data"].([]any)
-	if !ok || !hasData {
+	data, _ := response["data"].([]any)
+	if !ok || !slices.ContainsFunc(data, func(entry any) bool {
+		item, _ := entry.(map[string]any)
+		url, _ := item["url"].(string)
+		encoded, _ := item["b64_json"].(string)
+		return strings.TrimSpace(url) != "" || strings.TrimSpace(encoded) != ""
+	}) {
 		logger.LogError(c, common.LogText("task protocol image render hook must return an object with a data array"))
 		respondPluginProtocolError(c, http.StatusInternalServerError, "task_protocol_error", "Task protocol request failed")
 		return
@@ -193,14 +199,39 @@ func waitTaskPluginImageTask(c *gin.Context, task *model.Task, deps pluginProtoc
 			return service.TaskErrorWrapperLocal(ctx.Err(), "request_cancelled", http.StatusRequestTimeout)
 		case <-timer.C:
 		}
-		if err := deps.pollTask(ctx, task); err != nil {
-			logger.LogWarn(c, common.LogText("task protocol image poll failed for task %s: %s", task.TaskID, common.MaskSensitiveInfo(err.Error(), common.UpstreamAddresses(c)...)))
+		// Initial settlement clears billing_initial_pending on the row. The
+		// submitted object still holds its pre-settlement quota and flags.
+		current := loadTaskPluginImageTask(ctx, task, deps)
+		if current == nil {
 			continue
 		}
-		if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		if service.TaskReadyForPolling(current) {
+			if err := deps.pollTask(ctx, current); err != nil {
+				logger.LogWarn(c, common.LogText("task protocol image poll failed for task %s: %s", task.TaskID, common.MaskSensitiveInfo(err.Error(), common.UpstreamAddresses(c)...)))
+			}
+			if current.Status != model.TaskStatusSuccess && current.Status != model.TaskStatusFailure {
+				continue
+			}
+			// Polling mutates its snapshot before the CAS. Deliver only the
+			// committed result, including when a background poll won the race.
+			current = loadTaskPluginImageTask(ctx, task, deps)
+		}
+		if current != nil && (current.Status == model.TaskStatusSuccess || current.Status == model.TaskStatusFailure) {
+			*task = *current
 			return nil
 		}
 	}
+}
+
+func loadTaskPluginImageTask(ctx context.Context, task *model.Task, deps pluginProtocolBridgeDeps) *model.Task {
+	loadCtx, cancel := context.WithTimeout(ctx, deps.loadTimeout)
+	defer cancel()
+	current, exists, err := deps.loadTask(loadCtx, task.UserId, task.Platform, task.TaskID)
+	if err != nil || !exists || current == nil || current.ID != task.ID {
+		logger.LogWarn(ctx, common.LogText("task protocol database observation failed"))
+		return nil
+	}
+	return current
 }
 
 // pollTaskPluginImageTask runs one poll round for a single task through the
@@ -211,7 +242,8 @@ func pollTaskPluginImageTask(ctx context.Context, task *model.Task) error {
 	if upstreamID == "" {
 		return errors.New("task has no upstream id")
 	}
-	return service.UpdateVideoTasks(ctx, task.Platform, map[int][]string{task.ChannelId: {upstreamID}}, map[string]*model.Task{upstreamID: task})
+	service.DispatchPlatformUpdate(ctx, task.Platform, map[int][]string{task.ChannelId: {upstreamID}}, map[string]*model.Task{upstreamID: task})
+	return ctx.Err()
 }
 
 func taskPluginImageResponseFormat(request pluginruntime.ProtocolRequestContext) string {

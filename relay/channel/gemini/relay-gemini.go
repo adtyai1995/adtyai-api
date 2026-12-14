@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"github.com/tidwall/gjson"
 )
 
 func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
@@ -329,6 +330,7 @@ type geminiStreamOutcome struct {
 	lastFinishReason     string
 	hasVisibleOutput     bool
 	hasGroundingOutput   bool
+	errorSent            bool
 }
 
 func isGeminiNormalFinishReason(reason string) bool {
@@ -338,6 +340,62 @@ func isGeminiNormalFinishReason(reason string) bool {
 	default:
 		return false
 	}
+}
+
+// Observe all candidates, including those that returned partial text before
+// a safety refusal or an upstream failure. Neither changes delivered usage.
+func observeGeminiCandidates(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse, terminals relaycommon.CandidateTerminals) {
+	multi := len(response.Candidates) > 1 || info.RequestedCandidates() > 1
+	httpMulti := terminals == nil && multi
+	if httpMulti {
+		terminals = make(relaycommon.CandidateTerminals)
+	}
+	for _, candidate := range response.Candidates {
+		finished := candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "FINISH_REASON_UNSPECIFIED"
+		if terminals != nil {
+			single := dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}}
+			terminals.Observe(candidate.Index, finished, geminiHasGeneratedOutput(&single) || geminiHasGroundingQueries(&single))
+		}
+		for _, part := range candidate.Content.Parts {
+			inline := part.InlineData
+			file := part.FileData
+			if inline != nil && strings.HasPrefix(strings.ToLower(inline.MimeType), "image/") && strings.TrimSpace(inline.Data) != "" ||
+				file != nil && strings.HasPrefix(strings.ToLower(file.MimeType), "image/") && file.FileUri != "" {
+				info.ImageOutput = true
+			}
+		}
+		if !finished || isGeminiNormalFinishReason(*candidate.FinishReason) {
+			continue
+		}
+		switch *candidate.FinishReason {
+		case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+			info.PerformanceBusinessRejection = true
+		default:
+			info.HTTPResponseStatus().MarkFailed(string(types.ErrorCodeBadResponse), "upstream_error", 0)
+		}
+	}
+	if httpMulti {
+		info.HTTPResponseStatus()
+		terminals.Finish(info)
+		if len(terminals) != len(response.Candidates) {
+			info.StreamStatus.MarkFailed("duplicate_candidate", "upstream_error", 0)
+		}
+	}
+}
+
+func geminiHasGeneratedOutput(response *dto.GeminiChatResponse) bool {
+	for _, candidate := range response.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if strings.TrimSpace(part.Text) != "" || part.InlineData != nil && strings.TrimSpace(part.InlineData.Data) != "" ||
+				part.FileData != nil && part.FileData.FileUri != "" ||
+				part.FunctionCall != nil && (part.FunctionCall.FunctionName != "" || part.FunctionCall.Arguments != nil || len(part.FunctionCall.PartialArgs) > 0) ||
+				part.ExecutableCode != nil && part.ExecutableCode.Code != "" ||
+				part.CodeExecutionResult != nil && part.CodeExecutionResult.Output != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func geminiAbnormalFinishReason(response *dto.GeminiChatResponse) string {
@@ -419,9 +477,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, geminiStreamOutcome, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var outcome geminiStreamOutcome
+	terminals := make(relaycommon.CandidateTerminals)
 	var inlineOutput geminiInlineOutput
 	var hasBillableUsageMetadata bool
 	var streamErr error
+	var protocolErr *types.NewAPIError
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
 	receivedEvent := false
@@ -436,6 +496,17 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 			return
 		}
 
+		if strings.Contains(data, `"error"`) {
+			if failure := geminiError(common.StringToByteSlice(data)); failure != nil {
+				protocolErr = failure
+				sr.Stop(failure)
+				return
+			}
+		}
+		observeGeminiCandidates(info, &geminiResponse, terminals)
+		if info.TrafficFirstOutputTime.IsZero() && geminiHasGeneratedOutput(&geminiResponse) {
+			info.MarkTrafficOutput(sr.ReceivedAt)
+		}
 		if !outcome.hasVisibleOutput && geminiHasVisibleOutput(&geminiResponse) {
 			outcome.hasVisibleOutput = true
 		}
@@ -456,11 +527,6 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 				outcome.abnormalFinishReason = *candidate.FinishReason
 				logger.LogWarn(c, fmt.Sprintf("Gemini abnormal finishReason=%s model=%s", *candidate.FinishReason, info.UpstreamModelName))
 			}
-			switch *candidate.FinishReason {
-			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
-				info.PerformanceBusinessRejection = true
-			}
-			info.StreamStatus.MarkCompleted()
 		}
 
 		// Commit on every frame so a client abort keeps the queries seen so far.
@@ -489,7 +555,17 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 			sr.Stop(streamErr)
 		}
 	})
-	info.StreamStatus.RequireTerminal()
+	terminals.Finish(info)
+	if streamErr != nil && !isGeminiDownstreamStop(c, info) {
+		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "upstream_error", http.StatusBadGateway)
+		protocolErr = types.NewOpenAIError(errors.New("invalid upstream Gemini stream"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	if protocolErr != nil && (info.TrafficFirstOutputTime.IsZero() || !helper.HasWrittenStreamPayload(c) && info.SendResponseCount == 0) {
+		return nil, outcome, protocolErr
+	}
+	if info.TrafficFirstOutputTime.IsZero() && !outcome.hasGroundingOutput && !info.PerformanceBusinessRejection && streamErr == nil && receivedEvent && !isGeminiDownstreamStop(c, info) {
+		return nil, outcome, helper.EmptyResponse()
+	}
 
 	if !hasBillableUsageMetadata {
 		if info.ReceivedResponseCount > 0 {
@@ -506,6 +582,17 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), inlineOutput)
 	}
 
+	if info.RelayFormat == types.RelayFormatGemini && protocolErr == nil && info.StreamStatus.ResponseFailed() && !info.PerformanceBusinessRejection {
+		protocolErr = types.NewOpenAIError(errors.New("incomplete Gemini stream"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+	}
+	if protocolErr != nil {
+		if info.RelayFormat == types.RelayFormatOpenAIResponses {
+			return usage, outcome, protocolErr
+		}
+		helper.WriteStreamError(c, info.RelayFormat, protocolErr)
+		outcome.errorSent = true
+		return usage, outcome, nil
+	}
 	wroteToClient := (info != nil && info.SendResponseCount > 0) || helper.HasWrittenStreamPayload(c)
 	if streamErr != nil {
 		if wroteToClient {
@@ -658,6 +745,12 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return nil, err
 	}
 
+	if info.StreamStatus.ResponseFailed() && outcome.abnormalFinishReason == "" {
+		if !outcome.errorSent {
+			helper.WriteStreamError(c, info.RelayFormat, types.NewOpenAIError(errors.New("incomplete Gemini stream"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+		}
+		return usage, nil
+	}
 	streamNormallyEnded := info.StreamStatus == nil || info.StreamStatus.IsNormalEnd()
 	if !isGeminiDownstreamStop(c, info) && info.SendResponseCount == 0 && !helper.HasWrittenStreamPayload(c) && (!streamNormallyEnded || !outcome.hasVisibleOutput) {
 		var errMsg string
@@ -685,7 +778,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if info.SendResponseCount == 0 {
 			return nil, types.NewOpenAIError(errors.New(errMsg), errCode, http.StatusInternalServerError)
 		}
-		if info.StreamStatus != nil {
+		if info.StreamStatus != nil && !info.StreamStatus.ResponseFailed() {
 			info.StreamStatus.MarkFailed(string(errCode), "server_error", http.StatusInternalServerError)
 		}
 		if info.RelayFormat == types.RelayFormatClaude {
@@ -718,11 +811,39 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	return usage, nil
 }
 
+// A successful HTTP transport can still carry a Gemini error envelope.
+// Check it before any decoder estimates usage or converts an empty result.
+func readGeminiResponseBody(c *gin.Context, resp *http.Response) ([]byte, *types.NewAPIError) {
+	body, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if failure := geminiError(body); failure != nil {
+		return nil, failure
+	}
+	return body, nil
+}
+
+func geminiError(body []byte) *types.NewAPIError {
+	failure, status := openai.ExtractEmbeddedOpenAIError(body, http.StatusBadGateway)
+	if name := gjson.GetBytes(body, "error.status").Str; name != "" {
+		if failure == nil {
+			failure = &types.OpenAIError{}
+			status = http.StatusBadGateway
+		}
+		failure.Type = name
+	}
+	if failure == nil {
+		return nil
+	}
+	return types.WithOpenAIError(*failure, status)
+}
+
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp != nil {
 		defer service.CloseResponseBodyGracefully(resp)
 	}
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -734,6 +855,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(geminiResponse.ModelVersion)
+	observeGeminiCandidates(info, &geminiResponse, nil)
 	if len(geminiResponse.Candidates) == 0 {
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
@@ -771,6 +893,9 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	if reason := geminiAbnormalFinishReason(&geminiResponse); reason != "" && !geminiHasVisibleOutput(&geminiResponse) {
 		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_abnormal_finish=%s", reason))
 		return nil, types.NewOpenAIError(fmt.Errorf("gemini stopped abnormally: finishReason=%s", reason), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+	}
+	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection {
+		return nil, helper.EmptyResponse()
 	}
 	var grounding geminiGroundingCounter
 	grounding.observe(&geminiResponse)
@@ -810,7 +935,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -827,6 +952,9 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		Model:  info.UpstreamModelName,
 	}
 
+	if !validGeminiEmbeddings(geminiResponse.Embeddings) {
+		return nil, helper.EmptyResponse()
+	}
 	for i, embedding := range geminiResponse.Embeddings {
 		openAIResponse.Data = append(openAIResponse.Data, dto.OpenAIEmbeddingResponseItem{
 			Object:    "embedding",
@@ -863,7 +991,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		defer service.CloseResponseBodyGracefully(resp)
 	}
 	helper.StopStreamKeepAlive(c)
-	responseBody, apiErr := helper.ReadResponseBody(c, resp, types.ErrorCodeBadResponseBody)
+	responseBody, apiErr := readGeminiResponseBody(c, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -917,6 +1045,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	// each image has fixed 258 tokens
 	const imageTokens = 258
 	generatedImages := len(openAIResponse.Data)
+	info.ImageOutput = true
 	if info != nil {
 		info.UpdateImageCount(int64(generatedImages))
 	}
@@ -931,6 +1060,9 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		helper.StopStreamKeepAlive(c)
 		helper.SetEventStreamHeaders(c)
 		info.SetFirstResponseTime()
+		if len(markdownImages) > 0 {
+			info.MarkTrafficOutput(time.Now())
+		}
 
 		responseID := helper.GetResponseID(c)
 		created := common.GetTimestamp()

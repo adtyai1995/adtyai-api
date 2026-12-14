@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ func TestPG18ManualTaskBillingResolution(t *testing.T) {
 	for _, initialDead := range []bool{false, true} {
 		for _, decision := range []string{"settle", "refund"} {
 			t.Run(fmt.Sprintf("dead_%t_%s", initialDead, decision), func(t *testing.T) {
+				setupTraffic(t)
 				db := openIsolatedServicePG18DB(t)
 				require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
 				require.NoError(t, model.EnsureTaskBillingResolutionGuard(db))
@@ -28,8 +30,8 @@ func TestPG18ManualTaskBillingResolution(t *testing.T) {
 				key := "request:manual-billing"
 				_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 200)
 				require.NoError(t, err)
-				task := model.Task{TaskID: "ambiguous-job", UserId: user.Id, Status: "AMBIGUOUS", Quota: 200,
-					PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "task_submit_ambiguous"}}
+				task := model.Task{TaskID: "ambiguous-job", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200,
+					PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "task_submit_ambiguous", ResultURL: "https://cdn.example/manual.mp4"}}
 				require.NoError(t, task.Insert())
 				staleTask := task
 				if initialDead {
@@ -70,6 +72,7 @@ func TestPG18ManualTaskBillingResolution(t *testing.T) {
 				_, replayed, err = ResolveTaskBillingReviewForActor(request, root.Id, common.RoleRootUser, false, "127.0.0.1")
 				require.NoError(t, err)
 				assert.True(t, replayed)
+				assertManualTaskTraffic(t, decision)
 				request.FinalQuota++
 				_, _, err = ResolveTaskBillingReviewForActor(request, root.Id, common.RoleRootUser, false, "127.0.0.1")
 				require.Error(t, err)
@@ -92,9 +95,9 @@ func TestPG18ManualTaskBillingResolution(t *testing.T) {
 				assert.Error(t, db.Exec("UPDATE tasks SET quota=999 WHERE id=?", task.ID).Error, "the database also rejects stale-node financial writes")
 				require.NoError(t, db.First(&task, task.ID).Error)
 				assert.Equal(t, finalQuota, task.Quota)
-				items, err = ListTaskBillingReviews(20,0)
-				require.NoError(t,err)
-				assert.Empty(t,items)
+				items, err = ListTaskBillingReviews(20, 0)
+				require.NoError(t, err)
+				assert.Empty(t, items)
 				encoded, err := common.Marshal(task)
 				require.NoError(t, err)
 				assert.NotContains(t, string(encoded), request.Evidence)
@@ -118,8 +121,14 @@ func TestPG18ManualOrphanBillingPreservesZeroActualCharge(t *testing.T) {
 	root := model.User{Username: "orphan-zero-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&user).Error)
 	require.NoError(t, db.Create(&root).Error)
+	setupTraffic(t)
 	key := "request:orphan-zero"
-	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 200)
+	price, err := model.EncodeRequestPriceSnapshot(&model.RequestPriceSnapshot{
+		ModelName: "manual-video", BillingGroup: "all", BillingUnit: "request", ModelBasePrice: "1", FinalPrice: "1",
+		GroupRatio: "1", SiteCostFactor: "1", SiteMarkupRatio: "1", Currency: "USD", AcceptedAt: time.Now().Unix(), RuleVersion: "v1",
+	})
+	require.NoError(t, err)
+	_, err = model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true, PriceSnapshot: price}, 200)
 	require.NoError(t, err)
 	require.NoError(t, model.QueueBillingSettlement(key, 0, false))
 	_, _, err = model.ApplyBillingSettlement(key)
@@ -131,11 +140,13 @@ func TestPG18ManualOrphanBillingPreservesZeroActualCharge(t *testing.T) {
 	result, _, err := ResolveTaskBillingReviewForActor(model.TaskBillingResolutionRequest{TaskBillingTarget: target, Decision: "refund", FinalQuota: 0, Reason: "verified no delivery", Evidence: "case-zero", ExpectedFingerprint: view.Fingerprint, IdempotencyKey: "zero-1"}, root.Id, common.RoleRootUser, false, "")
 	require.NoError(t, err)
 	assert.Zero(t, result.AppliedQuota)
+	assertManualTaskTraffic(t, "refund")
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 1000, user.Quota, "the already-refunded reservation must not be returned again")
 }
 
 func TestPG18ManualBillingAuditFailureRollsBackMoneyAndCanRetry(t *testing.T) {
+	setupTraffic(t)
 	db := openIsolatedServicePG18DB(t)
 	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
 	user := model.User{Username: "audit-rollback-user", Status: common.UserStatusEnabled, Quota: 1000}
@@ -145,7 +156,7 @@ func TestPG18ManualBillingAuditFailureRollsBackMoneyAndCanRetry(t *testing.T) {
 	key := "request:audit-rollback"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 200)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "audit-rollback", UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown outcome"}}
+	task := model.Task{TaskID: "audit-rollback", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown outcome"}}
 	require.NoError(t, task.Insert())
 	view, err := GetTaskBillingReview(model.TaskBillingTarget{TaskID: task.ID})
 	require.NoError(t, err)
@@ -158,12 +169,14 @@ func TestPG18ManualBillingAuditFailureRollsBackMoneyAndCanRetry(t *testing.T) {
 	assert.Equal(t, 800, user.Quota)
 	require.NoError(t, db.First(&task, task.ID).Error)
 	assert.Nil(t, task.BillingResolution.Data)
+	assertManualTaskTraffic(t, "")
 	assert.NotEmpty(t, task.PrivateData.BillingReviewReason)
 	require.NoError(t, db.Exec(`DROP TRIGGER reject_manual_audit ON audit_intents`).Error)
 	_, _, err = ResolveTaskBillingReviewForActor(request, root.Id, common.RoleRootUser, false, "")
 	require.NoError(t, err)
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 1000, user.Quota)
+	assertManualTaskTraffic(t, "refund")
 }
 
 func TestPG18ManualMidjourneyBillingDeadCharge(t *testing.T) {
@@ -179,6 +192,10 @@ func TestPG18ManualMidjourneyBillingDeadCharge(t *testing.T) {
 			_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 200)
 			require.NoError(t, err)
 			mj := model.Midjourney{UserId: user.Id, MjId: "mj-ambiguous", Status: "AMBIGUOUS", Progress: "100%", Quota: 200, BillingChargePending: true, BillingOperationKey: key}
+			mj.Action = "IMAGINE"
+			if !refund {
+				mj.ImageUrl = "https://cdn.example/confirmed.png"
+			}
 			require.NoError(t, mj.Insert())
 			require.NoError(t, db.Model(&model.BillingOperation{}).Where("operation_key = ?", key).Update("state", model.BillingDead).Error)
 			view, err := GetTaskBillingReview(model.TaskBillingTarget{TaskID: int64(mj.Id)})
@@ -196,7 +213,185 @@ func TestPG18ManualMidjourneyBillingDeadCharge(t *testing.T) {
 	}
 }
 
+func TestPG18ManualMediaDeliveryRequired(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, action string
+	}{
+		{"Vidu", "vidu", constant.TaskActionTextToVideo},
+		{"Vertex", "vertex-ai", constant.TaskActionTextToVideo},
+		{"video", "custom", constant.TaskActionImageToVideo},
+		{"MJ image", constant.TaskPlatformMidjourney, constant.MjActionImagine},
+		{"MJ video", constant.TaskPlatformMidjourney, constant.MjActionVideo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTraffic(t)
+			db := openIsolatedServicePG18DB(t)
+			require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
+			user := model.User{Username: "review-media", Status: common.UserStatusEnabled, Quota: 1000}
+			root := model.User{Username: "review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			require.NoError(t, db.Create(&root).Error)
+			key := "request:manual-media"
+			_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 200)
+			require.NoError(t, err)
+			var id int64
+			if tc.platform == constant.TaskPlatformMidjourney {
+				mj := model.Midjourney{UserId: user.Id, MjId: "job", Action: tc.action, Status: "AMBIGUOUS", Quota: 200, BillingChargePending: true, BillingOperationKey: key}
+				if tc.action == constant.MjActionVideo {
+					mj.ImageUrl = "poster.png"
+					mj.VideoUrls = `[{"url":"  "}]`
+				}
+				require.NoError(t, mj.Insert())
+				id = int64(mj.Id)
+			} else {
+				task := model.Task{TaskID: "job", UserId: user.Id, Platform: constant.TaskPlatform(tc.platform), Action: tc.action,
+					Status: "AMBIGUOUS", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, Quota: 200,
+					PrivateData: model.TaskPrivateData{UpstreamTaskID: "provider-job", BillingOperationKey: key, ResultURL: "https://gateway.example/v1/videos/job/content"}}
+				task.SetData(map[string]any{"state": "success", "creations": []any{map[string]string{"url": " "}}})
+				if tc.name == "Vertex" {
+					task.Data = []byte(`{"done":false,"response":{"videos":[{"mimeType":"video/mp4"}]}}`)
+				}
+				require.NoError(t, task.Insert())
+				id = task.ID
+			}
+			target := model.TaskBillingTarget{TaskID: id}
+			view, err := GetTaskBillingReview(target)
+			require.NoError(t, err)
+			req := model.TaskBillingResolutionRequest{TaskBillingTarget: target, Decision: "settle", FinalQuota: 200,
+				Reason: "verified", Evidence: "support ticket", ExpectedFingerprint: view.Fingerprint, IdempotencyKey: "media"}
+			_, _, err = ResolveTaskBillingReviewForActor(req, root.Id, root.Role, false, "")
+			require.ErrorIs(t, err, model.ErrBillingOperationConflict)
+			var saved model.Task
+			require.NoError(t, db.First(&saved, id).Error)
+			assert.Equal(t, model.TaskStatus("AMBIGUOUS"), saved.Status)
+			assert.Nil(t, saved.BillingResolution.Data)
+			assert.True(t, saved.BillingInitialPending)
+			assertManualTaskTraffic(t, "")
+			if tc.name == "Vidu" || tc.name == "Vertex" {
+				body := `{"state":"success","creations":[{"watermarked_url":"https://cdn.example/vidu.mp4"}]}`
+				if tc.name == "Vertex" {
+					body = `{"done":true,"response":{"videos":[{"gcsUri":"gs://bucket/out.mp4"}]}}`
+				}
+				require.NoError(t, db.Model(&saved).Update("data", body).Error)
+				view, err = GetTaskBillingReview(target)
+				require.NoError(t, err)
+				req.ExpectedFingerprint = view.Fingerprint
+			} else {
+				req.Decision, req.FinalQuota = "refund", 0
+			}
+			for _, replay := range []bool{false, true} {
+				_, replayed, err := ResolveTaskBillingReviewForActor(req, root.Id, root.Role, false, "")
+				require.NoError(t, err)
+				assert.Equal(t, replay, replayed)
+			}
+			if tc.platform != constant.TaskPlatformMidjourney {
+				assertManualTaskTraffic(t, req.Decision)
+			}
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, 1000-req.FinalQuota, user.Quota)
+		})
+	}
+}
+
+func TestPG18ManualDecisionCannotReplacePluginDelivery(t *testing.T) {
+	setupTraffic(t)
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
+	user := model.User{Username: "review-sibling", Status: common.UserStatusEnabled, Quota: 1000}
+	root := model.User{Username: "review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&root).Error)
+	key := "request:manual-sibling"
+	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 200)
+	require.NoError(t, err)
+	task := model.Task{TaskID: "second", Platform: "vidu", Action: constant.TaskActionTextToVideo, UserId: user.Id,
+		Status: "AMBIGUOUS", Quota: 200, Group: "all", Properties: model.Properties{OriginModelName: "manual-video"},
+		PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: "upstream", BillingOperationKey: key}}
+	require.NoError(t, task.Insert())
+	target := model.TaskBillingTarget{TaskID: task.ID}
+	view, err := GetTaskBillingReview(target)
+	require.NoError(t, err)
+	first := model.Task{TaskID: "first", Platform: task.Platform, UserId: user.Id, Action: task.Action, Status: model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: "upstream", ResultURL: "https://cdn.example/video.mp4"}}
+	require.NoError(t, first.Insert())
+	req := model.TaskBillingResolutionRequest{TaskBillingTarget: target, Decision: "refund", Reason: "missing", Evidence: "provider ticket", ExpectedFingerprint: view.Fingerprint, IdempotencyKey: "conflict"}
+	_, _, err = ResolveTaskBillingReviewForActor(req, root.Id, root.Role, false, "")
+	require.ErrorIs(t, err, model.ErrBillingOperationConflict)
+	require.NoError(t, db.First(&task, task.ID).Error)
+	assert.Nil(t, task.BillingResolution.Data)
+	assert.Equal(t, model.TaskStatus("AMBIGUOUS"), task.Status)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 800, user.Quota)
+	assertManualTaskTraffic(t, "")
+}
+
+func TestPG18PluginDeadChargeDeliveryAndTimeoutPage(t *testing.T) {
+	setupTraffic(t)
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}, &model.Log{}, &model.QuotaData{}))
+	require.NoError(t, model.EnsureTaskBillingResolutionGuard(db))
+	user := model.User{Username: "dead-plugin", Status: common.UserStatusEnabled, Quota: 1000}
+	root := model.User{Username: "review-plugin", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&root).Error)
+	cutoff := time.Now().Add(-72 * time.Hour).Unix()
+	for _, decision := range []string{"settle", "refund"} {
+		key := "request:dead-plugin-" + decision
+		_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 100)
+		require.NoError(t, err)
+		replay := model.Task{TaskID: "replay-" + decision, UserId: user.Id, Platform: "vidu", Status: model.TaskStatusSubmitted, Group: "all", Quota: 100, CreatedAt: cutoff - 1, SubmitTime: cutoff - 1, Properties: model.Properties{OriginModelName: "manual-video"}, PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: decision, BillingOperationKey: key}}
+		require.NoError(t, replay.Insert())
+		require.NoError(t, db.Model(&model.BillingOperation{}).Where("operation_key = ?", key).Update("state", model.BillingDead).Error)
+		first := model.Task{TaskID: "first-" + decision, UserId: user.Id, Platform: replay.Platform, Status: model.TaskStatusFailure, FinishTime: cutoff, PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: decision}}
+		amount := 0
+		if decision == "settle" {
+			first.Status = model.TaskStatusSuccess
+			first.PrivateData.ResultURL = "https://cdn.example/first.mp4"
+			first.Data = []byte(`{"creations":[{"url":"https://cdn.example/first.mp4"}]}`)
+			amount = 75
+		}
+		require.NoError(t, first.Insert())
+		other := model.Task{TaskID: "other-" + decision, UserId: user.Id, Platform: first.Platform, Status: model.TaskStatusSubmitted, CreatedAt: cutoff - 1, SubmitTime: cutoff - 1, PrivateData: model.TaskPrivateData{Key: "other-account", UpstreamTaskID: decision}}
+		require.NoError(t, other.Insert())
+		page, err := model.GetTaskTimeoutCandidates(t.Context(), cutoff, 1)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Equal(t, other.ID, page[0].ID)
+		won, err := expireUnconfirmedTask(t.Context(), other.ID, cutoff)
+		require.NoError(t, err)
+		require.True(t, won)
+		if decision == "settle" {
+			require.NoError(t, RecoverBillingOperations(t.Context(), 10))
+			require.NoError(t, db.First(&replay, replay.ID).Error)
+			assert.Equal(t, first.Status, replay.Status)
+			assert.True(t, replay.BillingInitialPending)
+			assert.JSONEq(t, string(first.Data), string(replay.Data))
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, 900, user.Quota)
+		}
+		target := model.TaskBillingTarget{TaskID: replay.ID}
+		view, err := GetTaskBillingReview(target)
+		require.NoError(t, err)
+		req := model.TaskBillingResolutionRequest{TaskBillingTarget: target, Decision: decision, FinalQuota: amount, ExpectedFingerprint: view.Fingerprint, Reason: "confirmed", Evidence: "case", IdempotencyKey: key}
+		for _, repeat := range []bool{false, true} {
+			_, replayed, err := ResolveTaskBillingReviewForActor(req, root.Id, root.Role, false, "")
+			require.NoError(t, err)
+			assert.Equal(t, repeat, replayed)
+		}
+		var saved model.Task
+		require.NoError(t, db.First(&saved, replay.ID).Error)
+		assert.Equal(t, first.Status, saved.Status)
+		assert.False(t, saved.BillingInitialPending)
+		assert.False(t, saved.BillingPending)
+		assert.Equal(t, amount, saved.Quota)
+		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Equal(t, 925, user.Quota)
+		assertManualTaskTraffic(t, "")
+	}
+}
+
 func TestPG18ManualBillingConfirmsShortfallWithoutCollectingLaterDeposit(t *testing.T) {
+	setupTraffic(t)
 	db := openIsolatedServicePG18DB(t)
 	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
 	user := model.User{Username: "shortfall-review-user", Status: common.UserStatusEnabled, Quota: 100}
@@ -206,7 +401,7 @@ func TestPG18ManualBillingConfirmsShortfallWithoutCollectingLaterDeposit(t *test
 	key := "request:shortfall-review"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 100)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "shortfall-review", UserId: user.Id, Status: model.TaskStatusSuccess, Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "verified charge needs confirmation"}}
+	task := model.Task{TaskID: "shortfall-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: model.TaskStatusSuccess, Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "verified charge needs confirmation"}}
 	require.NoError(t, task.Insert())
 	op, _, err := model.ApplyBillingSettlement(key)
 	require.NoError(t, err)
@@ -221,9 +416,11 @@ func TestPG18ManualBillingConfirmsShortfallWithoutCollectingLaterDeposit(t *test
 	assert.Equal(t, 100, result.Shortfall)
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 500, user.Quota)
+	assertManualTaskTraffic(t, "")
 }
 
 func TestPG18ManualBillingSerializesConcurrentDecisions(t *testing.T) {
+	setupTraffic(t)
 	db := openIsolatedServicePG18DB(t)
 	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.Task{}))
 	user := model.User{Username: "race-review-user", Status: common.UserStatusEnabled, Quota: 1000}
@@ -233,7 +430,7 @@ func TestPG18ManualBillingSerializesConcurrentDecisions(t *testing.T) {
 	key := "request:race-review"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 200)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "race-review", UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown delivery"}}
+	task := model.Task{TaskID: "race-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown delivery", ResultURL: "https://cdn.example/race.mp4"}}
 	require.NoError(t, task.Insert())
 	view, err := GetTaskBillingReview(model.TaskBillingTarget{TaskID: task.ID})
 	require.NoError(t, err)
@@ -284,6 +481,7 @@ func TestPG18ManualBillingSerializesConcurrentDecisions(t *testing.T) {
 	assert.Equal(t, 1, successes)
 	require.NoError(t, db.First(&task, task.ID).Error)
 	require.NotNil(t, task.BillingResolution.Data)
+	assertManualTaskTraffic(t, task.BillingResolution.Data.Decision)
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 1000-task.BillingResolution.Data.AppliedQuota, user.Quota)
 }
@@ -320,4 +518,18 @@ func TestPG18ManualTaskBillingPreservesHistoricalTeamPayer(t *testing.T) {
 	assert.Equal(t, int64(1000), team.SharedQuota)
 	require.NoError(t, db.First(&member, member.Id).Error)
 	assert.Equal(t, 1000, member.Quota)
+}
+
+// Only the first committed delivery decision contributes a traffic sample.
+func assertManualTaskTraffic(t *testing.T, decision string) {
+	t.Helper()
+	rows, err := ReadMonitorTraffic(t.Context(), 0, "all", "manual-video", time.Now().Unix())
+	require.NoError(t, err)
+	if decision == "" {
+		assert.Empty(t, rows)
+		return
+	}
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(1), rows[0].Success+rows[0].Failure)
+	assert.Equal(t, decision == "settle", rows[0].Success == 1)
 }

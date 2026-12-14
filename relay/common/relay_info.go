@@ -86,6 +86,14 @@ type RelayInfo struct {
 	StartTime         time.Time
 	FirstResponseTime time.Time
 	isFirstResponse   bool
+
+	// Traffic timestamps belong to the current attempt. FirstResponseTime
+	// includes protocol metadata and remains independent of generated output.
+	TrafficFirstOutputTime time.Time
+	EmptyTerminal          bool // Preserve a cancellation or incomplete terminal without settling an empty result.
+	StreamErrorSent        bool // An upstream terminal error was already relayed before refund.
+	TrafficResponseTime    time.Time
+	ImageOutput            bool // Native multimodal endpoints can deliver images without using an image route.
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	originIsStream         *bool
@@ -300,6 +308,9 @@ func (info *RelayInfo) resetStreamIntent(c *gin.Context) {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.ImageOutput = false
+	info.StreamErrorSent = false
+	info.EmptyTerminal = false
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
@@ -708,6 +719,19 @@ func (info *RelayInfo) SetFirstResponseTime() {
 		info.FirstResponseTime = time.Now()
 		info.isFirstResponse = false
 	}
+}
+
+// MarkTrafficOutput is called by the protocol decoder with the arrival time of
+// the first frame carrying generated content, including reasoning and tool calls.
+func (info *RelayInfo) MarkTrafficOutput(at time.Time) {
+	if info.TrafficFirstOutputTime.IsZero() {
+		info.TrafficFirstOutputTime = at
+	}
+}
+
+// MarkTrafficResponse closes the HTTP timing window before settlement.
+func (info *RelayInfo) MarkTrafficResponse() {
+	info.TrafficResponseTime = time.Now()
 }
 
 func (info *RelayInfo) HasSendResponse() bool {

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -97,6 +98,8 @@ const maxTaskArtifacts = 64
 const maxTaskPluginPersistedJSONBytes = 1 << 20
 
 type TaskAdaptor struct {
+	factory        string
+	archived       bool
 	plugin         *pluginruntime.LoadedPlugin
 	info           *relaycommon.RelayInfo
 	submit         *requestDescriptor
@@ -111,8 +114,11 @@ type TaskAdaptor struct {
 	requestBodyText json.RawMessage
 }
 
-func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }
-func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo)   { a.info = info }
+func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor {
+	key, archived := plugins.FactorySource(plugin)
+	return &TaskAdaptor{plugin: plugin, factory: key, archived: archived}
+}
+func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) { a.info = info }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
@@ -131,13 +137,12 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					if _, forbidden := resolved["renderer"]; forbidden {
 						return service.TaskErrorWrapperLocal(fmt.Errorf("decoder must not return renderer"), "plugin_request_invalid", http.StatusBadRequest)
 					}
-					if body, present := resolved["requestBody"]; present {
-						c.Set("task_request", body)
-					}
-					if requestBodyText != nil {
-						c.Set(pluginruntime.ContextKeyRequestBodyText, requestBodyText)
-					}
-					if action, valid := resolved["action"].(string); valid && strings.TrimSpace(action) != "" {
+					// Each provider owns its whole intent. An omitted field must not
+					// inherit the previous decoder's body, ordered JSON or action.
+					c.Set("task_request", resolved["requestBody"])
+					c.Set(pluginruntime.ContextKeyRequestBodyText, requestBodyText)
+					action, _ := resolved["action"].(string)
+					if strings.TrimSpace(action) != "" || info.OriginTaskID == "" {
 						c.Set("task_action", action)
 						info.Action = action
 					}

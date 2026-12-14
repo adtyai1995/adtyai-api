@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,7 +47,7 @@ type TaskSubmitResult struct {
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
 // 查找原始任务、从中提取模型名称、将渠道锁定到原始任务的渠道
-// （通过 info.LockedChannel，重试时复用同一渠道并轮换 key），
+// （通过 info.LockedChannel 只提交一次），
 // 以及提取 OtherRatios（时长、分辨率）。
 // 该函数在控制器的重试循环之前调用一次，其结果通过 info 字段和上下文持久化。
 func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
@@ -93,7 +94,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		}
 	}
 
-	// 锁定到原始任务的渠道（重试时复用同一渠道，轮换 key）
+	// 锁定到原始任务的渠道，不重放已发出的提交
 	ch, err := model.GetChannelById(originTask.ChannelId, true)
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "channel_not_found", http.StatusBadRequest)
@@ -203,8 +204,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 }
 
 // ApplyChannelPin copies plugin-declared origin-task facts from the prepare
-// context onto RelayInfo and, when the resolved pin retries on the same
-// channel, writes LockedChannel. ResolveOriginTask is unchanged.
+// context onto RelayInfo and locks submissions to the resolved origin channel.
 func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	if info == nil {
 		return nil
@@ -229,7 +229,7 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 		info.OriginTasks = refs
 	}
 	pin, found, _ := service.GetChannelConstraints(c).ResolvedPin()
-	if !found || pin.RetryMode != dto.PinRetrySameChannel {
+	if !found || (pin.Source != dto.PinSourceOriginTask && pin.RetryMode != dto.PinRetrySameChannel) {
 		return nil
 	}
 	ch, err := model.CacheGetChannel(pin.ChannelId)
@@ -246,6 +246,36 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 // ApplyOriginTaskAffinity is the compatibility name for ApplyChannelPin.
 func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	return ApplyChannelPin(c, info)
+}
+
+// TaskRetryPriceMismatch skips a candidate before submission. It is not an
+// upstream failure and does not consume a submission attempt.
+const TaskRetryPriceMismatch = "task_retry_price_mismatch"
+
+// A matching estimate cannot prove that completion will use the same price.
+// Check every referenced field, including branches not taken at reservation.
+func taskRetryMeterCompatible(accepted *billingexpr.BillingSnapshot, candidate jsplugin.PinnedPlugin, upstream string, facts map[string]any) bool {
+	original, ok := candidate.Generation.Get(accepted.PluginKey)
+	if !ok || candidate.Plugin == nil {
+		return false
+	}
+	from, _ := original.Meta.UsageForModels(accepted.UpstreamModelName, accepted.ModelName)
+	to, _ := candidate.Plugin.Meta.UsageForModels(upstream, accepted.ModelName)
+	for key := range billingexpr.UsedUsageKeys(accepted.ExprString) {
+		a, hasA := from[key]
+		b, hasB := to[key]
+		if !hasA || !hasB || a.Type != b.Type || a.Unit != b.Unit || !slices.Equal(a.Enum, b.Enum) {
+			return false
+		}
+		// Quantities can change, but a different request option must not
+		// silently move the customer to another tariff.
+		oldValue, hadValue := accepted.UsageFacts[key]
+		newValue, hasValue := facts[key]
+		if hadValue != hasValue || (a.Type != "number" && oldValue != newValue) {
+			return false
+		}
+	}
+	return true
 }
 
 // RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
@@ -303,10 +333,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
-	// 4. 价格计算：基础模型价格。重试可能换了插件或渠道，但保留首次受理时钟与同模型表达式快照。
+	// 4. 换插件或映射只允许更换兼容的计量来源，客户成交条件在首次预扣时冻结。
 	info.OriginModelName = modelName
 	prevSnapshot := info.TieredBillingSnapshot
-	info.TieredBillingSnapshot = nil
+	prevPrice := info.PriceData
 	var priceData types.PriceData
 	var err error
 	pluginKey := c.GetString("task_plugin_key")
@@ -317,7 +347,20 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 	exprStr, overridden, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
 	useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
-	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, false) {
+	acceptedPrice := service.AdtyFrozenPriceSnapshot(c)
+	if acceptedPrice != nil && (acceptedPrice.BillingGroup != info.UsingGroup || acceptedPrice.ModelName != info.GetBillingModelName()) {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task retry would change the billed group or model"), TaskRetryPriceMismatch, http.StatusBadRequest)
+	}
+	changedMeter := prevSnapshot != nil && (prevSnapshot.PluginKey != pluginKey || prevSnapshot.UpstreamModelName != info.UpstreamModelName)
+	if prevSnapshot != nil {
+		if !prevSnapshot.TaskUsageBilling || prevSnapshot.ModelName != modelName || (changedMeter && (!exists || exprStr != prevSnapshot.ExprString)) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("incompatible task retry pricing"), TaskRetryPriceMismatch, http.StatusBadRequest)
+		}
+		exprStr, useTiered, exists = prevSnapshot.ExprString, true, true
+	} else if acceptedPrice != nil && useTiered {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task retry would change the billing unit"), TaskRetryPriceMismatch, http.StatusBadRequest)
+	}
+	if prevSnapshot == nil && exists && !billing_setting.TaskPriceExpr(exprStr, overridden, false) {
 		return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s: expression cannot read chat request quantities", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 	}
 	if useTiered {
@@ -332,20 +375,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
-		canReusePrevExpr := prevSnapshot != nil && prevSnapshot.TaskUsageBilling &&
-			prevSnapshot.ExprString != "" &&
-			prevSnapshot.ModelName == modelName &&
-			prevSnapshot.PluginKey == pluginKey &&
-			prevSnapshot.UpstreamModelName == info.UpstreamModelName &&
-			!billingexpr.UsesChatQuantities(prevSnapshot.ExprString) &&
-			!billingexpr.UsesFixedPricing(prevSnapshot.ExprString)
-		if pinnedPlugin.Plugin != nil {
+		if prevSnapshot == nil && pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if sharedModel && !billing_setting.TaskExprCompatible(exprStr, schema) {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
-			}
-			if canReusePrevExpr && !billing_setting.TaskExprCompatible(prevSnapshot.ExprString, schema) {
-				canReusePrevExpr = false
 			}
 		}
 		var facts map[string]any
@@ -357,19 +390,26 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			facts = provider.ExtractUsageFacts(c, info)
 		}
-		if canReusePrevExpr {
-			exprStr = prevSnapshot.ExprString
+		if changedMeter && !taskRetryMeterCompatible(prevSnapshot, pinnedPlugin, info.UpstreamModelName, facts) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("incompatible task retry usage"), TaskRetryPriceMismatch, http.StatusBadRequest)
 		}
 		exprHash := billingexpr.ExprHashString(exprStr)
-		usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
-		input, inputErr := helper.ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
-		if inputErr != nil {
-			return nil, service.TaskErrorWrapperLocal(inputErr, "model_price_error", http.StatusBadRequest)
-		}
-		if usedVars["param"] && len(input.Body) == 0 && c != nil {
-			if rawReq, ok := c.Get("task_request"); ok && rawReq != nil {
-				if encoded, encErr := common.Marshal(rawReq); encErr == nil {
-					input.Body = encoded
+		var input billingexpr.RequestInput
+		if prevSnapshot != nil {
+			input.Headers = prevSnapshot.FrozenHeaders
+			input.FrozenParams = prevSnapshot.FrozenParams
+		} else {
+			usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
+			var inputErr error
+			input, inputErr = helper.ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
+			if inputErr != nil {
+				return nil, service.TaskErrorWrapperLocal(inputErr, "model_price_error", http.StatusBadRequest)
+			}
+			if usedVars["param"] && len(input.Body) == 0 && c != nil {
+				if rawReq, ok := c.Get("task_request"); ok && rawReq != nil {
+					if encoded, encErr := common.Marshal(rawReq); encErr == nil {
+						input.Body = encoded
+					}
 				}
 			}
 		}
@@ -449,10 +489,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			estimatedRatios = adaptor.EstimateBilling(c, info)
 		}
-		if len(estimatedRatios) > 0 {
-			for k, v := range estimatedRatios {
-				info.PriceData.AddOtherRatio(k, v)
-			}
+		for k, v := range estimatedRatios {
+			info.PriceData.AddOtherRatio(k, v)
+		}
+		if acceptedPrice != nil && (!prevPrice.BilledModelPrice().Equal(info.PriceData.BilledModelPrice()) ||
+			!maps.Equal(prevPrice.OtherRatios(), info.PriceData.OtherRatios())) {
+			info.PriceData = prevPrice
+			return nil, service.TaskErrorWrapperLocal(errors.New("incompatible task retry multiplier"), TaskRetryPriceMismatch, http.StatusBadRequest)
 		}
 	}
 
@@ -471,15 +514,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PriceData.Quota = quota
 	}
 
-	// 7. 预扣费：首次尝试创建计费会话；重试时会话已存在，换到更贵的渠道要在
-	//    发起上游请求前补足预扣，余额不足就不发请求。
+	// 7. 按原成交条件为本次用量预留额度，提交前仍须校验已承诺的返佣上限。
 	if service.AdtyTeamPriceBlocked(c) {
 		taskErr := service.TaskErrorWrapperLocal(service.ErrAdtyTeamInvalid, "team_price_blocked", http.StatusForbidden)
 		taskErr.NoRetry = true
 		return nil, taskErr
 	}
 	if prevSnapshot != nil || info.Billing != nil {
-		service.AdtyRefreshFrozenPriceSnapshotForGroup(c, info)
 		if snapErr := service.SyncBillingGroupSnapshotWithContext(c, info); snapErr != nil {
 			return nil, service.TaskErrorFromAPIError(snapErr)
 		}
@@ -551,6 +592,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			taskErr.NoRetry = true
 			if c != nil {
 				c.Set("task_submit_ambiguous", true)
+				c.Set("task_submit_traffic_excluded", service.ExcludeTaskSubmitFailure(resp.StatusCode, responseBody))
 			}
 		}
 		return nil, taskErr
@@ -558,11 +600,21 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 10. Parse only. The controller presents the response after the durable
 	// task barrier and billing settlement.
+	// A 2xx envelope can still be a business rejection. Observe JSON as the
+	// adaptor reads it, without consuming the stream or persisting its body.
+	var envelope taskSubmitEnvelope
+	if common.NormalizedContentMediaType(resp.Header.Get("Content-Type")) != "text/event-stream" {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.TeeReader(resp.Body, &envelope), resp.Body}
+	}
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
 		taskErr.NoRetry = true
 		if c != nil {
 			c.Set("task_submit_ambiguous", true)
+			c.Set("task_submit_traffic_excluded", service.ExcludeTaskSubmitFailure(resp.StatusCode, envelope))
 		}
 		return nil, taskErr
 	}
@@ -584,14 +636,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		// reservation and let the durable task's review flag block earnings.
 	} else if snap := info.TieredBillingSnapshot; snap != nil {
 		if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 {
-			settlement, facts, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts)
+			// Estimate the reservation increase without replacing the original
+			// facts until the delivery transaction selects the winning result.
+			settlement, _, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts)
 			if err != nil {
 				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
 				parsed.Immediate.UsageExtractError = "completion usage billing evaluation failed"
 			} else {
 				finalQuota = settlement.ActualQuotaAfterGroup
-				snap.UsageFacts = facts
-				snap.EstimatedTier = settlement.MatchedTier
 				noteTaskQuotaClamp(info, settlement.Clamp)
 			}
 		}
@@ -606,8 +658,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
-	info.PriceData.Quota = finalQuota
-
+	// Keep the original estimate for a conflicting replay until insert.
 	return &TaskSubmitResult{
 		UpstreamTaskID: parsed.UpstreamTaskID,
 		TaskData:       parsed.TaskData,
@@ -617,6 +668,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		Immediate:      parsed.Immediate,
 		PluginState:    parsed.PluginState,
 	}, nil
+}
+
+// Match the error envelope budget used for non-2xx submissions. Reading
+// larger inline media must still succeed without duplicating the payload.
+type taskSubmitEnvelope []byte
+
+func (e *taskSubmitEnvelope) Write(p []byte) (int, error) {
+	const limit = 4 << 10
+	*e = append(*e, p[:min(len(p), limit-len(*e))]...)
+	return len(p), nil
 }
 
 // IsAmbiguousTaskSubmitTransportError reports whether an error from DoRequest

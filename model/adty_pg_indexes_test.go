@@ -455,3 +455,36 @@ func TestAdtyPgIndexesValidateTableAndColumnOrder(t *testing.T) {
 		assert.Equal(t, "other_logs", loadedAfter["idx_logs_user_time"].Table)
 	})
 }
+
+func TestPG18MidjourneyIndexUpgrade(t *testing.T) {
+	dsn := os.Getenv("ADTY_TEST_PG18_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated PG18")
+	}
+	db := openIsolatedPG18Schema(t, dsn)
+	var version int
+	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+	require.Equal(t, 18, version/10000)
+	t.Logf("PostgreSQL server_version_num=%d", version)
+	require.NoError(t, migrateManagedModels(db, &Task{}))
+	require.NoError(t, db.Create(&Task{Platform: "mj", TaskID: "queued", Progress: "0%"}).Error)
+	const name = "idx_tasks_mj_unfinished"
+	check := func() {
+		t.Helper()
+		ddl, _, err := readIndexDefinition(db, name)
+		require.NoError(t, err)
+		require.Contains(t, ddl, "'mj'")
+		require.NoError(t, migrateManagedModels(db, &Task{}))
+	}
+	check()
+	require.NoError(t, db.Exec("DROP INDEX "+name).Error)
+	require.NoError(t, db.Exec("CREATE INDEX "+name+" ON tasks(id) WHERE platform='midjourney' AND progress <> '100%'").Error)
+	require.Error(t, migrateManagedModels(db, &Task{}))
+	for range 2 {
+		require.NoError(t, maintainPGIndexes(db, specsByTable(primaryManagedIndexSpecs())["tasks"]))
+	}
+	check()
+	var task Task
+	require.NoError(t, db.Where("task_id = ?", "queued").First(&task).Error)
+	assert.Equal(t, "0%", task.Progress)
+}

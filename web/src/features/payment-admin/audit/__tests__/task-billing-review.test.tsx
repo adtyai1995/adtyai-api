@@ -294,7 +294,7 @@ describe('Root task billing review', () => {
   })
 
   it('confirms the original Midjourney amount while preserving a settled charge and its shortfall', async () => {
-    listed = { ...row, platform: 'midjourney', status: 'SUCCESS', quota: 100 }
+    listed = { ...row, platform: 'mj', status: 'SUCCESS', quota: 100 }
     detail = {
       ...listed,
       operations: [

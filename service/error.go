@@ -32,6 +32,10 @@ func MidjourneyErrorWithStatusCodeWrapper(code int, desc string, statusCode int)
 	}
 }
 
+// Keep the balance signal from otherwise discarded error bodies without
+// retaining provider text in client errors.
+type upstreamBalanceFailure struct{ error }
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	defer CloseResponseBodyGracefully(resp)
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
@@ -58,6 +62,9 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		} else {
 			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
+			if upstreamBalanceInsufficient("", responseBodyText) {
+				newApiErr.Err = upstreamBalanceFailure{newApiErr.Err}
+			}
 		}
 		return
 	}
@@ -65,7 +72,21 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	if common.GetJsonType(errResponse.Error) == "object" {
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
+		var provider struct {
+			Status string `json:"status"`
+		}
+		if common.Unmarshal(errResponse.Error, &provider) == nil && provider.Status != "" {
+			if oaiError == nil {
+				oaiError = &types.OpenAIError{}
+			}
+			if oaiError.Type == "" {
+				oaiError.Type = provider.Status
+			}
+		}
 		if oaiError != nil {
+			if oaiError.Message == "" {
+				oaiError.Message = errResponse.ToMessage()
+			}
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
@@ -106,6 +127,9 @@ func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) 
 		intCode, ok := parseStatusCodeMappingValue(value)
 		if !ok {
 			return
+		}
+		if newApiErr.OriginalStatusCode == 0 {
+			newApiErr.OriginalStatusCode = newApiErr.StatusCode
 		}
 		newApiErr.StatusCode = intCode
 	}

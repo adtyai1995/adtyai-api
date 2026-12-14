@@ -193,7 +193,7 @@ func CountTokenRealtime(info *relaycommon.RelayInfo, request dto.RealtimeEvent, 
 			msgTokens := tokenkit.Count(model, request.Session.Instructions)
 			textToken += msgTokens
 		}
-	case dto.RealtimeEventResponseAudioDelta:
+	case dto.RealtimeEventResponseAudioDelta, "response.output_audio.delta":
 		// count audio token
 		atk, clamp, err := CountAudioTokenOutputChecked(request.Delta, info.OutputAudioFormat)
 		if err != nil {
@@ -201,7 +201,8 @@ func CountTokenRealtime(info *relaycommon.RelayInfo, request dto.RealtimeEvent, 
 		}
 		noteQuotaClamp(info, clamp)
 		audioToken += atk
-	case dto.RealtimeEventResponseAudioTranscriptionDelta, dto.RealtimeEventResponseFunctionCallArgumentsDelta:
+	case dto.RealtimeEventResponseAudioTranscriptionDelta, dto.RealtimeEventResponseFunctionCallArgumentsDelta,
+		"response.output_audio_transcript.delta", "response.output_text.delta", "response.text.delta":
 		// count text token
 		tkm := tokenkit.Count(model, request.Delta)
 		textToken += tkm
@@ -213,7 +214,7 @@ func CountTokenRealtime(info *relaycommon.RelayInfo, request dto.RealtimeEvent, 
 		}
 		noteQuotaClamp(info, clamp)
 		audioToken += atk
-	case dto.RealtimeEventConversationItemCreated:
+	case dto.RealtimeEventConversationItemCreated, "conversation.item.added":
 		if request.Item != nil {
 			switch request.Item.Type {
 			case "message":

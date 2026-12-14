@@ -86,6 +86,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	} else {
 		usage, newAPIError = adaptor.DoResponse(c, httpResp, info)
 	}
+	info.MarkTrafficResponse()
 	if newAPIError != nil {
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
@@ -97,6 +98,12 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return types.NewError(fmt.Errorf("unexpected usage type %T", usage), types.ErrorCodeBadResponseBody)
 	}
 
+	if info.EmptyTerminal {
+		if info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+		return nil
+	}
 	return ConsumeResponsesQuota(c, info, usageDto)
 }
 

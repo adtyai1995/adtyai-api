@@ -23,221 +23,145 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import type {
-  ModelProbeGroupResult,
-  ModelProbeHeartbeat,
-} from '@/features/model-status/api'
+import { ChannelHeartbeatBars } from '@/features/model-status/components/channel-heartbeat-bars'
+import {
+  ChannelLiveStatus,
+  ChannelSources,
+} from '@/features/model-status/components/channel-sources'
 import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
+import { latencyLabel } from '@/features/model-status/lib/channel-labels'
+import {
+  hasGroupSnapshot,
+  type ChannelReading,
+} from '@/features/model-status/lib/channel-monitoring'
+import {
+  formatLatency,
+  formatSuccessRate,
+  getPlatformMeta,
+  resolveChannelCard,
+  type ChannelStatusCardItem,
+} from '@/features/model-status/lib/channel-status'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 
-const STATUS_COLOR_MAP: Record<number, string> = {
-  1: 'bg-success',
-  0: 'bg-destructive',
-  2: 'bg-warning',
-  3: 'bg-info',
-}
-const DEFAULT_STATUS_COLOR = 'bg-muted-foreground/40'
-
-const StatusDot = memo(function StatusDot(props: { status: number }) {
-  const color = STATUS_COLOR_MAP[props.status] ?? DEFAULT_STATUS_COLOR
-  return (
-    <span
-      className={cn('inline-block size-2 shrink-0 rounded-full', color)}
-      aria-hidden='true'
-    />
-  )
-})
-
-const MiniHeartbeatStrip = memo(function MiniHeartbeatStrip(props: {
-  heartbeats: ModelProbeHeartbeat[]
-}) {
-  const items = useMemo(() => {
-    const recent = props.heartbeats.slice(-12)
-    const seen = new Map<string, number>()
-    return recent.map((hb) => {
-      const base = `${hb.time || 't'}-${hb.status}-${hb.ping ?? 'n'}`
-      const count = seen.get(base) ?? 0
-      seen.set(base, count + 1)
-      return { key: count === 0 ? base : `${base}#${count}`, hb }
-    })
-  }, [props.heartbeats])
-
-  if (items.length === 0) return null
-  return (
-    <span
-      className='hidden items-center gap-px sm:inline-flex'
-      aria-hidden='true'
-    >
-      {items.map(({ key, hb }) => (
-        <span
-          key={key}
-          className={cn(
-            'h-3 w-[3px] rounded-xs',
-            STATUS_COLOR_MAP[hb.status] ?? DEFAULT_STATUS_COLOR
-          )}
-        />
-      ))}
-    </span>
-  )
-})
-
-interface UptimePanelRow {
-  key: string
-  name: string
-  status: number
-  uptime: number | null
-  pingMs: number | null
-  lastMessage?: string | null
-  heartbeats: ModelProbeHeartbeat[]
-  group?: string
-}
-
-// A row's latency is its own reported average, or the average duration of its
-// own successful probes. Failed probes (a timeout is not a latency) and the
-// group's average for another model never stand in for it.
-function resolveRowPingMs(
-  avgPingMs: number | null | undefined,
-  ownHeartbeats: ModelProbeHeartbeat[]
-): number | null {
-  if (avgPingMs != null && Number.isFinite(avgPingMs) && avgPingMs >= 0) {
-    return Math.round(avgPingMs)
-  }
-  let sum = 0
-  let count = 0
-  for (const hb of ownHeartbeats) {
-    if (
-      hb.status === 1 &&
-      hb.ping != null &&
-      Number.isFinite(hb.ping) &&
-      hb.ping >= 0
-    ) {
-      sum += hb.ping
-      count++
+// Only pre-group responses use model or monitor rows. Never combine their
+// samples or averages with a group snapshot, even if its metrics are null.
+function overviewRows(
+  group: ChannelReading,
+  index: number,
+  name: (id: string) => string
+) {
+  if (!hasGroupSnapshot(group)) {
+    const rows = group.models?.length ? group.models : group.monitors
+    if (rows?.length) {
+      return rows.map((row) => {
+        const probeModel = 'model' in row ? row.model : row.name
+        return resolveChannelCard(
+          {
+            categoryName: group.categoryName,
+            groupId: group.groupId,
+            platform: group.platform,
+            probeModel,
+            probeType: group.probeType,
+            status: row.status,
+            uptime: row.uptime,
+            heartbeats: row.heartbeats,
+            avgPingMs: 'avgPingMs' in row ? row.avgPingMs : undefined,
+            lastCheckedAt:
+              'lastCheckedAt' in row ? row.lastCheckedAt : undefined,
+          },
+          index,
+          name
+        )
+      })
     }
   }
-  if (count === 0) return null
-  return Math.round(sum / count)
+  return [resolveChannelCard(group, index, name)]
 }
 
-function formatPingLabel(pingMs: number, msLabel: string): string {
-  if (pingMs >= 1000) {
-    return `${(pingMs / 1000).toFixed(2)}s`
+const UptimeRow = memo(function UptimeRow(props: {
+  item: ChannelStatusCardItem
+}) {
+  const { t } = useTranslation()
+  const { item } = props
+  const official = item.monitorMode === 'official'
+  const platform = getPlatformMeta(item.platform)
+  const latency = item.avgPingMs
+  let duration = formatLatency(latency)
+  if (latency !== null && latency < 1000) {
+    duration = `${Math.round(latency)} ${t('ms')}`
   }
-  return `${pingMs} ${msLabel}`
-}
-
-function resolveRowUptime(params: {
-  explicitUptime?: number | null
-  monitorUptime?: number | null
-  status?: number
-  statusLabel?: string
-  hasSamples: boolean
-}): number | null {
-  const { explicitUptime, monitorUptime, status, statusLabel, hasSamples } =
-    params
-  if (!hasSamples && (status === -1 || statusLabel === 'unknown')) {
-    return null
-  }
-  if (explicitUptime != null && Number.isFinite(explicitUptime)) {
-    return Math.min(1, Math.max(0, explicitUptime))
-  }
-  if (
-    hasSamples &&
-    status !== -1 &&
-    statusLabel !== 'unknown' &&
-    monitorUptime != null &&
-    Number.isFinite(monitorUptime)
-  ) {
-    return Math.min(1, Math.max(0, monitorUptime))
-  }
-  return null
-}
-
-function getGroupRows(group: ModelProbeGroupResult): UptimePanelRow[] {
-  if (group.models && group.models.length > 0) {
-    return group.models.map((item) => {
-      const heartbeats = item.heartbeats ?? group.heartbeats ?? []
-      return {
-        key: `model:${item.model}`,
-        name: item.model,
-        status: item.status,
-        uptime: resolveRowUptime({
-          explicitUptime: item.uptime,
-          status: item.status,
-          statusLabel: item.statusLabel || group.statusLabel,
-          hasSamples: heartbeats.length > 0,
-        }),
-        pingMs: resolveRowPingMs(item.avgPingMs, item.heartbeats ?? []),
-        lastMessage: item.lastMessage,
-        heartbeats,
-      }
-    })
-  }
-  if (group.monitors && group.monitors.length > 0) {
-    return group.monitors.map((monitor) => {
-      const heartbeats = monitor.heartbeats ?? group.heartbeats ?? []
-      const status = monitor.status ?? group.status ?? -1
-      return {
-        key: `monitor:${monitor.name}`,
-        name: monitor.name,
-        status,
-        uptime: resolveRowUptime({
-          explicitUptime: group.uptime,
-          monitorUptime: monitor.uptime,
-          status,
-          statusLabel: group.statusLabel,
-          hasSamples: heartbeats.length > 0,
-        }),
-        pingMs: resolveRowPingMs(undefined, monitor.heartbeats ?? []),
-        heartbeats,
-        group: monitor.group,
-      }
-    })
-  }
-  if (
-    group.probeModel ||
-    group.status !== undefined ||
-    group.uptime !== undefined ||
-    (group.heartbeats && group.heartbeats.length > 0)
-  ) {
-    const heartbeats = group.heartbeats ?? []
-    const modelName =
-      group.probeModel?.trim() || group.categoryName || group.groupId || '—'
-    const status = group.status ?? -1
-    const uptime = resolveRowUptime({
-      explicitUptime: group.uptime,
-      status,
-      statusLabel: group.statusLabel,
-      hasSamples: heartbeats.length > 0,
-    })
-    return [
-      {
-        key: `group:${group.groupId || group.categoryName || modelName}`,
-        name: modelName,
-        status,
-        uptime,
-        pingMs: resolveRowPingMs(group.avgPingMs, heartbeats),
-        heartbeats,
-      },
-    ]
-  }
-  return []
-}
+  return (
+    <div className='hover:bg-muted/40 border-border/60 min-w-0 border-b transition-colors'>
+      <div className='bg-canvas flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-5'>
+        <h4
+          className='min-w-0 truncate text-xs font-semibold'
+          title={item.displayName}
+        >
+          {item.displayName}
+        </h4>
+        <ChannelLiveStatus item={item} />
+      </div>
+      <div className='space-y-2 px-3 py-2 sm:px-5 sm:py-2.5'>
+        <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1'>
+          <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
+            {platform.id !== 'other' && (
+              <span className='text-muted-foreground truncate'>
+                {platform.labelKey}
+              </span>
+            )}
+            {item.probeModel && (
+              <span className='truncate font-mono' title={item.probeModel}>
+                {item.probeModel}
+              </span>
+            )}
+          </div>
+          <ChannelSources item={item} />
+        </div>
+        <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs'>
+          {official ? (
+            <span className='wrap-anywhere'>
+              {t('Official uptime')} {item.officialPeriod}
+            </span>
+          ) : (
+            <div className='flex flex-wrap items-center gap-1.5'>
+              <span>
+                {t('Last 24h')} ·{' '}
+                <span>{latencyLabel(item.latencyKind, t)}</span>
+              </span>
+              <span className='text-foreground font-mono tabular-nums'>
+                {duration}
+              </span>
+            </div>
+          )}
+          <div className='flex items-center gap-1.5'>
+            {!official && <span>{t('Success rate')}</span>}
+            <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+              {formatSuccessRate(official ? item.officialUptime : item.uptime)}
+            </span>
+          </div>
+        </div>
+        <ChannelHeartbeatBars item={item} compact />
+      </div>
+    </div>
+  )
+})
 
 export function UptimePanel() {
   const { t } = useTranslation()
   const groupDisplay = useGroupDisplay()
 
-  const uptimeQuery = useModelProbeStatus()
-  const groups = useMemo(
+  const uptimeQuery = useModelProbeStatus({ refetchInterval: 60_000 })
+  const rows = useMemo(
     () =>
-      [...uptimeQuery.groups].sort((a, b) =>
-        groupDisplay.compare(a.groupId ?? '', b.groupId ?? '')
-      ),
+      [...uptimeQuery.groups]
+        .sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? ''))
+        .flatMap((group, index) =>
+          overviewRows(group, index, groupDisplay.name)
+        ),
     [uptimeQuery.groups, groupDisplay]
   )
   const errorMessage = uptimeQuery.isError
@@ -255,18 +179,18 @@ export function UptimePanel() {
     <PanelWrapper
       title={
         <span className='flex items-center gap-2'>
-          <IconBadge tone='success' size='sm'>
+          <IconBadge tone='neutral' size='sm'>
             <Activity />
           </IconBadge>
-          {t('Uptime')}
+          {t('Channel Status')}
         </span>
       }
-      description={t('24h model connectivity status')}
+      description={t('24h heartbeat history')}
       loading={uptimeQuery.isLoading}
       error={errorMessage}
       onRetry={handleRefresh}
-      empty={!groups.length}
-      emptyMessage={t('No model connectivity monitoring configured')}
+      empty={!rows.length}
+      emptyMessage={t('No channel status monitoring configured')}
       height='h-80'
       contentClassName='p-0'
       headerActions={
@@ -286,77 +210,9 @@ export function UptimePanel() {
       }
     >
       <ScrollArea className='h-80'>
-        <div>
-          {groups.map((group, groupIdx) => {
-            const rows = getGroupRows(group)
-            const heading = group.groupId
-              ? groupDisplay.name(group.groupId)
-              : group.categoryName
-
-            return (
-              <div key={group.groupId || group.categoryName}>
-                <div className='bg-canvas border-b px-3 py-2 sm:px-5'>
-                  <div className='flex items-center gap-2'>
-                    <h4 className='text-faint text-[11px] font-semibold'>
-                      {heading}
-                    </h4>
-                    <span className='text-muted-foreground/40 font-mono text-xs tabular-nums'>
-                      {rows.length}
-                    </span>
-                  </div>
-                </div>
-
-                {rows.map((row, rowIdx) => (
-                  <div
-                    key={row.key}
-                    className={cn(
-                      'hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2 transition-colors sm:px-5 sm:py-2.5',
-                      rowIdx < rows.length - 1 && 'border-border/40 border-b',
-                      groupIdx < groups.length - 1 &&
-                        rowIdx === rows.length - 1 &&
-                        'border-border/60 border-b'
-                    )}
-                  >
-                    <div
-                      className='flex min-w-0 items-center gap-2.5'
-                      title={row.lastMessage || undefined}
-                    >
-                      <StatusDot status={row.status} />
-                      <span className='truncate font-mono text-xs sm:text-sm'>
-                        {row.name}
-                      </span>
-                      {row.group && (
-                        <span className='text-muted-foreground/40 shrink-0 text-xs'>
-                          ({groupDisplay.name(row.group)})
-                        </span>
-                      )}
-                    </div>
-                    <div className='flex shrink-0 items-center gap-2.5'>
-                      <MiniHeartbeatStrip heartbeats={row.heartbeats} />
-                      {row.pingMs !== null && (
-                        <span className='text-muted-foreground hidden w-16 text-right font-mono text-xs tabular-nums sm:inline'>
-                          {formatPingLabel(row.pingMs, t('ms'))}
-                        </span>
-                      )}
-                      <span
-                        className={cn(
-                          'w-16 text-right font-mono text-xs font-semibold tabular-nums sm:text-sm',
-                          row.uptime !== null
-                            ? 'text-foreground'
-                            : 'text-muted-foreground'
-                        )}
-                      >
-                        {row.uptime !== null
-                          ? `${(row.uptime * 100).toFixed(2)}%`
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )
-          })}
-        </div>
+        {rows.map((item) => (
+          <UptimeRow key={`${item.key}:${item.probeModel}`} item={item} />
+        ))}
       </ScrollArea>
     </PanelWrapper>
   )

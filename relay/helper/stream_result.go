@@ -2,6 +2,7 @@ package helper
 
 import (
 	"errors"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -11,9 +12,11 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
-	status  *relaycommon.StreamStatus
-	stopped bool
-	done    bool
+	// ReceivedAt precedes any queueing behind earlier downstream writes.
+	ReceivedAt time.Time
+	status     *relaycommon.StreamStatus
+	stopped    bool
+	done       bool
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {
@@ -31,8 +34,13 @@ func (r *StreamResult) Error(err error) {
 		if apiErr == nil {
 			return
 		}
-		r.status.RecordError(err.Error())
-		r.status.MarkFailed(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
+		status := apiErr.OriginalStatusCode
+		if status == 0 {
+			status = apiErr.StatusCode
+		}
+		code := string(apiErr.GetErrorCode())
+		r.status.RecordError(code)
+		r.status.MarkFailed(code, apiErr.ToOpenAIError().Type, status, apiErr.Error())
 		return
 	}
 	r.status.RecordError(err.Error())
@@ -41,6 +49,10 @@ func (r *StreamResult) Error(err error) {
 // Stop records a fatal error and marks the stream to stop after this chunk.
 func (r *StreamResult) Stop(err error) {
 	r.Error(err)
+	var apiErr *types.NewAPIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		err = errors.New(string(apiErr.GetErrorCode()))
+	}
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.stopped = true
 }

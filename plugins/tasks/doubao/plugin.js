@@ -340,7 +340,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video, Seedream image and 3D generation",
     zh: "火山引擎豆包 Seedance 视频、Seedream 图片与 3D 生成",
   },
-  version: "1.5.1",
+  version: "1.5.2",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS), Object.keys(THREE_D_MODELS)),
@@ -893,8 +893,12 @@ function imageEntries(body) {
   return [];
 }
 
+function mediaURL(value) {
+  return typeof value === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(value.trim()) ? value.trim() : "";
+}
+
 function imageURLEntries(body) {
-  return imageEntries(body).filter((item) => trimmed(item.url));
+  return imageEntries(body).filter((item) => mediaURL(item.url));
 }
 
 // Delivered image payloads of a synchronous result. Payloads are counted,
@@ -904,7 +908,7 @@ function imageURLEntries(body) {
 // understood; the host then keeps the reservation instead of settling on a guess.
 function imagePayloads(body, profile) {
   const maxOutputs = (profile && profile.layerImages) || MAX_IMAGE_OUTPUTS;
-  const payloads = imageEntries(body).filter((item) => trimmed(item.url) || trimmed(item.b64_json));
+  const payloads = imageURLEntries(body);
   if (payloads.length > maxOutputs) throw new Error("too many output images");
   const count = (body.usage || {}).generated_images;
   if (count !== undefined && (!Number.isInteger(count) || count < 0 || count > maxOutputs || count !== payloads.length))
@@ -947,7 +951,7 @@ function imageUsage(body, profile) {
 
 function responsesOutputText(ctx, task) {
   const data = P.extractArtifactData(task);
-  if (threeDProfile(ctx) || trimmed((data.content || {}).file_url)) {
+  if (threeDProfile(ctx) || (ctx.artifacts && ctx.artifacts.model && !ctx.artifacts.video)) {
     const artifact = (ctx.artifacts || {}).model;
     if (!artifact || !trimmed(artifact.url)) throw new Error("3D model artifact is unavailable");
     return "[Download 3D model](<" + artifact.url + ">)";
@@ -1116,10 +1120,10 @@ export function parseSubmitResponse(ctx, resp) {
     if (body.error && typeof body.error === "object")
       throw new Error((trimmed(body.error.code) || "upstream_error") + ": " + (trimmed(body.error.message) || "image generation failed"));
     const urls = imageURLEntries(body);
-    if (!urls.length) throw new Error("image generation returned no images");
     // The synchronous API has no vendor task; keep the host-issued public id.
     const taskId = trimmed(ctx.publicTaskId);
     if (!taskId) throw new Error("missing gateway task id");
+    if (!urls.length) return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image generation returned no images" } };
     return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: trimmed(urls[0].url) } };
   }
   if (!resp.body || !resp.body.id) throw new Error("task_id is empty");
@@ -1204,8 +1208,11 @@ export function parseTaskResult(ctx, body) {
   if (body.status === "processing" || body.status === "running") return { status: "IN_PROGRESS", progress: "50%" };
   if (body.status === "succeeded") {
     const content = body.content || {};
-    if (threeDProfile(ctx) && !trimmed(content.file_url)) return { status: "FAILURE", reason: "3D generation succeeded without a model file" };
-    const result = { status: "SUCCESS", progress: "100%", url: trimmed(content.file_url) || trimmed(content.video_url) };
+    const modelFile = threeDProfile(ctx);
+    const url = mediaURL(modelFile ? content.file_url : content.video_url);
+    if (!url)
+      return { status: "FAILURE", reason: modelFile ? "3D generation succeeded without a model file" : "video task succeeded without a video" };
+    const result = { status: "SUCCESS", progress: "100%", url: url.trim() };
     const usage = body.usage || {};
     const completionTokens = Number(usage.completion_tokens || 0);
     const totalTokens = Number(usage.total_tokens || 0);
@@ -1223,7 +1230,7 @@ export function parseTaskResult(ctx, body) {
 export function listArtifacts(task) {
   if (task.status !== "SUCCESS") return [];
   const data = P.extractArtifactData(task);
-  if (imageTask(task) || Array.isArray(data.data)) {
+  if (imageTask(task) || (!data.content && Array.isArray(data.data))) {
     return imageURLEntries(data).map(function (item, index) {
       const artifact = { key: "image-" + (index + 1), type: "image" };
       if (item.output_format === "png") artifact.mimeType = "image/png";
@@ -1233,9 +1240,9 @@ export function listArtifacts(task) {
   }
   const content = data.content || {};
   const artifacts = [];
-  if (trimmed(content.file_url)) artifacts.push({ key: "model", type: "file" });
-  if (trimmed(content.video_url)) artifacts.push({ key: "video", type: "video" });
-  if (trimmed(content.last_frame_url)) artifacts.push({ key: "last_frame", type: "image", mimeType: "image/png" });
+  if (mediaURL(content.file_url)) artifacts.push({ key: "model", type: "file" });
+  if (mediaURL(content.video_url)) artifacts.push({ key: "video", type: "video" });
+  if (mediaURL(content.last_frame_url)) artifacts.push({ key: "last_frame", type: "image", mimeType: "image/png" });
   return artifacts;
 }
 
@@ -1251,7 +1258,7 @@ export function buildContentRequest(ctx) {
   } else {
     const content = data.content || {};
     const urls = { model: content.file_url, video: content.video_url, last_frame: content.last_frame_url };
-    url = trimmed(urls[ctx.artifactKey]);
+    url = mediaURL(urls[ctx.artifactKey]);
   }
   if (!url) throw new Error("artifact_not_found");
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
@@ -1262,7 +1269,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
   if (!body || body.status !== "succeeded") return {};
   const facts = {};
   const usage = body.usage || {};
-  if (threeDProfile(task) || trimmed((body.content || {}).file_url)) {
+  if (threeDProfile(task) || /_to_3d$/.test(task.action || "")) {
     let tokens = Number(usage.completion_tokens);
     if (!Number.isFinite(tokens) || tokens <= 0) tokens = Number(usage.total_tokens);
     return Number.isFinite(tokens) && tokens > 0 ? { tokens: tokens } : {};

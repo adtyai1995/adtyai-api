@@ -42,6 +42,7 @@ type MidjourneyUploadResponse struct {
 type MidjourneyResponseWithStatusCode struct {
 	StatusCode int `json:"statusCode"`
 	Response   MidjourneyResponse
+	UploadURLs []string `json:"-"`
 }
 
 type MidjourneyDto struct {

@@ -7,7 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
-	_ "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/ali"
@@ -151,19 +151,29 @@ func ResolveTaskPluginVersion(key, version string) (*pluginruntime.LoadedPlugin,
 	if key == "" || version == "" {
 		return nil, false
 	}
-	if plugin, ok := pluginruntime.DefaultRegistry.GetVersion(key, version); ok && plugin != nil {
-		return plugin, true
-	}
+	registry := pluginruntime.DefaultRegistry
 	if model.DB != nil {
 		var rows []model.TaskPlugin
-		if err := model.DB.Where(map[string]any{"key": key, "version": version}).Limit(1).Find(&rows).Error; err == nil && len(rows) > 0 && rows[0].Source != "" {
-			if compiled, compileErr := pluginruntime.CompilePlugin(string(rows[0].Source), pluginruntime.Options{Key: rows[0].Key, Version: rows[0].Version}); compileErr == nil && compiled != nil {
-				pluginruntime.DefaultRegistry.CacheVersion(compiled)
-				return compiled, true
+		if err := model.DB.Select("source").Where(map[string]any{"key": key, "version": version}).Limit(1).Find(&rows).Error; err != nil {
+			return nil, false
+		}
+		if len(rows) != 0 {
+			source := string(rows[0].Source)
+			if cached, ok := registry.GetVersion(key, version); ok && cached.MatchesSource(source) {
+				return cached, true
 			}
+			compiled, err := pluginruntime.CompilePlugin(source, pluginruntime.Options{Key: key, Version: version})
+			if err != nil || compiled.Meta.Key != key || compiled.Meta.Version != version {
+				return nil, false
+			}
+			registry.CacheVersion(compiled)
+			return compiled, true
 		}
 	}
-	return nil, false
+	if archived, ok := plugins.ArchivedFactory(key, version); ok {
+		return archived, true
+	}
+	return registry.RegisteredVersion(key, version)
 }
 
 func ResolveTaskPluginForTask(task *model.Task, fallbackPlatform constant.TaskPlatform) (*pluginruntime.LoadedPlugin, bool) {

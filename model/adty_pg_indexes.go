@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
@@ -46,7 +47,7 @@ func adtyHotPathIndexSpecs() []adtyHotPathIndexSpec {
 		{table: "billing_operations", indexName: "idx_billing_ops_shortfall_user", columns: []string{"user_id", "operation_key"}, whereClause: "shortfall > 0"},
 		{table: "billing_operations", indexName: "idx_billing_ops_state_retry", columns: []string{"state", "next_retry_at"}},
 		{table: "tasks", indexName: "idx_tasks_unfinished", columns: []string{"id"}, whereClause: "status NOT IN ('SUCCESS', 'FAILURE')"},
-		{table: "tasks", indexName: "idx_tasks_mj_unfinished", columns: []string{"id"}, whereClause: "platform = 'midjourney' AND progress <> '100%'"},
+		{table: "tasks", indexName: "idx_tasks_mj_unfinished", columns: []string{"id"}, whereClause: "platform = '" + string(constant.TaskPlatformMidjourney) + "' AND progress <> '100%'"},
 		{table: "tasks", indexName: "idx_tasks_billing_pending", columns: []string{"id"}, predicateCol: "billing_pending", whereClause: "billing_pending = true"},
 		{table: "tasks", indexName: "idx_tasks_billing_initial_pending", columns: []string{"id"}, predicateCol: "billing_initial_pending", whereClause: "billing_initial_pending = true"},
 		{table: "adty_operating_principal_events", indexName: "idx_adty_op_principal_unsettled", columns: []string{"event_type", "site_id", "created_at"}, predicateCol: "settled", whereClause: "settled = false"},

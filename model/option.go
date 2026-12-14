@@ -116,7 +116,7 @@ func IsAllowedWritableOptionKey(key string) bool {
 	if key == "" || len(key) > 128 || strings.TrimSpace(key) != key {
 		return false
 	}
-	if IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) || IsRetiredAdtyGroupOptionKey(key) {
+	if isMonitorOption(key) || IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) || IsRetiredAdtyGroupOptionKey(key) {
 		return false
 	}
 	switch key {
@@ -327,6 +327,8 @@ func loadOptionsFromDatabase() {
 	// Serialize the SQL snapshot and its publication with local chat writes.
 	siteChatOptionMutex.Lock()
 	defer siteChatOptionMutex.Unlock()
+	monitorOptionMutex.Lock()
+	defer monitorOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		// 只清解不开的那一条：一条坏密文不该连带清掉另一条完好的密钥（ISS-R4-0122）。
@@ -355,7 +357,14 @@ func loadOptionsFromDatabase() {
 		return 0
 	})
 	chat := make(map[string]string)
+	monitor := maps.Clone(monitorDefaults)
 	for _, option := range options {
+		if isMonitorOption(option.Key) {
+			if option.Key != monitorVersionKey {
+				monitor[option.Key] = option.Value
+			}
+			continue
+		}
 		if slices.Contains(siteChatOptionKeys, option.Key) {
 			chat[strings.TrimPrefix(option.Key, "adty_site_setting.")] = option.Value
 			continue
@@ -367,6 +376,9 @@ func loadOptionsFromDatabase() {
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
+	}
+	if err := applyMonitorOptions(monitor); err != nil {
+		common.SysLog(common.LogText("failed to reload monitoring options: %s", err.Error()))
 	}
 	if err := applySiteChatOptions(chat); err != nil {
 		common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
@@ -469,6 +481,9 @@ func rejectChangedQuotaPerUnit(value string) error {
 }
 
 func validateOptionValue(key string, value string) error {
+	if isMonitorOption(key) {
+		return common.NewMessage("Invalid parameters")
+	}
 	if IsRetiredAdtyGroupOptionKey(key) {
 		return common.NewMessage("Invalid parameters")
 	}
@@ -669,11 +684,6 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(*
 				}
 			}
 		}
-		if key == "console_setting.uptime_kuma_groups" {
-			if err := validateAdtyProbeModelAssignments(tx, value); err != nil {
-				return err
-			}
-		}
 		if err := SaveOptionsTx(tx, values); err != nil {
 			return err
 		}
@@ -698,18 +708,6 @@ func UpdateOption(key string, value string) error {
 	}
 	if err := validateOptionValue(key, value); err != nil {
 		return err
-	}
-	if key == "console_setting.uptime_kuma_groups" {
-		values := map[string]string{key: value}
-		if err := DB.Transaction(func(tx *gorm.DB) error {
-			if err := validateAdtyProbeModelAssignments(tx, value); err != nil {
-				return err
-			}
-			return SaveOptionsTx(tx, values)
-		}); err != nil {
-			return err
-		}
-		return ApplyOptionValues(values)
 	}
 	if adtyGroupConfigOption(key) {
 		values := map[string]string{key: value}
@@ -910,6 +908,10 @@ func SaveOptionsTx(tx *gorm.DB, values map[string]string) error {
 		}
 		keys = append(keys, key)
 	}
+	return saveValidatedOptionsTx(tx, keys, values)
+}
+
+func saveValidatedOptionsTx(tx *gorm.DB, keys []string, values map[string]string) error {
 	slices.Sort(keys)
 	for _, key := range keys {
 		value := values[key]
@@ -932,6 +934,9 @@ func SaveOptionsTx(tx *gorm.DB, values map[string]string) error {
 func ApplyOptionValues(values map[string]string) error {
 	keys := make([]string, 0, len(values))
 	for key := range values {
+		if isMonitorOption(key) {
+			return common.NewMessage("Invalid parameters")
+		}
 		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b string) int {

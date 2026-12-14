@@ -1,7 +1,6 @@
 package openai
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +28,94 @@ func isResponsesEventStreamContentType(contentType string) bool {
 	return strings.Contains(strings.ToLower(contentType), "text/event-stream")
 }
 
+func observeResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse, raw []byte) *types.NewAPIError {
+	var status string
+	if len(response.Status) > 0 {
+		_ = common.Unmarshal(response.Status, &status)
+	}
+	switch status {
+	case "failed", "cancelled", "canceled", "incomplete":
+		info.HTTPResponseStatus()
+	case "in_progress", "queued":
+		return helper.EmptyResponse()
+	}
+	event := &dto.ResponsesStreamResponse{Type: "response." + status, Response: response}
+	service.ObserveResponsesOutcome(info, event, raw)
+	if responsesHaveOutput(info, response.Output) || info.PerformanceBusinessRejection {
+		return nil
+	}
+	if status == "failed" {
+		return extractResponsesStreamError(event, raw)
+	}
+	if status == "cancelled" || status == "canceled" || status == "incomplete" {
+		info.EmptyTerminal = true
+		return nil
+	}
+	return helper.EmptyResponse()
+}
+
+func responsesItemHasOutput(info *relaycommon.RelayInfo, item *dto.ResponsesOutput) bool {
+	if item.Type == dto.ResponsesOutputTypeImageGenerationCall {
+		switch item.Status {
+		case "failed", "cancelled", "canceled", "incomplete", "partial", "in_progress":
+			return false
+		}
+		if strings.TrimSpace(item.Result) == "" {
+			return false
+		}
+		info.ImageOutput = true
+		return true
+	}
+	if strings.TrimSpace(item.Result) != "" || strings.TrimSpace(item.Name) != "" || strings.TrimSpace(item.ArgumentsString()) != "" {
+		return true
+	}
+	switch item.Type {
+	case "web_search_call", "file_search_call", "code_interpreter_call", "computer_call", "mcp_call", "mcp_list_tools", "mcp_approval_request":
+		return item.Status == "completed" || len(item.Action) > 0 || len(item.Results) > 0 || len(item.Outputs) > 0
+	}
+	for _, content := range item.Content {
+		if content.Type != "refusal" && strings.TrimSpace(content.Text) != "" {
+			return true
+		}
+	}
+	for _, part := range item.Summary {
+		if strings.TrimSpace(part.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func responsesHaveOutput(info *relaycommon.RelayInfo, items []dto.ResponsesOutput) bool {
+	found := false
+	for i := range items {
+		if responsesItemHasOutput(info, &items[i]) {
+			found = true
+		}
+	}
+	return found
+}
+
+func observeResponsesOutput(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse, at time.Time) {
+	if info.PerformanceBusinessRejection || event.Type == "response.refusal.delta" || event.Type == "response.refusal.done" {
+		return
+	}
+	if event.Item != nil && responsesItemHasOutput(info, event.Item) || event.Response != nil && responsesHaveOutput(info, event.Response.Output) {
+		info.MarkTrafficOutput(at)
+	}
+	if !info.TrafficFirstOutputTime.IsZero() {
+		return
+	}
+	if part, ok := event.Part.(map[string]any); ok && part["type"] != "refusal" {
+		if text, _ := part["text"].(string); strings.TrimSpace(text) != "" {
+			info.MarkTrafficOutput(at)
+		}
+	}
+	if strings.TrimSpace(event.Delta) != "" || event.Text != nil && strings.TrimSpace(*event.Text) != "" || event.Arguments != nil && strings.TrimSpace(*event.Arguments) != "" || event.Input != nil && strings.TrimSpace(*event.Input) != "" {
+		info.MarkTrafficOutput(at)
+	}
+}
+
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && isResponsesEventStreamContentType(resp.Header.Get("Content-Type")) {
 		return OaiResponsesBufferedStreamHandler(c, info, resp)
@@ -49,6 +136,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	if failure := observeResponsesJSON(info, &responsesResponse, responseBody); failure != nil {
+		return nil, failure
+	}
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 	responseBody = ensureResponsesUsageReasoningDetails(responseBody, "usage")
@@ -152,16 +242,10 @@ func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 	receivedValidEvent := false
 	countedItemTools := false
 
-	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(bufio.ScanLines)
+	scanner := helper.NewEventScanner(resp)
 	for scanner.Scan() {
 		idleTimer.Reset(idleTimeout)
-		line := scanner.Text()
-		data, hasDataPrefix := strings.CutPrefix(line, "data:")
-		data = strings.TrimSpace(data)
-		if !hasDataPrefix && data != "[DONE]" {
-			continue
-		}
+		data := scanner.Text()
 		if data == "" {
 			continue
 		}
@@ -190,13 +274,14 @@ func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 		receivedValidEvent = true
 		if info != nil {
 			info.SetFirstResponseTime()
+			observeResponsesOutput(info, &streamResp, time.Now())
 			info.ReceivedResponseCount++
 		}
 		if streamResp.Response != nil && info != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
 		if info != nil {
-			service.ObserveResponsesOutcome(info, &streamResp)
+			service.ObserveResponsesOutcome(info, &streamResp, raw)
 		}
 		accumulator.ProcessEvent(&streamResp)
 		switch streamResp.Type {
@@ -273,6 +358,12 @@ func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	hadOutput := len(finalResponse.Output) > 0
 	accumulator.SupplementResponseOutput(finalResponse)
+	if !responsesHaveOutput(info, finalResponse.Output) && !info.PerformanceBusinessRejection {
+		if info.StreamStatus.ResponseOutcome() == "completed" {
+			return nil, helper.EmptyResponse()
+		}
+		info.EmptyTerminal = true
+	}
 
 	return &bufferedResponsesStreamResult{
 		finalResponse:     finalResponse,
@@ -426,15 +517,16 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				if oaiErr.Code != nil {
 					code = fmt.Sprint(oaiErr.Code)
 				}
-				info.StreamStatus.MarkFailed(code, oaiErr.Type, errObj.StatusCode)
+				info.StreamStatus.MarkFailed(code, oaiErr.Type, errObj.StatusCode, oaiErr.Message)
 			}
-			if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
+			if info.TrafficFirstOutputTime.IsZero() {
 				streamErr = errObj
 				sr.Stop(streamErr)
 				return
 			}
 			logger.LogError(c, common.LogText("upstream responses stream returned embedded error after payload written: %s", errObj.Error()))
 			sr.Error(errObj)
+			helper.WriteStreamError(c, types.RelayFormatOpenAIResponses, errObj)
 			sr.Stop(nil)
 			return
 		}
@@ -447,25 +539,24 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Error(err)
 			return
 		}
-		if (streamResponse.Type == "error" || streamResponse.Type == "response.failed" || streamResponse.Type == "response.error") &&
-			!helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
-			streamErr = extractResponsesStreamError(&streamResponse, raw)
-			if info != nil && info.StreamStatus != nil {
-				oaiErr := streamErr.ToOpenAIError()
-				code := ""
-				if oaiErr.Code != nil {
-					code = fmt.Sprint(oaiErr.Code)
-				}
-				info.StreamStatus.MarkFailed(code, oaiErr.Type, streamErr.StatusCode)
+		if streamResponse.Type == "error" || streamResponse.Type == "response.failed" || streamResponse.Type == "response.error" {
+			if !helper.HasWrittenStreamPayload(c) && info.SendResponseCount == 0 {
+				streamErr = extractResponsesStreamError(&streamResponse, raw)
+				sr.Stop(streamErr)
+				return
 			}
-			sr.Stop(streamErr)
-			return
 		}
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 			data = string(ensureResponsesUsageReasoningDetails([]byte(data), "response.usage"))
 		}
+		observeResponsesOutput(info, &streamResponse, sr.ReceivedAt)
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
+		if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && info.StreamStatus.ResponseOutcome() == "completed" {
+			streamErr = helper.EmptyResponse()
+			sr.Stop(streamErr)
+			return
+		}
 		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
@@ -484,7 +575,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
-	if streamErr != nil && !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
+	if streamErr != nil {
 		return nil, streamErr
 	}
 	if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
@@ -507,6 +598,21 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		return nil, types.NewOpenAIError(fmt.Errorf("empty upstream stream response"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && outcome.EndReason != relaycommon.StreamEndReasonClientGone {
+		if outcome.Response == relaycommon.ResponseOutcomeCancelled || outcome.Response == relaycommon.ResponseOutcomeIncomplete {
+			info.EmptyTerminal = true
+			return accumulator.Finish(), nil
+		}
+		if outcome.Response == relaycommon.ResponseOutcomeFailed {
+			info.StreamErrorSent = true
+		}
+		return nil, helper.EmptyResponse()
+	}
+	if outcome.Response == relaycommon.ResponseOutcomeUnknown && !helper.ClientRequestCanceled(c) {
+		info.StreamStatus.MarkFailed("missing_response_terminal", "server_error", http.StatusBadGateway)
+		helper.WriteStreamError(c, types.RelayFormatOpenAIResponses, types.NewOpenAIError(errors.New("missing response terminal"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+	}
 	return accumulator.Finish(), nil
 }
 
@@ -524,32 +630,9 @@ func responsesErrorTypeHTTPStatus(errType string) int {
 }
 
 func extractResponsesStreamError(event *dto.ResponsesStreamResponse, raw []byte) *types.NewAPIError {
-	var envelope struct {
-		Status     any `json:"status"`
-		StatusCode any `json:"status_code"`
-		Code       any `json:"code"`
-	}
-	_ = common.Unmarshal(raw, &envelope)
-
-	var oaiErr types.OpenAIError
-	var statusCode int
-	switch {
-	case event != nil && event.Response != nil && event.Response.GetOpenAIError() != nil:
-		oaiErr = *event.Response.GetOpenAIError()
-		statusCode = parseEmbeddedHTTPStatus(oaiErr.Code, envelope.StatusCode, envelope.Status, envelope.Code)
-	default:
-		if embeddedErr, embeddedStatus := extractEmbeddedOpenAIErrorRaw(raw); embeddedErr != nil {
-			oaiErr = *embeddedErr
-			statusCode = embeddedStatus
-		} else if event != nil {
-			oaiErr = types.OpenAIError{
-				Message: event.Message,
-				Type:    "server_error",
-				Param:   event.Param,
-				Code:    event.Code,
-			}
-			statusCode = parseEmbeddedHTTPStatus(event.Code, envelope.StatusCode, envelope.Status, envelope.Code)
-		}
+	oaiErr, statusCode := service.ObserveResponsesFailure(nil, event, raw)
+	if statusCode == 0 {
+		statusCode = parseEmbeddedHTTPStatus(oaiErr.Code, gjson.GetBytes(raw, "code").Value())
 	}
 	if strings.TrimSpace(oaiErr.Message) == "" {
 		oaiErr.Message = "upstream responses stream failed"

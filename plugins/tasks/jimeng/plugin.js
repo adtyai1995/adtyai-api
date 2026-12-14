@@ -7,7 +7,7 @@ export const meta = {
     en: "Volcengine Jimeng video generation (text-to-video, image-to-video, and first-and-last-frame)",
     zh: "火山引擎即梦视频生成（文生视频、图生视频、首尾帧）",
   },
-  version: "1.2.0",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [51],
   models: ["jimeng_vgfm_t2v_l20"],
@@ -415,21 +415,25 @@ export function parseTaskResult(ctx, body) {
   if (data.status === "not_found") return { code: 0, status: "FAILURE", progress: "100%", reason: "the task was not found or has expired" };
   if (data.status === "expired") return { code: 0, status: "FAILURE", progress: "100%", reason: "the task has expired" };
   if (data.status === "done") {
-    const result = { code: 0, status: "SUCCESS", progress: "100%", reason: "" };
-    if (data.video_url) result.url = data.video_url;
-    return result;
+    const url = videoURL(data);
+    if (!url) return { status: "FAILURE", reason: "video task succeeded without a video" };
+    return { code: 0, status: "SUCCESS", progress: "100%", reason: "", url: url };
   }
   return { code: 0, status: "UNKNOWN", reason: "unrecognized status: " + String(data.status || "") };
 }
 
+function videoURL(data) {
+  const url = data && data.video_url;
+  return typeof url === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(url.trim()) ? url.trim() : "";
+}
+
 export function listArtifacts(task) {
-  const url = (P.extractArtifactData(task).data || {}).video_url;
-  return task.status === "SUCCESS" && String(url || "").trim() ? [{ key: "video", type: "video" }] : [];
+  return task.status === "SUCCESS" && videoURL(P.extractArtifactData(task).data) ? [{ key: "video", type: "video" }] : [];
 }
 
 export function buildContentRequest(ctx) {
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
-  const url = String((P.extractArtifactData(ctx).data || {}).video_url || "").trim();
+  const url = videoURL(P.extractArtifactData(ctx).data);
   if (!url) throw new Error("artifact_not_found");
   return { url: url, method: ctx.clientRequest.method, credentialless: true };
 }
@@ -540,8 +544,8 @@ export const native = {
     const task = Array.isArray(tasks) ? tasks[0] : tasks;
     const stored = plainObject(task && task.data) || {};
     const data = plainObject(stored.data);
-    const running = stored.code === 10000 && !(data && ["done", "not_found", "expired"].includes(data.status));
-    if (task.status === "FAILURE" && running)
+    const vendorFailure = stored.code !== 10000 || (data && ["not_found", "expired"].includes(data.status));
+    if (task.status === "FAILURE" && !vendorFailure)
       return Object.assign({}, stored, { code: 50500, status: 50500, message: task.fail_reason || "Internal Error", data: null });
     if (stored.code === 10000 && !(data && data.status))
       return Object.assign({}, stored, { data: { status: task.status === "IN_PROGRESS" ? "generating" : "in_queue" } });

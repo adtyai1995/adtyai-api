@@ -121,6 +121,25 @@ func LockTaskBillingReviewTx(tx *gorm.DB, target TaskBillingTarget) (*Task, []Bi
 			rootKey = op.EarningRootKey
 		}
 	}
+	// Delivery can span several independent billing families. Always acquire
+	// the delivery lock first, in the same order as submission and polling.
+	if task != nil {
+		if task.Platform == constant.TaskPlatformMidjourney {
+			if err := lockMidjourneyJobTx(tx, task.UserId, task.ChannelId, task.TaskID); err != nil {
+				return nil, nil, err
+			}
+		} else if err := LockPluginDeliveryTx(tx, task); err != nil {
+			return nil, nil, err
+		}
+	} else if strings.HasPrefix(op.OperationKey, "mj:") && op.BillingContext != "" {
+		var saved midjourneyOrphan
+		if err := common.UnmarshalJsonStr(op.BillingContext, &saved); err != nil {
+			return nil, nil, err
+		}
+		if err := lockMidjourneyJobTx(tx, op.UserId, saved.ChannelID, saved.JobID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := lockTaskBillingDecisionTx(tx, rootKey); err != nil {
 		return nil, nil, err
 	}
@@ -173,6 +192,9 @@ func TaskBillingReviewFor(task *Task, ops []BillingOperation, target TaskBilling
 		for _, row := range ops {
 			if row.OperationKey == target.OperationKey {
 				view.UserID, view.Quota, view.Status = row.UserId, row.AppliedQuota, row.State
+				if strings.HasPrefix(row.OperationKey, "mj:") {
+					view.Platform = string(constant.TaskPlatformMidjourney)
+				}
 			}
 		}
 	}
@@ -260,6 +282,7 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 		}
 	}
 	if task == nil {
+		// An unbound MJ reservation can inherit a verified sibling delivery.
 		if initial == nil || !initial.TaskDeliveryRequired && initial.Kind != "mj_charge" {
 			return nil, nil, ErrBillingOperationConflict
 		}
@@ -275,17 +298,50 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 			tokenQuota = initial.TokenReservedQuota
 		}
 		task.PrivateData.TokenConsumedQuota = &tokenQuota
-		if initial.Kind == "mj_charge" {
-			task.Platform = constant.TaskPlatformMidjourney
-			task.PrivateData.MidjourneyBilling = &MidjourneyBillingPrivateData{TokenId: initial.TokenId, BillingOperationKey: initial.OperationKey, BillingPayerKind: initial.PayerKind, BillingPayerTeamId: initial.PayerTeamId,
-				BillingSiteId: initial.SiteId, BillingSiteOwnerUserId: initial.SiteOwnerUserId, BillingSiteMarkup: initial.SiteMarkup, BillingSiteCostFactor: initial.SiteCostFactor, BillingPriceSnapshot: initial.PriceSnapshot}
-			task.PrivateData.MidjourneyBilling.BillingTokenQuota = tokenQuota
+		isMJ := initial.Kind == "mj_charge" || strings.HasPrefix(initial.OperationKey, "mj:")
+		if isMJ {
+			var saved midjourneyOrphan
+			if initial.BillingContext == "" {
+				saved.TrafficExcluded = initial.Kind == "request"
+			} else if err := common.UnmarshalJsonStr(initial.BillingContext, &saved); err != nil {
+				return nil, nil, err
+			}
+			mj := saved.task(initial)
+			mj.Status = "AMBIGUOUS"
+			if saved.JobID == "" {
+				mj.MjId = task.TaskID
+			} else {
+				rows, err := mj.deliveryRowsTx(tx)
+				if err != nil {
+					return nil, nil, err
+				}
+				if len(rows) > 0 {
+					owner := rows[0]
+					mj.TrafficExcluded, mj.DeliveryOwnerID = true, owner.deliveryOwner()
+					mj.ChannelKey = owner.ChannelKey
+					if owner.terminal() {
+						mj.copyDelivery(owner)
+					}
+				}
+			}
+			if request.Decision != "refund" && (mj.Status != TaskStatusSuccess || !mj.HasDelivery()) {
+				return nil, nil, ErrBillingOperationConflict
+			}
+			*task = midjourneyToTask(mj)
+			task.CreatedAt = initial.CreatedAt
+		} else if request.Decision != "refund" {
+			return nil, nil, ErrBillingOperationConflict
 		}
 		if err := tx.Create(task).Error; err != nil {
 			return nil, nil, err
 		}
 		initial.ReferenceId = task.ID
-		if err := tx.Model(initial).Update("reference_id", task.ID).Error; err != nil {
+		fields := map[string]any{"reference_id": task.ID}
+		if isMJ {
+			initial.Kind = "mj_charge"
+			fields["kind"] = initial.Kind
+		}
+		if err := tx.Model(initial).Updates(fields).Error; err != nil {
 			return nil, nil, err
 		}
 	}
@@ -297,7 +353,15 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 		return nil, nil, ErrBillingOperationConflict
 	}
 	isMJ := task.Platform == constant.TaskPlatformMidjourney
+	// Expiry uses the same ledger path as a reviewed refund but has no
+	// authority to revive or cancel a dead charge on the operator's behalf.
+	if isMJ && initial != nil && initial.State == BillingDead && request.Evidence == "" {
+		return nil, nil, ErrBillingOperationConflict
+	}
 	if isMJ && !refund {
+		if !task.Midjourney().HasDelivery() {
+			return nil, nil, ErrBillingOperationConflict
+		}
 		price := task.Quota
 		if initial != nil && initial.ActualQuota > 0 {
 			price = initial.ActualQuota
@@ -374,7 +438,7 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 			template.Movements, template.CreatedAt, template.UpdatedAt = nil, 0, 0
 			err = tx.Create(&template).Error
 		} else if isMJ {
-			selectedKey, err = QueueMidjourneyBillingOperationTx(tx, taskToMidjourney(*task), refund)
+			selectedKey, err = QueueMidjourneyBillingOperationTx(tx, task.Midjourney(), refund)
 		} else {
 			selectedKey, err = QueueTaskBillingOperationTx(tx, task, request.FinalQuota, refund)
 		}
@@ -412,15 +476,24 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 	}
 	task.PrivateData.BillingReviewReason, task.PrivateData.PollReviewReason = "", ""
 	task.PrivateData.PollFailures, task.PrivateData.PollRetryAt = 0, 0
-	status := TaskStatusSuccess
+	if isMJ && (task.FinishTime == 0 || task.Status != TaskStatusSuccess && task.Status != TaskStatusFailure) {
+		task.FinishTime = time.Now().UnixMilli()
+	} else if task.FinishTime == 0 {
+		task.FinishTime = time.Now().Unix()
+	}
 	if refund {
-		status = TaskStatusFailure
+		task.Status = TaskStatusFailure
+		if isMJ && request.Evidence != "" {
+			if err := task.Midjourney().clearFailedDeliveryTx(tx, task); err != nil {
+				return nil, nil, err
+			}
+		}
+	} else if task.Status != TaskStatusSuccess {
+		task.Status, task.FailReason = TaskStatusSuccess, ""
 	}
-	finish := task.FinishTime
-	if finish == 0 {
-		finish = time.Now().Unix()
-	}
-	if err := tx.Model(task).Updates(map[string]any{"status": status, "progress": "100%", "finish_time": finish, "private_data": task.PrivateData, "billing_pending": false, "billing_initial_pending": false}).Error; err != nil {
+	task.Progress = "100%"
+	task.BillingPending, task.BillingInitialPending = false, false
+	if err := tx.Model(task).Select("status", "progress", "finish_time", "fail_reason", "private_data", "billing_pending", "billing_initial_pending").Updates(task).Error; err != nil {
 		return nil, nil, err
 	}
 	if AdtyFinalizeSiteInviteFundingTx != nil && (result.Kind == "task" || result.SiteInviteFunding.Data != nil) {

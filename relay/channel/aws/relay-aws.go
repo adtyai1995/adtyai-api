@@ -356,6 +356,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	if info != nil && info.StreamStatus == nil {
 		info.StreamStatus = relaycommon.NewStreamStatus()
 	}
+	info.StreamStatus.RequireTerminal()
 	requestContext := c.Request.Context()
 	ctx, cancel := newAwsInvokeContext(requestContext)
 	defer cancel()
@@ -427,7 +428,9 @@ streamLoop:
 				}
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
 				if respErr != nil {
-					if helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0) {
+					info.StreamStatus.MarkFailed(string(respErr.GetErrorCode()), respErr.ToOpenAIError().Type, respErr.StatusCode, respErr.Error())
+					if !info.TrafficFirstOutputTime.IsZero() && (helper.HasWrittenStreamPayload(c) || info.SendResponseCount > 0) {
+						helper.WriteStreamError(c, info.RelayFormat, respErr)
 						common.SysLog(common.LogText("AWS stream error after output written, billing delivered usage: %v", respErr))
 						break streamLoop
 					}
@@ -435,12 +438,14 @@ streamLoop:
 				}
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				common.SysError(common.LogText("unknown tag: %v", v.Tag))
+				info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponse), "upstream_error", 0)
 				if helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0) {
 					break streamLoop
 				}
 				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
 			default:
 				common.SysError(common.LogText("union is nil or unknown type"))
+				info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponse), "upstream_error", 0)
 				if helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0) {
 					break streamLoop
 				}
@@ -452,6 +457,18 @@ streamLoop:
 	_ = stream.Close()
 	streamErr := stream.Err()
 	ctxErr := ctx.Err()
+	switch {
+	case errors.Is(requestContext.Err(), context.Canceled):
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
+	case ctxErr != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctxErr)
+	case streamErr != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamErr)
+	case info.StreamStatus.ResponseOutcome() == string(relaycommon.ResponseOutcomeCompleted):
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	default:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	}
 	if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) {
 		if idleErr != nil {
 			return types.NewOpenAIError(idleErr, types.ErrorCodeAwsInvokeError, http.StatusGatewayTimeout), nil
@@ -469,6 +486,9 @@ streamLoop:
 		common.SysLog(common.LogText("AWS stream idle timed out after output written, billing delivered usage: %v", idleErr))
 	} else if streamErr != nil {
 		common.SysLog(common.LogText("AWS stream terminated with error after output written, billing delivered usage: %v", streamErr))
+	}
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !helper.ClientRequestCanceled(c) {
+		return helper.EmptyResponse(), nil
 	}
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage
@@ -507,7 +527,8 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 
 	// 解析Nova响应
 	var novaResp struct {
-		Output struct {
+		StopReason string `json:"stopReason"`
+		Output     struct {
 			Message struct {
 				Content []struct {
 					Text string `json:"text"`
@@ -525,9 +546,12 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 		return types.NewError(fmt.Errorf("unmarshal nova response: %w", err), types.ErrorCodeBadResponseBody), nil
 	}
 
-	// Nova 在仅返回 stopReason、guardrail 拦截、只返回工具调用等合法形态下，
-	// output.message.content 会是空数组或整个缺失。这里先判 len 再取值：content 为空
-	// 时按 refusal 处理，返回空 choices，而不是下标越界 panic 掉整条请求。
+	// A tool-only completion can also have no text. Only an explicit
+	// content or guardrail decision is a refusal.
+	switch novaResp.StopReason {
+	case "content_filtered", "guardrail_intervened":
+		info.PerformanceBusinessRejection = true
+	}
 	contentBlocks := novaResp.Output.Message.Content
 	content := ""
 	if len(contentBlocks) > 0 {
@@ -578,6 +602,9 @@ func handleNovaRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) 
 		helper.SetEventStreamHeaders(c)
 		info.SetFirstResponseTime()
 		if len(contentBlocks) > 0 {
+			if content != "" {
+				info.MarkTrafficOutput(time.Now())
+			}
 			deltaContent := content
 			contentChunk := dto.ChatCompletionsStreamResponse{
 				Id:      response.Id,

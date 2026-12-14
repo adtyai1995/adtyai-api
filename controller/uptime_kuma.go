@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,10 +23,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-var modelProbeRunRunning atomic.Bool
-
 const (
-	uptimeCacheTTL      = 10 * time.Second
 	uptimeWindowSeconds = 24 * 3600
 	manualProbeTimeout  = 120 * time.Second
 	maxRecentHeartbeats = 24
@@ -37,6 +33,8 @@ const (
 )
 
 type UptimeHeartbeat struct {
+	Health string   `json:"health,omitempty"`
+	Source string   `json:"source,omitempty"`
 	Status int      `json:"status"`
 	Time   string   `json:"time"`
 	Ping   *float64 `json:"ping"`
@@ -63,53 +61,51 @@ type UptimeModelStatus struct {
 }
 
 type UptimeGroupResult struct {
-	GroupID       string              `json:"groupId,omitempty"`
-	CategoryName  string              `json:"categoryName"`
-	Description   string              `json:"description,omitempty"`
-	Platform      string              `json:"platform,omitempty"`
-	ProbeType     string              `json:"probeType,omitempty"`
-	ProbeModel    string              `json:"probeModel,omitempty"`
-	GroupRatio    *float64            `json:"groupRatio,omitempty"`
-	Status        int                 `json:"status"`
-	StatusLabel   string              `json:"statusLabel"`
-	Uptime        *float64            `json:"uptime"`
-	AvgPingMs     *float64            `json:"avgPingMs,omitempty"`
-	LastCheckedAt string              `json:"lastCheckedAt,omitempty"`
-	Heartbeats    []UptimeHeartbeat   `json:"heartbeats,omitempty"`
-	Monitors      []Monitor           `json:"monitors"`
-	Models        []UptimeModelStatus `json:"models,omitempty"`
+	ServerTime              int64               `json:"serverTime"`
+	OfficialImpacts         map[string]int64    `json:"officialImpacts,omitempty"`
+	ActiveMetricsValidUntil int64               `json:"activeMetricsValidUntil,omitempty"`
+	OfficialDataStatus      string              `json:"officialDataStatus,omitempty"`
+	ActiveDataStatus        string              `json:"activeDataStatus,omitempty"`
+	OfficialValidUntil      int64               `json:"officialValidUntil,omitempty"`
+	TrafficValidUntil       int64               `json:"trafficValidUntil,omitempty"`
+	TrafficDataStatus       string              `json:"trafficDataStatus,omitempty"`
+	ValidUntil              int64               `json:"validUntil,omitempty"`
+	MonitorMode             string              `json:"monitorMode,omitempty"`
+	TrafficScope            string              `json:"trafficScope,omitempty"`
+	OfficialStatus          string              `json:"officialStatus,omitempty"`
+	OfficialName            string              `json:"officialName,omitempty"`
+	OfficialPeriod          string              `json:"officialPeriod,omitempty"`
+	OfficialUptime          *float64            `json:"officialUptime,omitempty"`
+	TrafficStatus           string              `json:"trafficStatus,omitempty"`
+	StatusReason            string              `json:"statusReason,omitempty"`
+	Health                  string              `json:"health,omitempty"`
+	LatencyKind             string              `json:"latencyKind,omitempty"`
+	GroupID                 string              `json:"groupId,omitempty"`
+	CategoryName            string              `json:"categoryName"`
+	Description             string              `json:"description,omitempty"`
+	Platform                string              `json:"platform,omitempty"`
+	ProbeType               string              `json:"probeType,omitempty"`
+	ProbeModel              string              `json:"probeModel,omitempty"`
+	GroupRatio              *float64            `json:"groupRatio,omitempty"`
+	Status                  int                 `json:"status"`
+	StatusLabel             string              `json:"statusLabel"`
+	Uptime                  *float64            `json:"uptime"`
+	AvgPingMs               *float64            `json:"avgPingMs,omitempty"`
+	LastCheckedAt           string              `json:"lastCheckedAt,omitempty"`
+	Heartbeats              []UptimeHeartbeat   `json:"heartbeats,omitempty"`
+	Monitors                []Monitor           `json:"monitors"`
+	Models                  []UptimeModelStatus `json:"models,omitempty"`
 }
 
-type uptimeStatusCache struct {
-	sync.Mutex
-	generation    uint64
-	configuration string
-	expiresAt     time.Time
-	results       []UptimeGroupResult
-	refresh       singleflight.Group
-}
+// Coalesce concurrent requests, but do not reuse completed verdicts. A remote
+// worker can publish a loss notice or an official sync failure at any time.
+var uptimeRefresh singleflight.Group
+var uptimeGeneration atomic.Uint64
 
-var publicUptimeStatusCache uptimeStatusCache
-
-func (cache *uptimeStatusCache) get(configuration string) ([]UptimeGroupResult, uint64, bool) {
-	cache.Lock()
-	defer cache.Unlock()
-	gen := cache.generation
-	if cache.configuration != configuration || !time.Now().Before(cache.expiresAt) {
-		return nil, gen, false
-	}
-	return cache.results, gen, true
-}
-
-// InvalidateUptimeStatusCache clears the short-lived public status cache so option
-// changes and manual probe runs become visible immediately.
+// InvalidateUptimeStatusCache separates new requests from a refresh that
+// started before a local configuration change or manual probe.
 func InvalidateUptimeStatusCache() {
-	publicUptimeStatusCache.Lock()
-	publicUptimeStatusCache.generation++
-	publicUptimeStatusCache.configuration = ""
-	publicUptimeStatusCache.expiresAt = time.Time{}
-	publicUptimeStatusCache.results = nil
-	publicUptimeStatusCache.Unlock()
+	uptimeGeneration.Add(1)
 }
 
 type uptimeProbeSummary struct {
@@ -229,19 +225,25 @@ func sanitizePublicProbeMessage(msg string) string {
 
 func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes []model.AdtyModelProbe, byGroup map[string][]string) []UptimeGroupResult {
 	type probeKey struct {
+		probeType string
 		groupID   string
 		modelName string
 	}
 	grouped := make(map[probeKey][]model.AdtyModelProbe)
+	// Active rows are already filtered against a single current route snapshot.
+	// Never re-query all channels for every model in the public projection.
+	activeKinds := make(map[[2]string]string)
 	for _, p := range probes {
-		if p.Status != model.AdtyModelProbeStatusUp && p.Status != model.AdtyModelProbeStatusDown {
+		if p.ProbeType == "" || (p.Status != model.AdtyModelProbeStatusUp && p.Status != model.AdtyModelProbeStatusDown) {
 			continue
 		}
 		key := probeKey{
+			probeType: p.ProbeType,
 			groupID:   strings.TrimSpace(p.GroupId),
 			modelName: strings.TrimSpace(p.ModelName),
 		}
 		grouped[key] = append(grouped[key], p)
+		activeKinds[[2]string{key.groupID, key.modelName}] = key.probeType
 	}
 
 	results := make([]UptimeGroupResult, 0, len(groups))
@@ -253,7 +255,7 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 		if groupKey == "" {
 			groupKey = strings.TrimSpace(group.CategoryName)
 		}
-		if _, active := byGroup[groupKey]; !active {
+		if len(byGroup[groupKey]) == 0 {
 			continue
 		}
 		displayName := resolveUptimeGroupDisplayName(group)
@@ -262,10 +264,16 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 			probeModel = ""
 		}
 
-		probeType := "text"
-		if service.IsAdtyImageProbe(group, probeModel) {
-			probeType = "image"
+		historyType := func(name string) string {
+			if group.MonitorMode == "active" && (group.ProbeType == "" || group.ProbeType == "auto") {
+				return activeKinds[[2]string{groupKey, name}]
+			}
+			if service.IsAdtyImageProbe(group, name) {
+				return "image"
+			}
+			return "text"
 		}
+		probeType := historyType(probeModel)
 		platform := service.ResolveAdtyGroupPlatform(group, probeModel)
 
 		// Build backwards-compatible model list (ensure primary probeModel is included).
@@ -290,7 +298,11 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 		models := make([]UptimeModelStatus, 0, len(modelList))
 		monitors := make([]Monitor, 0, len(modelList))
 		for _, modelName := range modelList {
-			summary := summarizeUptimeProbeRows(grouped[probeKey{groupID: groupKey, modelName: modelName}])
+			kind := probeType
+			if modelName != probeModel {
+				kind = historyType(modelName)
+			}
+			summary := summarizeUptimeProbeRows(grouped[probeKey{probeType: kind, groupID: groupKey, modelName: modelName}])
 			uptimeNum := 0.0
 			if summary.uptime != nil {
 				uptimeNum = *summary.uptime
@@ -316,7 +328,7 @@ func buildBuiltInUptimeResults(groups []console_setting.UptimeKumaGroup, probes 
 
 		var primarySummary uptimeProbeSummary
 		if probeModel != "" {
-			primarySummary = summarizeUptimeProbeRows(grouped[probeKey{groupID: groupKey, modelName: probeModel}])
+			primarySummary = summarizeUptimeProbeRows(grouped[probeKey{probeType: probeType, groupID: groupKey, modelName: probeModel}])
 		} else {
 			primarySummary = summarizeUptimeProbeRows(nil)
 		}
@@ -437,49 +449,24 @@ func GetUptimeKumaStatus(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": []UptimeGroupResult{}})
 		return
 	}
-	configuration := settings.UptimeKumaGroups
-	groups := console_setting.ParseUptimeKumaGroups(configuration)
+	groups := console_setting.ParseMonitorGroups(settings.UptimeKumaGroups, settings.OfficialStatusSources)
 	if len(groups) == 0 {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": []UptimeGroupResult{}})
 		return
 	}
 
 	siteID := resolveUptimeSiteID(c)
-
-	if results, _, ok := publicUptimeStatusCache.get(configuration); ok {
-		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": prepareUptimeResultsForRequest(c, results, siteID)})
-		return
-	}
-
-	publicUptimeStatusCache.Lock()
-	startGen := publicUptimeStatusCache.generation
-	publicUptimeStatusCache.Unlock()
-
-	flightKey := fmt.Sprintf("%d\x00%s", startGen, configuration)
-	refresh := publicUptimeStatusCache.refresh.DoChan(flightKey, func() (any, error) {
-		if results, gen, ok := publicUptimeStatusCache.get(configuration); ok && gen == startGen {
-			return results, nil
-		}
+	// Request traffic is scoped to a single site. Only public vendor readings are shared.
+	raw, _ := common.Marshal(settings)
+	flightKey := fmt.Sprintf("%d\x00%d\x00%s", uptimeGeneration.Load(), siteID, raw)
+	refresh := uptimeRefresh.DoChan(flightKey, func() (any, error) {
 		byGroup, err := model.AdtyProbeModelsByGroup(model.DB)
 		if err != nil {
 			return nil, err
 		}
-		since := time.Now().Unix() - uptimeWindowSeconds
-		probes, err := model.ListAdtyModelProbesSince(since)
-		if err != nil {
-			common.SysError(common.LogText("list adty model probes: %s", err.Error()))
-			return buildBuiltInUptimeResults(groups, nil, byGroup), nil
-		}
-		results := buildBuiltInUptimeResults(groups, probes, byGroup)
-
-		publicUptimeStatusCache.Lock()
-		if publicUptimeStatusCache.generation == startGen {
-			publicUptimeStatusCache.configuration = configuration
-			publicUptimeStatusCache.results = results
-			publicUptimeStatusCache.expiresAt = time.Now().Add(uptimeCacheTTL)
-		}
-		publicUptimeStatusCache.Unlock()
-		return results, nil
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return buildMonitorResults(ctx, settings, groups, byGroup, siteID, time.Now().Unix()), nil
 	})
 	select {
 	case <-c.Request.Context().Done():
@@ -503,33 +490,61 @@ func GetAdtyProbeModelsByGroup(c *gin.Context) {
 	common.ApiSuccess(c, models)
 }
 
-// PostAdtyModelProbeRun manually triggers a built-in model connectivity probe batch
-// (optionally scoped to one group_id) and invalidates the cached public status.
+// A missing selector must never widen a single paid request to every group.
 func PostAdtyModelProbeRun(c *gin.Context) {
-	if !modelProbeRunRunning.CompareAndSwap(false, true) {
-		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Model probe run is already in progress"))
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10))
+	var fields map[string]any
+	if err != nil || common.ValidateJSONNoDuplicateOrFoldedKeys(raw, nil) != nil || common.Unmarshal(raw, &fields) != nil || fields == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	defer modelProbeRunRunning.Store(false)
-
-	var body struct {
-		GroupID string `json:"group_id"`
-	}
-	if c.Request.Body != nil && c.Request.ContentLength != 0 {
-		if err := common.DecodeJson(c.Request.Body, &body); err != nil && !errors.Is(err, io.EOF) {
-			common.ApiErrorT(c, "Invalid parameters")
+	for key := range fields {
+		switch key {
+		case "expected_version", "group_id", "model", "all":
+		default:
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(c.Request.Context(), manualProbeTimeout)
-	defer cancel()
-
-	summary, err := service.RunAdtyModelProbesOnce(ctx, strings.TrimSpace(body.GroupID))
-	if err != nil {
-		common.ApiError(c, err)
+	version, ok := fields["expected_version"].(string)
+	if !ok || version == "" || version != strings.TrimSpace(version) {
+		common.ApiErrorStatus(c, http.StatusConflict, model.ErrMonitorConflict)
 		return
 	}
-	InvalidateUptimeStatusCache()
-	common.ApiSuccess(c, summary)
+	group, _ := fields["group_id"].(string)
+	name, _ := fields["model"].(string)
+	all, _ := fields["all"].(bool)
+	single := len(fields) == 3 && group != "" && name != "" && group == strings.TrimSpace(group) && name == strings.TrimSpace(name)
+	if !single && !(all && len(fields) == 2) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	keys := c.Request.Header.Values("Idempotency-Key")
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if len(keys) > 1 || len(keys) == 1 && (key == "" || len(key) > 64 || strings.Contains(key, ",")) {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid idempotency key"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), manualProbeTimeout)
+	defer cancel()
+	summary, err := service.RunAdtyModelProbesOnce(ctx, service.AdtyModelProbeRequest{
+		ExpectedVersion: version, GroupID: group, Model: name, All: all,
+		OperatorID: c.GetInt("id"), IdempotencyKey: key,
+	})
+	if summary.Probed > 0 || summary.Partial {
+		InvalidateUptimeStatusCache()
+	}
+	switch {
+	case summary.Partial:
+		common.ApiSuccess(c, summary)
+	case errors.Is(err, model.ErrMonitorConflict), errors.Is(err, service.ErrAdtyModelProbeAlreadyRunning):
+		common.ApiErrorStatus(c, http.StatusConflict, err)
+	case errors.Is(err, service.ErrAdtyPaidProbesDisabled):
+		common.ApiErrorStatus(c, http.StatusForbidden, err)
+	case err != nil:
+		common.SysError(common.LogText("manual model probe failed: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Internal server error"))
+	default:
+		common.ApiSuccess(c, summary)
+	}
 }

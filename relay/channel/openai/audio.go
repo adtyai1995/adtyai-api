@@ -48,6 +48,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	isEventStream := info.IsStream && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if isEventStream {
 		var streamedAudioBytes int
+		var audioDone bool
 		var lastParseErr error
 		var streamErr *types.NewAPIError
 		headersWritten := false
@@ -60,7 +61,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		scanFn(c, resp, info, func(data string, sr *helper.StreamResult) {
 			if len(data) > 0 {
 				if oaiErr, statusCode := ExtractEmbeddedOpenAIError(common.StringToByteSlice(data), upstreamErrorFallbackStatus(resp)); oaiErr != nil {
-					if !headersWritten && !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) && streamedAudioBytes == 0 && !service.ValidUsage(usage) {
+					if streamedAudioBytes == 0 {
 						streamErr = types.WithOpenAIError(*oaiErr, statusCode)
 						sr.Stop(streamErr)
 						return
@@ -68,6 +69,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					embeddedErr := types.WithOpenAIError(*oaiErr, statusCode)
 					logger.LogError(c, common.LogText("upstream TTS stream returned embedded error after payload written: %s", embeddedErr.Error()))
 					sr.Error(embeddedErr)
+					helper.WriteStreamError(c, info.RelayFormat, embeddedErr)
 					sr.Stop(nil)
 					return
 				}
@@ -77,8 +79,19 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					Type  string `json:"type"`
 					Audio string `json:"audio"`
 				}
-				if err := common.Unmarshal([]byte(data), &chunk); err == nil && len(chunk.Audio) > 0 {
-					streamedAudioBytes += (len(chunk.Audio) * 3) / 4
+				if err := common.Unmarshal([]byte(data), &chunk); err == nil {
+					if strings.TrimSpace(chunk.Audio) != "" {
+						info.MarkTrafficOutput(sr.ReceivedAt)
+						streamedAudioBytes += (len(chunk.Audio) * 3) / 4
+					}
+					if chunk.Type == "speech.audio.done" || chunk.Type == "audio.done" {
+						if streamedAudioBytes == 0 && !clientGone {
+							streamErr = helper.EmptyResponse()
+							sr.Stop(streamErr)
+							return
+						}
+						audioDone = true
+					}
 				}
 			}
 			if strings.Contains(data, "usage") {
@@ -141,6 +154,15 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 				info.SendResponseCount++
 			}
 		})
+		info.StreamStatus.RequireTerminal()
+		switch {
+		case clientGone:
+			info.StreamStatus.MarkCancelled()
+		case audioDone && streamedAudioBytes > 0:
+			info.StreamStatus.MarkCompleted()
+		case !info.StreamStatus.ResponseFailed() && info.StreamStatus.IsNormalEnd():
+			info.StreamStatus.MarkFailed("missing_audio_terminal", "upstream_error", 0)
+		}
 		if streamErr != nil {
 			return nil, streamErr
 		}
@@ -165,6 +187,9 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 				return nil, types.NewOpenAIError(lastParseErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 			return nil, types.NewOpenAIError(errors.New("empty upstream stream response"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
+		}
+		if streamedAudioBytes == 0 && !clientGone {
+			return nil, helper.EmptyResponse()
 		}
 		if usage.PromptTokens == 0 {
 			usage.PromptTokens = info.GetEstimatePromptTokens()
@@ -202,6 +227,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			if oaiErr, statusCode := ExtractEmbeddedOpenAIError(trimmedBody, upstreamErrorFallbackStatus(resp)); oaiErr != nil {
 				return nil, types.WithOpenAIError(*oaiErr, statusCode)
 			}
+			return nil, helper.EmptyResponse()
 		}
 
 		// 仅在首块有效数据到达后再写入响应头与状态码

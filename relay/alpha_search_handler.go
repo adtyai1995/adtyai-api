@@ -138,6 +138,7 @@ func relayRawToolRequest(
 		}
 	}
 	service.IOCopyBytesGracefully(c, httpResp, responseBody)
+	info.MarkTrafficResponse()
 	return responseBody, nil
 }
 

@@ -253,7 +253,7 @@ export const meta = {
     en: "Alibaba Bailian image and video generation (Wan, HappyHorse, Qwen, Z-Image)",
     zh: "阿里云百炼图片与视频生成（万相、HappyHorse、千问图像、Z-Image）",
   },
-  version: "1.5.1",
+  version: "1.5.2",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
@@ -703,15 +703,20 @@ function imageRatios(ctx, converted, count) {
   return ratios;
 }
 
+function mediaURL(value) {
+  return typeof value === "string" && /^https?:\/\/[^\s/?#@]+(?:[/?][^\s#]*)?$/i.test(value.trim()) ? value.trim() : "";
+}
+
 function imageContent(body) {
   const output = (body && body.output) || {};
   const content = [];
   for (const result of Array.isArray(output.results) ? output.results : []) {
-    if (result && typeof result.url === "string" && result.url) content.push({ image: result.url });
+    if (result && mediaURL(result.url)) content.push({ image: result.url.trim() });
   }
   for (const choice of Array.isArray(output.choices) ? output.choices : []) {
     for (const part of choice && choice.message && Array.isArray(choice.message.content) ? choice.message.content : []) {
-      if (part && typeof part.image === "string" && part.image) content.push({ image: part.image });
+      if (part && typeof part.image === "string" && (mediaURL(part.image) || /^(?:data:image\/[a-z0-9.+-]+;base64,)?[A-Za-z0-9+/]{2,}={0,2}$/i.test(part.image.trim())))
+        content.push({ image: part.image.trim() });
       else if (part && typeof part.text === "string") content.push({ text: part.text });
     }
   }
@@ -1131,6 +1136,7 @@ function resolutionRatio(body) {
 }
 
 function responsesOutputText(ctx, task) {
+  if (ctx.artifacts && ctx.artifacts.video) return P.responsesVideoText(ctx);
   const content = imageContent(P.extractArtifactData(task));
   if (!content.length) return P.responsesVideoText(ctx);
   const parts = [];
@@ -1239,14 +1245,13 @@ export function parseSubmitResponse(ctx, resp) {
     const images = content.filter(function (part) {
       return part.image;
     });
-    const interleaved = convertImage(ctx).body.parameters.enable_interleave === true;
-    if ((!images.length && !(interleaved && content.length)) || (body.output || {}).finished === false)
-      throw new Error("synchronous image response has no completed output");
+    if ((body.output || {}).finished === false) throw new Error("synchronous image response has no completed output");
     // No vendor task exists for a synchronous HTTP response. The host already
     // allocated a public ID; retain that identity without inventing a pollable ID.
     const taskId = ctx.publicTaskId || body.request_id;
     if (!taskId) throw new Error("missing synchronous image request id");
-    return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: images.length ? images[0].image : "" } };
+    if (!images.length) return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image task succeeded without any images" } };
+    return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: images[0].image } };
   }
   if (!body.output || !body.output.task_id) throw new Error("task_id is empty");
   return { taskId: body.output.task_id, taskData: body };
@@ -1380,19 +1385,12 @@ export function parseTaskResult(ctx, body) {
       const images = content.filter(function (part) {
         return part.image;
       });
-      if (!images.length) {
-        if (
-          imageModel(ctx) === "image26" &&
-          content.some(function (part) {
-            return trimmed(part.text);
-          })
-        )
-          return { status: "SUCCESS" };
-        return { status: "FAILURE", reason: "image task succeeded without any images" };
-      }
+      if (!images.length) return { status: "FAILURE", reason: "image task succeeded without any images" };
       return { status: "SUCCESS", url: images[0].image };
     }
-    return { status: "SUCCESS", url: videoURL(body) };
+    const url = videoURL(body);
+    if (!url) return { status: "FAILURE", reason: "video task succeeded without a video" };
+    return { status: "SUCCESS", url: url };
   }
   if (["FAILED", "CANCELED", "UNKNOWN"].includes(output.task_status)) {
     let reason = body.message || "";
@@ -1405,12 +1403,14 @@ export function parseTaskResult(ctx, body) {
 
 function videoURL(body) {
   const output = (body && body.output) || {};
-  return trimmed(output.video_url) || trimmed((output.results || {}).video_url);
+  const urls = [output.video_url, (output.results || {}).video_url];
+  return mediaURL(urls[0]) || mediaURL(urls[1]);
 }
 
 export function listArtifacts(task) {
   if (task.status !== "SUCCESS") return [];
   const body = P.extractArtifactData(task);
+  if (videoURL(body) && !/_to_image$/.test(task.action || "")) return [{ key: "video", type: "video" }];
   const images = imageContent(body).filter(function (part) {
     return part.image;
   });

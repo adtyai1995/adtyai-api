@@ -16,16 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Activity, Clock, KeyRound, Layers } from 'lucide-react'
+import { Activity, Clock, Globe, KeyRound, Layers } from 'lucide-react'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
+import { latencyLabel, monitorDataNote } from '../lib/channel-labels'
 import {
   formatCheckedTimestamp,
   formatGroupRatio,
@@ -36,6 +36,7 @@ import {
   type ChannelStatusCardItem,
 } from '../lib/channel-status'
 import { ChannelHeartbeatBars } from './channel-heartbeat-bars'
+import { ChannelLiveStatus, ChannelSources } from './channel-sources'
 
 export interface ChannelStatusCardProps {
   item: ChannelStatusCardItem
@@ -50,10 +51,18 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
   const item = props.item
   const platformMeta = getPlatformMeta(item.platform)
   const checkedAt = formatCheckedTimestamp(item.lastCheckedAt)
-  const successRateTone = getSuccessRateToneClass(item.uptime)
+  const official = item.monitorMode === 'official'
+  const officialNote = monitorDataNote('official', item.officialDataStatus, t)
+  const metric = official ? item.officialUptime : item.uptime
+  const metricLabel = official
+    ? t('Official uptime')
+    : item.monitorMode === 'active'
+      ? t('Probe success rate')
+      : t('Success rate')
+  const MetricIcon = official ? Globe : Clock
 
   return (
-    <Card className='border-border bg-card hover:border-foreground/15 flex flex-col gap-3.5 rounded-2xl p-4 shadow-none transition-colors'>
+    <Card className='border-border bg-card hover:border-foreground/15 flex min-w-0 flex-col gap-3.5 rounded-2xl p-4 shadow-none transition-colors'>
       {/* Top row: platform icon + title/status + tags */}
       <div className='flex items-start gap-3'>
         <div
@@ -68,35 +77,19 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
         </div>
 
         <div className='min-w-0 flex-1'>
-          <div className='flex items-center justify-between gap-2'>
+          <div className='flex flex-wrap items-center justify-between gap-x-2 gap-y-1'>
             <h3
               className='text-foreground truncate text-sm font-semibold'
               title={item.displayName}
             >
               {item.displayName}
             </h3>
-            {item.status === 'unknown' ? (
-              <span
-                className='text-muted-foreground text-xs'
-                title={t('No data')}
-              >
-                —
-              </span>
-            ) : (
-              <StatusBadge
-                type='text'
-                variant={item.status === 'up' ? 'success' : 'danger'}
-                label={item.status === 'up' ? t('Healthy') : t('Abnormal')}
-                copyable={false}
-                showDot
-                className='shrink-0 text-xs'
-              />
-            )}
+            <ChannelLiveStatus item={item} />
           </div>
 
           <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
-            <span className='bg-info-soft text-info inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium'>
-              {t(platformMeta.labelKey)}
+            <span className='bg-info-soft text-info max-w-full truncate rounded-md px-2 py-0.5 text-[11px] font-medium'>
+              {platformMeta.id === 'other' ? t('Other') : platformMeta.labelKey}
             </span>
 
             {item.groupRatio !== null && (
@@ -109,7 +102,7 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
 
             {item.probeModel && (
               <span
-                className='bg-muted text-muted-foreground inline-flex max-w-[136px] items-center truncate rounded-md px-2 py-0.5 font-mono text-[11px]'
+                className='bg-muted text-muted-foreground block max-w-[min(136px,100%)] min-w-0 truncate rounded-md px-2 py-0.5 font-mono text-[11px]'
                 title={item.probeModel}
               >
                 {item.probeModel}
@@ -125,27 +118,38 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
         </div>
       </div>
 
+      {!official && <ChannelSources item={item} />}
+
       {/* 2-Column KPI Strip */}
       <div className='mt-auto grid grid-cols-2 gap-2'>
         <div className='border-border/70 bg-muted/20 flex min-w-0 flex-col justify-between rounded-xl border px-2.5 py-2.5'>
           <div>
             <div className='text-muted-foreground flex items-center gap-1 text-[11px] font-medium'>
-              <Clock className='size-3 shrink-0' aria-hidden='true' />
-              <span className='truncate'>{t('Average latency')}</span>
+              <MetricIcon className='size-3 shrink-0' aria-hidden='true' />
+              <span>
+                {official
+                  ? t('Official source')
+                  : latencyLabel(item.latencyKind, t)}
+              </span>
             </div>
-            <div className='text-muted-foreground/75 mt-0.5 truncate text-[10px]'>
-              {t('Last 24h')}
-            </div>
+            {!official && (
+              <div className='text-muted-foreground mt-0.5 text-[11px]'>
+                {t('Last 24h')}
+              </div>
+            )}
           </div>
           <div
             className={cn(
-              'font-display mt-2 truncate text-[17px] font-extrabold tracking-[-0.02em] tabular-nums',
-              item.avgPingMs === null
+              'font-display mt-2 font-extrabold tracking-[-0.02em] tabular-nums',
+              official ? 'wrap-anywhere text-sm' : 'truncate text-[17px]',
+              !official && item.avgPingMs === null
                 ? 'text-muted-foreground'
                 : 'text-foreground'
             )}
           >
-            {formatLatency(item.avgPingMs)}
+            {official
+              ? item.officialName || t('Official')
+              : formatLatency(item.avgPingMs)}
           </div>
         </div>
 
@@ -153,28 +157,40 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
           <div>
             <div className='text-muted-foreground flex items-center gap-1 text-[11px] font-medium'>
               <Activity className='size-3 shrink-0' aria-hidden='true' />
-              <span className='truncate'>{t('Success rate')}</span>
+              <span>{metricLabel}</span>
             </div>
-            <div className='text-muted-foreground/75 mt-0.5 truncate text-[10px]'>
-              {t('Last 24h')}
+            <div className='text-muted-foreground mt-0.5 text-[11px] wrap-anywhere'>
+              {official ? item.officialPeriod : t('Last 24h')}
             </div>
           </div>
           <div
             className={cn(
               'font-display mt-2 truncate text-[17px] font-extrabold tracking-[-0.02em] tabular-nums',
-              successRateTone
+              official ||
+                item.health === 'stale' ||
+                item.health === 'unknown' ||
+                item.officialFallback
+                ? 'text-muted-foreground'
+                : getSuccessRateToneClass(metric),
+              official &&
+                officialNote &&
+                'whitespace-normal text-sm font-medium'
             )}
           >
-            {formatSuccessRate(item.uptime)}
+            {official && metric === null
+              ? officialNote || t('No data')
+              : formatSuccessRate(metric)}
           </div>
         </div>
       </div>
 
       {/* Footer action row */}
-      <div className='flex items-center justify-between gap-2 pt-0.5'>
+      <div className='flex flex-wrap items-center justify-between gap-2 pt-0.5'>
         <div className='min-w-0'>
           <div className='text-muted-foreground text-[11px] leading-tight'>
-            {t('Last check time')}
+            {item.monitorMode === 'active'
+              ? t('Last check time')
+              : t('Last updated:')}
           </div>
           <div className='text-muted-foreground/80 mt-0.5 truncate font-mono text-[11px] leading-tight tabular-nums'>
             {checkedAt}
@@ -196,7 +212,7 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
       </div>
 
       {/* Bottom 24-Bar Heartbeat Timeline */}
-      <ChannelHeartbeatBars heartbeats={item.heartbeats} />
+      <ChannelHeartbeatBars item={item} />
     </Card>
   )
 })

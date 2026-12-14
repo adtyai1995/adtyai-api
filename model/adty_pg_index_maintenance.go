@@ -131,6 +131,15 @@ func maintainPGIndex(db *gorm.DB, schema string, spec adtyHotPathIndexSpec, shap
 		}
 		if current.TableName != "" && current.Shape != shape && current.Comment != ownerMarker {
 			knownLegacy := false
+			if spec.table == "tasks" && spec.indexName == "idx_tasks_mj_unfinished" {
+				legacy := spec
+				legacy.whereClause = "platform = 'midjourney' AND progress <> '100%'"
+				shapes, err := expectedIndexShapes(db, schema, spec.table, []adtyHotPathIndexSpec{legacy})
+				if err != nil {
+					return err
+				}
+				knownLegacy = current.Shape == shapes[spec.indexName]
+			}
 			for _, logSpec := range logCompositeIndexSpecs {
 				if spec.table != logSpec.table || spec.indexName != logSpec.indexName {
 					continue

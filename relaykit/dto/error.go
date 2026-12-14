@@ -42,7 +42,7 @@ func (e GeneralErrorResponse) TryToOpenAIError() *types.OpenAIError {
 	var openAIError types.OpenAIError
 	if len(e.Error) > 0 {
 		err := kitutil.Unmarshal(e.Error, &openAIError)
-		if err == nil && openAIError.Message != "" {
+		if err == nil && (openAIError.Message != "" || openAIError.Type != "" || openAIError.Code != nil) {
 			return &openAIError
 		}
 	}

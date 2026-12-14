@@ -37,6 +37,27 @@ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	return abilities, err
 }
 
+// CachedModelAssignment uses the same generation as channel selection. A
+// disabled assignment is still a valid target for outage reporting.
+func CachedModelAssignment(group, name string) (assigned, known bool) {
+	snap := loadChannelCacheSnapshot()
+	if !common.MemoryCacheEnabled || snap == nil || snap.invalid || snap.assignedModels == nil {
+		return false, false
+	}
+	names := snap.assignedModels[group]
+	return names[name] || names[ratio_setting.RoutingMatchModelName(name)], true
+}
+
+func GroupModelAssigned(db *gorm.DB, group, name string) (bool, error) {
+	names := []string{name}
+	if normalized := ratio_setting.RoutingMatchModelName(name); normalized != "" && normalized != name {
+		names = append(names, normalized)
+	}
+	var row Ability
+	result := db.Select("channel_id").Where(commonGroupCol+" = ? AND model IN ?", group, names).Limit(1).Find(&row)
+	return result.RowsAffected > 0, result.Error
+}
+
 func GetGroupEnabledModels(group string) []string {
 	var models []string
 	// Find distinct models

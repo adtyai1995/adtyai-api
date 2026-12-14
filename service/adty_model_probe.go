@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,27 +25,26 @@ const (
 	adtyModelProbeStartupDelay        = 20 * time.Second
 	adtyModelProbeSchedulerTick       = 1 * time.Minute
 	adtyModelProbeScheduledRunTimeout = 5 * time.Minute
-	adtyModelProbeMaxErrorBodyBytes   = 64 << 10
+	adtyModelProbeMaxBodyBytes        = 1 << 20
 	adtyImageProbeMaxBodyBytes        = 16 << 20
 )
 
 var (
 	adtyModelProbeOnce        sync.Once
 	adtyModelProbeRunning     atomic.Bool
-	adtyModelProbeLastRunUnix atomic.Int64
+	ErrAdtyPaidProbesDisabled = common.NewMessage("Paid model probes are disabled")
 
 	adtyModelProbeDistributedLockKey = "adty:model_probes:run_lock"
 	adtyModelProbeLockReleaseScript  = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`
 
-	adtyModelProbeGroupLastRunMu     sync.Mutex
-	adtyModelProbeGroupLastRun       = make(map[string]int64)
-	adtyModelProbeGroupLastRunSeedAt int64
+	adtyModelProbeGroupLastRunMu sync.Mutex
+	adtyModelProbeGroupLastRun   = make(map[string]int64)
 
 	// ErrAdtyModelProbeAlreadyRunning is returned when a manual probe overlaps
 	// an in-flight scheduled or manual probe run (B2-P2-07).
 	ErrAdtyModelProbeAlreadyRunning = common.NewMessage("A model probe run is already in progress. Please retry shortly.")
 
-	adtyMarkdownImageURLRegex = regexp.MustCompile(`(?i)!\[[^\]]*\]\(https?://[^)\s]+`)
+	adtyMarkdownImageURLRegex = regexp.MustCompile(`(?i)!\[[^\]]*\]\((https?://[^)\s]+|data:image/[^)\s]+)\)`)
 )
 
 // ResetAdtyModelProbeGroup removes a deleted group's cached last-run timestamps
@@ -64,12 +64,32 @@ func ResetAdtyModelProbeGroup(groupID string) {
 	}
 }
 
-// AdtyModelProbeRunSummary summarizes a completed probe batch.
+// Probed counts published samples. Sent also covers attempts whose result
+// could not be confirmed, so a retry decision never relies on Probed alone.
 type AdtyModelProbeRunSummary struct {
-	Probed    int   `json:"probed"`
-	Up        int   `json:"up"`
-	Down      int   `json:"down"`
-	CheckedAt int64 `json:"checked_at"`
+	Probed    int                    `json:"probed"`
+	Up        int                    `json:"up"`
+	Down      int                    `json:"down"`
+	CheckedAt int64                  `json:"checked_at"`
+	Partial   bool                   `json:"partial"`
+	Results   []AdtyModelProbeResult `json:"results"`
+}
+
+type AdtyModelProbeResult = model.AdtyModelProbeResult
+
+func summarizeProbeResults(results []AdtyModelProbeResult, checkedAt int64) AdtyModelProbeRunSummary {
+	summary := AdtyModelProbeRunSummary{Results: results, CheckedAt: checkedAt}
+	for _, result := range results {
+		switch result.Status {
+		case "up":
+			summary.Up++
+		case "down":
+			summary.Down++
+		}
+	}
+	summary.Probed = summary.Up + summary.Down
+	summary.Partial = summary.Probed < len(results) && slices.ContainsFunc(results, func(r AdtyModelProbeResult) bool { return r.Sent })
+	return summary
 }
 
 func isAdtyEmbeddingModel(modelName string) bool {
@@ -130,19 +150,42 @@ func IsAdtyImageProbe(group console_setting.UptimeKumaGroup, modelName string) b
 	}
 }
 
-func isAdtyNonChatModel(modelName string) bool {
-	lower := strings.ToLower(strings.TrimSpace(modelName))
-	for _, kw := range []string{
-		"dall-e", "gpt-image", "imagen", "flux", "ideogram", "midjourney", "mj_", "mj-",
-		"stable-diffusion", "sdxl", "kolors", "recraft", "seedream",
-		"whisper", "tts", "audio", "speech", "transcribe", "suno",
-		"rerank", "moderation", "sora", "kling", "vidu", "veo", "runway", "luma", "hailuo", "jimeng", "video",
-	} {
-		if strings.Contains(lower, kw) {
-			return true
+// FilterAdtyProbeHistory returns only observations from the current paid
+// route. Historical rows without a revision cannot identify that route.
+func FilterAdtyProbeHistory(groups []console_setting.UptimeKumaGroup, rows []model.AdtyModelProbe) []model.AdtyModelProbe {
+	if len(rows) == 0 || len(groups) == 0 || model.DB == nil {
+		return nil
+	}
+	snap, err := model.ReadMonitorOptions(model.DB)
+	if err != nil || snap.Values["console_setting.uptime_kuma_enabled"] != "true" || snap.Values["console_setting.active_probe_enabled"] != "true" {
+		return nil
+	}
+	current := make(map[string]modelProbeGroup, len(snap.Groups))
+	for _, g := range snap.Groups {
+		current[effectiveProbeGroupKey(g)] = g
+	}
+	allowed := make(map[string]model.AdtyModelProbe)
+	for _, g := range groups {
+		id := effectiveProbeGroupKey(g)
+		route, ok := snap.ProbeRoute(id)
+		if !ok || !g.IsEnabled() || g.MonitorMode != "active" || g.EffectiveProbeModel() != route.Model {
+			continue
+		}
+		image := IsAdtyImageProbe(current[id], route.Upstream)
+		if image != IsAdtyImageProbe(g, route.Upstream) {
+			continue
+		}
+		target := probeTarget{groupID: id, modelName: route.Model, isImage: image, revision: route.Revision}
+		allowed[id] = target.row()
+	}
+	valid := make([]model.AdtyModelProbe, 0, len(rows))
+	for _, row := range rows {
+		target, ok := allowed[row.GroupId]
+		if ok && row.ModelName == target.ModelName && row.RouteRevision == target.RouteRevision && row.ProbeType == target.ProbeType {
+			valid = append(valid, row)
 		}
 	}
-	return false
+	return valid
 }
 
 func isAdtyModelMissingMessage(errCode, errType, errMsg string) bool {
@@ -164,20 +207,19 @@ func isAdtyModelMissingMessage(errCode, errType, errMsg string) bool {
 	return false
 }
 
-func isAdtyMaxTokensParamMismatch(errMsg string) bool {
-	lower := strings.ToLower(strings.TrimSpace(errMsg))
-	return strings.Contains(lower, "max_completion_tokens") ||
-		(strings.Contains(lower, "max_tokens") && strings.Contains(lower, "unsupported"))
-}
-
 type modelProbeGroup = console_setting.UptimeKumaGroup
 
-func modelProbeEnabled() bool {
-	return console_setting.GetConsoleSetting().UptimeKumaEnabled
+type probeTarget struct {
+	groupID, modelName, version, revision, runID, channelWrite string
+	isImage, scheduled                                         bool
 }
 
-func parseModelProbeGroups() []modelProbeGroup {
-	return console_setting.ParseUptimeKumaGroups(console_setting.GetConsoleSetting().UptimeKumaGroups)
+func (target probeTarget) row() model.AdtyModelProbe {
+	kind := "text"
+	if target.isImage {
+		kind = "image"
+	}
+	return model.AdtyModelProbe{RunID: target.runID, ChannelWrite: target.channelWrite, GroupId: target.groupID, ModelName: target.modelName, ProbeType: kind, RouteRevision: target.revision}
 }
 
 func effectiveProbeGroupKey(g modelProbeGroup) string {
@@ -187,275 +229,189 @@ func effectiveProbeGroupKey(g modelProbeGroup) string {
 	return strings.TrimSpace(g.CategoryName)
 }
 
-func adtyProbeTargetRunKey(groupKey, modelName string) string {
-	return strings.TrimSpace(groupKey) + "\x00" + strings.TrimSpace(modelName)
+// Cache only after resolving the actual media type. A miss must still reserve
+// the target in the primary database before sending.
+func (target probeTarget) cacheKey() string {
+	return target.groupID + "\x00" + target.modelName + "\x00" + target.row().ProbeType
 }
 
-func adtyProbeIntervalSecondsForGroup(g modelProbeGroup, modelName string) int64 {
-	if IsAdtyImageProbe(g, modelName) {
-		return int64(console_setting.GetImageProbeIntervalMinutes()) * 60
+func (target probeTarget) recentlySent(now int64, settings model.MonitorOptions) bool {
+	interval, err := settings.ProbeInterval(target.row().ProbeType)
+	if err != nil {
+		return false
 	}
-	return int64(console_setting.GetModelProbeIntervalMinutes()) * 60
+	adtyModelProbeGroupLastRunMu.Lock()
+	defer adtyModelProbeGroupLastRunMu.Unlock()
+	last := adtyModelProbeGroupLastRun[target.cacheKey()]
+	return last > 0 && now-last < int64(interval/time.Second)
 }
 
-func seedAdtyModelProbeLastRunsFromDB(now int64) {
-	adtyModelProbeGroupLastRunMu.Lock()
-	if adtyModelProbeGroupLastRunSeedAt > 0 && now-adtyModelProbeGroupLastRunSeedAt < 60 {
+func (target probeTarget) reserve(ctx context.Context, ch *model.Channel) (bool, error) {
+	ok, err := model.ReserveAdtyModelProbe(model.DB.WithContext(ctx), target.version, target.row(), ch, target.scheduled)
+	if ok {
+		adtyModelProbeGroupLastRunMu.Lock()
+		adtyModelProbeGroupLastRun[target.cacheKey()] = time.Now().Unix()
 		adtyModelProbeGroupLastRunMu.Unlock()
-		return
 	}
-	adtyModelProbeGroupLastRunSeedAt = now
-	adtyModelProbeGroupLastRunMu.Unlock()
-
-	maxWindowSec := int64(console_setting.MaxImageProbeIntervalMinutes) * 60
-	rows, err := model.ListAdtyModelProbesSince(now - maxWindowSec)
-	if err != nil || len(rows) == 0 {
-		return
-	}
-
-	adtyModelProbeGroupLastRunMu.Lock()
-	defer adtyModelProbeGroupLastRunMu.Unlock()
-	for _, row := range rows {
-		k := adtyProbeTargetRunKey(strings.TrimSpace(row.GroupId), strings.TrimSpace(row.ModelName))
-		if row.CheckedAt > adtyModelProbeGroupLastRun[k] {
-			adtyModelProbeGroupLastRun[k] = row.CheckedAt
-		}
-	}
+	return ok, err
 }
 
-func getAdtyModelProbeGroupLastRun(groupKey, modelName string) int64 {
-	adtyModelProbeGroupLastRunMu.Lock()
-	defer adtyModelProbeGroupLastRunMu.Unlock()
-	return adtyModelProbeGroupLastRun[adtyProbeTargetRunKey(groupKey, modelName)]
+func (p *preparedAdtyProbe) run(ctx context.Context, result *AdtyModelProbeResult) error {
+	status, pingMs, message, err := p.dispatch(ctx)
+	if status == probeSkipped {
+		return err
+	}
+	result.Sent, result.Status = true, "unconfirmed"
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	row := p.target.row()
+	row.Status, row.PingMs, row.Message, row.CheckedAt = status, math.Round(pingMs*100)/100, message, time.Now().Unix()
+	if err := model.PublishAdtyModelProbe(model.DB.WithContext(ctx), p.target.version, &row, p.channel); err != nil {
+		return err
+	}
+	result.Status = "down"
+	if status == model.AdtyModelProbeStatusUp {
+		result.Status = "up"
+	}
+	return nil
 }
 
-func setAdtyModelProbeGroupLastRun(groupKey, modelName string, checkedAt int64) {
-	adtyModelProbeGroupLastRunMu.Lock()
-	defer adtyModelProbeGroupLastRunMu.Unlock()
-	k := adtyProbeTargetRunKey(groupKey, modelName)
-	if checkedAt > adtyModelProbeGroupLastRun[k] {
-		adtyModelProbeGroupLastRun[k] = checkedAt
-	}
-}
-
-func hasConfiguredAdtyModelProbes() bool {
-	if !modelProbeEnabled() {
-		return false
-	}
-	for _, g := range parseModelProbeGroups() {
-		if !g.IsEnabled() || g.EffectiveProbeModel() == "" {
-			continue
-		}
-		if effectiveProbeGroupKey(g) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDueAdtyModelProbes(now int64) bool {
-	if !modelProbeEnabled() {
-		return false
-	}
-	seedAdtyModelProbeLastRunsFromDB(now)
-	for _, g := range parseModelProbeGroups() {
-		if !g.IsEnabled() {
-			continue
-		}
-		groupKey := effectiveProbeGroupKey(g)
-		modelName := g.EffectiveProbeModel()
-		if groupKey == "" || modelName == "" {
-			continue
-		}
-		intervalSec := adtyProbeIntervalSecondsForGroup(g, modelName)
-		lastRun := getAdtyModelProbeGroupLastRun(groupKey, modelName)
-		if lastRun == 0 || now-lastRun >= intervalSec {
-			return true
-		}
-	}
-	return false
-}
-
-// RunAdtyModelProbesOnce executes connectivity probes for all enabled configured
-// groups (each using its single primary probe model, optionally filtered to one
-// filterGroupID), persists rows into adty_model_probes, and prunes records older
-// than 25 hours. Manual triggers probe all matching groups regardless of interval.
-func RunAdtyModelProbesOnce(ctx context.Context, filterGroupID string) (AdtyModelProbeRunSummary, error) {
-	if !adtyModelProbeRunning.CompareAndSwap(false, true) {
-		return AdtyModelProbeRunSummary{}, ErrAdtyModelProbeAlreadyRunning
-	}
-	defer adtyModelProbeRunning.Store(false)
-	// GAP-P2-07: Reuse the global distributed lock on manual triggers too.
-	releaseLock, acquired := acquireAdtyModelProbeDistributedLock()
-	if !acquired {
-		return AdtyModelProbeRunSummary{}, ErrAdtyModelProbeAlreadyRunning
-	}
-	defer releaseLock()
-	return runAdtyModelProbes(ctx, filterGroupID, false)
-}
-
-func runAdtyModelProbes(ctx context.Context, filterGroupID string, scheduled bool) (AdtyModelProbeRunSummary, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func runAdtyModelProbes(ctx context.Context, manual *AdtyModelProbeRequest) (AdtyModelProbeRunSummary, error) {
 	now := time.Now().Unix()
 	summary := AdtyModelProbeRunSummary{CheckedAt: now}
-
-	if err := ValidateAdtyGroupProbeIdentity(AdtyGroupProbeIdentity, AdtyGroupProbeUserID, ""); err != nil {
-		return summary, err
-	}
-	if model.DB == nil {
-		return summary, nil
-	}
-	if scheduled {
-		seedAdtyModelProbeLastRunsFromDB(now)
-	}
-
-	groups := parseModelProbeGroups()
-	timeout := time.Duration(console_setting.GetModelProbeTimeoutSeconds()) * time.Second
-	filterGroupID = strings.TrimSpace(filterGroupID)
-
-	type probeTarget struct {
-		groupID   string
-		modelName string
-		isImage   bool
-	}
-	byGroup, err := model.AdtyProbeModelsByGroup(model.DB.WithContext(ctx))
+	db := model.DB.WithContext(ctx)
+	settings, err := model.ReadMonitorOptions(db)
 	if err != nil {
 		return summary, err
 	}
-	targets := make([]probeTarget, 0, len(groups))
-	seen := make(map[string]struct{}, len(groups))
-	for _, g := range groups {
-		if !g.IsEnabled() {
-			continue
-		}
-		groupKey := effectiveProbeGroupKey(g)
-		modelName := g.EffectiveProbeModel()
-		if groupKey == "" || modelName == "" {
-			continue
-		}
-		if !slices.Contains(byGroup[groupKey], modelName) {
-			continue
-		}
-		if filterGroupID != "" && groupKey != filterGroupID {
-			continue
-		}
-		if _, dup := seen[groupKey]; dup {
-			continue
-		}
-		seen[groupKey] = struct{}{}
-
-		if scheduled {
-			intervalSec := adtyProbeIntervalSecondsForGroup(g, modelName)
-			lastRun := getAdtyModelProbeGroupLastRun(groupKey, modelName)
-			if lastRun > 0 && now-lastRun < intervalSec {
-				continue
-			}
-		}
-
-		targets = append(targets, probeTarget{
-			groupID:   groupKey,
-			modelName: modelName,
-			isImage:   IsAdtyImageProbe(g, modelName),
-		})
+	if manual != nil && manual.ExpectedVersion != settings.Version {
+		return summary, model.ErrMonitorConflict
 	}
-
-	if len(targets) == 0 {
-		_ = model.PruneAdtyModelProbesBefore(now - adtyModelProbeRetentionSeconds)
-		if filterGroupID == "" && !scheduled {
-			adtyModelProbeLastRunUnix.Store(now)
+	if settings.Values["console_setting.uptime_kuma_enabled"] != "true" || settings.Values["console_setting.active_probe_enabled"] != "true" {
+		if manual != nil {
+			return summary, ErrAdtyPaidProbesDisabled
 		}
 		return summary, nil
 	}
-
-	var (
-		mu     sync.Mutex
-		eg     errgroup.Group
-		probed int
-		up     int
-		down   int
-	)
+	if err := ValidateAdtyGroupProbeIdentity(AdtyGroupProbeIdentity, AdtyGroupProbeUserID, ""); err != nil {
+		return summary, err
+	}
+	timeoutValue := settings.Values["console_setting.model_probe_timeout_seconds"]
+	if err := console_setting.ValidateModelProbeTimeoutSeconds(timeoutValue); err != nil {
+		return summary, err
+	}
+	seconds, err := strconv.Atoi(timeoutValue)
+	if err != nil {
+		return summary, err
+	}
+	timeout := time.Duration(seconds) * time.Second
+	var targets []modelProbeGroup
+	seen := make(map[string]bool)
+	for _, g := range settings.Groups {
+		id, name := effectiveProbeGroupKey(g), g.EffectiveProbeModel()
+		if !g.IsEnabled() || g.MonitorMode != "active" {
+			continue
+		}
+		if manual != nil && !manual.All && (manual.GroupID != id || manual.Model != name) {
+			continue
+		}
+		if id == "" || name == "" || seen[id] {
+			if manual != nil {
+				return summary, model.ErrMonitorConflict
+			}
+			continue
+		}
+		seen[id] = true
+		targets = append(targets, g)
+	}
+	if len(targets) == 0 {
+		if manual != nil {
+			return summary, model.ErrMonitorConflict
+		}
+		return summary, nil
+	}
+	// Each route comes from an enabled ability joined to its live group and
+	// assigned channel. Prepare the entire manual batch before any dispatch.
+	batch := make([]*preparedAdtyProbe, 0, len(targets))
+	for _, g := range targets {
+		if err := ctx.Err(); err != nil {
+			return summary, err
+		}
+		id, name := effectiveProbeGroupKey(g), g.EffectiveProbeModel()
+		route, ok := settings.ProbeRoute(id)
+		if !ok || route.Model != name {
+			if manual != nil {
+				return summary, model.ErrMonitorConflict
+			}
+			continue
+		}
+		protocol, endpoint, key, err := resolveAdtyProbeCandidate(route)
+		if err != nil {
+			if manual != nil {
+				return summary, model.ErrMonitorConflict
+			}
+			continue
+		}
+		channel, upstream := route.Channel, route.Upstream
+		target := probeTarget{groupID: id, modelName: name, version: settings.ProbeConfigVersion(), revision: route.Revision, channelWrite: route.ChannelWrite, isImage: IsAdtyImageProbe(g, upstream), scheduled: manual == nil}
+		if _, err := settings.ProbeInterval(target.row().ProbeType); err != nil {
+			if manual != nil {
+				return summary, model.ErrMonitorConflict
+			}
+			continue
+		}
+		if target.scheduled && target.recentlySent(now, settings) {
+			continue
+		}
+		probe, err := prepareAdtyModelProbe(target, channel, upstream, protocol, endpoint, key, timeout)
+		if err != nil {
+			if manual != nil {
+				return summary, err
+			}
+			continue
+		}
+		batch = append(batch, probe)
+	}
+	if manual != nil {
+		if err := model.PreflightAdtyModelProbes(db, settings.Version); err != nil {
+			return summary, err
+		}
+	}
+	results := make([]AdtyModelProbeResult, len(batch))
+	for i, p := range batch {
+		results[i] = AdtyModelProbeResult{GroupID: p.target.groupID, Model: p.target.modelName, Status: "skipped"}
+	}
+	if manual != nil && manual.runID != "" {
+		journal := model.AdtyProbeJournal{Results: results, CheckedAt: now}
+		// A superseded preflight may not recreate a journal already retired
+		// by recovery on another node.
+		raw, err := common.Marshal(journal)
+		if err != nil {
+			return summary, err
+		}
+		result := db.Model(&model.Option{}).Where("key = ?", model.ProbeJournalKey(manual.runID)).Update("value", string(raw))
+		if result.Error != nil {
+			return summary, result.Error
+		}
+		if result.RowsAffected != 1 {
+			return summary, model.ErrMonitorConflict
+		}
+		for _, p := range batch {
+			p.target.runID = manual.runID
+		}
+	}
+	var eg errgroup.Group
 	eg.SetLimit(adtyModelProbeConcurrency)
-
-	for _, target := range targets {
-		eg.Go(func() error {
-			if ctx.Err() != nil {
-				return nil
-			}
-			var (
-				status  int
-				pingMs  float64
-				message string
-			)
-			channel, upstreamModel, protocol, endpoint, key, err := resolveAdtyGroupProbeChannel(target.groupID, target.modelName)
-			if err != nil {
-				status = model.AdtyModelProbeStatusDown
-				pingMs = 0
-				if errors.Is(err, ErrAdtyTranslationSelf) {
-					message = "upstream endpoint blocked"
-				} else {
-					message = "no enabled channel for group/model"
-				}
-			} else if idErr := ValidateAdtyGroupProbeIdentity(AdtyGroupProbeIdentity, AdtyGroupProbeUserID, key); idErr != nil {
-				status = model.AdtyModelProbeStatusDown
-				pingMs = 0
-				message = "probe identity rejected"
-			} else if target.isImage {
-				status, pingMs, message = dispatchAdtyImageProbeCtx(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
-			} else {
-				status, pingMs, message = dispatchAdtyModelProbeCtx(ctx, channel, upstreamModel, protocol, endpoint, key, timeout)
-			}
-
-			// Do not pollute model availability history with synthetic Down rows when
-			// the parent probe context was canceled (e.g., server shutdown).
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return nil
-			}
-			// GAP-P2-07: Re-verify group still owns this model right before writing
-			// probe history so concurrent group/model removals do not leave stale rows.
-			if liveByGroup, reErr := model.AdtyProbeModelsByGroup(model.DB.WithContext(ctx)); reErr == nil && !slices.Contains(liveByGroup[target.groupID], target.modelName) {
-				return nil
-			}
-
-			checkedAt := time.Now().Unix()
-			setAdtyModelProbeGroupLastRun(target.groupID, target.modelName, checkedAt)
-			row := &model.AdtyModelProbe{
-				GroupId:   target.groupID,
-				ModelName: target.modelName,
-				Status:    status,
-				PingMs:    math.Round(pingMs*100) / 100,
-				Message:   message,
-				CheckedAt: checkedAt,
-			}
-			if insertErr := model.InsertAdtyModelProbe(row); insertErr != nil {
-				common.SysError(common.LogText("adty model probe insert (%s/%s): %s", target.groupID, target.modelName, insertErr.Error()))
-			}
-
-			mu.Lock()
-			probed++
-			if status == model.AdtyModelProbeStatusUp {
-				up++
-			} else {
-				down++
-			}
-			mu.Unlock()
-			return nil
-		})
+	for i, probe := range batch {
+		eg.Go(func() error { return probe.run(ctx, &results[i]) })
 	}
-	_ = eg.Wait()
-
-	finishedAt := time.Now().Unix()
-	_ = model.PruneAdtyModelProbesBefore(finishedAt - adtyModelProbeRetentionSeconds)
-	if filterGroupID == "" {
-		adtyModelProbeLastRunUnix.Store(finishedAt)
+	err = eg.Wait()
+	summary = summarizeProbeResults(results, time.Now().Unix())
+	if pruneErr := model.PruneAdtyModelProbesBefore(summary.CheckedAt - adtyModelProbeRetentionSeconds); pruneErr != nil {
+		common.SysError(common.LogText("prune model probes: %s", pruneErr.Error()))
 	}
-
-	summary.Probed = probed
-	summary.Up = up
-	summary.Down = down
-	summary.CheckedAt = finishedAt
-	return summary, nil
+	return summary, err
 }
 
 func acquireAdtyModelProbeDistributedLock() (release func(), acquired bool) {
@@ -495,23 +451,12 @@ func runScheduledAdtyModelProbes(parentCtx context.Context) {
 	}
 	defer releaseLock()
 
-	// Refresh shared probe timestamps after acquiring the distributed lock so
-	// another master that just completed a run suppresses a duplicate sweep.
-	if common.RedisEnabled && common.RDB != nil {
-		adtyModelProbeGroupLastRunMu.Lock()
-		adtyModelProbeGroupLastRunSeedAt = 0
-		adtyModelProbeGroupLastRunMu.Unlock()
-		if !hasDueAdtyModelProbes(time.Now().Unix()) {
-			return
-		}
-	}
-
 	if parentCtx == nil {
 		parentCtx = adtyBackgroundContext()
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, adtyModelProbeScheduledRunTimeout)
 	defer cancel()
-	if _, err := runAdtyModelProbes(ctx, "", true); err != nil {
+	if _, err := runAdtyModelProbes(ctx, nil); err != nil && !errors.Is(err, model.ErrMonitorConflict) {
 		if parentCtx.Err() != nil {
 			return
 		}
@@ -540,18 +485,7 @@ func StartAdtyModelProbes() {
 			case <-startupTimer.C:
 			}
 
-			runAdtyTaskStep("model_probes_startup", ctx, func(stepCtx context.Context) {
-				now := time.Now().Unix()
-				if hasConfiguredAdtyModelProbes() {
-					seedAdtyModelProbeLastRunsFromDB(now)
-					if latest, err := model.LatestAdtyModelProbeCheckedAt(); err == nil && latest > 0 {
-						adtyModelProbeLastRunUnix.Store(latest)
-					}
-					if hasDueAdtyModelProbes(now) {
-						runScheduledAdtyModelProbes(stepCtx)
-					}
-				}
-			})
+			runAdtyTaskStep("model_probes_startup", ctx, runScheduledAdtyModelProbes)
 
 			ticker := time.NewTicker(adtyModelProbeSchedulerTick)
 			defer ticker.Stop()
@@ -560,14 +494,7 @@ func StartAdtyModelProbes() {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					runAdtyTaskStep("model_probes_tick", ctx, func(stepCtx context.Context) {
-						if !hasConfiguredAdtyModelProbes() {
-							return
-						}
-						if hasDueAdtyModelProbes(time.Now().Unix()) {
-							runScheduledAdtyModelProbes(stepCtx)
-						}
-					})
+					runAdtyTaskStep("model_probes_tick", ctx, runScheduledAdtyModelProbes)
 				}
 			}
 		})

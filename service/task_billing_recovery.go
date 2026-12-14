@@ -253,7 +253,32 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 	}
 	var first error
 	for _, op := range pending {
-		if _, _, err := model.ApplyBillingSettlement(op.OperationKey); err != nil {
+		settled, applied, err := model.ApplyBillingSettlement(op.OperationKey)
+		if err == nil && applied && settled.State == model.BillingSettled && settled.Kind == "request" && strings.HasPrefix(settled.OperationKey, "mj:") && settled.BillingContext != "" {
+			mj, decodeErr := settled.UnboundMidjourney()
+			if decodeErr != nil {
+				if first == nil {
+					first = decodeErr
+				}
+			} else {
+				recordMidjourneyBillingLog(mj, settled, model.LogTypeConsume, "")
+			}
+		}
+		if err == nil && applied && (settled.Kind == "mj_charge" || settled.Kind == "mj_refund") {
+			var row model.Task
+			if err := model.DB.WithContext(ctx).First(&row, settled.ReferenceId).Error; err != nil {
+				if first == nil {
+					first = err
+				}
+				continue
+			}
+			if settled.State == model.BillingRefunded && settled.ReservedQuota > 0 {
+				recordMidjourneyBillingLog(row.Midjourney(), settled, model.LogTypeRefund, row.FailReason)
+			} else if settled.State == model.BillingSettled {
+				recordMidjourneyBillingLog(row.Midjourney(), settled, model.LogTypeConsume, "")
+			}
+		}
+		if err != nil {
 			if first == nil {
 				first = err
 			}
@@ -289,12 +314,22 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 				} else if op.Kind == "mj_refund" && op.ReferenceId > 0 {
 					_ = model.ClearMidjourneyBillingPending(ctx, op.ReferenceId)
 				} else if op.Kind == "mj_charge" && op.ReferenceId > 0 {
-					// R7-08: Keep billing_initial_pending = true when mj_charge enters dead
-					// letter so polling and automatic mj_refund remain blocked pending
-					// manual review; queue starvation is already prevented by NOT EXISTS.
+					// Preserve the initial hold for review. Delivery polling continues,
+					// but automatic refunds wait for a confirmed debit.
 					_ = model.ClearMidjourneyBillingPending(ctx, op.ReferenceId)
 				}
 			}
+		}
+	}
+	// A dead initial debit cannot enter ordinary polling. Attach the known
+	// result without moving funds or publishing a second sample.
+	ids, err := model.DeadPluginDeliveries(model.DB.WithContext(ctx), limit)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := recoverPluginDelivery(ctx, id); err != nil && first == nil {
+			first = err
 		}
 	}
 	var tasks []model.Task
@@ -309,6 +344,15 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 		task := &tasks[i]
 		if task.Status == model.TaskStatusFailure {
 			RefundTaskQuota(ctx, task, task.FailReason)
+			continue
+		}
+		result := (*relaycommon.TaskInfo)(task.PrivateData.CompletionBilling)
+		if reason := taskUsageBillingReviewReason(task, result); reason != "" {
+			// The polling owner has a bounded window to persist the facts. A
+			// crash leaves the reservation intact, with no hook safe to replay.
+			if reason != interruptedTaskUsage || task.UpdatedAt < cutoff {
+				flagTaskBillingManualReview(ctx, task, reason)
+			}
 			continue
 		}
 		if GetTaskAdaptorFunc == nil && GetTaskAdaptorForTaskFunc == nil {
@@ -341,11 +385,15 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 			info.ApiKey = task.PrivateData.Key
 		}
 		adaptor.Init(info)
-		result := (*relaycommon.TaskInfo)(task.PrivateData.CompletionBilling)
 		if result == nil {
 			result = &relaycommon.TaskInfo{Status: string(task.Status)}
 		}
 		finalizeTerminalTask(ctx, adaptor, task, result)
+	}
+	completed, err := model.RecoverMidjourneySubmissions(ctx, limit)
+	CompleteMidjourneyDeliveries(ctx, completed, "Composition failed")
+	if err != nil && first == nil {
+		first = err
 	}
 	mjs, err := model.ListPendingRecoveryMidjourneyTasks(ctx, limit)
 	if err != nil {
@@ -353,14 +401,17 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 	}
 	for i := range mjs {
 		task := &mjs[i]
-		if task.Status == "FAILURE" {
-			RefundMidjourneyQuota(ctx, task, task.FailReason)
-		} else if task.BillingChargePending {
-			_, err := settleDurableMidjourney(task)
-			if err != nil && first == nil {
-				first = err
+		if task.BillingChargePending {
+			if _, err := settleDurableMidjourney(task); err != nil {
+				if first == nil {
+					first = err
+				}
+				continue
 			}
-		} else {
+		}
+		if task.Status == model.TaskStatusFailure {
+			RefundMidjourneyQuota(ctx, task, task.FailReason)
+		} else if task.BillingPending {
 			if err := model.ClearMidjourneyBillingPending(ctx, int64(task.Id)); err != nil && first == nil {
 				first = err
 			}
@@ -372,6 +423,29 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 		first = err
 	}
 	return first
+}
+
+func recoverPluginDelivery(ctx context.Context, id int64) error {
+	return model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		task, ops, err := model.LockTaskBillingReviewTx(tx, model.TaskBillingTarget{TaskID: id})
+		if err != nil {
+			return err
+		}
+		if !task.BillingInitialPending || task.BillingResolution.Data != nil || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+			return nil
+		}
+		for _, op := range ops {
+			if op.Kind != "request" || op.ReferenceId != id || op.State != model.BillingDead {
+				continue
+			}
+			source, err := model.FirstPluginDeliveryTx(tx, task)
+			if err != nil || source == nil || extractingPluginUsage(source) {
+				return err
+			}
+			return savePluginDeliveryTx(tx, task, source)
+		}
+		return nil
+	})
 }
 
 // flagTaskBillingManualReview 收口「恢复链救不了」的任务：一条 SysError 留痕，
@@ -391,8 +465,12 @@ func flagTaskBillingManualReview(ctx context.Context, task *model.Task, reason s
 	common.SysError(common.LogText("task billing recovery: %s, task %s platform %s user %d keeps its reserved charge and is flagged for manual review",
 		reason, task.TaskID, task.Platform, task.UserId))
 	task.PrivateData.BillingReviewReason = reason
-	err := model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ? AND billing_pending = ?", task.ID, true).
-		Updates(map[string]any{"billing_pending": false, "private_data": task.PrivateData}).Error
+	query := model.TaskWithoutBillingResolution(model.DB.WithContext(ctx).Model(&model.Task{})).Where("id = ? AND billing_pending = ?", task.ID, true)
+	if reason == interruptedTaskUsage {
+		// An in-flight poll may have published the facts after our scan.
+		query = query.Where("updated_at = ?", task.UpdatedAt)
+	}
+	err := query.Updates(map[string]any{"billing_pending": false, "private_data": task.PrivateData}).Error
 	if err != nil {
 		// 写不进去就还是原来的死循环，所以这一条必须报出来，不能只返回。
 		common.SysError(common.LogText("task billing recovery: failed to flag task %s for manual review: %s", task.TaskID, err.Error()))

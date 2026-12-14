@@ -111,6 +111,7 @@ func Distribute() func(c *gin.Context) {
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
 			} else if directEndpointSelection {
 				if err := retryParam.PrepareChannelRetryPlan(usingGroup); err != nil {
+					service.RecordUnavailableTraffic(c, usingGroup, modelRequest.Model)
 					logger.LogError(c, common.LogText("prepare channel retry plan failed for group=%s model=%s: %s", usingGroup, modelRequest.Model, err.Error()))
 					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgRelayRetryGetChannelFailed, map[string]any{"Group": usingGroup, "Model": modelRequest.Model, "Error": "service temporarily unavailable"}), types.ErrorCodeGetChannelFailed)
 					return
@@ -118,6 +119,11 @@ func Distribute() func(c *gin.Context) {
 				retryParam.StartChannelRetries(channel.Id)
 			}
 			if selectErr != nil {
+				// A strict session with an unavailable binding returns a routing
+				// 503 without an error code or NoAvailableChannel flag.
+				if selectErr.StatusCode == http.StatusServiceUnavailable {
+					service.RecordRouteMissTraffic(c, usingGroup, modelRequest.Model)
+				}
 				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
 					service.LogTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				}
@@ -141,12 +147,18 @@ func Distribute() func(c *gin.Context) {
 				retry := service.RetryAfterChannelSetupFailure(c, channel, setupErr, retryParam)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), setupErr, nil)
 				if !retry {
+					if types.IsChannelError(setupErr) || setupErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
+						service.RecordUnavailableTraffic(c, retryParam.TokenGroup, modelRequest.Model)
+					}
 					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), setupErr.GetErrorCode())
 					return
 				}
 				retryParam.IncreaseRetry()
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
 				if selectErr != nil || channel == nil {
+					if selectErr == nil || selectErr.StatusCode == http.StatusServiceUnavailable {
+						service.RecordUnavailableTraffic(c, retryParam.TokenGroup, modelRequest.Model)
+					}
 					if selectErr != nil && selectErr.MessageID != "" {
 						message := i18n.T(c, selectErr.MessageID, selectErr.Params)
 						abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)

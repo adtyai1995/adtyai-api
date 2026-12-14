@@ -154,6 +154,7 @@ func TestClaudeMetadataAloneCannotBecomeBillableDelivery(t *testing.T) {
 				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body + tail))}
 				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}}
 				usage, relayErr := claude.ClaudeStreamHandler(c, resp, info)
+				assert.Equal(t, tc.delivered, !info.TrafficFirstOutputTime.IsZero())
 				if !tc.delivered {
 					require.NotNil(t, relayErr, "metadata alone cannot confirm billable delivery")
 					assert.Nil(t, usage, "a failed stream with no content must refund its reservation")
@@ -580,5 +581,168 @@ func TestHeaderPassthroughRegexCacheBounded(t *testing.T) {
 		if i == 1100 {
 			assert.Equal(t, "ok", resolved["x-match-1100"])
 		}
+	}
+}
+
+func TestTrafficStreamFailureClassification(t *testing.T) {
+	const claudePrefix = `data: {"type":"message_start","message":{"type":"message","role":"assistant","id":"m","model":"claude","content":[],"usage":{"input_tokens":2}}}` + "\n\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}` + "\n\n"
+	const geminiStop = `data: {"candidates":[{"index":0,"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}}` + "\n\n"
+	for _, tc := range []struct {
+		name, path         string
+		format             types.RelayFormat
+		handler            func(*gin.Context, *http.Response, *relaycommon.RelayInfo) (any, *types.NewAPIError)
+		body, code         string
+		balance, delivered bool
+	}{
+		{"chat credit", "/v1/chat/completions", types.RelayFormatOpenAI, (&openai.Adaptor{}).DoResponse, `data: {"error":{"type":"invalid_request_error","message":"insufficient balance"}}`, "unknown_error", true, false},
+		{"claude credit", "/v1/messages", types.RelayFormatClaude, (&claude.Adaptor{}).DoResponse, `data: {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}`, "invalid_request_error", true, false},
+		{"converted claude refusal", "/v1/responses", types.RelayFormatOpenAIResponses, (&claude.Adaptor{}).DoResponse, claudePrefix + `data: {"type":"error","error":{"type":"invalid_request_error","message":"bad input"}}`, "invalid_request_error", false, true},
+		{"image first frame", "/v1/images/generations", types.RelayFormatOpenAIImage, (&openai.Adaptor{}).DoResponse, `data: {"type":"error","code":"content_filter","message":"blocked"}`, "content_filter", false, false},
+		{"gemini invalid", "/v1beta/models/gemini:streamGenerateContent", types.RelayFormatGemini, (&gemini.Adaptor{}).DoResponse, `data: {"error":{"code":400,"status":"INVALID_ARGUMENT","message":"bad input"}}`, "400", false, false},
+		{"gemini failed after stop", "/v1beta/models/gemini:streamGenerateContent", types.RelayFormatGemini, (&gemini.Adaptor{}).DoResponse, geminiStop + `data: {"error":{"code":503,"status":"UNAVAILABLE","message":"unavailable"}}`, "503", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			info := &relaycommon.RelayInfo{IsStream: true, RelayMode: relayconstant.Path2RelayMode(tc.path), RelayFormat: tc.format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "test"}}
+			info.SetEstimatePromptTokens(2)
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.body + "\n\n"))}
+			usage, apiErr := tc.handler(c, resp, info)
+			if tc.delivered {
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.NotEmpty(t, w.Body.String())
+			} else {
+				require.NotNil(t, apiErr)
+				assert.Empty(t, w.Body.String())
+			}
+			outcome := info.StreamStatus.OutcomeSnapshot()
+			assert.Equal(t, relaycommon.ResponseOutcomeFailed, outcome.Response)
+			assert.Equal(t, tc.code, outcome.ErrorCode)
+			assert.Equal(t, tc.balance, outcome.BalanceInsufficient)
+		})
+	}
+}
+
+// Stop at the settlement boundary, after the real HTTP response was delivered.
+type trafficSettlement struct {
+	relaycommon.BillingSettler
+	info         *relaycommon.RelayInfo
+	responseTime time.Time
+}
+
+func (b *trafficSettlement) Reserve(int) error        { return nil }
+func (b *trafficSettlement) GetPreConsumedQuota() int { return 0 }
+func (b *trafficSettlement) NeedsRefund() bool        { return true }
+func (b *trafficSettlement) Settle(int) error {
+	b.responseTime = b.info.TrafficResponseTime
+	return fmt.Errorf("test stopped at settlement")
+}
+
+func TestTrafficResponseTimePrecedesSettlement(t *testing.T) {
+	for _, image := range []bool{false, true} {
+		path := "/v1/chat/completions"
+		model := "gpt-4o"
+		body := `{"choices":[{"message":{"content":"delivered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`
+		handler := TextHelper
+		info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeChatCompletions, RelayFormat: types.RelayFormatOpenAI, Request: &dto.GeneralOpenAIRequest{Model: model}}
+		if image {
+			path = "/v1/images/generations"
+			model = "gpt-image-1"
+			body = `data: {"type":"image_generation.completed","b64_json":"ZGVsaXZlcmVk"}` + "\n\n"
+			handler = ImageHelper
+			info.RelayMode, info.RelayFormat = relayconstant.RelayModeImagesGenerations, types.RelayFormatOpenAIImage
+			info.Request = &dto.ImageRequest{Model: model, Prompt: "local", Stream: &image}
+		}
+		t.Run(path, func(t *testing.T) {
+			local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if image {
+					w.Header().Set("Content-Type", "text/event-stream")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer local.Close()
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, local.URL)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
+			info.RequestURLPath, info.OriginModelName, info.StartTime = path, model, time.Now()
+			settlement := &trafficSettlement{info: info}
+			info.Billing = settlement
+			apiErr := handler(c, info)
+			require.NotNil(t, apiErr)
+			require.ErrorContains(t, apiErr, "test stopped at settlement")
+			assert.NotEmpty(t, w.Body.String())
+			assert.NotZero(t, settlement.responseTime)
+			assert.Equal(t, settlement.responseTime, info.TrafficResponseTime)
+		})
+	}
+}
+
+func TestOpenAIImageDeliveryBilling(t *testing.T) {
+	const promptOnly = `data: {"type":"image_generation.completed","revised_prompt":"tree"}` + "\n\n"
+	const usage = `"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}`
+	for _, tc := range []struct {
+		name, body                     string
+		stream, disconnected, perImage bool
+		wantCount                      int
+	}{
+		{"empty with usage", `{"data":[],` + usage + `}`, false, false, false, 0},
+		{"object", `{"data":{"url":"https://image.test/result"}}`, false, false, true, 1},
+		{"split and prompt only", `{"data":[{"url":"https://image.test/result"},{"b64_json":"YQ=="},{"revised_prompt":"tree"}]}`, false, false, true, 1},
+		{"stream prompt only", promptOnly, true, false, false, 0},
+		{"stream usage without image", promptOnly + `data: {` + usage + `}`, true, false, false, 0},
+		{"stream mixed", promptOnly + `data: {"type":"image_edit.completed","b64_json":"YQ=="}`, true, false, true, 1},
+		{"disconnected token estimate", promptOnly, true, true, false, 3},
+		{"disconnected image reservation", promptOnly, true, true, true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			if tc.disconnected {
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				c.Request = c.Request.WithContext(ctx)
+				cancel()
+			}
+			info := &relaycommon.RelayInfo{IsStream: tc.stream, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-image-1"}}
+			info.SetEstimatePromptTokens(12)
+			if tc.perImage {
+				info.PriceData.UsePrice = true
+				info.PriceData.AddOtherRatio("n", 3)
+			}
+			resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tc.body + "\n\n"))}
+			handler := openai.OpenaiImageHandler
+			if tc.stream {
+				resp.Header.Set("Content-Type", "text/event-stream")
+				handler = openai.OpenaiImageStreamHandler
+			}
+			got, apiErr := handler(c, info, resp)
+			if tc.wantCount == 0 {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+				assert.Nil(t, got)
+				assert.Zero(t, info.TrafficFirstOutputTime)
+				assert.NotEqual(t, relaycommon.ResponseOutcomeCompleted, info.StreamStatus.OutcomeSnapshot().Response)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, got)
+			if tc.perImage {
+				assert.Equal(t, float64(tc.wantCount), info.PriceData.OtherRatios()["n"])
+			} else {
+				assert.Equal(t, 12, got.PromptTokens)
+			}
+			if tc.disconnected {
+				assert.Equal(t, relaycommon.ResponseOutcomeCancelled, info.StreamStatus.OutcomeSnapshot().Response)
+			}
+		})
 	}
 }

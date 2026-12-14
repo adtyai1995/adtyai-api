@@ -1,15 +1,13 @@
 package service
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
 
 const (
@@ -89,21 +87,6 @@ func ClassifyAdtyGroupProbeOutcome(res AdtyGroupProbeResult) (string, bool) {
 	return model.AdtyGroupHealthUpstream, true
 }
 
-// adtyProbeChannelProtocol 返回内置探活引擎支持的上游协议，与系统翻译的
-// adtyChannelProtocol 解耦，放行探活侧已适配的 Gemini / VolcEngine / Ali
-// 及全部现行 OpenAI / Anthropic 兼容渠道。
-func adtyProbeChannelProtocol(channelType int) (string, error) {
-	switch channelType {
-	case constant.ChannelTypeGemini:
-		return adtyProbeProtocolGemini, nil
-	case constant.ChannelTypeVolcEngine,
-		constant.ChannelTypeAli:
-		return adtyTranslationProtocolOpenAI, nil
-	default:
-		return adtyChannelProtocol(channelType)
-	}
-}
-
 func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
@@ -136,6 +119,11 @@ func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string
 		return baseURL
 	}
 	switch channelType {
+	case constant.ChannelTypeOpenAI:
+		if !strings.HasSuffix(path, "/v1") && !strings.HasSuffix(path, "/chat/completions") && !strings.HasSuffix(path, "/images/generations") {
+			parsed.RawQuery, parsed.Fragment = "", ""
+			return relaycommon.GetFullRequestURL(strings.TrimRight(parsed.String(), "/"), "/v1/chat/completions", channelType)
+		}
 	case constant.ChannelTypeVolcEngine:
 		if !strings.HasSuffix(path, "/api/v3") &&
 			!strings.HasSuffix(path, "/v3") &&
@@ -157,115 +145,23 @@ func normalizeAdtyProbeBaseURL(channelType int, baseURL, protocol string) string
 	return baseURL
 }
 
-func resolveAdtyProbeCandidate(ch *model.Channel, group, modelName string) (upstreamModel, protocol, endpoint, key string, err error) {
-	if ch == nil || ch.Status != common.ChannelStatusEnabled {
-		return "", "", "", "", ErrAdtyTranslationInvalid
+func resolveAdtyProbeCandidate(route model.AdtyProbeRoute) (protocol, endpoint, key string, err error) {
+	ch := route.Channel
+	protocol = model.AdtyProbeProtocol(ch.Type)
+	if ch.Type == constant.ChannelTypeCustom {
+		// Custom routes are complete templates, including any query parameters.
+		endpoint = strings.ReplaceAll(ch.GetBaseURL(), "{model}", url.PathEscape(route.Upstream))
+		err = rejectAdtyTranslationSelf(endpoint, "", "")
+	} else {
+		baseURL := normalizeAdtyProbeBaseURL(ch.Type, ch.GetBaseURL(), protocol)
+		endpoint, err = adtyTranslationEndpoint(baseURL, protocol)
 	}
-	if !slices.Contains(ch.GetGroups(), group) || !slices.ContainsFunc(ch.GetModels(), func(name string) bool {
-		return strings.TrimSpace(name) == modelName
-	}) {
-		return "", "", "", "", ErrAdtyTranslationInvalid
-	}
-	protocol, err = adtyProbeChannelProtocol(ch.Type)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", err
 	}
-	upstreamModel, _ = adtyChannelSupportsModel(ch, modelName)
-	if upstreamModel == "" {
-		upstreamModel = modelName
+	key = route.Key
+	if err := ValidateAdtyGroupProbeIdentity(AdtyGroupProbeIdentity, AdtyGroupProbeUserID, key); err != nil {
+		return "", "", "", err
 	}
-	baseURL := normalizeAdtyProbeBaseURL(ch.Type, ch.GetBaseURL(), protocol)
-	endpoint, err = adtyTranslationEndpoint(baseURL, protocol)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	rawKey, _, keyErr := ch.GetNextEnabledKey()
-	if keyErr != nil {
-		return "", "", "", "", ErrAdtyTranslationInvalid
-	}
-	key = strings.TrimSpace(rawKey)
-	if key == "" {
-		return "", "", "", "", ErrAdtyTranslationInvalid
-	}
-	if err := rejectAdtyCustomerToken(key); err != nil {
-		return "", "", "", "", err
-	}
-	return upstreamModel, protocol, endpoint, key, nil
-}
-
-func resolveAdtyGroupProbeChannel(group, modelName string) (*model.Channel, string, string, string, string, error) {
-	if model.DB == nil {
-		return nil, "", "", "", "", ErrAdtyTranslationInvalid
-	}
-	hasChannelTable, err := model.AdtyTableExists(model.DB, &model.Channel{})
-	if err != nil {
-		return nil, "", "", "", "", err
-	}
-	if !hasChannelTable {
-		return nil, "", "", "", "", ErrAdtyTranslationInvalid
-	}
-	tried := make(map[int]struct{})
-	sawBlocked := false
-
-	hasAbilityTable, err := model.AdtyTableExists(model.DB, &model.Ability{})
-	if err != nil {
-		return nil, "", "", "", "", err
-	}
-	if hasAbilityTable {
-		var channelIDs []int
-		err := model.DB.Table("abilities").
-			Select("abilities.channel_id").
-			Joins("JOIN channels ON channels.id = abilities.channel_id").
-			Where("abilities.enabled = ? AND abilities."+model.AdtyGroupColumn()+" = ? AND abilities.model = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
-				true, group, modelName, common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
-			Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, channels.supply_cost_multiplier ASC, channels.id ASC").
-			Pluck("abilities.channel_id", &channelIDs).Error
-		if err != nil {
-			return nil, "", "", "", "", err
-		}
-		for _, id := range channelIDs {
-			if _, seen := tried[id]; seen {
-				continue
-			}
-			tried[id] = struct{}{}
-			var ch model.Channel
-			if err := model.DB.First(&ch, id).Error; err != nil || ch.Status != common.ChannelStatusEnabled {
-				continue
-			}
-			upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(&ch, group, modelName)
-			if candErr == nil {
-				return &ch, upstreamModel, protocol, endpoint, key, nil
-			}
-			if errors.Is(candErr, ErrAdtyTranslationSelf) {
-				sawBlocked = true
-			}
-		}
-	}
-
-	var channels []model.Channel
-	if err := model.DB.Where("status = ? AND channel_source IN ? AND supply_cost_multiplier IS NOT NULL",
-		common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
-		Order("CASE channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, supply_cost_multiplier ASC, id ASC").
-		Find(&channels).Error; err != nil {
-		return nil, "", "", "", "", err
-	}
-	for i := range channels {
-		ch := &channels[i]
-		if _, seen := tried[ch.Id]; seen {
-			continue
-		}
-		tried[ch.Id] = struct{}{}
-		upstreamModel, protocol, endpoint, key, candErr := resolveAdtyProbeCandidate(ch, group, modelName)
-		if candErr == nil {
-			return ch, upstreamModel, protocol, endpoint, key, nil
-		}
-		if errors.Is(candErr, ErrAdtyTranslationSelf) {
-			sawBlocked = true
-		}
-	}
-
-	if sawBlocked {
-		return nil, "", "", "", "", ErrAdtyTranslationSelf
-	}
-	return nil, "", "", "", "", ErrAdtyTranslationInvalid
+	return protocol, endpoint, key, nil
 }
