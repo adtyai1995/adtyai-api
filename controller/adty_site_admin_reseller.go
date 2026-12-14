@@ -446,13 +446,15 @@ func UpdateAdtyResellerSettings(c *gin.Context) {
 		if err := adty_setting.ValidateResellerPatch(&next, adtyResendConfigured(), values); err != nil {
 			return err
 		}
-		if next.EdgeMainSiteEnabled && next.EdgeMainSiteHost != "" {
-			isAPIOnly, apiErr := service.AdtyIsApiOnlyHostTx(tx, next.EdgeMainSiteHost)
-			if apiErr != nil {
-				return apiErr
+		_, edgeHostChanged := values["edge_main_site_host"]
+		_, edgeEnabledChanged := values["edge_main_site_enabled"]
+		_, edgeSNIChanged := values["edge_main_site_origin_sni"]
+		if next.EdgeMainSiteEnabled && (edgeHostChanged || edgeEnabledChanged || edgeSNIChanged || values["edge_mainland_enabled"] == "true") {
+			if service.IsAdtyChatHost(next.EdgeMainSiteHost) && (!current.EdgeMainSiteEnabled || next.EdgeMainSiteHost != current.EdgeMainSiteHost) {
+				return service.ErrAdtyChatUnavailable
 			}
-			if service.AdtyIsMainAPIHost(next.EdgeMainSiteHost) || isAPIOnly {
-				return common.NewMessage("Main site edge hostname cannot be an API domain")
+			if err := service.ValidateAdtyEdgeMainSiteTx(tx, &next); err != nil {
+				return err
 			}
 		}
 		if next.Enabled {

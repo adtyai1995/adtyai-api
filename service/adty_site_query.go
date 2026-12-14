@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GetAdtySite 按 id 取站点。
@@ -36,9 +37,26 @@ type AdtySiteAdjust struct {
 	ClearAllowedGroups bool
 	ContactInfo        *string
 	Brand              map[string]string
+	ExpectedBrand      map[string]string
 	HomePageContent    *string
 	SeoIndex           *bool
 	Reason             string
+}
+
+func (a AdtySiteAdjust) editsSupport() bool {
+	for key := range a.Brand {
+		switch key {
+		case "chat_provider", "salesmartly_project", "tawk_property_id", "tawk_widget_id", "support_contact":
+			return true
+		}
+	}
+	return false
+}
+
+func (a AdtySiteAdjust) emergencyChatDisable() bool {
+	return len(a.Brand) == 1 && a.Brand["chat_provider"] == "off" && strings.TrimSpace(a.Reason) != "" &&
+		a.CostFactor == nil && !a.ClearCostFactor && a.Visibility == nil && a.AllowedGroups == nil &&
+		!a.ClearAllowedGroups && a.ContactInfo == nil && a.HomePageContent == nil && a.SeoIndex == nil
 }
 
 // AdjustAdtySite 改单站 d、k 上限、可见范围。改 d 的通知站长由 11.9 的通知接上（AdtyOnSiteCostFactorChanged）。
@@ -109,102 +127,80 @@ func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTa
 		if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusDeleting {
 			return ErrAdtySiteStatus
 		}
+		emergencyDisable := site.Status == model.AdtySiteStatusClosing && actorRole == common.RoleRootUser && adjust.emergencyChatDisable()
+		if site.Status != model.AdtySiteStatusActive && adjust.editsSupport() && !emergencyDisable {
+			return ErrAdtySiteStatus
+		}
 		if err := model.PruneAdtySitePricingTx(tx, site, allowedGroupIDs, adminId); err != nil {
 			return err
 		}
 		if err := checkAdtySiteTargetActorTx(tx, &site, adminId, actorRole, denyAdminTarget); err != nil {
 			return err
 		}
-		old := map[string]any{"cost_factor": site.CostFactor, "visibility": site.Visibility}
-		updates := map[string]any{}
-		var pendingNotice *decimal.Decimal
-		var pendingAt int64
-		switch {
-		case adjust.ClearCostFactor:
-			updates["cost_factor"] = nil
-			updates["pending_cost_factor"] = gorm.Expr("NULL")
-			updates["pending_cost_factor_at"] = 0
-		case adjust.CostFactor != nil:
+		old, updates := map[string]any{}, map[string]any{}
+		set := func(key string, before, after any) {
+			old[key], updates[key] = before, after
+		}
+		if adjust.ClearCostFactor || adjust.CostFactor != nil {
 			current, hasCurrent := AdtySiteCostFactor(&site)
 			delay := resellerSetting().MarkupIncreaseDelayHours
-			if hasCurrent && adjust.CostFactor.GreaterThan(current) && delay > 0 {
-				pendingAt = time.Now().Unix() + int64(delay)*3600
-				updates["pending_cost_factor"] = *adjust.CostFactor
-				updates["pending_cost_factor_at"] = pendingAt
-				pendingNotice = adjust.CostFactor
+			if !adjust.ClearCostFactor && hasCurrent && adjust.CostFactor.GreaterThan(current) && delay > 0 {
+				pendingScheduled = true
+				set("pending_cost_factor", site.PendingCostFactor, *adjust.CostFactor)
+				set("pending_cost_factor_at", site.PendingCostFactorAt, time.Now().Unix()+int64(delay)*3600)
 			} else {
-				updates["cost_factor"] = *adjust.CostFactor
-				updates["pending_cost_factor"] = gorm.Expr("NULL")
-				updates["pending_cost_factor_at"] = 0
+				costChanged = true
+				if adjust.ClearCostFactor {
+					set("cost_factor", site.CostFactor, nil)
+				} else {
+					set("cost_factor", site.CostFactor, *adjust.CostFactor)
+				}
+				set("pending_cost_factor", site.PendingCostFactor, nil)
+				set("pending_cost_factor_at", site.PendingCostFactorAt, 0)
 			}
 		}
 		if adjust.Visibility != nil {
-			updates["visibility"] = strings.TrimSpace(*adjust.Visibility)
+			set("visibility", site.Visibility, strings.TrimSpace(*adjust.Visibility))
 		}
-		switch {
-		case adjust.ClearAllowedGroups:
-			updates["allowed_groups"] = ""
-		case adjust.AllowedGroups != nil:
-			old["allowed_groups"] = site.AllowedGroups
-			updates["allowed_groups"] = allowedGroupsEncoded
+		if adjust.ClearAllowedGroups || adjust.AllowedGroups != nil {
+			set("allowed_groups", site.AllowedGroups, allowedGroupsEncoded)
 		}
 		if adjust.ContactInfo != nil {
-			updates["contact_info"] = truncateText(strings.TrimSpace(*adjust.ContactInfo), 500)
+			set("contact_info", site.ContactInfo, truncateText(strings.TrimSpace(*adjust.ContactInfo), 500))
 		}
 		if adjust.SeoIndex != nil {
-			updates["seo_index"] = *adjust.SeoIndex
+			set("seo_index", site.SeoIndex, *adjust.SeoIndex)
 		}
 		if adjust.HomePageContent != nil {
 			content := strings.TrimSpace(*adjust.HomePageContent)
-			if err := validateAdtySiteHomePageContent(content); err != nil {
+			if err := validateAdtySiteHomePageContentTx(tx, content); err != nil {
 				return err
 			}
-			updates["home_page_content"] = content
+			set("home_page_content", site.HomePageContent, content)
 		}
 		if len(adjust.Brand) > 0 {
-			var brand AdtySiteBrandInput
-			if strings.TrimSpace(site.Brand) != "" {
-				_ = common.UnmarshalJsonStr(site.Brand, &brand)
+			var brand string
+			var err error
+			if emergencyDisable {
+				brand, err = disableAdtySiteChatPreservingBrand(site.Brand, adjust.Brand, adjust.ExpectedBrand)
+			} else {
+				brand, err = mergeAdtySiteBrand(tx, &site, adjust.Brand, adjust.ExpectedBrand, false)
 			}
-			fields := map[string]*string{
-				"name": &brand.Name, "title": &brand.Title, "notice": &brand.Notice,
-				"support_contact":  &brand.SupportContact,
-				"tawk_property_id": &brand.TawkPropertyID, "tawk_widget_id": &brand.TawkWidgetID,
-				"wallet_notice": &brand.WalletNotice, "voucher_purchase_url": &brand.VoucherPurchaseURL,
-				"docs_url": &brand.DocsURL,
+			if err != nil {
+				return err
 			}
-			for key, val := range adjust.Brand {
-				if key == "tagline" || key == "theme_color" {
-					continue
-				}
-				dest, ok := fields[key]
-				if !ok {
-					return ErrAdtySiteBrandInvalid
-				}
-				*dest = val
-			}
-			normalized, normErr := NormalizeAdtySiteBrand(brand)
-			if normErr != nil {
-				return normErr
-			}
-			rawBrand, mErr := common.Marshal(normalized)
-			if mErr != nil {
-				return mErr
-			}
-			updates["brand"] = string(rawBrand)
+			set("brand", site.Brand, brand)
 		}
 		if len(updates) == 0 {
 			return nil
 		}
-		_, costChanged = updates["cost_factor"]
-		if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
+		// Capture the same row we audit. A separate read after commit can fail
+		// or observe a later writer, including a different chat provider.
+		var updated model.AdtySite
+		if err := tx.Model(&updated).Clauses(clause.Returning{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
 			return err
 		}
-		if pendingNotice != nil {
-			site.PendingCostFactor = pendingNotice
-			site.PendingCostFactorAt = pendingAt
-			pendingScheduled = true
-		}
+		site = updated
 		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "adjust", adminId, old, updates, adjust.Reason)
 		return auditErr
@@ -218,14 +214,13 @@ func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTa
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	InvalidateAdtySiteCache()
-	updated, err := GetAdtySite(siteId)
-	if err == nil && costChanged {
-		adtyNotifySiteCostFactor(updated)
+	if costChanged {
+		adtyNotifySiteCostFactor(&site)
 	}
-	if err == nil && pendingScheduled && updated != nil && updated.PendingCostFactor != nil && updated.PendingCostFactorAt > 0 {
-		adtyNotifySiteCostFactorPending(updated)
+	if pendingScheduled {
+		adtyNotifySiteCostFactorPending(&site)
 	}
-	return updated, eventID, err
+	return &site, eventID, nil
 }
 
 // ApplyDueAdtySiteCostFactors writes pending higher cost factors whose time has

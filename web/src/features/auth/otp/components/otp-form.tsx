@@ -30,13 +30,14 @@ import {
   useSecureVerification,
 } from '../../secure-verification'
 
-export function OtpForm() {
+export function OtpForm({ redirectTo }: { redirectTo?: string }) {
   const { t } = useTranslation()
   // Transfer the pending challenge from the navigation handoff into this page's
   // lifetime. Reloading or leaving the page cannot resume it from browser storage.
   const pending = useRef(
     useAuthStore.getState().auth.pendingLoginVerification
   ).current
+  const target = pending ? pending.redirectTo : redirectTo
   const initialSessionID = useRef(
     useAuthStore.getState().auth.session?.sid
   ).current
@@ -49,7 +50,7 @@ export function OtpForm() {
   useEffect(() => {
     if (completed.current) return
     if (!pending) {
-      redirectToLogin()
+      redirectToLogin(target)
       return
     }
     if (sessionID !== initialSessionID) {
@@ -70,16 +71,16 @@ export function OtpForm() {
           return
         }
         if (!bundle) {
-          redirectToLogin()
+          redirectToLogin(target)
           return
         }
         completed.current = true
-        await handleLoginSuccess(bundle, pending.redirectTo)
+        await handleLoginSuccess(bundle, target)
         toast.success(t('Signed in'))
       } catch (error) {
         if (!active) return
         handleServerError(AuthOperationError.from(error))
-        redirectToLogin()
+        redirectToLogin(target)
       }
     })()
     return () => {
@@ -88,6 +89,7 @@ export function OtpForm() {
     }
   }, [
     pending,
+    target,
     initialSessionID,
     sessionID,
     requestLoginVerification,

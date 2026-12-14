@@ -165,6 +165,10 @@ export function siteAuditActionLabel(
       return t('Resume')
     case 'adjust':
       return t('Adjust')
+    case 'brand_update':
+      return t('Basic & Brand')
+    case 'legal_update':
+      return t('Updated site legal documents')
     case 'paused_repair':
       return t('Paused repair')
     case 'close_request':

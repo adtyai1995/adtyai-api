@@ -50,6 +50,9 @@ var AdtyAliDNS = func() *AdtyAliDNSClient {
 }
 
 func adtyAllocatePlatformDomainsTx(tx *gorm.DB, site *model.AdtySite) error {
+	if err := validateAdtyPlatformHostsTx(tx, site); err != nil {
+		return err
+	}
 	cfg := resellerSetting()
 	if !cfg.DomainAutomationEnabled {
 		return nil

@@ -40,6 +40,7 @@ import { ReviewsPanel } from '../components/reviews-panel'
 import { SettingsPanel } from '../components/settings-panel'
 import { SiteBasicBrandForm } from '../components/site-basic-brand-form'
 import { SiteBusinessStatsCard } from '../components/site-detail-business-cards'
+import { SiteDomainsCard } from '../components/site-detail-domains-card'
 import { SiteDetailPage } from '../components/site-detail-page'
 import { SiteMarginPoliciesCard } from '../components/site-detail-pricing-cards'
 import { SiteTierControl } from '../components/site-tier-control'
@@ -526,6 +527,130 @@ describe('Root reseller control-plane step-up verifications', () => {
     })
   })
 
+  it('does not advertise a revoked domain as active or offer certificate repair or another disable', () => {
+    const cleanup = {
+      id: 9,
+      hostname: 'old.shop.example',
+      role: 'site',
+      status: 'active',
+      desired_state: 'removed',
+      automation_state: 'retry',
+      ssl_status: 'active',
+      edge_cert_status: 'ready',
+      edge_cert_error: 'obsolete CNAME',
+    }
+    const apiDomain = {
+      ...cleanup,
+      id: 10,
+      hostname: 'old.api.example',
+      role: 'base_url',
+      automation_state: 'queued',
+    }
+    renderWithQuery(
+      <SiteDomainsCard
+        site={{ ...baseSite, api_host: apiDomain.hostname }}
+        domains={[
+          cleanup,
+          apiDomain,
+          {
+            ...cleanup,
+            id: 11,
+            hostname: 'done.shop.example',
+            status: 'removed',
+          },
+        ]}
+        senders={[]}
+      />
+    )
+    expect(screen.getByText(cleanup.hostname)).toBeTruthy()
+    expect(screen.getByText('Disabled · Retrying cleanup')).toBeTruthy()
+    expect(screen.getByText('Disabled · Cleanup in progress')).toBeTruthy()
+    expect(screen.queryByText('done.shop.example')).toBeNull()
+    expect(screen.queryByText(`https://${apiDomain.hostname}`)).toBeNull()
+    expect(screen.queryByText('Active')).toBeNull()
+    expect(screen.queryByText('Certificate ready')).toBeNull()
+    expect(screen.queryByText('obsolete CNAME')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry edge cert' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull()
+  })
+
+  it('shows cleanup immediately after a confirmed disable even when the detail refresh fails', async () => {
+    getSiteMock
+      .mockResolvedValueOnce({
+        site: baseSite,
+        domains: [
+          {
+            id: 12,
+            hostname: 'retiring.example',
+            role: 'site',
+            status: 'active',
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('Refresh failed'))
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'disable-proof',
+    })
+    const remove = vi
+      .spyOn(api, 'delete')
+      .mockResolvedValue({ data: { success: true } })
+    renderWithQuery(<SiteDetailPage siteId={42} />)
+    fireEvent.click(
+      await screen.findByRole('tab', { name: 'Domains & Access' })
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Disable' }))
+    await screen.findByText('Disabled · Cleanup in progress')
+    expect(remove).toHaveBeenCalledWith(
+      '/api/adty/admin/sites/domains/12',
+      expect.anything()
+    )
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull()
+    expect(screen.getByText('retiring.example')).toBeTruthy()
+  })
+
+  it('keeps the closure actions for retained website and API domains, but never redirects a revoked hostname', () => {
+    renderWithQuery(
+      <CloseSiteDialog
+        open
+        site={baseSite}
+        onOpenChange={vi.fn()}
+        domains={[
+          {
+            id: 1,
+            hostname: 'kept.example',
+            role: 'site',
+            status: 'active',
+            close_action: 'redirect_only',
+          },
+          {
+            id: 2,
+            hostname: 'api.example',
+            role: 'base_url',
+            status: 'active',
+            close_action: 'removed',
+          },
+          {
+            id: 3,
+            hostname: 'retired.example',
+            role: 'site',
+            status: 'active',
+            desired_state: 'removed',
+            close_action: 'removed',
+          },
+          { id: 4, hostname: 'gone.example', role: 'site', status: 'removed' },
+        ]}
+      />
+    )
+    expect(
+      screen.getByText('kept.example · Redirect to main site')
+    ).toBeTruthy()
+    expect(screen.getByText('api.example · API access ends')).toBeTruthy()
+    expect(
+      screen.getByText('retired.example · Disabled · Cleanup in progress')
+    ).toBeTruthy()
+    expect(screen.queryByText(/gone\.example/)).toBeNull()
+  })
+
   it('requires adty.admin.site.lifecycle close in CloseSiteDialog and preserves reason on cancel', async () => {
     const onOpenChange = vi.fn()
     renderWithQuery(
@@ -570,6 +695,81 @@ describe('Root reseller control-plane step-up verifications', () => {
       )
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('reloads a blocked immediate closure and lets Root disable chat on the closing site', async () => {
+    const site = {
+      ...baseSite,
+      brand: JSON.stringify({
+        chat_provider: 'tawk',
+        tawk_property_id: 'p',
+        tawk_widget_id: 'w',
+      }),
+    }
+    const closing = { ...site, status: 'closing', close_execute_at: 1700000000 }
+    const off = { ...closing, brand: '{"chat_provider":"off"}' }
+    getSiteMock
+      .mockResolvedValueOnce({ site })
+      .mockResolvedValueOnce({ site: closing })
+      .mockResolvedValue({ site: off })
+    setSiteStatusMock.mockRejectedValueOnce(new Error('Unresolved payments'))
+    requestVerificationMock
+      .mockResolvedValueOnce({ proof_token: 'close-proof' })
+      .mockResolvedValueOnce({ proof_token: 'disable-proof' })
+    const save = vi.spyOn(api, 'put').mockResolvedValue({
+      data: {
+        success: true,
+        data: off,
+      },
+    })
+    renderWithQuery(<SiteDetailPage siteId={42} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Close site' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(
+      dialog.getByRole('checkbox', {
+        name: 'Close now without the notice period',
+      })
+    )
+    fireEvent.change(dialog.getByLabelText('Reason'), {
+      target: { value: 'incident' },
+    })
+    fireEvent.click(dialog.getByRole('button', { name: 'Close site' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Unresolved payments')
+    )
+    await screen.findByText('Closing')
+    expect(toast.success).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Basic & Brand' }))
+    expect(
+      screen.getByLabelText<HTMLInputElement>('Support contact').disabled
+    ).toBe(true)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Emergency disable live chat' })
+    )
+    fireEvent.change(screen.getByLabelText('Reason (required)'), {
+      target: { value: 'chat incident' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        '/api/adty/admin/sites/42',
+        {
+          reason: 'chat incident',
+          brand: { chat_provider: 'off' },
+          expected_brand: {
+            chat_provider: 'tawk',
+            tawk_property_id: 'p',
+            tawk_widget_id: 'w',
+            salesmartly_project: '',
+          },
+        },
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'disable-proof' },
+        })
+      )
+    )
+    await screen.findByRole('radio', { name: 'Off', checked: true })
+    expect(setSiteStatusMock).toHaveBeenCalledOnce()
   })
 
   it('allows an emergency close during the notice period after verification', async () => {
@@ -721,6 +921,41 @@ describe('Root reseller control-plane step-up verifications', () => {
         'proof-sites-delete'
       )
     })
+  })
+
+  it('retains unsaved support and live chat settings across site detail tabs', async () => {
+    useAuthStore.setState((state) => ({
+      auth: {
+        ...state.auth,
+        user: {
+          id: 2,
+          username: 'operator',
+          role: ROLE.ADMIN,
+          permissions: { admin_permissions: { adty_site: { adjust: true } } },
+        } as never,
+      },
+    }))
+    getSiteStatsMock.mockResolvedValueOnce({ stats: { total: {} } })
+    renderWithQuery(<SiteDetailPage siteId={42} />)
+    const contact = await screen.findByLabelText('Support contact')
+    fireEvent.change(contact, { target: { value: 'draft@example.com' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'SaleSmartly' }))
+    fireEvent.change(screen.getByLabelText('SaleSmartly project ID'), {
+      target: { value: 'project_1_2_3' },
+    })
+    fireEvent.click(screen.getByRole('tab', { name: 'Business data' }))
+    expect(
+      screen.queryByRole('textbox', { name: 'Support contact' })
+    ).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Basic & Brand' }))
+    expect(
+      screen.getByRole<HTMLInputElement>('textbox', { name: 'Support contact' })
+        .value
+    ).toBe('draft@example.com')
+    expect(
+      screen.getByLabelText<HTMLInputElement>('SaleSmartly project ID').value
+    ).toBe('project_1_2_3')
+    expect(getSiteMock).toHaveBeenCalledWith(42, expect.any(AbortSignal))
   })
 
   it('requires adty.admin.site.lifecycle delete in SiteDetailPage danger zone', async () => {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -677,17 +678,25 @@ func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {
 		_ = baseDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
 	})
 
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
+	// The test runner accepts both PostgreSQL URLs and keyword DSNs. A URL
+	// suffix on a keyword DSN can leave all tests using the public schema.
+	schemaDSN := dsn + " search_path=" + schema
+	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		query := u.Query()
+		query.Set("search_path", schema)
+		u.RawQuery = query.Encode()
+		schemaDSN = u.String()
 	}
-	pgDB, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{})
+	pgDB, err := gorm.Open(postgres.Open(schemaDSN), &gorm.Config{})
 	require.NoError(t, err)
 	sqlPG, err := pgDB.DB()
 	require.NoError(t, err)
 	sqlPG.SetMaxOpenConns(16)
 	sqlPG.SetMaxIdleConns(8)
 	t.Cleanup(func() { _ = sqlPG.Close() })
+	var currentSchema string
+	require.NoError(t, pgDB.Raw("SELECT current_schema()").Scan(&currentSchema).Error)
+	require.Equal(t, schema, currentSchema, "refusing to migrate outside the isolated schema")
 
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()

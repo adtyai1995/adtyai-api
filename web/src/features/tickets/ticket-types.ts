@@ -94,6 +94,7 @@ export type TicketEvent = {
 
 export type TicketDetail = {
   actions: string[]
+  image_capacity?: { remaining_count: number; remaining_bytes: number }
   image_grants?: Record<number, string>
   image_grants_exp?: number
   ticket: Ticket
@@ -111,6 +112,7 @@ export type TicketList = {
   tickets?: Ticket[]
   total: number
   can_view_team: boolean
+  team_id?: number
   can_note?: boolean
   can_manage?: boolean
   badges?: TicketBadges
@@ -120,6 +122,7 @@ export const TICKET_TYPES: Record<string, string> = {
   billing: 'Billing',
   api: 'API',
   account: 'Account',
+  complaint: 'Platform complaint',
   other: 'Other',
 }
 
@@ -306,15 +309,23 @@ export function validateTicketImageBatch(
   currentCount: number,
   currentTotalBytes: number,
   policy: TicketPolicy | undefined,
-  t: TFunction
+  t: TFunction,
+  capacity?: TicketDetail['image_capacity']
 ): string | null {
   const maxBytes = policy?.max_bytes ?? 0
   const maxCount = policy?.max_count ?? 0
   const maxTotal = policy?.max_total ?? 0
-  if (maxCount > 0 && currentCount + incoming.length > maxCount) {
-    return t('Image count exceeds the limit ({{limit}})', { limit: maxCount })
+  // Server capacity accounts for images hidden from the current audience.
+  // Only legacy details and new drafts need visible usage subtracted.
+  const tooMany = capacity
+    ? incoming.length > capacity.remaining_count
+    : maxCount > 0 && currentCount + incoming.length > maxCount
+  if (tooMany) {
+    return t('Image count exceeds the limit ({{limit}})', {
+      limit: capacity?.remaining_count ?? maxCount,
+    })
   }
-  let nextTotal = currentTotalBytes
+  let nextTotal = 0
   for (const file of incoming) {
     const mime = file.type.toLowerCase()
     const mimeAllowed =
@@ -329,8 +340,28 @@ export function validateTicketImageBatch(
     }
     nextTotal += file.size
   }
-  if (maxTotal > 0 && nextTotal > maxTotal) {
+  const tooLarge = capacity
+    ? nextTotal > capacity.remaining_bytes
+    : maxTotal > 0 && currentTotalBytes + nextTotal > maxTotal
+  if (tooLarge) {
     return t('Total image size exceeds the limit')
   }
   return null
+}
+
+export function validateDetailImages(
+  files: File[],
+  detail: TicketDetail,
+  policy: TicketPolicy | undefined,
+  t: TFunction
+) {
+  const images = detail.images ?? []
+  return validateTicketImageBatch(
+    files,
+    images.length,
+    images.reduce((sum, image) => sum + (image.size ?? 0), 0),
+    policy,
+    t,
+    detail.image_capacity
+  )
 }

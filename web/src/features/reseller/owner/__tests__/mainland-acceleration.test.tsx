@@ -242,6 +242,53 @@ describe('owner custom domain streamlined flow and optional mainland acceleratio
     expect(screen.queryByText('cn.adtyaicf.top')).toBeNull()
   })
 
+  it('shows a disabled domain until cleanup completes without suggesting DNS, acceleration or rebinding', () => {
+    const domain: SiteDomain = {
+      id: 8,
+      hostname: 'old.shop.example',
+      role: 'site',
+      managed_by: 'owner',
+      desired_state: 'removed',
+      status: 'active',
+      automation_state: 'queued',
+      ssl_status: 'active',
+      verify_records: 'obsolete CNAME',
+      last_error: 'old verification error',
+      edge_acme_alias: 'd8',
+      edge_cert_status: 'ready',
+      created_at: 1700000000,
+    }
+    const client = new QueryClient()
+    const view = (row: SiteDomain) => (
+      <QueryClientProvider client={client}>
+        <OwnerVerificationProvider>
+          <SiteSettingsPanel site={makeOwnerSite([row])} />
+        </OwnerVerificationProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(view(domain))
+    expect(screen.getByText(domain.hostname)).toBeTruthy()
+    expect(screen.getByText('Disabled · Cleanup in progress')).toBeTruthy()
+    expect(screen.queryByText('Active')).toBeNull()
+    expect(
+      screen.queryByText('Mainland China acceleration (optional)')
+    ).toBeNull()
+    expect(screen.queryByText('old verification error')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(screen.queryByText('Bind custom domains')).toBeNull()
+
+    rerender(view({ ...domain, status: 'pending', automation_state: 'retry' }))
+    expect(screen.getByText('Disabled · Retrying cleanup')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Check DNS now' })).toBeNull()
+    expect(screen.queryByText('obsolete CNAME')).toBeNull()
+    rerender(
+      view({ ...domain, status: 'removed', automation_state: 'removed' })
+    )
+    expect(screen.queryByText(domain.hostname)).toBeNull()
+    expect(screen.getByText('Bind custom domains')).toBeTruthy()
+  })
+
   it('supports Check DNS now on pending custom domains and Check certificate on active custom site domains', async () => {
     const pendingOwnerDomain: SiteDomain = {
       id: 21,

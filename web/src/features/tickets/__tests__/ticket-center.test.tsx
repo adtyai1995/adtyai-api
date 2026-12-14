@@ -26,9 +26,10 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { TicketActivityLog } from '../ticket-activity-log'
 import { TicketCenter } from '../ticket-center'
@@ -40,12 +41,6 @@ vi.mock('@/lib/api', () => ({
     put: vi.fn(),
     delete: vi.fn(),
   },
-}))
-
-vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: (
-    selector: (s: { auth: { user: { id: number; role: number } } }) => unknown
-  ) => selector({ auth: { user: { id: 7, role: 100 } } }),
 }))
 
 vi.mock('@/hooks/use-sidebar-badges', () => ({
@@ -91,8 +86,15 @@ function createClient() {
 }
 
 describe('TicketCenter redesign', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 7, username: 'admin', role: 100 })
+  })
+
   afterEach(() => {
     cleanup()
+    useAuthStore.getState().auth.reset('complete')
     vi.clearAllMocks()
   })
 
@@ -197,12 +199,6 @@ describe('TicketCenter redesign', () => {
         await screen.findByRole('button', { name: 'Create ticket' })
       )
       const dialog = within(await screen.findByRole('dialog'))
-      fireEvent.change(dialog.getByLabelText('Title'), {
-        target: { value: 'Billing' },
-      })
-      fireEvent.change(dialog.getByLabelText('Description'), {
-        target: { value: 'Need help' },
-      })
       if (label === 'Business reference') {
         fireEvent.click(
           dialog.getByRole('button', { name: /Related business reference/ })
@@ -216,6 +212,14 @@ describe('TicketCenter redesign', () => {
         name: 'Create ticket',
       }) as HTMLButtonElement
       fireEvent.change(field, { target: { value: ` ${limit} ` } })
+      fireEvent.change(dialog.getByLabelText('Title'), {
+        target: { value: 'Billing' },
+      })
+      if (label === 'Business reference') {
+        fireEvent.change(dialog.getByLabelText('Description'), {
+          target: { value: 'Need help' },
+        })
+      }
       expect(submit.disabled).toBe(false)
       const overLimit = `${limit}x`
       fireEvent.change(field, { target: { value: overLimit } })
@@ -226,6 +230,9 @@ describe('TicketCenter redesign', () => {
       expect(api.post).not.toHaveBeenCalled()
       fireEvent.change(field, { target: { value: limit } })
       expect(submit.disabled).toBe(false)
+      expect((dialog.getByLabelText('Title') as HTMLInputElement).value).toBe(
+        'Billing'
+      )
     }
   )
 
@@ -285,6 +292,9 @@ describe('TicketCenter redesign', () => {
     const statusSelect = screen.getByLabelText('Status')
     const prioritySelect = screen.getByLabelText('Priority')
     const typeSelect = screen.getByLabelText('Type')
+    expect(
+      within(typeSelect).getByRole('option', { name: 'Platform complaint' })
+    ).toBeTruthy()
     expect(screen.getByPlaceholderText('Assignee ID')).toBeTruthy()
     expect(screen.getByLabelText('Start date')).toBeTruthy()
     expect(screen.getByLabelText('End date')).toBeTruthy()
@@ -302,5 +312,12 @@ describe('TicketCenter redesign', () => {
         type: 'api',
       })
     })
+    fireEvent.change(typeSelect, { target: { value: 'complaint' } })
+    await waitFor(() =>
+      expect(getSpy.mock.calls.at(-1)?.[1]?.params).toMatchObject({
+        scope: 'platform',
+        type: 'complaint',
+      })
+    )
   })
 })

@@ -16,10 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { QueryClient, QueryFunctionContext } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 
 import { api } from '@/lib/api'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorSources,
+  getServerErrorStatus,
+} from '@/lib/server-error-message'
 
 import { hashTicketImageData } from './ticket-hash'
 import type { TicketPolicy } from './ticket-image-policy'
@@ -54,26 +59,90 @@ export type TicketListResult = {
   total: number
   imagePolicy: TicketPolicy | undefined
   canViewTeam: boolean
+  teamId?: number
   can_note: boolean
   can_manage: boolean
   badges: TicketBadges | undefined
 }
 
-export type TicketCreatePayload = {
+export type TicketRecipient =
+  | { audience: 'team'; expected_team_id: number }
+  | { audience: 'personal'; expected_team_id?: never }
+
+export type TicketCreatePayload = TicketRecipient & {
   type: string
   title: string
   body: string
   priority: string
-  audience: string
   related_kind: string
   related_ref: string
 }
 
+export function ticketDetailKey(
+  userId: number | undefined,
+  scope: TicketScope,
+  id: number | null
+) {
+  return ['adty-tickets', userId, scope, 'detail', id] as const
+}
+
+export function revokeTicketDetail(
+  client: QueryClient,
+  userId: number | undefined,
+  scope: TicketScope,
+  id: number | null
+) {
+  const filter = { queryKey: ticketDetailKey(userId, scope, id) }
+  void client.cancelQueries(filter)
+  client.setQueriesData(filter, null)
+}
+
+export function isMissingTicketRecord(error: unknown): boolean {
+  const status = getServerErrorStatus(error)
+  if (status === 401 || status === 403) return false
+  return getServerErrorSources(error).some(
+    (source) => (source.message_key || source.message) === 'record not found'
+  )
+}
+
+export function isTicketAccessDenied(error: unknown): boolean {
+  const status = getServerErrorStatus(error)
+  if (status === 401 || status === 403 || status === 404) return true
+  // Workspace denials and a scoped lookup that no longer finds the ticket
+  // both use HTTP 200. Read the original payload, not a translated Error.
+  return getServerErrorSources(error).some((source) => {
+    const reason = source.message_key || source.message
+    return (
+      reason === 'No permission to perform this action' ||
+      reason === 'record not found' ||
+      reason === 'You are not in a team' ||
+      source.code === 'SECURITY_ACTION_FORBIDDEN'
+    )
+  })
+}
+
+export async function readTicketQuery<T>(
+  context: QueryFunctionContext,
+  request: Promise<T>
+): Promise<T | null> {
+  try {
+    return await request
+  } catch (error) {
+    // React Query retains data on refetch errors. Forget revoked content so
+    // a later offline retry cannot bring it back, but keep the failed status.
+    if (!context.signal.aborted && isTicketAccessDenied(error)) {
+      context.client.setQueryData(context.queryKey, null)
+    }
+    throw error
+  }
+}
+
 export async function fetchTicketList(
   params: TicketListParams,
-  t: TFunction
+  t: TFunction,
+  signal: AbortSignal
 ): Promise<TicketListResult> {
-  const response = await api.get('/api/adty/tickets', { params })
+  const response = await api.get('/api/adty/tickets', { params, signal })
   const payload = response.data as {
     success?: boolean
     data?: TicketList
@@ -82,11 +151,17 @@ export async function fetchTicketList(
   if (!payload.success) {
     throw createServerError(payload, t('Failed to load data'))
   }
+  const teamId = payload.data?.team_id
+  const canViewTeam = payload.data?.can_view_team === true
   return {
     tickets: payload.data?.tickets ?? [],
     total: payload.data?.total ?? 0,
     imagePolicy: payload.data?.image_policy,
-    canViewTeam: Boolean(payload.data?.can_view_team),
+    canViewTeam,
+    teamId:
+      canViewTeam && teamId && Number.isSafeInteger(teamId) && teamId > 0
+        ? teamId
+        : undefined,
     can_note: Boolean(payload.data?.can_note),
     can_manage: Boolean(payload.data?.can_manage),
     badges: payload.data?.badges,
@@ -96,10 +171,12 @@ export async function fetchTicketList(
 export async function fetchTicketDetail(
   ticketId: number,
   scope: TicketScope,
-  t: TFunction
+  t: TFunction,
+  signal: AbortSignal
 ): Promise<TicketDetail> {
   const response = await api.get(`/api/adty/tickets/${ticketId}`, {
     params: { scope },
+    signal,
   })
   const payload = response.data as {
     success?: boolean
@@ -136,11 +213,15 @@ export async function postTicketImage(
     visibility: string | undefined
     targetScope: string
     encodedData: string
+    isCurrentSession: () => boolean
     initial?: boolean
   },
   t: TFunction
 ): Promise<void> {
   const hash = await hashTicketImageData(input.encodedData)
+  // File reading and hashing can outlive the account that selected the image.
+  // Check again before the HTTP client attaches the current login.
+  if (!input.isCurrentSession()) return
   const response = await api.post(
     `/api/adty/tickets/${input.ticketId}/images`,
     {

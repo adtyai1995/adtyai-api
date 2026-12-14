@@ -100,6 +100,7 @@ func TestRound9P1_04_EpayRSAAbsentRequiresAuthOverPlainHTTP(t *testing.T) {
 
 func TestRound9P1_05_CustomDomainBlocksEdgeMainAndManifestOnlyRejectsActiveAPI(t *testing.T) {
 	db := setupB2ServiceTestDB(t,
+		&model.Option{},
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
 		&model.AdtyEdgeCert{},
@@ -150,4 +151,6 @@ func TestRound9P1_05_CustomDomainBlocksEdgeMainAndManifestOnlyRejectsActiveAPI(t
 	assert.NotContains(t, manifest.RejectedHosts, "pending-api.partner-shop.org")
 	assert.NotContains(t, manifest.RejectedHosts, "failed-api.partner-shop.org")
 	assert.NotContains(t, manifest.RejectedHosts, "www.main-edge.org")
+	assert.Empty(t, manifest.MainSiteHost)
+	assert.Empty(t, manifest.CustomDomains)
 }

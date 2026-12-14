@@ -27,11 +27,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { NotificationManager } from '@/features/notifications/announcements/components/notification-manager'
 import { RechargeAudit } from '@/features/payment-admin/audit'
 import { SiteReferralAdmin } from '@/features/referral/subsite-admin/site-referral-admin'
+import { domainCleanupInterval } from '@/features/reseller/shared/domain-helpers'
 import { OwnerTeamAdmin } from '@/features/teams/admin'
 import { TicketCenter } from '@/features/tickets/ticket-center'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { SHANGHAI_TIMEZONE } from '@/lib/dayjs'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   getOwnerCustomers,
@@ -70,6 +72,11 @@ export function SiteOwnerCenter(props: {
   const site = useAuthQuery({
     queryKey: siteOwnerKeys.site,
     queryFn: getOwnerSite,
+    meta: { errorToast: false },
+    refetchInterval: (query) =>
+      props.section === 'settings'
+        ? domainCleanupInterval(query.state.data?.domains)
+        : false,
     enabled: props.section !== 'history' && props.section !== 'manual',
   })
   const closing = site.data?.status === 'closing'
@@ -128,6 +135,8 @@ export function SiteOwnerCenter(props: {
             {site.isError && (
               <ErrorState
                 className='min-h-48'
+                title={t('Failed to load site configuration. Please retry.')}
+                description={getServerErrorMessage(site.error)}
                 onRetry={() => void site.refetch()}
               />
             )}

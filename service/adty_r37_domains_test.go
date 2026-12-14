@@ -27,6 +27,7 @@ func setupR37DomainTest(t *testing.T, configure func(*adty_setting.ResellerSetti
 		t.Fatalf("open sqlite: %v", err)
 	}
 	if err := db.AutoMigrate(
+		&model.Option{},
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
 		&model.AuditIntent{},
@@ -156,6 +157,22 @@ func TestR37DomainPairValidation(t *testing.T) {
 	if _, err := AddAdtySiteDomainPair(ctx, 101, "example.org", "api.example.org"); !errors.Is(err, ErrAdtyCustomDomainInvalid) {
 		t.Fatalf("apex site host: want ErrAdtyCustomDomainInvalid, got %v", err)
 	}
+}
+
+func TestR37DomainPairRejectsCommittedMainAddress(t *testing.T) {
+	db := setupR37DomainTest(t, nil)
+	createR37TestSite(t, db, 101, "alpha")
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{
+		"ServerAddress":                  "https://new.customer.org",
+		"adty_site_setting.api_base_url": "https://api.customer.org",
+	}))
+	_, err := AddAdtySiteDomainPair(t.Context(), 101, "app.customer.org", "api.customer.org")
+	require.ErrorIs(t, err, ErrAdtyCustomDomainInvalid)
+	_, err = AddAdtySiteDomainWithRole(t.Context(), 101, "new.customer.org", model.AdtySiteDomainRoleSite)
+	require.ErrorIs(t, err, ErrAdtyCustomDomainInvalid)
+	var count int64
+	require.NoError(t, db.Model(&model.AdtySiteDomain{}).Count(&count).Error)
+	require.Zero(t, count)
 }
 
 func TestR37DomainPairAtomicRollbackWhenTaken(t *testing.T) {

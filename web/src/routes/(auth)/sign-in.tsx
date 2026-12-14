@@ -18,21 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
+import { authRedirectSearch } from '@/features/auth/lib/auth-redirect'
 import { SignIn } from '@/features/auth/sign-in'
 import { resolveAuthentication } from '@/lib/auth-session'
-import { asOptionalString } from '@/lib/route-search'
 import { useAuthStore } from '@/stores/auth-store'
-
-interface SignInSearch {
-  redirect?: string
-}
 
 export const Route = createFileRoute('/(auth)/sign-in')({
   component: SignIn,
-  validateSearch: (search: Record<string, unknown>): SignInSearch => ({
-    redirect: asOptionalString(search.redirect),
-  }),
+  validateSearch: authRedirectSearch,
   beforeLoad: async ({ search }) => {
     // 根 guard 可能因为没有会话提示而跳过了 refresh。此处必须回源确认，
     // 否则持有有效 Refresh Cookie 的用户会被要求重新输入密码。
@@ -42,10 +35,7 @@ export const Route = createFileRoute('/(auth)/sign-in')({
 
     // 如果已经有用户信息和访问令牌，说明已登录
     if (auth.user && auth.accessToken) {
-      const target =
-        sanitizeAuthRedirect(search?.redirect, window.location.origin) ??
-        '/dashboard'
-      throw redirect({ href: target, replace: true })
+      throw redirect({ href: search.redirect ?? '/dashboard', replace: true })
     }
   },
 })

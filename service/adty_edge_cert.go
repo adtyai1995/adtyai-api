@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"golang.org/x/crypto/acme"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -92,15 +93,79 @@ func adtyEdgeWildcardAlias(root string, primary bool, suffix string) string {
 	return "wild-" + hex.EncodeToString(sum[:4]) + "." + suffix
 }
 
-func adtyEdgeMainSiteHost(cfg *adty_setting.ResellerSetting) string {
+// ValidateAdtyEdgeMainSiteAddress binds the public Host forwarded by Edge to
+// the website address. An origin TLS SNI override does not change that Host.
+func ValidateAdtyEdgeMainSiteAddress(serverAddress string, cfg *adty_setting.ResellerSetting) error {
 	if cfg == nil || !cfg.EdgeMainSiteEnabled {
-		return ""
+		return nil
 	}
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.EdgeMainSiteHost)), ".")
-	if host == "" || adty_setting.IsReservedOrPlaceholderDomain(host) || AdtyIsMainAPIHost(host) || AdtyIsApiOnlyHost(host) {
-		return ""
+	if adtyEdgeAPISubdomainRe.MatchString(host) {
+		_, root, _ := strings.Cut(host, ".")
+		if slices.Contains(adtyEdgeRootDomains(cfg), root) {
+			return common.NewMessage("Main site edge hostname cannot be an API domain")
+		}
 	}
-	return host
+	if !adtyIsValidEdgeManifestHostname(host) || host != hostOfURL(serverAddress) {
+		return common.NewMessage("Configure a valid main site hostname before enabling main site edge acceleration")
+	}
+	return nil
+}
+
+// ValidateAdtyEdgeMainSiteTx uses the same transaction as the reseller patch,
+// including main addresses another instance may already have changed.
+func ValidateAdtyEdgeMainSiteTx(tx *gorm.DB, cfg *adty_setting.ResellerSetting) error {
+	server, api, err := AdtyMainAddressesTx(tx)
+	if err != nil {
+		return err
+	}
+	host := AdtyNormalizeHost(cfg.EdgeMainSiteHost)
+	if host == hostOfURL(api) {
+		return common.NewMessage("Main site edge hostname cannot be an API domain")
+	}
+	if err := validateMainSiteDomainSeparation(server, api, cfg); err != nil {
+		return err
+	}
+	reserved, err := AdtySubsiteHostReservedTx(tx, host)
+	if err != nil {
+		return err
+	}
+	if reserved {
+		return ErrAdtyCustomDomainTaken
+	}
+	return nil
+}
+
+// A legacy conflict withdraws just that hostname, never the whole manifest.
+// Keep both the local and committed main names out of tenant routing while
+// this instance reloads its settings. SQL errors must still abort the build.
+func adtyEdgeWebsiteHosts(ctx context.Context, cfg *adty_setting.ResellerSetting) (main string, reserved map[string]bool, err error) {
+	localServer := hostOfURL(system_setting.GetServerAddress())
+	localAPI := hostOfURL(adty_setting.GetSiteSetting().APIBaseURL)
+	reserved = map[string]bool{localServer: true, localAPI: true}
+	if cfg == nil || !cfg.EdgeMainSiteEnabled {
+		return "", reserved, nil
+	}
+	host := AdtyNormalizeHost(cfg.EdgeMainSiteHost)
+	reserved[host] = true
+	db := model.DB.WithContext(ctx)
+	server, api, saved, err := adtyRoutingOptionsTx(db)
+	if err != nil {
+		return "", nil, err
+	}
+	reserved[hostOfURL(server)] = true
+	reserved[hostOfURL(api)] = true
+	if !saved.EdgeMainSiteEnabled || AdtyNormalizeHost(saved.EdgeMainSiteHost) != host {
+		return "", reserved, nil
+	}
+	if host != localServer || host == localAPI || IsAdtyChatHost(host) || validateMainSiteDomainSeparation(server, api, cfg) != nil {
+		return "", reserved, nil
+	}
+	taken, err := AdtySubsiteHostReservedTx(db, host)
+	if err != nil || taken {
+		return "", reserved, err
+	}
+	return host, reserved, nil
 }
 
 func adtyEdgeMainSiteAlias(suffix string) string {
@@ -286,7 +351,10 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 		recordActive(certName)
 	}
 
-	mainHost := adtyEdgeMainSiteHost(cfg)
+	mainHost, reservedHosts, err := adtyEdgeWebsiteHosts(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if mainHost != "" {
 		if err := adtyUpsertEdgeCertRow(ctx, mainHost, model.AdtyEdgeCertKindMain, 0, adtyEdgeMainSiteAlias(suffix), env); err != nil {
 			return nil, err
@@ -308,7 +376,7 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 		dom := &domains[i]
 		activeDomainIDs[dom.Id] = true
 		host := strings.ToLower(strings.TrimSpace(dom.Hostname))
-		if host == "" || (mainHost != "" && host == mainHost) {
+		if host == "" || reservedHosts[host] {
 			continue
 		}
 		alias := strings.TrimSpace(dom.EdgeACMEAlias)
@@ -722,7 +790,11 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 		}
 		// Skip main site certs if main site acceleration is disabled or switched to another hostname.
 		if row.Kind == model.AdtyEdgeCertKindMain {
-			if mainHost := adtyEdgeMainSiteHost(cfg); mainHost == "" || !strings.EqualFold(row.CertName, mainHost) {
+			mainHost, _, err := adtyEdgeWebsiteHosts(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			if mainHost == "" || !strings.EqualFold(row.CertName, mainHost) {
 				continue
 			}
 		}
@@ -947,6 +1019,10 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	certName := strings.ToLower(strings.TrimSpace(domain.Hostname))
 	if suffix == "" || certName == "" {
 		return nil
+	}
+	_, reservedHosts, err := adtyEdgeWebsiteHosts(ctx, cfg)
+	if err != nil || reservedHosts[certName] {
+		return err
 	}
 	hasCertTable, err := model.AdtyTableExists(model.DB.WithContext(ctx), &model.AdtyEdgeCert{})
 	if err != nil || !hasCertTable {
@@ -1193,12 +1269,16 @@ func RetryAdtyEdgeCert(certName string) error {
 
 // GetAdtyEdgeMainSiteCert returns the main site certificate row if enabled and present.
 func GetAdtyEdgeMainSiteCert(cfg *adty_setting.ResellerSetting) (*model.AdtyEdgeCert, error) {
-	mainHost := adtyEdgeMainSiteHost(cfg)
-	if mainHost == "" {
-		return nil, nil
+	mainHost, _, err := adtyEdgeWebsiteHosts(context.Background(), cfg)
+	if err != nil || mainHost == "" {
+		return nil, err
 	}
+	return adtyEdgeMainCertRow(mainHost, adtyEdgeACMEEnvironment(cfg))
+}
+
+func adtyEdgeMainCertRow(mainHost, env string) (*model.AdtyEdgeCert, error) {
 	var row model.AdtyEdgeCert
-	res := model.DB.Where("cert_name = ? AND environment = ?", mainHost, adtyEdgeACMEEnvironment(cfg)).Limit(1).Find(&row)
+	res := model.DB.Where("kind = ? AND cert_name = ? AND environment = ?", model.AdtyEdgeCertKindMain, mainHost, env).Limit(1).Find(&row)
 	if res.Error != nil {
 		return nil, res.Error
 	}

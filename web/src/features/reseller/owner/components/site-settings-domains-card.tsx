@@ -28,11 +28,18 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
+  confirmDomainRemoval,
   domainLabel,
   domainVariant,
+  isDomainAddressRemoved,
+  isDomainBound,
+  isDomainCleanupPending,
   normalizeDisplayUrl,
 } from '@/features/reseller/shared/domain-helpers'
-import { DomainVerificationBadge } from '@/features/reseller/shared/domain-verification-badge'
+import {
+  DomainCleanupRow,
+  DomainVerificationBadge,
+} from '@/features/reseller/shared/domain-verification-badge'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { formatDomainLastError } from '@/lib/domain-error'
@@ -46,7 +53,7 @@ import {
   siteOwnerKeys,
 } from '../api'
 import { useVerifiedOwnerMutation } from '../hooks/use-verified-owner-mutation'
-import type { OwnerSite, SiteDomain, SiteDomainRole } from '../types'
+import type { OwnerSite, SiteDomainRole } from '../types'
 import { useOwnerVerification } from './owner-verification-context'
 import { SiteDomainItem } from './site-settings-domain-item'
 
@@ -57,7 +64,7 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
   const [siteHostname, setSiteHostname] = useState('')
   const [apiHostname, setApiHostname] = useState('')
   useDraftNavigation(siteHostname !== '' || apiHostname !== '')
-  const [deleting, setDeleting] = useState<SiteDomain | null>(null)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
   const [checkingTarget, setCheckingTarget] = useState<{
     id: number
     mode: 'dns' | 'edge_cert'
@@ -66,20 +73,18 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
     Record<number, boolean>
   >({})
 
-  const domains = props.site.domains ?? []
+  const allDomains = props.site.domains ?? []
+  const cleanup = allDomains.filter(isDomainCleanupPending)
+  const domains = allDomains.filter(isDomainBound)
   const platformSiteDomain = domains.find(
-    (d) =>
-      d.managed_by === 'platform' && d.role === 'site' && d.status !== 'removed'
+    (d) => d.managed_by === 'platform' && d.role === 'site'
   )
   const platformApiDomain = domains.find(
-    (d) =>
-      d.managed_by === 'platform' &&
-      d.role === 'base_url' &&
-      d.status !== 'removed'
+    (d) => d.managed_by === 'platform' && d.role === 'base_url'
   )
-  const customDomains = domains.filter(
-    (d) => d.managed_by !== 'platform' && d.status !== 'removed'
-  )
+  const customDomains = domains.filter((d) => d.managed_by !== 'platform')
+  const deleting = customDomains.find((d) => d.id === deletingId)
+  const canBind = !cleanup.some((d) => d.managed_by !== 'platform')
   const customSiteDomain = customDomains.find((d) => d.role === 'site')
   const customApiDomain = customDomains.find((d) => d.role === 'base_url')
   const bothEmpty = !customSiteDomain && !customApiDomain
@@ -123,16 +128,18 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
   const remove = useVerifiedOwnerMutation<number>({
     action: 'domain.delete',
     target: (id) => id,
-    run: (id, proof) => removeDomain(id, proof),
-    successMessage: t('Deleted successfully'),
-    onSuccess: () => setDeleting(null),
+    run: async (id, proof) => {
+      await removeDomain(id, proof)
+      await confirmDomainRemoval(queryClient, siteOwnerKeys.site, id)
+    },
+    onSuccess: () => setDeletingId(null),
   })
   const checkNow = useMutation({
     mutationFn: (input: { id: number; mode: 'dns' | 'edge_cert' }) =>
       checkDomainNow(input.id, input.mode),
     onMutate: (input) => setCheckingTarget(input),
     onSuccess: (updated, input) => {
-      setAuthQueryData<OwnerSite | undefined>(
+      const site = setAuthQueryData<OwnerSite>(
         queryClient,
         siteOwnerKeys.site,
         (prev) =>
@@ -140,11 +147,17 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
             ? {
                 ...prev,
                 domains: (prev.domains ?? []).map((item) =>
-                  item.id === updated.id ? { ...item, ...updated } : item
+                  item.id === updated.id && isDomainBound(item)
+                    ? { ...item, ...updated }
+                    : item
                 ),
               }
             : prev
       )
+      const domain = (site ?? props.site).domains?.find(
+        (d) => d.id === updated.id
+      )
+      if (!domain || !isDomainBound(domain) || !isDomainBound(updated)) return
       if (input.mode === 'edge_cert') {
         if (updated.edge_cert_status === 'ready') {
           toast.success(
@@ -184,6 +197,9 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
     props.site.base_url || props.site.host
   )
   const platformApiUrl = normalizeDisplayUrl(props.site.api_base_url)
+  const showSiteAddress = !isDomainAddressRemoved(platformSiteUrl, allDomains)
+  const showApiAddress =
+    platformApiUrl && !isDomainAddressRemoved(platformApiUrl, allDomains)
   const mainlandTarget = (props.site.domain_mainland_target ?? '').trim()
   const acmeSuffix = (props.site.edge_acme_alias_suffix ?? '').trim()
   const edgeMainlandEnabled = Boolean(props.site.edge_mainland_enabled)
@@ -197,49 +213,58 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
         <CardTitle>{t('Custom domains')}</CardTitle>
       </CardHeader>
       <CardContent className='grid gap-4'>
-        <div className='bg-muted/30 grid gap-3 rounded-lg border p-3 sm:grid-cols-2'>
-          <div className='space-y-1'>
-            <div className='flex items-center justify-between gap-2'>
-              <p className='text-muted-foreground text-xs font-medium'>
-                {t('Platform site address')}
-              </p>
-              {platformSiteDomain && (
-                <DomainVerificationBadge
-                  variant={domainVariant(platformSiteDomain.status)}
-                  label={domainLabel(t, platformSiteDomain.status)}
-                />
-              )}
-            </div>
-            <div className='flex items-center gap-1.5'>
-              <span className='truncate font-mono text-sm'>
-                {platformSiteUrl}
-              </span>
-              {platformSiteUrl && <CopyButton value={platformSiteUrl} />}
-            </div>
+        {(showSiteAddress || showApiAddress) && (
+          <div className='bg-muted/30 grid gap-3 rounded-lg border p-3 sm:grid-cols-2'>
+            {showSiteAddress && (
+              <div className='space-y-1'>
+                <div className='flex items-center justify-between gap-2'>
+                  <p className='text-muted-foreground text-xs font-medium'>
+                    {t('Platform site address')}
+                  </p>
+                  {platformSiteDomain && (
+                    <DomainVerificationBadge
+                      variant={domainVariant(platformSiteDomain.status)}
+                      label={domainLabel(t, platformSiteDomain.status)}
+                    />
+                  )}
+                </div>
+                <div className='flex items-center gap-1.5'>
+                  <span className='truncate font-mono text-sm'>
+                    {platformSiteUrl}
+                  </span>
+                  {platformSiteUrl && <CopyButton value={platformSiteUrl} />}
+                </div>
+              </div>
+            )}
+            {showApiAddress && (
+              <div className='space-y-1'>
+                <div className='flex items-center justify-between gap-2'>
+                  <p className='text-muted-foreground text-xs font-medium'>
+                    {t('Platform API address')}
+                  </p>
+                  {platformApiDomain && (
+                    <DomainVerificationBadge
+                      variant={domainVariant(platformApiDomain.status)}
+                      label={domainLabel(t, platformApiDomain.status)}
+                    />
+                  )}
+                </div>
+                <div className='flex items-center gap-1.5'>
+                  <span className='truncate font-mono text-sm'>
+                    {platformApiUrl}
+                  </span>
+                  <CopyButton value={platformApiUrl} />
+                </div>
+              </div>
+            )}
           </div>
-          {platformApiUrl && (
-            <div className='space-y-1'>
-              <div className='flex items-center justify-between gap-2'>
-                <p className='text-muted-foreground text-xs font-medium'>
-                  {t('Platform API address')}
-                </p>
-                {platformApiDomain && (
-                  <DomainVerificationBadge
-                    variant={domainVariant(platformApiDomain.status)}
-                    label={domainLabel(t, platformApiDomain.status)}
-                  />
-                )}
-              </div>
-              <div className='flex items-center gap-1.5'>
-                <span className='truncate font-mono text-sm'>
-                  {platformApiUrl}
-                </span>
-                <CopyButton value={platformApiUrl} />
-              </div>
-            </div>
-          )}
-        </div>
+        )}
 
+        {cleanup.map((domain) => (
+          <div className='rounded-lg border' key={domain.id}>
+            <DomainCleanupRow domain={domain} />
+          </div>
+        ))}
         {!props.site.custom_domain_enabled ? (
           <p className='text-muted-foreground text-sm'>
             {t('Custom domains are not available yet.')}
@@ -261,14 +286,14 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
                     checkingTarget={checkingTarget}
                     removePending={remove.isPending}
                     onCheck={(mode) => checkNow.mutate({ id: domain.id, mode })}
-                    onDelete={() => setDeleting(domain)}
+                    onDelete={() => setDeletingId(domain.id)}
                     onToggleEdge={() => toggleEdgePanel(domain.id)}
                   />
                 ))}
               </div>
             )}
 
-            {bothEmpty && (
+            {canBind && bothEmpty && (
               <div className='border-border space-y-3 border-t pt-4'>
                 <div className='space-y-0.5'>
                   <p className='text-sm font-semibold'>
@@ -336,7 +361,7 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
               </div>
             )}
 
-            {missingRole && (
+            {canBind && missingRole && (
               <div className='border-border space-y-3 border-t pt-4'>
                 <p className='text-muted-foreground text-xs'>
                   {missingRole === 'base_url'
@@ -400,7 +425,7 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
               </div>
             )}
 
-            {bothConfigured && (
+            {canBind && bothConfigured && (
               <p className='text-muted-foreground text-xs'>
                 {t('To replace a domain, delete it above and bind a new one.')}
               </p>
@@ -408,10 +433,10 @@ export function SiteDomainsCard(props: { site: OwnerSite }) {
           </>
         )}
         <ConfirmDialog
-          open={deleting !== null && !ownerVerification.verifying}
+          open={!!deleting && !ownerVerification.verifying}
           onOpenChange={(open) => {
             if (!open && !remove.isPending && !ownerVerification.verifying) {
-              setDeleting(null)
+              setDeletingId(null)
             }
           }}
           title={t('Delete domain')}

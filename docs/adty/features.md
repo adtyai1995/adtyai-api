@@ -327,8 +327,9 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 - 要先打开 `custom_domain_enabled`（默认关），并填好 `cloudflare_apiToken`（密钥）、`cloudflare_zone_id`、`cname_target`，否则打不开。另有 `cloudflare_account_id`、`fallback_origin`（回源主机名）、`turnstile_widgets`（每个 widget 的 `id`、`site_key`）和 `turnstile_widget_secret`（widget id → secret，密钥）。`DefaultResellerSetting()`（`setting/adty_setting/reseller.go`）内置私有仓真实默认基础设施域名（根域名 `adtyai-fz.top`、CNAME 目标 `edge.adtyaicf.top`、回源主机名 `origin.adtyaicf.top`、大陆加速目标 `cn.adtyaicf.top` 与 ACME 别名后缀 `acme.adtyaicf.top`，主站默认 `www.adtyai.com` 与 `api.adtyai.com`），同时由双仓 `IsReservedOrPlaceholderDomain()` 硬拦截 `.invalid` / `.example` / `.test` / `.localhost` 等 RFC 2606 保留占位后缀；Cloudflare Zone/Account ID、各类密钥与开关默认均为空或关闭。
 - Cloudflare Token 和 widget secret 在 options 中以 AES-256-GCM 加密；只有部署固定的 `CRYPTO_SECRET` 能解密，数据库备份不包含该 key。历史明文首次读取时在行锁内升级，重复加载保持密文不变。错误 key 或损坏密文会清空本节点此域的运行密钥并记录不含秘密的错误，其余安全设置仍可加载。Root 可替换/清空密钥；空串保存保持旧值，任何角色均不能从接口读到原值或密文。
-- **阿里云解析按用途分流（`[R-39]`）**：平台自动化开启后，平台默认网站域名（`role=site`）在阿里云写入 `default -> edge.adtyaicf.top` 与可选 `internal -> cn.adtyaicf.top`；平台默认 API 域名（`role=base_url`）仅写入 `default -> edge.adtyaicf.top`，不走大陆边缘节点；同步时自动清理历史 `oversea` 与多余托管 CNAME，验证 TXT 保持 `default` 线路（见 `service/adty_site_domain_manage.go`、`service/adty_cloudflare_reconcile.go`）。
+- **阿里云解析按用途分流（`[R-39]`）**：平台自动化开启后，平台默认网站域名（`role=site`）处于 `pending` 时只写入 `default -> edge.adtyaicf.top` 并清理旧托管 `internal` 记录，通过激活探针成为 `active` 后，下一轮同步才按配置添加 `internal -> cn.adtyaicf.top`；平台默认 API 域名（`role=base_url`）仅写入 `default -> edge.adtyaicf.top`，不走大陆边缘节点；同步时自动清理历史 `oversea` 与多余托管 CNAME，验证 TXT 保持 `default` 线路（见 `service/adty_site_domain_manage.go`、`service/adty_site_domain_reconcile.go`）。
 - **中国大陆首页边缘加速与进程内 ACME**：
+  - 主站加速域名必须与 `ServerAddress` 的网站主机名一致，换域前先停主站加速。历史冲突域名从清单撤下，不作为分站路由。HTTP 200 或 503 的 `success:false` 错误体带有清单字段时，Edge 撤除旧 TLS；纯错误体仅在本地环境已确认且切换完成时保留原路由等待重试。
   - 正式 `production`、测试 `staging` 按 `(cert_name, environment)` 分别保存最近完整材料，切换不会覆盖备用环境。签发、重试、域名状态及清单只使用当前环境；域名表中不带环境的证书列仅作缓存，查询从当前环境证书投影。删除或撤销域名归属会清理全部环境。清单新增 `certificate_environment` 并纳入版本摘要；Edge 跨环境切换先撤旧证书，目标缺材料时仅使用通过防环校验的 Cloudflare 透传，否则拒绝握手。跨环境失败不能恢复旧环境 TLS，安全配置亦无法加载时停止 Nginx；同环境保留原回滚。升级时固定证书环境，先更新全部 API 并逐台核对完整清单，再逐台更新 Edge。新 Edge 会拒绝无环境字段的旧清单；切回时在源站选择原环境并等待完整清单和握手校验，不手工恢复运行目录。
   - 支持自建香港轻量 VPS 边缘节点（唯一边缘仓库为 `adtyai1995/adtyai-edge`，生产统一锁定不可变容器镜像 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，严禁 `:latest`；容器启用 `read_only: true` + 目录分离——内置只读资产存于 `/etc/nginx/adty-edge-ro`、运行时同步目录独立挂载 `tmpfs /run/adty-edge`、`/var/cache/nginx` 使用非持久磁盘卷而非 `tmpfs`，无 `certbot`、无持久化数据卷，更换机器数分钟即上线；`deploy/adty/edge/` 仅保留部署指引与 `sysctl-bbr.conf`，环境变量模板以 `adtyai-edge` 仓库 `.env.example` 为唯一真相源；Nginx `stream` SNI 代理 + 静态资源缓存 + 每分钟拉取配置并 `nginx -t` 回滚，部署步骤见 `docs/adty/deploy.md` 第 12 节）。仅加速网站域名（主站可选网站域名如 `www.adtyai.com` 与分站 `role=site`），未知 Host 与 API 域名（主站 `api.adtyai.com` 与分站 `role=base_url`）由边缘拒绝并继续走 Cloudflare。
   - 源站主节点进程内通过 ACME DNS-01（`*.acme.adtyaicf.top` 别名委托，复用 Cloudflare API Token 且需补充 `Zone:DNS:Edit` 权限）自动签发与续期平台泛域名证书（`*.adtyai-fz.top`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.adtyai.com`，别名 `main.acme.adtyaicf.top`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI）及配置了委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 经 `SealAdtyPurposeSecret` AES-GCM 加密存库（表：`adty_edge_certs` 及 `adty_site_domains` 的 `edge_acme_alias` / `edge_cert_status` / `edge_cert_error` / `edge_cert_not_after` 四列；ACME 账户与低频容灾控制面 `edge_state.probe` / `edge_state.dns_sync` 存放在 `options` 表的 `adty_store.edge_acme_account.*` 与 `adty_store.edge_state.*` 低频 JSON 键中不增新表，高频 `last_manifest_pull` 迁 Redis 或 60s 节流，见 `model/adty_edge_cert.go`、`service/adty_edge_cert.go`、`service/adty_cloudflare_dns.go`）。
@@ -481,7 +482,13 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 ## 网页客服、状态页、多语言、首页 SEO
 
-**网页客服（tawk.to）**：主站（`adty_site_setting.tawk_property_id`、`tawk_widget_id`）与分站（站长品牌设置 `tawk_property_id`、`tawk_widget_id`）采用完全一致的配置方式（严格校验 `^[A-Za-z0-9_-]{1,64}$`），两项均填写后前台自动加载本站 Tawk.to 在线客服；分站未配置时留空不显示，绝不回退主站客服。站内工单仍为独立客服中心（附件只允许图片），Telegram 只做绑定和通知，不做登录。
+**网页客服 V2**。主站和各分站独立选择关闭、Tawk.to 或 SaleSmartly。分站不继承主站配置。切换保留另一家的标识；旧站仅在服务商为空且本站 Tawk 双 ID 均合法时按 Tawk 启用。Tawk 只在未登录公开页嵌入，登录、注册页和允许咨询的客户控制台用直聊链接，支持中心仅行内直聊。主站保存校验版本，分站校验客服组原值及所改联系方式。站长一次请求同时修改客服、品牌、SEO、首页及法律条款时，所改字段与审计意图同事务提交或回滚。提交成功但详情回读失败时仅刷新详情。PG18 拒绝旧版整包回写丢失已配置的服务商或项目字段；回退前仍须核对旧程序是否会重新开启 Tawk。关站公示期保留原客服和备用联系方式，仅 Root 可带理由、经二次验证单独关闭聊天。
+
+- **SaleSmartly 匿名咨询**：访客（含登录、注册页）和登录客户（含团队负责人、成员及独立员工）均可咨询。两家服务商均对平台管理员、Root、站长（含归档）和分站员工默认隐藏；在管理、初始化、账号安全、OTP、忘记或重置密码等敏感页不加载插件。支持中心列表和详情仅用行内入口，其他适用页从右下角打开同一会话。收起保留会话，支付或二次验证期间隐藏，恢复前重新核对。
+- **数据边界**：点击后才加载独立 HTTPS 客服页。父页只发送公开 `project` 和窗口命令，不传平台身份、SID、业务信息或所在页面 URL。仅接收窗口状态和未读数。登录、退出、换账号、SID 变化或切站时销毁旧窗口。销毁不证明第三方匿名历史隔离。用真实插件独立核验换账号、跨标签和跨站的历史及未读数，串话不得上线。详见[在线客服部署和切换](live-chat.md)。
+- **跨节点停用**：公开 `GET /api/adty/site` 单次超时 10 秒，展开复核与 SDK 确认共限 15 秒。窗口保留时（含收起）和 Tawk 挂件或直聊生效期间每 15 秒复核。明确关闭、换站、解绑或 403/404 立即撤销旧聊天。网络错误和 503 不视为关站，不用旧配置新开或恢复。距上次成功复核满 5 分钟仍未成功则撤下聊天和面板中的过期联系方式，每 15 秒继续复核，恢复后只展示新配置允许的入口。
+
+站内工单独立于聊天，关闭聊天不影响工单。客户主动转工单后自行填写，登录、注册及 OTP 跳转只打开一次表单。同一标签页内切页可恢复草稿和待传图片，刷新或退出后清空。失败图片在原单补传。请求按受理时付款方关联，站长举报不占客户建单额度。Telegram 只做绑定和通知，不做登录。
 
 **服务状态页**：不建设公开平台服务状态页。前端原有的 `/status` 页面已删除（2026-11-16），维护页也不再链接它；`/api/uptime/status` 仅由内置轻量模型/图片探活引擎驱动，供控制台概览与渠道状态页（`/model-status`）展示（模型广场 `/pricing` 不展示连通性），不作为公开平台状态页承诺。
 
@@ -657,7 +664,11 @@ Root 在支付设置的 General 页新增、编辑、停用或删除支付场景
 
 **固定通知模板**：Root 在系统设置 → 运营 → Fixed notice templates 维护固定系统通知的中文和英文（`GET /api/adty/admin/notice-templates`，PAT `option:read`；`PUT /api/adty/admin/notice-templates/:key`，PAT `option:write`）。四段正文都不能空，中英文占位符必须一致，否则拒绝保存。没有自定义行时，发送仍用内置模板。发出的固定通知中文在前、英文在后。非 Root 不能保存。
 
-**工单**：独立支持中心（`/support`；旧 `/profile#tickets` 锚点重定向至 `/support`）可创建、回复和上传图片。附件只收图片，校验类型、大小和像素，并去掉 JPEG/PNG 的附加元数据。图片先用原登录身份申请绑定本人、工单和图片的五分钟凭据，再由统一 API 客户端携带身份和凭据读取；不把凭据写进链接、Cookie 或浏览器持久存储。每次读取仍实时核对工单权限，审计写入失败不返回文件。客服内部备注不出现在客户接口。客服角色不增加调额、提现或 Key 权限。被移除的员工即使持有未到期凭据也不能再打开旧附件。预览关闭后释放本地图片地址。充值记录可带订单号提交工单，不带完整 Key。
+**工单**：独立支持中心（`/support`；旧 `/profile#tickets` 锚点重定向至 `/support`）可创建、回复和上传图片。客户主动从聊天转工单才进入 `/support#new-ticket`。访客经登录或注册、必要的 OTP 验证后回到同一目标。取消 OTP 返回登录页，保留目标。认证成功后个人新建表单只打开一次，随后清除锚点；不自动建单或复制聊天文字、图片及关联信息。
+
+个人充值、兑换记录和个人流水关联的工单只对本人及授权客服可见，团队业务关联团队共享工单，请求记录按请求发生时的付款方确定范围。个人、团队和不同业务记录的草稿与图片分开保存。分站客户可选择「向平台投诉」，在个人工单内跟踪处理结果。投诉保留原站点编号，由平台专办，不进入站长和员工的列表、通知或角标。站长使用个人范围或重放幂等请求也不能取得投诉、消息或图片。关站移交不重置平台投诉的经办人。
+
+附件只收图片，校验类型、大小和像素，并去掉 JPEG/PNG 的附加元数据。图片先用原登录身份申请绑定本人、工单和图片的五分钟凭据，再由统一 API 客户端携带身份和凭据读取；不把凭据写进链接、Cookie 或浏览器持久存储。每次读取仍实时核对工单权限，审计写入失败不返回文件。客服内部备注不出现在客户接口。客服角色不增加调额、提现或 Key 权限。被移除的员工即使持有未到期凭据也不能再打开旧附件。预览关闭后释放本地图片地址。充值记录可带订单号提交工单，不带完整 Key。
 
 **翻译**：正式动态译文由 Root 配置。相同内容复用；旧任务晚返回不能覆盖新版本；人工修改不被普通重试覆盖。失败时保留中文并标明英文未就绪。不扣客户或团队余额，不用客户 Key，不把翻译请求发回本站中转。Root 在系统设置 → 运维 → System translation 配置：平台模型或独立接口（OpenAI Chat Completions / Anthropic Messages，https 地址和密钥），模型、备用模型、超时、并发（`>= 1`）、单次字符上限（`1–2500`）、每日调用次数（`>= 1`）、备用模型重试次数（`0–2`）和是否启用。表单从已保存的配置读出来，保存只改动过的项；保存和「测试连接」各要一次重新验证。页面显示今天（`Asia/Shanghai`，北京时间 00:00 切日）的调用次数、失败次数和平均耗时。
 

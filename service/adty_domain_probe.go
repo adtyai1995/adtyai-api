@@ -3,13 +3,14 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 )
 
 // Resolve and validate at dial time; redirects are not followed and the normal
@@ -95,7 +96,10 @@ type AdtyDomainProbeIdentity struct {
 func AdtyDomainProbeForHost(host string) (*AdtyDomainProbeIdentity, error) {
 	var row model.AdtySiteDomain
 	err := model.DB.Model(&model.AdtySiteDomain{}).Joins("JOIN adty_sites ON adty_sites.id = adty_site_domains.site_id").
-		Where("adty_site_domains.hostname = ? AND desired_state = ? AND adty_site_domains.status IN ? AND adty_sites.status IN ?", host, "serve", []string{"pending", "active"}, []string{"active", "closing", "paused"}).First(&row).Error
+		Where("adty_site_domains.hostname = ? AND adty_sites.status IN ?", AdtyNormalizeHost(host), []string{"active", "closing", "paused"}).
+		Where("(desired_state = ? AND adty_site_domains.status IN ?) OR (desired_state = ? AND adty_site_domains.status = ?)",
+			"serve", []string{model.AdtySiteDomainPending, model.AdtySiteDomainActive}, "", model.AdtySiteDomainActive).
+		First(&row).Error
 	if err != nil {
 		return nil, err
 	}

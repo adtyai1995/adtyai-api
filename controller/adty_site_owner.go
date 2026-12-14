@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -127,14 +128,10 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	if !ok {
 		return
 	}
-	current := *site
-	site = &current
-	prices, version, groups, err := service.LoadAdtyOwnerPricing(site)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	d, _ := service.AdtySiteCostFactor(site)
+	writeAdtyOwnerSite(c, site, nil)
+}
+
+func adtyOwnerSiteSettings(site *model.AdtySite) (gin.H, error) {
 	// 站长编辑用的原始品牌字段（站名没填时为空，不像 AdtyBrandFor 那样回退成子域名）。
 	var brand service.AdtySiteBrandInput
 	if strings.TrimSpace(site.Brand) != "" {
@@ -142,32 +139,63 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	}
 	brand.ThemeColor = ""
 	brand.Tagline = ""
-	legalDocs, err := service.AdtySiteLegalForWithError(site)
+	settings := gin.H{
+		"id": site.Id, "status": site.Status, "brand": brand,
+		"home_page_content": site.HomePageContent, "seo_index": site.SeoIndex,
+	}
+	docs, err := service.AdtySiteLegalForWithError(site)
+	if err == nil {
+		settings["legal_docs"] = docs
+	}
+	return settings, err
+}
+
+func writeAdtyOwnerSite(c *gin.Context, site, committed *model.AdtySite) {
+	readFailed := func(status int, err error) {
+		if committed == nil {
+			common.ApiErrorStatus(c, status, err)
+			return
+		}
+		// Never invent prices, domains or a pricing version. The editor can
+		// acknowledge the submitted fields and retry only the full GET.
+		saved, _ := adtyOwnerSiteSettings(committed)
+		saved["refresh_required"] = true
+		common.ApiSuccess(c, saved)
+	}
+	// LoadAdtyOwnerPricing refreshes this exact site and owner in its read snapshot.
+	current := *site
+	site = &current
+	prices, version, groups, err := service.LoadAdtyOwnerPricing(site)
+	if err != nil {
+		readFailed(http.StatusOK, err)
+		return
+	}
+	settings, err := adtyOwnerSiteSettings(site)
 	if err != nil {
 		common.SysError(common.LogText("failed to load legal docs for site %d: %s", site.Id, err.Error()))
-		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Site legal documents are temporarily unavailable"))
+		readFailed(http.StatusServiceUnavailable, common.NewMessage("Site legal documents are temporarily unavailable"))
 		return
 	}
 	domains, err := service.ListAdtySiteDomainsBySiteID(site.Id)
 	if err != nil {
-		common.ApiError(c, err)
+		readFailed(http.StatusOK, err)
 		return
 	}
+	d, _ := service.AdtySiteCostFactor(site)
 	cfg := adty_setting.GetResellerSetting()
 	resp := gin.H{
-		"id": site.Id, "status": site.Status, "subdomain": site.Subdomain, "root_domain": site.RootDomain,
+		"subdomain": site.Subdomain, "root_domain": site.RootDomain,
 		"host": service.AdtySiteDisplayHost(site), "base_url": service.AdtySiteBaseURL(site), "public_base_url": service.AdtySitePublicBaseURL(site), "api_base_url": service.AdtySiteAPIBaseURL(site),
 		"cost_factor":           d.String(),
 		"custom_domain_enabled": cfg.CustomDomainEnabled,
-		"sender_domain_enabled": false, "brand": brand, "home_page_content": site.HomePageContent,
-		"legal_docs":         legalDocs,
-		"bonus_methods":      service.AdtySiteBonusMethods(site),
-		"auth_config":        service.AdtySiteAuthConfigFor(site),
-		"mail_configured":    service.EnsureAdtySiteMailConfigured(site) == nil,
-		"seo_index":          site.SeoIndex,
-		"close_requested_at": site.CloseRequestedAt, "close_execute_at": site.CloseExecuteAt,
+		"sender_domain_enabled": false,
+		"bonus_methods":         service.AdtySiteBonusMethods(site),
+		"auth_config":           service.AdtySiteAuthConfigFor(site),
+		"mail_configured":       service.EnsureAdtySiteMailConfigured(site) == nil,
+		"close_requested_at":    site.CloseRequestedAt, "close_execute_at": site.CloseExecuteAt,
 		"prices": prices, "pricing_version": version, "pricing_groups": groups, "domains": domains, "visibility": service.AdtySiteVisibility(site),
 	}
+	maps.Copy(resp, settings)
 	resp["edge_mainland_enabled"] = cfg.EdgeMainlandEnabled
 	if cfg.CustomDomainEnabled {
 		resp["domain_automation_enabled"] = cfg.DomainAutomationEnabled
@@ -204,34 +232,32 @@ func PutAdtyOwnerSite(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Brand           map[string]string        `json:"brand"`
-		ExpectedBrand   map[string]string        `json:"expected_brand"`
-		SeoIndex        *bool                    `json:"seo_index"`
-		HomePageContent *string                  `json:"home_page_content"`
-		LegalDocs       *model.AdtySiteLegalDocs `json:"legal_docs"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+	if _, archived := c.GetQuery("archived_site_id"); archived {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if (body.Brand != nil || body.SeoIndex != nil || body.HomePageContent != nil || body.LegalDocs != nil) && site.Status == model.AdtySiteStatusClosing {
-		common.ApiError(c, service.ErrAdtySiteClosing)
+	var body struct {
+		service.AdtyOwnerSitePatch
+		ArchivedSiteID common.RawMessage `json:"archived_site_id"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &body); err != nil || body.ArchivedSiteID != nil {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if body.Brand != nil || body.SeoIndex != nil || body.HomePageContent != nil {
-		if err := service.SaveAdtyBrandPatch(site.Id, c.GetInt("id"), body.Brand, body.ExpectedBrand, body.SeoIndex, body.HomePageContent); err != nil {
+	var saved *model.AdtySite
+	if body.Brand != nil || body.SeoIndex != nil || body.HomePageContent != nil || body.LegalDocs != nil {
+		if site.Status == model.AdtySiteStatusClosing {
+			common.ApiError(c, service.ErrAdtySiteClosing)
+			return
+		}
+		var err error
+		saved, err = service.SaveAdtyOwnerSitePatchWithSnapshot(site.Id, c.GetInt("id"), body.AdtyOwnerSitePatch)
+		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
 	}
-	if body.LegalDocs != nil {
-		if err := service.SaveAdtySiteLegal(site.Id, c.GetInt("id"), *body.LegalDocs); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	}
-	GetAdtyOwnerSite(c)
+	writeAdtyOwnerSite(c, site, saved)
 }
 
 // GetAdtyOwnerStats 是经营数据：GET /api/adty/site/stats?from&to（日期 2006-01-02）。

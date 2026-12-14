@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2, ShieldCheck } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -33,6 +40,7 @@ import type {
   VerificationInput,
   VerificationMethod,
 } from '@/lib/secure-verification-types'
+import { useAdtyUiStore } from '@/stores/adty-ui-store'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { requestSecurityEmailCode } from '../api'
@@ -56,6 +64,10 @@ export function SecureVerificationDialog(props: SecureVerificationDialogProps) {
   const inputId = useId()
   const isRoot = useAuthStore((s) => s.auth.user?.role) === ROLE.SUPER_ADMIN
   const state = props.state
+  const verifyingIdentity = state.phase !== 'idle'
+  useLayoutEffect(() => {
+    if (verifyingIdentity) return useAdtyUiStore.getState().beginVerification()
+  }, [verifyingIdentity])
   if (state.phase === 'idle') return null
   const ready =
     state.phase === 'ready' || state.phase === 'verifying' ? state : null

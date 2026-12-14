@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useAdtyUiStore } from '@/stores/adty-ui-store'
@@ -54,8 +54,12 @@ describe('Tawk widget URL validation and on-demand locale hook', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     window.fetch = originalFetch
     siteDataRef.current = { tawk_property_id: '', tawk_widget_id: '' }
+    useAdtyUiStore.getState().setPaymentDialogOpen(false)
+    delete window.Tawk_API
+    delete window.$_Tawk
   })
 
   it('strictly validates https://va.tawk.to/v1/widget-settings URLs', () => {
@@ -161,5 +165,82 @@ describe('Tawk widget URL validation and on-demand locale hook', () => {
     first.unmount()
     expect(window.Tawk_API.onLoad).toBe(originalOnLoad)
     delete window.Tawk_API
+  })
+
+  it('shows the direct-chat fallback when the SDK never signals ready on the first load or retry', () => {
+    vi.useFakeTimers()
+    siteDataRef.current = {
+      tawk_property_id: 'site_A',
+      tawk_widget_id: 'widget_B',
+    }
+    const view = render(<TawkWidget pathname='/' />)
+    const firstScript = document.querySelector(
+      '#adty-tawk-script'
+    ) as HTMLScriptElement
+
+    act(() => vi.advanceTimersByTime(15_000))
+    expect(view.getByRole('alert').textContent).toBe(
+      'Live chat is unavailable right now.'
+    )
+    expect(
+      view.getByRole('link', { name: 'Live chat' }).getAttribute('href')
+    ).toBe('https://tawk.to/chat/site_A/widget_B')
+
+    const oldReady = window.Tawk_API?.onLoad
+    fireEvent.click(view.getByRole('button', { name: 'Try again' }))
+    const retryScript = document.querySelector(
+      '#adty-tawk-script'
+    ) as HTMLScriptElement
+    expect(retryScript).not.toBe(firstScript)
+    act(() => vi.advanceTimersByTime(15_000))
+    expect(view.getByRole('alert')).toBeTruthy()
+    expect(
+      view.getByRole('link', { name: 'Live chat' }).getAttribute('href')
+    ).toBe('https://tawk.to/chat/site_A/widget_B')
+    act(() => {
+      oldReady?.()
+    })
+    expect(view.getByRole('alert')).toBeTruthy()
+    act(() => {
+      window.Tawk_API?.onLoad?.()
+    })
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.queryByRole('link')).toBeNull()
+  })
+
+  it('shows a site-specific fallback and one explicit retry after the public embed fails', () => {
+    siteDataRef.current = {
+      tawk_property_id: 'site_A',
+      tawk_widget_id: 'widget_B',
+    }
+    const view = render(<TawkWidget pathname='/' />)
+    const failedScript = document.querySelector(
+      '#adty-tawk-script'
+    ) as HTMLScriptElement
+
+    act(() => failedScript.dispatchEvent(new Event('error')))
+    expect(view.getByRole('alert').textContent).toBe(
+      'Live chat is unavailable right now.'
+    )
+    expect(view.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(
+      view.getByRole('link', { name: 'Live chat' }).getAttribute('href')
+    ).toBe('https://tawk.to/chat/site_A/widget_B')
+    expect(view.queryByRole('link', { name: 'Support' })).toBeNull()
+
+    act(() => useAdtyUiStore.getState().setPaymentDialogOpen(true))
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.queryByRole('link', { name: 'Live chat' })).toBeNull()
+    act(() => useAdtyUiStore.getState().setPaymentDialogOpen(false))
+    expect(view.getByRole('link', { name: 'Live chat' })).toBeTruthy()
+
+    fireEvent.click(view.getByRole('button', { name: 'Try again' }))
+    const retriedScript = document.querySelector(
+      '#adty-tawk-script'
+    ) as HTMLScriptElement
+    expect(retriedScript).not.toBe(failedScript)
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.getByRole('status').textContent).toBe('Connecting to support…')
+    expect(view.getByRole('link', { name: 'Live chat' })).toBeTruthy()
   })
 })

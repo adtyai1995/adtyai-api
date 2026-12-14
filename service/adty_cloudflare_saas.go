@@ -93,7 +93,7 @@ func adtyHostUnder(host, domain string) bool {
 // example.co.uk 这种多段后缀的根域名也拒绝），不能是 root_domains、cname_target、主站域名下的。
 func normalizeCustomDomain(raw string) (string, error) {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
-	if host == "" || len(host) > 253 || adty_setting.IsReservedOrPlaceholderDomain(host) || adtyCustomDomainIsApex(host) {
+	if host == "" || len(host) > 253 || IsAdtyChatHost(host) || adty_setting.IsReservedOrPlaceholderDomain(host) || adtyCustomDomainIsApex(host) {
 		return "", ErrAdtyCustomDomainInvalid
 	}
 	for _, label := range strings.Split(host, ".") {
@@ -386,6 +386,9 @@ func AddAdtySiteDomainWithRole(ctx context.Context, ownerUserId int, rawHost, ro
 		if lockedSite.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteNotFound
 		}
+		if err := checkCustomHostReservationsTx(tx, host); err != nil {
+			return err
+		}
 		var existing model.AdtySiteDomain
 		result := tx.Where("hostname = ?", host).Limit(1).Find(&existing)
 		if result.Error != nil {
@@ -502,6 +505,9 @@ func AddAdtySiteDomainPair(ctx context.Context, ownerUserId int, rawSiteHost, ra
 			return ErrAdtySiteNotFound
 		}
 
+		if err := checkCustomHostReservationsTx(tx, siteHost, apiHost); err != nil {
+			return err
+		}
 		type pairItem struct {
 			host       string
 			role       string

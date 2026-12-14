@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 export type SystemOption = {
   key: string
   value: string
@@ -124,6 +125,8 @@ export type SiteSettings = {
   'adty_site_setting.support_email': string
   'adty_site_setting.telegram_url': string
   'adty_site_setting.support_hours': string
+  'adty_site_setting.chat_provider': string
+  'adty_site_setting.salesmartly_project': string
   'adty_site_setting.tawk_property_id': string
   'adty_site_setting.tawk_widget_id': string
   'adty_site_setting.wallet_notice': string

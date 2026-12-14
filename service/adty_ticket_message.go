@@ -88,6 +88,22 @@ func sanitizeAdtyTicketImageBounded(ctx context.Context, data []byte, policy mod
 	return sanitizeAdtyTicketImage(data, policy)
 }
 
+// The limit applies to the whole ticket. Expose only available capacity, not
+// the identities, metadata or storage keys of another workspace's attachments.
+func ticketImageCapacity(db *gorm.DB, ticketID int64, policy model.AdtyTicketPolicy) (AdtyTicketImageCapacity, error) {
+	var usage struct{ Files, Bytes int }
+	err := db.Model(&model.AdtyTicketImage{}).
+		Where("ticket_id = ? AND COALESCE(delete_pending,false)=false", ticketID).
+		Select("COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes").Scan(&usage).Error
+	if err != nil {
+		return AdtyTicketImageCapacity{}, err
+	}
+	return AdtyTicketImageCapacity{
+		RemainingCount: max(0, policy.MaxCount-usage.Files),
+		RemainingBytes: max(0, policy.MaxTotal-usage.Bytes),
+	}, nil
+}
+
 func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, visibility string, data []byte, opts AdtyTicketImageAttachOptions, workspace ...string) (*model.AdtyTicketImage, error) {
 	key := strings.TrimSpace(opts.IdempotencyKey)
 	if visibility != model.AdtyTicketVisibilityPublic && visibility != model.AdtyTicketVisibilityNote {
@@ -133,12 +149,12 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		if preTicket.Status == model.AdtyTicketClosed || preTicket.Status == model.AdtyTicketResolved {
 			return nil, ErrAdtyTicketInvalid
 		}
-		var preCount int64
-		if err := model.DB.Model(&model.AdtyTicketImage{}).Where("ticket_id = ? AND COALESCE(delete_pending,false)=false", preTicket.Id).Count(&preCount).Error; err != nil {
+		capacity, err := ticketImageCapacity(model.DB, preTicket.Id, policy)
+		if err != nil {
 			return nil, err
 		}
-		if int(preCount) >= policy.MaxCount {
-			return nil, ErrAdtyTicketImage
+		if capacity.RemainingCount == 0 {
+			return nil, common.NewMessage("Image count exceeds the limit ({{limit}})", map[string]any{"limit": policy.MaxCount})
 		}
 	}
 
@@ -203,19 +219,15 @@ func AttachAdtyTicketImageWithOptions(userId int, ticketId, messageID int64, vis
 		if ticket.Status == model.AdtyTicketClosed || ticket.Status == model.AdtyTicketResolved {
 			return ErrAdtyTicketInvalid
 		}
-		var count int64
-		var total int64
-		if err := tx.Model(&model.AdtyTicketImage{}).Where("ticket_id = ? AND COALESCE(delete_pending,false)=false", ticket.Id).Count(&count).Error; err != nil {
+		capacity, err := ticketImageCapacity(tx, ticket.Id, policy)
+		if err != nil {
 			return err
 		}
-		if int(count) >= policy.MaxCount {
-			return ErrAdtyTicketImage
+		if capacity.RemainingCount == 0 {
+			return common.NewMessage("Image count exceeds the limit ({{limit}})", map[string]any{"limit": policy.MaxCount})
 		}
-		if err := tx.Model(&model.AdtyTicketImage{}).Where("ticket_id = ? AND COALESCE(delete_pending,false)=false", ticket.Id).Select("COALESCE(SUM(size),0)").Scan(&total).Error; err != nil {
-			return err
-		}
-		if int(total)+len(stripped) > policy.MaxTotal {
-			return ErrAdtyTicketImage
+		if len(stripped) > capacity.RemainingBytes {
+			return common.NewMessage("Total image size exceeds the limit")
 		}
 		uploaderRole := "customer"
 		if actor.isHandling() {
@@ -586,7 +598,7 @@ func writeAdtyTicketMessage(userId int, ticketId int64, body, idempotency, visib
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
-		if err := reserveTicketTranslationTx(tx, row, ticket.SiteId); err != nil {
+		if err := reserveTicketTranslationTx(tx, row, ticket.HandlingSite()); err != nil {
 			return err
 		}
 		action := "reply"

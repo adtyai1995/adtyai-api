@@ -19,17 +19,36 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  chatSnapshot,
+  normalizeChatForSave,
+} from '@/components/settings/live-chat'
+import { LiveChatFields } from '@/components/settings/live-chat-fields'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { useBrandChat } from '@/features/reseller/shared/use-brand-chat'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
+import { getServerErrorStatus } from '@/lib/server-error-message'
+import type { ChatSettings } from '@/lib/site-types'
 
 import { SettingsPageFormActions } from '../components/settings-page-context'
+import { getOptionValue, useSystemOptions } from '../hooks/use-system-options'
 import { useBatchUpdateOptions } from '../hooks/use-update-option'
-import type { AdtySiteDefaults } from './adty-site-defaults'
+import type { UpdateOptionRequest } from '../types'
+import {
+  ADTY_CHAT_OPTION,
+  ADTY_SITE_OPTION_DEFAULTS,
+  toAdtySiteDefaults,
+  type AdtySiteDefaults,
+} from './adty-site-defaults'
+import { SiteChatConflict } from './site-chat-conflict'
 
-type TextField = keyof AdtySiteDefaults
+type TextField = Exclude<
+  keyof AdtySiteDefaults,
+  keyof ChatSettings | 'chatVersion'
+>
 
 const WALLET_NOTICE_MAX_LENGTH = 2000
 
@@ -42,13 +61,9 @@ const TEXT_FIELDS: Array<{
   { field: 'support_email', kind: 'email' },
   { field: 'telegram_url', kind: 'url' },
   { field: 'support_hours', kind: 'text' },
-  { field: 'tawk_property_id', kind: 'text' },
-  { field: 'tawk_widget_id', kind: 'text' },
   { field: 'voucher_purchase_url', kind: 'url', fullWidth: true },
   { field: 'wallet_notice', kind: 'textarea', fullWidth: true },
 ]
-
-const TAWK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -59,22 +74,27 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-function toDrafts(values: AdtySiteDefaults): Record<TextField, string> {
-  const drafts = {} as Record<TextField, string>
-  for (const item of TEXT_FIELDS) drafts[item.field] = values[item.field]
-  return drafts
-}
-
 /** Public site settings (adty task 8.3): API address, support contacts, live chat, wallet notice, voucher link. */
 export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
   const { t } = useTranslation()
   const { updateBatch, isPending } = useBatchUpdateOptions()
+  const { refetch } = useSystemOptions()
   const savedRef = useRef(props.defaultValues)
   const [saved, setSaved] = useState(props.defaultValues)
-  const [drafts, setDrafts] = useState(() => toDrafts(props.defaultValues))
+  const [drafts, setDrafts] = useState(props.defaultValues)
   const [showErrors, setShowErrors] = useState(false)
 
-  // Reset drafts when the server-provided saved values change.
+  const chat = useBrandChat(saved)
+  const [draftVersion, setDraftVersion] = useState(saved.chatVersion)
+  const [refresh, setRefresh] = useState<'loading' | 'failed' | 'ready'>()
+  const conflict =
+    chat.dirty &&
+    (refresh !== undefined ||
+      draftVersion !== saved.chatVersion ||
+      chat.conflicts.length > 0)
+  const chatBlocked = conflict || chat.invalid
+
+  // Text fields refresh independently. Chat is one versioned document.
   const savedKey = JSON.stringify(props.defaultValues)
   useEffect(() => {
     const next: AdtySiteDefaults = JSON.parse(savedKey)
@@ -84,7 +104,7 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     setDrafts((current) => {
       const updated = { ...current }
       for (const item of TEXT_FIELDS) {
-        if (current[item.field].trim() === prevSaved[item.field]) {
+        if (current[item.field].trim() === prevSaved[item.field].trim()) {
           updated[item.field] = next[item.field]
         }
       }
@@ -98,8 +118,6 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     support_email: t('Support email'),
     telegram_url: t('Telegram link'),
     support_hours: t('Support hours'),
-    tawk_property_id: t('Tawk.to property ID'),
-    tawk_widget_id: t('Tawk.to widget ID'),
     voucher_purchase_url: t('Voucher Purchase Link'),
     wallet_notice: t('Wallet Notice'),
   }
@@ -110,7 +128,6 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     support_hours: t(
       'Published in public site metadata for support hours (e.g. 09:00–22:00 UTC+8).'
     ),
-    tawk_widget_id: t('Live chat appears when both Tawk.to IDs are set.'),
     voucher_purchase_url: t(
       'External link where users can buy recharge vouchers (must start with http:// or https://).'
     ),
@@ -119,11 +136,12 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     ),
   }
 
-  const values = {} as Record<TextField, string>
+  const textUpdates: UpdateOptionRequest[] = []
   const errors: Partial<Record<TextField, string>> = {}
   for (const item of TEXT_FIELDS) {
     const value = drafts[item.field].trim()
-    values[item.field] = value
+    if (value === saved[item.field].trim()) continue
+    textUpdates.push({ key: `adty_site_setting.${item.field}`, value })
     if (value === '') continue
     if (item.kind === 'url' && !isHttpUrl(value)) {
       errors[item.field] = t(
@@ -134,14 +152,6 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
       errors[item.field] = t('Enter a valid email address')
     }
     if (
-      (item.field === 'tawk_property_id' || item.field === 'tawk_widget_id') &&
-      !TAWK_ID_PATTERN.test(value)
-    ) {
-      errors[item.field] = t(
-        'Tawk.to IDs may only contain letters, digits, hyphens and underscores (up to 64 characters).'
-      )
-    }
-    if (
       item.field === 'wallet_notice' &&
       [...value].length > WALLET_NOTICE_MAX_LENGTH
     ) {
@@ -149,41 +159,77 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
     }
   }
 
-  const isDirty = TEXT_FIELDS.some(
-    (item) => values[item.field] !== saved[item.field]
-  )
+  const isDirty = chat.dirty || textUpdates.length > 0
   useDraftNavigation(isDirty)
 
+  async function refreshChat() {
+    setRefresh('loading')
+    const result = await refetch()
+    if (!result.isSuccess) {
+      setRefresh('failed')
+      return
+    }
+    const latest = toAdtySiteDefaults(
+      getOptionValue(result.data.data, ADTY_SITE_OPTION_DEFAULTS)
+    )
+    savedRef.current = {
+      ...savedRef.current,
+      ...chatSnapshot(latest),
+      chatVersion: latest.chatVersion,
+    }
+    setSaved(savedRef.current)
+    setRefresh('ready')
+  }
+
   const save = async () => {
+    if (isPending || chatBlocked) return
     if (Object.keys(errors).length > 0) {
       setShowErrors(true)
       return
     }
-    const currentSaved = savedRef.current
-    const entries: Array<{ key: string; value: string }> = []
-    for (const item of TEXT_FIELDS) {
-      if (values[item.field] !== currentSaved[item.field]) {
-        entries.push({
-          key: `adty_site_setting.${item.field}`,
-          value: values[item.field],
-        })
-      }
+    const entries = [...textUpdates]
+    const submittedChat = normalizeChatForSave(chat.value)
+    if (chat.dirty) {
+      entries.push({
+        key: ADTY_CHAT_OPTION,
+        value: JSON.stringify(submittedChat),
+        expected_version: draftVersion,
+      })
     }
-    await updateBatch(entries, {
-      onItemSaved: (entry) => {
-        const field = entry.key.replace('adty_site_setting.', '') as TextField
-        savedRef.current = {
-          ...savedRef.current,
-          [field]: String(entry.value),
+    const result = await updateBatch(entries, {
+      onItemSaved: (entry, response) => {
+        if (entry.key === ADTY_CHAT_OPTION) {
+          savedRef.current = {
+            ...savedRef.current,
+            ...submittedChat,
+            chatVersion: response.version ?? '',
+          }
+          chat.reset()
+        } else {
+          const field = entry.key.replace('adty_site_setting.', '') as TextField
+          savedRef.current = {
+            ...savedRef.current,
+            [field]: String(entry.value),
+          }
         }
         setSaved(savedRef.current)
       },
     })
+    if (
+      result.failedKey === ADTY_CHAT_OPTION &&
+      getServerErrorStatus(result.error) === 409
+    ) {
+      await refreshChat()
+    }
   }
 
   return (
     <SettingsSection title={t('ADTY AI Site')}>
-      <SettingsPageFormActions onSave={save} isSaving={isPending} />
+      <SettingsPageFormActions
+        onSave={save}
+        isSaving={isPending}
+        isSaveDisabled={!isDirty || chatBlocked}
+      />
       <div className='grid max-w-3xl gap-5 sm:grid-cols-2'>
         {TEXT_FIELDS.map((item) => {
           const error = showErrors ? errors[item.field] : undefined
@@ -245,6 +291,34 @@ export function AdtySiteSection(props: { defaultValues: AdtySiteDefaults }) {
             </div>
           )
         })}
+        <div className='border-t pt-5 sm:col-span-2'>
+          <LiveChatFields
+            value={chat.value}
+            validation={chat.validation}
+            disabled={isPending || refresh === 'loading'}
+            onChange={(patch) => {
+              if (!chat.dirty) {
+                setDraftVersion(saved.chatVersion)
+                setRefresh(undefined)
+              }
+              chat.onChange(patch)
+            }}
+          />
+          {conflict && !isPending && (
+            <SiteChatConflict
+              server={saved}
+              fields={chat.conflicts}
+              refresh={refresh}
+              onRetry={refreshChat}
+              onUseServer={chat.reset}
+              onKeepChanges={() => {
+                setDraftVersion(saved.chatVersion)
+                setRefresh(undefined)
+                chat.keepChanges()
+              }}
+            />
+          )}
+        </div>
       </div>
     </SettingsSection>
   )

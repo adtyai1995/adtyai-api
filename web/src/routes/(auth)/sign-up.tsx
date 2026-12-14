@@ -18,20 +18,22 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
+import { authRedirectSearch } from '@/features/auth/lib/auth-redirect'
 import { SignUp } from '@/features/auth/sign-up'
 import { resolveAuthentication } from '@/lib/auth-session'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/(auth)/sign-up')({
   component: SignUp,
-  beforeLoad: async () => {
+  validateSearch: authRedirectSearch,
+  beforeLoad: async ({ search }) => {
     await resolveAuthentication()
 
     const { auth } = useAuthStore.getState()
 
     // 如果已经有用户信息和访问令牌，说明已登录，注册页对其无意义，跳转到 dashboard
     if (auth.user && auth.accessToken) {
-      throw redirect({ to: '/dashboard' })
+      throw redirect({ href: search.redirect ?? '/dashboard', replace: true })
     }
   },
 })

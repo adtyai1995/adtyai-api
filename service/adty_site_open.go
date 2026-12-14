@@ -308,7 +308,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 				return nil, "", false, err
 			}
 			candidate := "s" + n.Text(36)
-			if _, err := AdtyNormalizeSubdomain(candidate); err != nil {
+			if _, err := AdtyNormalizeSubdomain(candidate); err != nil || IsAdtyChatHost(candidate+"."+root) {
 				continue
 			}
 			var count int64
@@ -938,6 +938,9 @@ func ReviewAdtySiteApplicationWithAudit(siteId, adminId int, approve bool, costF
 		updates := map[string]any{"review_note": truncateText(note, 1000)}
 		action := "reject"
 		if approve {
+			if err := validateAdtyPlatformHostsTx(tx, &site); err != nil {
+				return err
+			}
 			action = "approve"
 			updates["status"] = model.AdtySiteStatusActive
 			if costFactor != nil {

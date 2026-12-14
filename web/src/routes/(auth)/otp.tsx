@@ -18,8 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
 
+import { authRedirectSearch } from '@/features/auth/lib/auth-redirect'
 import { Otp } from '@/features/auth/otp'
 
 export const Route = createFileRoute('/(auth)/otp')({
   component: Otp,
+  validateSearch: authRedirectSearch,
 })

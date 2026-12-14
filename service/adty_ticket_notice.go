@@ -248,6 +248,7 @@ func SyncAdtyTicketEventNotices() (int, error) {
 func transferSiteTicketsToMainTx(tx *gorm.DB, siteID int) error {
 	var tickets []model.AdtyTicket
 	pending := tx.Where("kind <> ? AND site_id=? AND (handling_site_id IS NULL OR handling_site_id=0)", model.AdtyTicketKindSiteReport, siteID).
+		Where("COALESCE(type, '') <> ?", adtyTicketTypeComplaint).
 		Where("NOT EXISTS (SELECT 1 FROM adty_ticket_messages e WHERE e.ticket_id=adty_tickets.id AND e.message_type='system_event' AND e.action='site_handoff')")
 	if err := model.AdtyLockForUpdate(pending).Order("id").Find(&tickets).Error; err != nil {
 		return err

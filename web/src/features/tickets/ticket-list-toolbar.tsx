@@ -29,6 +29,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { ChatAction } from '@/lib/chat/chat-action'
 import { cn } from '@/lib/utils'
 
 import {
@@ -46,6 +47,7 @@ export function TicketListToolbar(props: {
   scope: TicketScope
   canViewTeam: boolean
   canManage: boolean
+  allowComplaint: boolean
   showPolicyButton: boolean
   pending: boolean
   isFetching: boolean
@@ -59,6 +61,7 @@ export function TicketListToolbar(props: {
   hasActiveFilters: boolean
   onScopeChange: (scope: 'personal' | 'team') => void
   onOpenCreate: () => void
+  onOpenComplaint: () => void
   onOpenPolicy: () => void
   onExport: () => void
   onRefresh: () => void
@@ -86,28 +89,44 @@ export function TicketListToolbar(props: {
               {t('Ticket list')}
             </h2>
           </div>
-          {!props.isAdminView && props.canViewTeam && (
-            <div className='bg-muted inline-flex items-center rounded-full p-0.5'>
-              {(['personal', 'team'] as const).map((value) => (
-                <button
-                  key={value}
-                  type='button'
-                  className={cn(
-                    'rounded-full px-3 py-1 text-xs font-medium transition-colors',
-                    props.scope === value
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                  onClick={() => props.onScopeChange(value)}
-                >
-                  {value === 'personal' ? t('My tickets') : t('Team tickets')}
-                </button>
-              ))}
-            </div>
-          )}
+          {!props.isAdminView &&
+            (props.canViewTeam || props.scope === 'team') && (
+              <div className='bg-muted inline-flex items-center rounded-full p-0.5'>
+                {(['personal', 'team'] as const).map((value) => (
+                  <Button
+                    key={value}
+                    type='button'
+                    size='sm'
+                    variant='ghost'
+                    aria-pressed={props.scope === value}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-medium transition-colors',
+                      props.scope === value
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                    onClick={() => props.onScopeChange(value)}
+                  >
+                    {value === 'personal' ? t('My tickets') : t('Team tickets')}
+                  </Button>
+                ))}
+              </div>
+            )}
         </div>
 
         <div className='flex flex-wrap items-center gap-2'>
+          {!props.isAdminView && <ChatAction />}
+          {!props.isAdminView && props.allowComplaint && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8 rounded-full px-3.5'
+              onClick={props.onOpenComplaint}
+            >
+              {t('Report this site to the platform')}
+            </Button>
+          )}
           {!props.isAdminView && (
             <Button
               type='button'
@@ -212,11 +231,15 @@ export function TicketListToolbar(props: {
             onChange={(event) => props.onTypeFilterChange(event.target.value)}
           >
             <NativeSelectOption value=''>{t('All types')}</NativeSelectOption>
-            {Object.entries(TICKET_TYPES).map(([value, label]) => (
-              <NativeSelectOption key={value} value={value}>
-                {t(label)}
-              </NativeSelectOption>
-            ))}
+            {Object.entries(TICKET_TYPES)
+              .filter(
+                ([value]) => value !== 'complaint' || props.scope === 'platform'
+              )
+              .map(([value, label]) => (
+                <NativeSelectOption key={value} value={value}>
+                  {t(label)}
+                </NativeSelectOption>
+              ))}
           </NativeSelect>
           <Input
             aria-label={t('Assignee ID')}

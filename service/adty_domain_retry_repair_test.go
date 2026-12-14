@@ -236,7 +236,7 @@ func TestAdtyAdminRetryRepairsDeletedAliDNSAndQueuesMissingEdgeCert(t *testing.T
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Managed DNS record is missing or changed")
 
-	// 2) Explicit super-admin retry repairs missing AliDNS CNAMEs, creates CF hostname via 1413 fallback,
+	// 2) Explicit super-admin retry repairs the default CNAME, creates CF hostname via 1413 fallback,
 	//    writes CF verification TXT, and queues missing *.adtyai-fz.top edge cert issuance.
 	res, err := RetryAdtyDomainAutomationNow(context.Background(), siteDom.Id)
 	require.NoError(t, err)
@@ -265,7 +265,7 @@ func TestAdtyAdminRetryRepairsDeletedAliDNSAndQueuesMissingEdgeCert(t *testing.T
 	}
 	aliStore.mu.Unlock()
 	assert.True(t, gotDefault, "default CNAME should be recreated")
-	assert.True(t, gotInternal, "internal CNAME should be recreated")
+	assert.False(t, gotInternal, "admin repair must not send a pending domain to the Edge allowlist")
 	assert.True(t, gotTXT, "Cloudflare verification TXT should be created")
 
 	// 3) Once wildcard edge cert is ready and well within validity, retry does NOT re-queue edge cert issuance.
@@ -295,10 +295,10 @@ func TestAdtyAdminRetryAdoptsUnrecordedCFHostnameRecreates404AndFixesDriftedCNAM
 	}
 
 	var (
-		mu             sync.Mutex
-		cfHostnames    = map[string]string{"cf-preexisting-api": "api-s1.adtyai-fz.top"}
-		nextCFID       = 1
-		createCalled   = 0
+		mu           sync.Mutex
+		cfHostnames  = map[string]string{"cf-preexisting-api": "api-s1.adtyai-fz.top"}
+		nextCFID     = 1
+		createCalled = 0
 	)
 	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()

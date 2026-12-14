@@ -28,6 +28,7 @@ import { isValidOptionalHttpsUrl } from '@/features/reseller/admin/lib/sites'
 import { logout } from '@/lib/api'
 import { refreshAuthentication } from '@/lib/auth-session'
 import { api } from '@/lib/http-client'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
 const { createdClients } = vi.hoisted(() => ({
@@ -164,6 +165,27 @@ describe('Round 9 Batch C regressions', () => {
     expect(refreshSpy).toHaveBeenCalledTimes(1)
     expect(useAuthStore.getState().auth.user).toBeNull()
     expect(useAuthStore.getState().auth.session).toBeNull()
+  })
+
+  it('reports a temporary refresh outage rather than revoking ticket access', async () => {
+    useAuthStore.getState().auth.setBundle(makeBundle(1, 'alice', 'sid-a'))
+    for (const client of createdClients) {
+      client.defaults.adapter = async (config) => {
+        const status = client === api ? 401 : 503
+        throw new AxiosError('Unavailable', undefined, config, undefined, {
+          config,
+          status,
+          statusText: '',
+          headers: {},
+          data: { success: false },
+        })
+      }
+    }
+    const error = await api
+      .get('/api/adty/tickets')
+      .catch((cause: unknown) => cause)
+    expect(getServerErrorStatus(error)).toBe(503)
+    expect(useAuthStore.getState().auth.session?.sid).toBe('sid-a')
   })
 
   it('http-client 401 retry never replays account A request under account B refreshed session (R9-P1-10)', async () => {

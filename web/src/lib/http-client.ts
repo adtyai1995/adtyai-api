@@ -184,6 +184,10 @@ api.interceptors.response.use(
         const initialUserId = config.authUserId ?? currentAuth.user?.id
         const initialSid = config.authSessionId ?? currentAuth.session?.sid
         const outcome = await refreshAuthentication()
+        if (outcome.kind === 'transient_error') {
+          // The original 401 says the token expired, not that access was revoked.
+          throw new Error(t('Request failed'), { cause: outcome.error })
+        }
         if (outcome.kind === 'authenticated') {
           const sameIdentity =
             !initialUserId ||

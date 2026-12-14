@@ -16,17 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { MessageCircle } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { LoaderCircle, MessageCircle, RefreshCw } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { useAdtySite } from '@/lib/adty-site'
-import { isHomePath } from '@/lib/home-langs'
+import { isTawkId } from '@/lib/chat/config'
+import { reloadDocument } from '@/lib/reload-document'
 import { cn } from '@/lib/utils'
-import { useAdtyUiStore } from '@/stores/adty-ui-store'
+import { isChatPaused, useAdtyUiStore } from '@/stores/adty-ui-store'
 import { useAuthStore } from '@/stores/auth-store'
 
+import {
+  isTawkAllowedPublicPathname,
+  hasTawkContextLoaded,
+  TAWK_SCRIPT_ID,
+} from './tawk-context'
 import {
   installTawkSettingsLocaleHook,
   officialTawkLocale,
@@ -49,81 +55,37 @@ declare global {
   }
 }
 
-const TAWK_SCRIPT_ID = 'adty-tawk-script'
-
-// tawk.to property and widget ids are plain tokens; anything else is a typo or
-// an injection attempt and must not reach the script URL.
-const TAWK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
-
-const TAWK_PUBLIC_EXACT_PATHS = new Set([
-  '/pricing',
-  '/affiliate',
-  '/partner',
-  '/privacy-policy',
-  '/user-agreement',
-  '/docs',
-])
-
-const TAWK_PUBLIC_PATH_PREFIXES = ['/pricing/', '/docs/']
-
-function isTawkAllowedPublicPathname(pathname: string): boolean {
-  const normalized = (pathname.replace(/\/+$/, '') || '/').toLowerCase()
-  if (isHomePath(normalized)) return true
-  if (TAWK_PUBLIC_EXACT_PATHS.has(normalized)) return true
-  return TAWK_PUBLIC_PATH_PREFIXES.some((prefix) =>
-    normalized.startsWith(prefix)
-  )
-}
-
-function hasTawkContextLoaded(loadedInWidget: boolean): boolean {
-  if (loadedInWidget) return true
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return false
-  }
-  if (document.documentElement.dataset.adtyTawkLoaded === '1') {
-    return true
-  }
-  if (
-    document.querySelector(
-      `#${TAWK_SCRIPT_ID}, script[src*="embed.tawk.to"]`
-    ) !== null
-  ) {
-    return true
-  }
-  return Boolean(window.Tawk_API || window.$_Tawk)
-}
+const TAWK_READY_TIMEOUT_MS = 15_000
 
 function officialEmbedSrc(propertyId: string, widgetId: string): string {
   return `https://embed.tawk.to/${encodeURIComponent(propertyId)}/${encodeURIComponent(widgetId)}`
 }
 
 // The direct chat opens in its own document on sign-in and console pages.
-export function TawkChatLink() {
+export function TawkChatLink({ inline = false }: { inline?: boolean } = {}) {
   const site = useAdtySite()
   const { t } = useTranslation()
-  const paymentOpen = useAdtyUiStore((state) => state.paymentDialogOpen)
+  const paymentOpen = useAdtyUiStore(isChatPaused)
   const property = site.data?.tawk_property_id?.trim() ?? ''
   const widget = site.data?.tawk_widget_id?.trim() ?? ''
-  if (
-    paymentOpen ||
-    !TAWK_ID_PATTERN.test(property) ||
-    !TAWK_ID_PATTERN.test(widget)
-  ) {
+  if (paymentOpen || !isTawkId(property) || !isTawkId(widget)) {
     return null
   }
 
   return (
     <a
       className={cn(
-        buttonVariants(),
-        'fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 h-11 rounded-full px-4 shadow-md'
+        buttonVariants(inline ? { variant: 'outline', size: 'sm' } : {}),
+        inline
+          ? 'h-8 rounded-full px-3.5'
+          : 'fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 h-11 rounded-full px-4 shadow-md'
       )}
       href={`https://tawk.to/chat/${property}/${widget}`}
       target='_blank'
       rel='noopener noreferrer'
     >
       <MessageCircle aria-hidden='true' />
-      {t('Support')}
+      {inline ? t('Live chat') : t('Support')}
     </a>
   )
 }
@@ -133,7 +95,7 @@ type WrappedTawkOnLoad = (() => void) & {
   __adtyOriginal?: () => void
 }
 
-function bindPaymentDialogOnLoad(): () => void {
+function bindPaymentDialogOnLoad(onLoad?: () => void): () => void {
   const tawk: TawkApi = window.Tawk_API ?? {}
   const currentOnLoad = tawk.onLoad as WrappedTawkOnLoad | undefined
   const originalOnLoad = currentOnLoad?.__adtyWrapped
@@ -141,8 +103,9 @@ function bindPaymentDialogOnLoad(): () => void {
     : currentOnLoad
   const wrappedOnLoad: WrappedTawkOnLoad = () => {
     originalOnLoad?.()
+    onLoad?.()
     // A payment dialog may have opened before the widget finished loading.
-    if (useAdtyUiStore.getState().paymentDialogOpen) {
+    if (isChatPaused(useAdtyUiStore.getState())) {
       window.Tawk_API?.hideWidget?.()
     }
   }
@@ -186,7 +149,7 @@ function teardownTawkEmbed() {
  */
 export function TawkWidget(props: { pathname?: string } = {}) {
   const site = useAdtySite()
-  const { i18n } = useTranslation()
+  const { t, i18n } = useTranslation()
   const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
   // Never fall back to main-site Tawk IDs when a subsite has none configured;
   // only the IDs returned for the active site host are accepted.
@@ -196,6 +159,11 @@ export function TawkWidget(props: { pathname?: string } = {}) {
   const localeRef = useRef<OfficialTawkLocale>(tawkLocale)
   localeRef.current = tawkLocale
   const tawkLoadedRef = useRef(false)
+  const [loadState, setLoadState] = useState<
+    'idle' | 'loading' | 'ready' | 'failed'
+  >('idle')
+  const [retryCount, setRetryCount] = useState(0)
+  const paymentOpen = useAdtyUiStore(isChatPaused)
 
   const currentPathname =
     props.pathname ??
@@ -203,8 +171,7 @@ export function TawkWidget(props: { pathname?: string } = {}) {
   const canLoadOnRoute =
     !isAuthenticated && isTawkAllowedPublicPathname(currentPathname)
 
-  const hasValidTawkIds =
-    TAWK_ID_PATTERN.test(propertyId) && TAWK_ID_PATTERN.test(widgetId)
+  const hasValidTawkIds = isTawkId(propertyId) && isTawkId(widgetId)
   const shouldLoadTawk = canLoadOnRoute && hasValidTawkIds
 
   useEffect(() => {
@@ -214,10 +181,30 @@ export function TawkWidget(props: { pathname?: string } = {}) {
 
   useEffect(() => {
     if (!shouldLoadTawk) {
+      setLoadState('idle')
       teardownTawkEmbed()
       return
     }
+    let active = true
+    let settled = false
+    let readyTimeout: number | undefined
+    const fail = () => {
+      if (!active || settled) return
+      settled = true
+      if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
+      setLoadState('failed')
+    }
+    const waitForReady = () => {
+      // A slow SDK can still become usable. Only a script error is final.
+      readyTimeout = window.setTimeout(() => {
+        if (active && !settled) setLoadState('failed')
+      }, TAWK_READY_TIMEOUT_MS)
+    }
+    setLoadState('loading')
     const src = officialEmbedSrc(propertyId, widgetId)
+    if (retryCount > 0 && document.querySelector(`#${TAWK_SCRIPT_ID}`)) {
+      teardownTawkEmbed()
+    }
     const existing = document.querySelector(`#${TAWK_SCRIPT_ID}`)
     if (
       existing instanceof HTMLScriptElement &&
@@ -226,31 +213,61 @@ export function TawkWidget(props: { pathname?: string } = {}) {
     ) {
       tawkLoadedRef.current = true
       document.documentElement.dataset.adtyTawkLoaded = '1'
-      return
+      const restoreOnLoad = bindPaymentDialogOnLoad(() => {
+        if (!active || settled) return
+        settled = true
+        if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
+        existing.dataset.adtyTawkReady = 'true'
+        setLoadState('ready')
+      })
+      const handleError = () => fail()
+      existing.addEventListener('error', handleError, { once: true })
+      if (existing.dataset.adtyTawkReady === 'true') {
+        settled = true
+        setLoadState('ready')
+      } else {
+        waitForReady()
+      }
+      return () => {
+        active = false
+        if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
+        existing.removeEventListener('error', handleError)
+        restoreOnLoad()
+      }
     }
     if (existing) {
       teardownTawkEmbed()
     }
 
-    const restoreOnLoad = bindPaymentDialogOnLoad()
+    const script = document.createElement('script')
+    const restoreOnLoad = bindPaymentDialogOnLoad(() => {
+      if (!active || settled) return
+      settled = true
+      if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
+      script.dataset.adtyTawkReady = 'true'
+      setLoadState('ready')
+    })
     window.Tawk_LoadStart = new Date()
 
-    const script = document.createElement('script')
     script.id = TAWK_SCRIPT_ID
     script.async = true
     script.src = src
     script.charset = 'UTF-8'
     script.setAttribute('crossorigin', '*')
     script.dataset.tawkLocale = tawkLocale
+    script.addEventListener('error', fail, { once: true })
+    waitForReady()
     document.body.appendChild(script)
     tawkLoadedRef.current = true
     document.documentElement.dataset.adtyTawkLoaded = '1'
 
     return () => {
+      active = false
+      if (readyTimeout !== undefined) window.clearTimeout(readyTimeout)
       restoreOnLoad()
       teardownTawkEmbed()
     }
-  }, [shouldLoadTawk, propertyId, widgetId, tawkLocale])
+  }, [shouldLoadTawk, propertyId, widgetId, tawkLocale, retryCount])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -303,13 +320,26 @@ export function TawkWidget(props: { pathname?: string } = {}) {
         return
       }
       teardownTawkEmbed()
-      window.location.assign(window.location.href)
+      reloadDocument()
+    }
+
+    const handlePageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted || !tawkLoadedRef.current) return
+      window.Tawk_API?.hideWidget?.()
+      teardownTawkEmbed()
+    }
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && tawkLoadedRef.current) reloadDocument()
     }
 
     document.addEventListener('click', handleDocumentClick, true)
+    window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener('pageshow', handlePageShow)
     window.addEventListener('popstate', handlePopState)
     return () => {
       document.removeEventListener('click', handleDocumentClick, true)
+      window.removeEventListener('pagehide', handlePageHide)
+      window.removeEventListener('pageshow', handlePageShow)
       window.removeEventListener('popstate', handlePopState)
     }
   }, [])
@@ -317,9 +347,9 @@ export function TawkWidget(props: { pathname?: string } = {}) {
   useEffect(
     () =>
       useAdtyUiStore.subscribe((state, previousState) => {
-        if (state.paymentDialogOpen === previousState.paymentDialogOpen) return
+        if (isChatPaused(state) === isChatPaused(previousState)) return
         // Before the widget loads these are undefined; onLoad catches up.
-        if (state.paymentDialogOpen) {
+        if (isChatPaused(state)) {
           window.Tawk_API?.hideWidget?.()
         } else {
           window.Tawk_API?.showWidget?.()
@@ -327,6 +357,47 @@ export function TawkWidget(props: { pathname?: string } = {}) {
       }),
     []
   )
+
+  if (!shouldLoadTawk || paymentOpen) return null
+  if (loadState === 'failed') {
+    return (
+      <div className='bg-background text-foreground fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 flex max-w-[min(24rem,calc(100vw-2rem))] flex-col gap-3 rounded-xl border p-4 shadow-xl'>
+        <p role='alert' className='text-sm'>
+          {t('Live chat is unavailable right now.')}
+        </p>
+        <div className='flex flex-wrap gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              setLoadState('loading')
+              setRetryCount((count) => count + 1)
+            }}
+          >
+            <RefreshCw aria-hidden='true' />
+            {t('Try again')}
+          </Button>
+          <TawkChatLink inline />
+        </div>
+      </div>
+    )
+  }
+
+  if (retryCount > 0 && loadState === 'loading') {
+    return (
+      <div className='bg-background text-foreground fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 flex max-w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 rounded-xl border p-3 shadow-xl'>
+        <div role='status' className='flex items-center gap-2 text-sm'>
+          <LoaderCircle
+            className='size-4 motion-safe:animate-spin'
+            aria-hidden='true'
+          />
+          {t('Connecting to support…')}
+        </div>
+        <TawkChatLink inline />
+      </div>
+    )
+  }
 
   return null
 }

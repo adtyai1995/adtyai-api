@@ -21,13 +21,16 @@ import i18next from 'i18next'
 import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 
+import { normalizeChatForSave } from '@/components/settings/live-chat'
 import { siteAdminKeys } from '@/features/reseller/admin/api'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
-import { adtySiteQueryKey } from '@/lib/adty-site'
+import { adtySiteQueryKey, type AdtySite } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import type { SecurityProof } from '@/lib/secure-verification-types'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { CHAT_FIELDS } from '@/lib/site-types'
 import { STATUS_STORAGE_KEY } from '@/lib/status-query'
+import { subsiteDocument } from '@/lib/subsite-document'
 
 import { updateSystemOption } from '../api'
 import {
@@ -36,6 +39,7 @@ import {
   isSecurityVerificationCancelledError,
   SecurityVerificationCancelledError,
 } from '../lib/security-boundary-options'
+import { ADTY_CHAT_OPTION } from '../site/adty-site-defaults'
 import type {
   SystemOption,
   SystemOptionsResponse,
@@ -113,6 +117,7 @@ const STATUS_RELATED_KEYS = new Set([
   'DataExportDefaultTime',
   'ServerAddress',
   'adty_site_setting.api_base_url',
+  ADTY_CHAT_OPTION,
   'adty_bepusdt.enabled',
   'adty_bepusdt.base_url',
   'adty_bepusdt.secret',
@@ -178,15 +183,48 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
         throw error
       }
     },
-    onSuccess: (response, variables) => {
+    onSuccess: async (response, variables) => {
+      // An older GET must not roll back the value or its version after a save.
       const stringValue = String(variables.value)
+      const chat =
+        variables.key === ADTY_CHAT_OPTION
+          ? normalizeChatForSave(JSON.parse(stringValue))
+          : undefined
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ['system-options'] }),
+        chat && queryClient.cancelQueries({ queryKey: adtySiteQueryKey }),
+      ])
+      if (chat) {
+        queryClient.setQueryData<AdtySite | null>(adtySiteQueryKey, (site) => {
+          // A null seed or a confirmed removal is not a main-site document.
+          if (!site) return undefined
+          const main =
+            site.site_id === 0 ||
+            (site.site_id === undefined && !subsiteDocument())
+          return main ? { ...site, ...chat } : undefined
+        })
+      }
       setAuthQueryData<SystemOptionsResponse>(
         queryClient,
         ['system-options'],
         (current) => {
           if (!current || !Array.isArray(current.data)) return current
           let nextData = current.data
-          if (!isSensitiveOptionKey(variables.key)) {
+          if (chat) {
+            // GET exposes the four fields and their version as separate options.
+            nextData = upsertSystemOption(
+              nextData,
+              'SiteChatVersion',
+              response.version ?? ''
+            )
+            for (const key of CHAT_FIELDS) {
+              nextData = upsertSystemOption(
+                nextData,
+                `adty_site_setting.${key}`,
+                chat[key]
+              )
+            }
+          } else if (!isSensitiveOptionKey(variables.key)) {
             nextData = upsertSystemOption(nextData, variables.key, stringValue)
           }
           if (variables.key === 'GroupRatio' && response.version) {

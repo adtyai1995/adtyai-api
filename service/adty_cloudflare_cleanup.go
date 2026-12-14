@@ -72,7 +72,7 @@ func RemoveAdtySiteDomainByAdminForActor(ctx context.Context, domainId, actorID,
 	return removeAdtySiteDomainForActor(ctx, &domain, actorID, actorRole, denyAdminTarget)
 }
 
-// removeAdtySiteDomain 从 Turnstile widget 和 Cloudflare 删掉，行改成 removed。
+// removeAdtySiteDomain 解绑域名；活跃域名先原子撤销服务并排入后台清理。
 func removeAdtySiteDomain(ctx context.Context, domain *model.AdtySiteDomain) error {
 	return removeAdtySiteDomainForActor(ctx, domain, 0, 0, false)
 }
@@ -125,15 +125,36 @@ func removeAdtySiteDomainForActor(ctx context.Context, domain *model.AdtySiteDom
 			done = true
 			return nil
 		}
+		if current.DesiredState == "removed" {
+			if current.AutomationState == "" {
+				if err := tx.Model(&current).Updates(map[string]any{
+					"automation_state": "queued",
+					"generation":       gorm.Expr("generation + 1"),
+					"next_run_at":      0,
+				}).Error; err != nil {
+					return err
+				}
+			}
+			done = true
+			return nil
+		}
+		if current.Status == model.AdtySiteDomainActive {
+			if err := tx.Model(&current).Updates(map[string]any{
+				"desired_state":    "removed",
+				"automation_state": "queued",
+				"generation":       gorm.Expr("generation + 1"),
+				"next_run_at":      0,
+			}).Error; err != nil {
+				return err
+			}
+			done = true
+			return nil
+		}
 		nowUnix := time.Now().Unix()
 		if current.LeaseUntil > nowUnix && current.LeaseToken != "" {
 			return common.NewMessage("Domain automation is in progress for this site; please try again shortly")
 		}
 		if current.AutomationState != "" {
-			if current.DesiredState == "removed" || current.Status == model.AdtySiteDomainRemoved {
-				done = true
-				return nil
-			}
 			if err := tx.Model(&current).Updates(map[string]any{"desired_state": "removed", "automation_state": "queued", "generation": gorm.Expr("generation + 1"), "next_run_at": 0}).Error; err != nil {
 				return err
 			}

@@ -60,16 +60,23 @@ export type SiteDomain = {
   created_at: number
 }
 
+export const CHAT_FIELDS = [
+  'chat_provider',
+  'salesmartly_project',
+  'tawk_property_id',
+  'tawk_widget_id',
+] as const
+
+export type ChatSettings = Record<(typeof CHAT_FIELDS)[number], string>
+
 /** Brand fields stored in site.brand JSON. */
-export type AdminSiteBrand = {
+export type AdminSiteBrand = Partial<ChatSettings> & {
   name?: string
   title?: string
   logo_url?: string
   favicon_url?: string
   notice?: string
   support_contact?: string
-  tawk_property_id?: string
-  tawk_widget_id?: string
   wallet_notice?: string
   voucher_purchase_url?: string
   docs_url?: string
@@ -82,8 +89,7 @@ const ADMIN_BRAND_KEYS: ReadonlyArray<keyof AdminSiteBrand> = [
   'favicon_url',
   'notice',
   'support_contact',
-  'tawk_property_id',
-  'tawk_widget_id',
+  ...CHAT_FIELDS,
   'wallet_notice',
   'voucher_purchase_url',
   'docs_url',

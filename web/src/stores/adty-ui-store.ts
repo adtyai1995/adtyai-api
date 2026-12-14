@@ -21,10 +21,22 @@ import { create } from 'zustand'
 type AdtyUiState = {
   /** True while a USDT or Alipay/WeChat payment dialog is open (hides the chat widget). */
   paymentDialogOpen: boolean
+  verificationDialogs: number
+  beginVerification: () => () => void
   setPaymentDialogOpen: (open: boolean) => void
 }
 
 export const useAdtyUiStore = create<AdtyUiState>()((set) => ({
   paymentDialogOpen: false,
+  verificationDialogs: 0,
+  beginVerification: () => {
+    set((state) => ({ verificationDialogs: state.verificationDialogs + 1 }))
+    return () =>
+      set((state) => ({ verificationDialogs: state.verificationDialogs - 1 }))
+  },
   setPaymentDialogOpen: (open) => set({ paymentDialogOpen: open }),
 }))
+
+export function isChatPaused(state: AdtyUiState) {
+  return state.paymentDialogOpen || state.verificationDialogs > 0
+}

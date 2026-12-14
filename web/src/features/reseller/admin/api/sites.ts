@@ -65,6 +65,7 @@ export async function getSiteStats(id: number): Promise<SiteStatsResponse> {
 
 export type AdminSiteDomain = {
   close_action?: 'removed' | 'redirect_only'
+  desired_state?: string
   role?: string
   managed_by?: string
   automation_state?: string
@@ -137,7 +138,10 @@ export type AdminSenderDomain = {
   status: string
 }
 
-export async function getSite(id: number): Promise<{
+export async function getSite(
+  id: number,
+  signal?: AbortSignal
+): Promise<{
   site: AdminSite
   audits: SiteAudit[]
   domains: AdminSiteDomain[]
@@ -150,7 +154,7 @@ export async function getSite(id: number): Promise<{
       domains: AdminSiteDomain[]
       sender_domains: AdminSenderDomain[]
     }>
-  >(`${BASE}/sites/${id}`)
+  >(`${BASE}/sites/${id}`, { signal, disableDuplicate: true })
   return requireServerSuccess(res.data).data
 }
 
@@ -228,6 +232,9 @@ export async function reviewSite(
   return requireServerSuccess(res.data).data
 }
 
+// Updates return the base site, without the additional fields of the detail view.
+type SiteUpdate = Omit<AdminSite, 'customers' | 'owner_username' | 'host'>
+
 export async function adjustSite(
   id: number,
   body: {
@@ -235,15 +242,16 @@ export async function adjustSite(
     visibility?: string
     allowed_groups?: string
     contact_info?: string
-    brand?: Partial<Record<keyof AdminSiteBrand, string>>
+    brand?: AdminSiteBrand
+    expected_brand?: AdminSiteBrand
     home_page_content?: string
     seo_index?: boolean
     clear?: Array<'cost_factor' | 'allowed_groups'>
     reason: string
   },
   proofToken?: string
-): Promise<AdminSite> {
-  const res = await api.put<ApiResponse<AdminSite>>(
+): Promise<SiteUpdate> {
+  const res = await api.put<ApiResponse<SiteUpdate>>(
     `${BASE}/sites/${id}`,
     body,
     proofToken ? securityProofConfig(proofToken) : undefined
@@ -255,8 +263,8 @@ export async function resumeSiteSettlement(
   id: number,
   body: { hold_code: string; reason: string },
   proofToken?: string
-): Promise<AdminSite> {
-  const res = await api.post<ApiResponse<AdminSite>>(
+): Promise<SiteUpdate> {
+  const res = await api.post<ApiResponse<SiteUpdate>>(
     `${BASE}/sites/${id}/settlement/resume`,
     body,
     proofToken ? securityProofConfig(proofToken) : undefined

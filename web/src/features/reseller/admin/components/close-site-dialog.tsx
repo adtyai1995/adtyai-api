@@ -31,6 +31,10 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import {
+  domainCleanupLabel,
+  isDomainCleanupPending,
+} from '@/features/reseller/shared/domain-helpers'
 import { formatShanghaiUnix } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -136,7 +140,11 @@ export function CloseSiteDialog(props: {
           reason: reason.trim(),
         },
         proof.proof_token
-      )
+      ).finally(() => {
+        // Scheduling commits before an immediate close checks its blockers.
+        // Even a failed PUT can leave the site in the notice period.
+        void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
+      })
     },
     onSuccess: (updated) => {
       if (!updated) return
@@ -145,13 +153,13 @@ export function CloseSiteDialog(props: {
           ? t('Site closed')
           : t('Site closing scheduled')
       )
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       props.onOpenChange(false)
     },
     onError: (err) => handleServerError(err),
   })
 
   const domainAction = (domain: AdminSiteDomain) => {
+    if (isDomainCleanupPending(domain)) return domainCleanupLabel(t, domain)
     if (domain.close_action === 'redirect_only') {
       return t('Redirect to main site')
     }

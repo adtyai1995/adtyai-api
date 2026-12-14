@@ -180,6 +180,7 @@ func AdjustAdtyAdminSite(c *gin.Context) {
 		AllowedGroups   *string           `json:"allowed_groups"`
 		ContactInfo     *string           `json:"contact_info"`
 		Brand           map[string]string `json:"brand"`
+		ExpectedBrand   map[string]string `json:"expected_brand"`
 		HomePageContent *string           `json:"home_page_content"`
 		SeoIndex        *bool             `json:"seo_index"`
 		Clear           []string          `json:"clear"`
@@ -214,6 +215,7 @@ func AdjustAdtyAdminSite(c *gin.Context) {
 		ClearAllowedGroups: slices.Contains(body.Clear, "allowed_groups"),
 		ContactInfo:        body.ContactInfo,
 		Brand:              body.Brand,
+		ExpectedBrand:      body.ExpectedBrand,
 		HomePageContent:    body.HomePageContent,
 		SeoIndex:           body.SeoIndex,
 		Reason:             body.Reason,

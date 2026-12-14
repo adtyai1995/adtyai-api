@@ -28,8 +28,8 @@ import type {
   UpdateOptionResponse,
 } from './types'
 
-export async function getSystemOptions() {
-  const res = await api.get<SystemOptionsResponse>('/api/option/')
+export async function getSystemOptions(signal?: AbortSignal) {
+  const res = await api.get<SystemOptionsResponse>('/api/option/', { signal })
   return res.data
 }
 

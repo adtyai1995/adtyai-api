@@ -941,5 +941,8 @@ func (actor adtyTicketActor) canRead(ticket model.AdtyTicket) bool {
 }
 
 func (actor adtyTicketActor) canReadOwnTicket(ticket model.AdtyTicket) bool {
+	if actor.OwnerTickets && ticket.Type == adtyTicketTypeComplaint && ticket.HandlingSite() == 0 {
+		return false
+	}
 	return ticket.UserId == actor.User.Id && (!ticket.TeamShared || (actor.TeamId > 0 && actor.TeamId == ticket.TeamId))
 }

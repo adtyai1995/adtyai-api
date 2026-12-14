@@ -263,8 +263,11 @@ func RecordOperationAuditLog(logUserId, actorRole int, content string, ip string
 }
 
 func RecordTopupLog(userId int, content *common.Message, callerIp string, paymentMethod string, callbackPaymentMethod string) {
+	recordTopupLog(userId, content, callerIp, paymentMethod, callbackPaymentMethod, NewLogOther())
+}
+
+func recordTopupLog(userId int, content *common.Message, callerIp, paymentMethod, callbackPaymentMethod string, other *LogOther) {
 	username, _ := GetUsernameById(userId, false)
-	other := NewLogOther()
 	other.MergeAdmin(map[string]any{
 		"server_ip":               common.GetIp(),
 		"node_name":               common.NodeName,

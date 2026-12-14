@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -32,7 +31,6 @@ import {
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import {
   CONTENT_LANG_LABELS,
@@ -43,7 +41,7 @@ import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import { STATUS_QUERY_KEY, STATUS_STORAGE_KEY } from '@/lib/status-query'
 
-import { saveOwnerSite, siteOwnerKeys } from '../api'
+import { saveOwnerSettings } from '../lib/site-settings-cache'
 import type { OwnerSite, SiteLegalDocs } from '../types'
 
 type LegalDocKey = keyof SiteLegalDocs
@@ -112,14 +110,16 @@ export function SiteLegalCard(props: { site: OwnerSite }) {
   }
 
   const save = useMutation({
-    mutationFn: () => saveOwnerSite({ legal_docs: normalizeLegalDocs(draft) }),
+    mutationFn: () =>
+      saveOwnerSettings(
+        queryClient,
+        { legal_docs: normalizeLegalDocs(draft) },
+        t
+      ),
     onSuccess: (updated) => {
-      setAuthQueryData(queryClient, siteOwnerKeys.site, updated)
       const nextSaved = normalizeLegalDocs(updated.legal_docs)
       previousSavedKey.current = serializeLegalDocs(nextSaved)
       setDraft(nextSaved)
-      toast.success(t('Saved successfully'))
-      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
       void queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: ['legal'] })

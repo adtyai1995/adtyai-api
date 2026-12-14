@@ -24,7 +24,10 @@ var (
 	adtyTicketImageDir            = func() string { return filepath.Join("uploads", "adty-ticket-images") }
 )
 
-const adtyTicketInitialUploadWindowSeconds int64 = 120
+const (
+	adtyTicketInitialUploadWindowSeconds int64 = 120
+	adtyTicketTypeComplaint                    = "complaint"
+)
 
 type AdtyTicketImageAttachOptions struct {
 	IdempotencyKey string
@@ -33,17 +36,18 @@ type AdtyTicketImageAttachOptions struct {
 }
 
 type AdtyTicketInput struct {
-	Audience     string `json:"audience"`
-	Type         string `json:"type"`
-	Title        string `json:"title"`
-	Body         string `json:"body"`
-	Priority     string `json:"priority"`
-	RelatedKind  string `json:"related_kind"`
-	RelatedRef   string `json:"related_ref"`
-	RelatedModel string `json:"related_model"`
-	RelatedGroup string `json:"related_group"`
-	RelatedError string `json:"related_error"`
-	Idempotency  string `json:"-"`
+	ExpectedTeamID *int64 `json:"expected_team_id,omitempty"`
+	Audience       string `json:"audience"`
+	Type           string `json:"type"`
+	Title          string `json:"title"`
+	Body           string `json:"body"`
+	Priority       string `json:"priority"`
+	RelatedKind    string `json:"related_kind"`
+	RelatedRef     string `json:"related_ref"`
+	RelatedModel   string `json:"related_model"`
+	RelatedGroup   string `json:"related_group"`
+	RelatedError   string `json:"related_error"`
+	Idempotency    string `json:"-"`
 }
 
 type AdtyTicketAssignee struct {
@@ -52,16 +56,22 @@ type AdtyTicketAssignee struct {
 	DisplayName string `json:"display_name"`
 }
 
+type AdtyTicketImageCapacity struct {
+	RemainingCount int `json:"remaining_count"`
+	RemainingBytes int `json:"remaining_bytes"`
+}
+
 type AdtyTicketDetail struct {
-	Actions    []string                  `json:"actions"`
-	Assignees  []AdtyTicketAssignee      `json:"assignees,omitempty"`
-	Ticket     model.AdtyTicket          `json:"ticket"`
-	Messages   []model.AdtyTicketMessage `json:"messages"`
-	Images     []model.AdtyTicketImage   `json:"images"`
-	Events     []model.AdtyTicketEvent   `json:"events"`
-	CanNote    bool                      `json:"can_note"`
-	CanManage  bool                      `json:"can_manage"`
-	CanControl bool                      `json:"can_control"`
+	ImageCapacity AdtyTicketImageCapacity   `json:"image_capacity"`
+	Actions       []string                  `json:"actions"`
+	Assignees     []AdtyTicketAssignee      `json:"assignees,omitempty"`
+	Ticket        model.AdtyTicket          `json:"ticket"`
+	Messages      []model.AdtyTicketMessage `json:"messages"`
+	Images        []model.AdtyTicketImage   `json:"images"`
+	Events        []model.AdtyTicketEvent   `json:"events"`
+	CanNote       bool                      `json:"can_note"`
+	CanManage     bool                      `json:"can_manage"`
+	CanControl    bool                      `json:"can_control"`
 }
 
 type AdtyTicketBadges struct {
@@ -77,6 +87,7 @@ type AdtyTicketBadges struct {
 }
 
 type AdtyTicketList struct {
+	TeamID      int64                  `json:"team_id,omitempty"`
 	Total       int64                  `json:"total"`
 	Page        int                    `json:"page"`
 	PageSize    int                    `json:"page_size"`
@@ -136,7 +147,7 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 		input.Type = "other"
 	}
 	switch input.Type {
-	case "billing", "api", "account", "other":
+	case "billing", "api", "account", "other", adtyTicketTypeComplaint:
 	default:
 		return nil, ErrAdtyTicketInvalid
 	}
@@ -153,6 +164,11 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 		return nil, ErrAdtyTicketInvalid
 	}
 	if input.Type == "account" && input.Audience == "team" {
+		return nil, ErrAdtyTicketInvalid
+	}
+	complaint := input.Type == adtyTicketTypeComplaint
+	if complaint && (input.Audience != "personal" || input.RelatedKind != "" || input.RelatedRef != "" ||
+		input.RelatedModel != "" || input.RelatedGroup != "" || input.RelatedError != "") {
 		return nil, ErrAdtyTicketInvalid
 	}
 	if strings.HasPrefix(input.RelatedKind, "team_") && input.Audience != "team" {
@@ -177,6 +193,11 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 			}
 			teamID = actor.TeamId
 		}
+		// A team can change while a customer writes a draft. New clients pin
+		// the audience from the list; legacy clients still resolve it here.
+		if input.ExpectedTeamID != nil && (teamID <= 0 || *input.ExpectedTeamID != teamID) {
+			return ErrAdtyTicketInvalid
+		}
 		dedupe := ticketCreateDedupe(-1, actor.User.Id, input.Idempotency)
 		if strings.TrimSpace(input.Idempotency) != "" {
 			var prior model.AdtyTicketMessage
@@ -198,6 +219,10 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 				if err := tx.First(&ticket, prior.TicketId).Error; err != nil {
 					return err
 				}
+				// An idempotent retry must keep the original attachment audience.
+				if complaint != (ticket.Type == adtyTicketTypeComplaint) || ticket.TeamId != teamID {
+					return ErrAdtyTicketInvalid
+				}
 				if prior.AuthorId != actor.User.Id || ticket.UserId != actor.User.Id || !actor.canReadOwnTicket(ticket) {
 					return ErrAdtyTicketForbidden
 				}
@@ -212,25 +237,27 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 			}
 		}
 
+		if complaint && (actor.User.Role != common.RoleCommonUser || actor.User.SiteId <= 0 || actor.OwnerTickets) {
+			return ErrAdtyTicketForbidden
+		}
+
 		// R7-33 & R8-18: Cap concurrent unresolved tickets (excluding both closed
 		// and customer-resolved terminal tickets) plus a rolling 24h creation cap
 		// so legitimate customers are not locked out while spam remains bounded.
-		var openTicketCount int64
+		// A site report records the reported customer in user_id, not its author.
+		var usage struct{ Open, Recent int64 }
 		if err := tx.Model(&model.AdtyTicket{}).
-			Where("user_id = ? AND status NOT IN ?", actor.User.Id, []string{model.AdtyTicketClosed, model.AdtyTicketResolved}).
-			Count(&openTicketCount).Error; err != nil {
+			Where("user_id = ? AND kind <> ?", actor.User.Id, model.AdtyTicketKindSiteReport).
+			Select(`COUNT(CASE WHEN status NOT IN ? THEN 1 END) AS open,
+				COUNT(CASE WHEN created_at >= ? THEN 1 END) AS recent`,
+				[]string{model.AdtyTicketClosed, model.AdtyTicketResolved}, time.Now().Add(-24*time.Hour).Unix()).
+			Scan(&usage).Error; err != nil {
 			return err
 		}
-		if openTicketCount >= 20 {
+		if usage.Open >= 20 {
 			return common.NewMessage("Too many open tickets; please wait for existing tickets to be resolved")
 		}
-		var recentTicketCount int64
-		if err := tx.Model(&model.AdtyTicket{}).
-			Where("user_id = ? AND created_at >= ?", actor.User.Id, time.Now().Add(-24*time.Hour).Unix()).
-			Count(&recentTicketCount).Error; err != nil {
-			return err
-		}
-		if recentTicketCount >= 20 {
+		if usage.Recent >= 20 {
 			return common.NewMessage("Too many tickets created in the last 24 hours; please try again later")
 		}
 
@@ -241,6 +268,10 @@ func CreateAdtyTicket(userId int, input AdtyTicketInput) (*model.AdtyTicket, err
 			RelatedModel: boundedTicketHint(input.RelatedModel, 80),
 			RelatedGroup: boundedTicketHint(input.RelatedGroup, 64),
 			RelatedError: boundedTicketHint(input.RelatedError, 64),
+		}
+		if complaint {
+			// Keep the originating site on this support case, but route it directly to main support.
+			ticket.HandlingSiteId = new(int)
 		}
 		if input.RelatedKind == "request" {
 			payer, err := ticketRequestSnapshot(tx, actor, input.RelatedRef, &ticket)
@@ -333,7 +364,7 @@ func SearchAdtyTicketPageWithFilter(userId int, filter AdtyTicketSearchFilter, b
 	}
 	if typ := strings.TrimSpace(filter.Type); typ != "" && typ != "all" {
 		switch typ {
-		case "billing", "api", "account", "other":
+		case "billing", "api", "account", "other", adtyTicketTypeComplaint:
 			query = query.Where("type = ?", typ)
 		default:
 			return nil, ErrAdtyTicketInvalid
@@ -405,7 +436,7 @@ func SearchAdtyTicketPageWithFilter(userId int, filter AdtyTicketSearchFilter, b
 		return nil, err
 	}
 	manages := actor.isHandling()
-	return &AdtyTicketList{Tickets: rows, Total: total, Page: page, PageSize: pageSize, ImagePolicy: adtyTicketPolicy(), CanViewTeam: actor.TeamId > 0, CanNote: manages, CanManage: manages, Badges: badges}, nil
+	return &AdtyTicketList{Tickets: rows, Total: total, Page: page, PageSize: pageSize, ImagePolicy: adtyTicketPolicy(), TeamID: actor.TeamId, CanViewTeam: actor.TeamId > 0, CanNote: manages, CanManage: manages, Badges: badges}, nil
 }
 
 func applyAdtyTicketStatusFilter(query *gorm.DB, rawStatus string) (*gorm.DB, error) {
@@ -519,6 +550,9 @@ func enrichAdtyTickets(db *gorm.DB, actor adtyTicketActor, tickets []model.AdtyT
 // row filter. A handler visiting the account page sees only their public case.
 func scopedAdtyTickets(tx *gorm.DB, actor adtyTicketActor) *gorm.DB {
 	query := tx.Model(&model.AdtyTicket{}).Where("kind <> ?", model.AdtyTicketKindSiteReport)
+	if actor.Scope == "personal" && actor.OwnerTickets {
+		query = query.Where("NOT (type = ? AND COALESCE(handling_site_id, site_id) = ?)", adtyTicketTypeComplaint, 0)
+	}
 	switch actor.Scope {
 	case "platform_main":
 		return query.Where("COALESCE(handling_site_id,site_id) = ?", 0)
@@ -675,6 +709,10 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 			m.TranslationStatus, m.English, m.HumanEdited = head.Status, head.English, head.HumanEdited
 		}
 	}
+	capacity, err := ticketImageCapacity(model.DB, ticket.Id, adtyTicketPolicy())
+	if err != nil {
+		return nil, err
+	}
 	images := []model.AdtyTicketImage{}
 	imageQuery := model.DB.Select("id", "object_id", "ticket_id", "message_id", "uploader_id", "uploader_role", "visibility", "mime", "size", "width", "height", "sha256", "created_at").
 		Where("ticket_id = ? AND COALESCE(delete_pending, false) = false", ticket.Id)
@@ -747,7 +785,7 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 		return nil, err
 	}
 	canControl := actor.isHandling() || isAdtyTicketCustomerController(actor, ticket)
-	return &AdtyTicketDetail{Actions: allowedTicketActions(actor, ticket, canReopen), Assignees: assignees, Ticket: ticket, Messages: messages, Images: images, Events: events, CanNote: actor.isHandling(), CanManage: actor.isHandling(), CanControl: canControl}, nil
+	return &AdtyTicketDetail{ImageCapacity: capacity, Actions: allowedTicketActions(actor, ticket, canReopen), Assignees: assignees, Ticket: ticket, Messages: messages, Images: images, Events: events, CanNote: actor.isHandling(), CanManage: actor.isHandling(), CanControl: canControl}, nil
 }
 
 func isAdtyTicketCustomerController(actor adtyTicketActor, ticket model.AdtyTicket) bool {

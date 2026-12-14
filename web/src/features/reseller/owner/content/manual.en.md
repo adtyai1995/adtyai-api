@@ -20,7 +20,7 @@
 After receiving your approval email or admin-provisioned owner account and default domains, complete these steps in order:
 
 1. **Enable Two-Factor Authentication (2FA)** (`Security & Access`): Bind a TOTP authenticator app and store recovery codes offline. Sensitive actions (pricing changes, recharge bonuses, basic auth, email configuration, domain deletion, voucher actions, withdrawals, customer password resets, and staff management) require step-up verification and **all prohibit PAT access** (interactive browser sessions only).
-2. **Configure Branding & Support** (`Site settings → Brand`): Set your site name, page title, announcement, wallet notice, support contact, upload PNG/JPEG/WebP Logo & Favicon (≤ 200 KB), and click **Save brand**. If using Tawk.to live chat, fill in both `property_id` and `widget_id`.
+2. **Configure Branding & Support** (`Site settings → Brand`): Set your site name, page title, announcement, wallet notice, support contact, upload PNG/JPEG/WebP Logo & Favicon (≤ 200 KB), and click **Save brand**. For live chat, complete the setup and checks in §3.18 before enabling it.
 3. **Bind Custom Dual Domains (Optional)** (`Site settings → Custom domains`): Prepare two **distinct subdomains** (such as `www.yourdomain.com` for the website and `api.yourdomain.com` for API requests—**apex/root domains are prohibited**), submit them together in the console **before** adding DNS records (to prevent pre-provisioning hijacking by another subsite), add the **2 default-line `CNAME` records** shown on each card at your DNS provider (no TXT needed for normal binding; a TXT record is only required when reclaiming a domain previously bound to another subsite), and click **Check DNS now** to verify immediately within 72 hours. If you want faster Mainland China homepage loading, optionally expand **Mainland China acceleration (optional)** on your custom website domain card, add the `_acme-challenge` CNAME, click **Check certificate**, and configure Step 2 once both the domain and edge certificate are ready.
 4. **Publish Legal Documents** (`Site settings → Multilingual legal pages`): Subsites **never inherit** the main site's legal documents. Fill in `zh-CN` and `en` versions of your User Agreement and Privacy Policy as needed; publishing a User Agreement or Privacy Policy automatically enables the sign-up consent checkbox and footer links.
 5. **Configure Outbound Email & Test** (`Email configuration`): Subsites do not use a platform default mail transport. Configure **Custom SMTP** or your own **Resend API**, click **Save**, and then send a test email to confirm delivery. Until configured, subsite operational emails return an error prompting configuration.
@@ -181,8 +181,9 @@ Displays your **Earnings Wallet (`earnings`)** and **Margin Wallet (`margin`)** 
 
 ### 3.15 Ticket Management
 
-- Handle subsite customer tickets with queue/status/priority/assignee filters, JSON export, public replies, internal staff notes, and assignment to owner or eligible staff.
+- Handle tickets assigned to your site with queue/status/priority/assignee filters, JSON export, public replies, internal staff notes, and assignment to owner or eligible staff.
 - Image attachments: ≤ 5 MB each, ≤ 6 per ticket, ≤ 20 MB total; API-key-like strings are automatically redacted.
+- Use personal tickets for personal orders and shared team tickets for team business. For usage disputes, the payer at the time of the request determines who can see the ticket. **Report this site to the platform** goes directly to platform support. Owners and subsite staff cannot view the complaint, messages or images and receive no notifications or badges.
 
 ### 3.16 Basic Authentication
 
@@ -204,7 +205,7 @@ Choose one of two mutually exclusive outbound mail modes (secrets are stored enc
 
 ### 3.18 Site Settings
 
-1. **Brand**: Name, website title, announcement, wallet notice, support contact, optional custom external docs URL (leave blank to use the built-in white-label `/docs/`), Tawk.to IDs, and Logo / Favicon (PNG/JPEG/WebP ≤ 200 KB; **click Save brand after uploading**).
+1. **Brand**: Name, website title, announcement, wallet notice, support contact, optional custom external docs URL (leave blank to use the built-in white-label `/docs/`), live chat provider and IDs, and Logo / Favicon (PNG/JPEG/WebP ≤ 200 KB; **click Save brand after uploading**).
 2. **Custom Homepage**: Supports Markdown, safely isolated HTML (Shadow DOM + DOMPurify), or **cross-origin `https://` URLs only** (both server validation on save and frontend checks before render reject `http://`, same-origin URLs, and any platform, main-site, subsite, or API domain to prevent same-origin escape). Valid cross-origin HTTPS landing pages keep the platform header above an `iframe` strictly restricted to `sandbox="allow-scripts allow-forms allow-popups"` and `referrerpolicy="no-referrer"` (never granting `allow-same-origin` or `allow-top-navigation*`), with an external-link fallback button whenever the target blocks framing via `frame-ancestors`; leave blank to restore the default homepage.
 3. **Multilingual Legal Pages**: Independent `en` and `zh-CN` User Agreement and Privacy Policy (never inherited from main site).
 4. **Custom Domains**:
@@ -216,12 +217,26 @@ Choose one of two mutually exclusive outbound mail modes (secrets are stored enc
 5. **Search Engine Indexing**: Toggle indexing for your website domain (API domain is always `noindex`).
 6. **Request Site Closure**: Submit a reason for platform review and scheduled notice period.
 
-#### Set up Tawk.to live chat
+#### Set up live chat
+
+Choose a provider under **Site settings → Brand**. Turning chat off keeps support tickets available. Switching providers retains both configurations. Your site never inherits another site’s chat settings. Before a rollback, ask the operator to check that the old version cannot re-enable chat using saved Tawk.to IDs. During the closure notice period, owners and administrators cannot change the provider or backup contact. Only Root can turn chat off in an emergency, with a reason and step-up verification.
+
+**Set up SaleSmartly**
+
+1. Ask the platform operator to allow your site to embed the dedicated chat page. Do not use the chat host as a website or API domain. Create a separate project for your site. Set up branding, Chinese and English greetings, and agent handoff. Allow customers to type right away and update your privacy notice.
+2. Find the file name starting with `project_` in the installation code. Copy only the ID without `.js`, for example `project_123_456_789`. Never paste a script or secret. On an isolated test site, select SaleSmartly, enter the ID and click **Save brand**. To save the ID for later, switch back to **Off** or Tawk.to before saving.
+3. Use the real project to send and receive text and images as a visitor and as a signed-in customer. **Keep the same browser data.** Leave a reply unread for customer A, sign out, then sign in as B. Repeat across tabs, with a new sign-in session, and when switching sites. Closing the window does not prove that the provider keeps chat histories separate. Do not go live if you have not verified isolation, messages fail, or another customer's history or unread count appears. If already live, turn chat off or switch back to your verified Tawk.to property and contact the platform operator.
+
+**Where customers can chat.** Visitors can chat even on the sign-in and sign-up pages. Signed-in customers, including team leaders, members and independent employees, also chat anonymously. Site owners, subsite staff and platform administrators do not see the launcher by default. Test with a customer account. Chat stays hidden during payment and step-up verification and on sensitive pages such as account security, OTP verification and password recovery or reset. The Support Center shows only an inline **Live chat** button in the list and ticket details. It opens the same conversation as the bottom-right button on other pages.
+
+**Order reviews and appeals.** The site does not send account, order or other business data to the plugin. Remind customers not to share passwords, verification codes or full API keys. Signed-in customers choose **Submit ticket** to open the form once in the Support Center. Visitors choose **Sign in to submit a ticket**. They can register first and return to the same form after signing in and completing any required OTP verification. Customers fill in and submit the form themselves. Chat text and images are not copied. If chat fails, customers can retry, use your backup contact or file a ticket.
+
+**Tawk.to**. Select Tawk.to under **Site settings → Brand**.
 
 1. In Tawk.to, select the property that should receive chats from your site's visitors. Open **Administration → Overview** and copy the **Property ID** beneath the property image. Paste it into **Tawk.to property ID** under **Site settings → Brand** in your site console.
 2. Open **Administration → Chat Widget** in Tawk.to and select your widget. Copy the **Widget ID** below **Widget Status** and paste it into **Tawk.to widget ID** in your site console.
 3. Check the **Direct Chat Link** on the same page. In `https://tawk.to/chat/PROPERTY_ID/WIDGET_ID?layout=modern`, the first segment after `/chat/` is the property ID and the second is the widget ID. Copy each ID separately, leaving out the question mark and everything after it.
-4. Confirm the widget status is **Active** and click **Save brand** in your site console. Open your site's home page in a private browser window and check that the chat launcher appears for visitors.
+4. Confirm the widget status is **Active** and click **Save brand** in your site console. Open your site's home page in a private browser window and check that the chat launcher appears for visitors. Tawk.to embeds the widget only on signed-out public pages. The sign-in and sign-up pages and eligible customer console pages use a direct chat link. In the Support Center, this link appears inline only.
 
 ### 3.19 Historical Site Accounts
 
@@ -274,7 +289,7 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
   2. **Closing Tail Flush & Negative-Offset Deduction from Margin**: Closure immediately flushes the final partial-hour ledger. Owners can withdraw available earnings under `Historical site accounts`. New spread credits from the final settlement become withdrawable 24 hours after posting. **If any unresolved negative earnings or partner-reward offset remains after the final flush, it is offset against available earnings first and any remaining shortfall is deducted directly from the subsite's margin wallet.**
   3. **One-Time Full Margin Withdrawal & Post-Closure Main-Site Payout Takeover**: Unfinished affiliate external withdrawals transfer to main-site referral finance for offline payout, permanently deducting the corresponding freeze from the former owner's wallet to reimburse the platform. Once transferred spread earnings mature and all cycle freezes, voucher freezes, pending reservations, post-closure payout freezes, unsettled transactions, and closing negative offsets **reach zero**, the owner may submit a **one-time full margin withdrawal** via USDT (reviewed and paid offline by Root with step-up verification).
   4. **Permanent Archive Mode & Self-Deletion**: After formal closure, the standalone owner signs in via the main site domain and remains **permanently in read-only archive management mode** with only the 5 allowlisted capabilities in `§3.19` (personal consumption, API keys, teams, and referrals remain permanently blocked). Once earnings, margin, and all open transactions are zeroed out and all custom domains are unbound, the archived owner may self-delete their account.
-  5. **Vouchers, Tickets & Domains**: Unredeemed `site_customer` vouchers carry over for migrated customers only; unused `site_margin` codes are canceled and released; open tickets transfer to the main site; custom website domains switch to redirect mode and API domains unbind automatically.
+  5. **Vouchers, Tickets & Domains**: Unredeemed `site_customer` vouchers carry over for migrated customers only; unused `site_margin` codes are canceled and released; open ordinary tickets transfer to the main site, while platform complaints keep their assigned agent; custom website domains switch to redirect mode and API domains unbind automatically.
 
 ---
 

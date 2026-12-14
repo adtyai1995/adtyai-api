@@ -16,14 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { chatDraft } from '@/components/settings/live-chat'
+import type { ChatSettings } from '@/lib/site-types'
+
+export const ADTY_CHAT_OPTION = 'adty_site_setting.chat'
+
 /** Saved values of adty_site_setting (setting/adty_setting/site.go). */
-export type AdtySiteDefaults = {
+export type AdtySiteDefaults = ChatSettings & {
+  chatVersion: string
   api_base_url: string
   support_email: string
   telegram_url: string
   support_hours: string
-  tawk_property_id: string
-  tawk_widget_id: string
   wallet_notice: string
   voucher_purchase_url: string
 }
@@ -34,10 +38,13 @@ export type AdtySiteDefaults = {
  * always empty.
  */
 export const ADTY_SITE_OPTION_DEFAULTS = {
+  SiteChatVersion: '',
   'adty_site_setting.api_base_url': '',
   'adty_site_setting.support_email': '',
   'adty_site_setting.telegram_url': '',
   'adty_site_setting.support_hours': '',
+  'adty_site_setting.chat_provider': '',
+  'adty_site_setting.salesmartly_project': '',
   'adty_site_setting.tawk_property_id': '6b0d72a2425b743d02ff24f0',
   'adty_site_setting.tawk_widget_id': '1k8m8firu',
   'adty_site_setting.wallet_notice': '',
@@ -50,12 +57,17 @@ export function toAdtySiteDefaults(
   settings: AdtySiteOptionSettings
 ): AdtySiteDefaults {
   return {
+    chatVersion: settings.SiteChatVersion,
     api_base_url: settings['adty_site_setting.api_base_url'],
     support_email: settings['adty_site_setting.support_email'],
     telegram_url: settings['adty_site_setting.telegram_url'],
     support_hours: settings['adty_site_setting.support_hours'],
-    tawk_property_id: settings['adty_site_setting.tawk_property_id'],
-    tawk_widget_id: settings['adty_site_setting.tawk_widget_id'],
+    ...chatDraft({
+      chat_provider: settings['adty_site_setting.chat_provider'],
+      salesmartly_project: settings['adty_site_setting.salesmartly_project'],
+      tawk_property_id: settings['adty_site_setting.tawk_property_id'],
+      tawk_widget_id: settings['adty_site_setting.tawk_widget_id'],
+    }),
     wallet_notice: settings['adty_site_setting.wallet_notice'],
     voucher_purchase_url: settings['adty_site_setting.voucher_purchase_url'],
   }

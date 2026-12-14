@@ -361,6 +361,9 @@ func PostSetup(c *gin.Context) {
 				return serverOptErr
 			}
 			if errors.Is(serverOptErr, gorm.ErrRecordNotFound) || service.AdtyIsDefaultServerAddressValue(existingServerOpt.Value) {
+				if err := service.ValidateAdtyChatDomainSeparation(initialServerAddress); err != nil {
+					return err
+				}
 				setupOptions["ServerAddress"] = initialServerAddress
 				persistedServerAddress = initialServerAddress
 			}
@@ -377,6 +380,10 @@ func PostSetup(c *gin.Context) {
 	})
 	if err != nil {
 		restoreMemory()
+		if errors.Is(err, service.ErrAdtyChatUnavailable) {
+			common.ApiError(c, err)
+			return
+		}
 		if errors.Is(err, errAlreadyInitialized) {
 			syncSetupStateFromDB()
 			common.ApiErrorT(c, "The system is already initialized")

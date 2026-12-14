@@ -19,10 +19,17 @@ For commercial licensing, please contact support@quantumnous.com
 import type { AuthUser } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
-const authLoopPaths = ['/sign-in', '/sign-up', '/otp', '/reset', '/user/reset']
+const authLoopPaths = [
+  '/sign-in',
+  '/sign-up',
+  '/otp',
+  '/forgot-password',
+  '/reset',
+  '/user/reset',
+]
 
 function isAuthLoopPath(pathname: string): boolean {
-  const normalized = pathname.replace(/\/+$/, '') || '/'
+  const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/'
   return authLoopPaths.some(
     (path) => normalized === path || normalized.startsWith(`${path}/`)
   )
@@ -88,4 +95,11 @@ export function sanitizeAuthRedirect(
   }
 
   return `${redirectURL.pathname}${redirectURL.search}${redirectURL.hash}`
+}
+
+export function authRedirectSearch(search: Record<string, unknown>): {
+  redirect?: string
+} {
+  const redirect = sanitizeAuthRedirect(search.redirect, window.location.origin)
+  return redirect ? { redirect } : {}
 }

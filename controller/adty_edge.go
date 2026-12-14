@@ -105,7 +105,8 @@ func GetAdtyEdgeManifest(c *gin.Context) {
 	now := time.Now()
 	manifest, version, notModified, err := service.BuildAdtyEdgeManifestIfModified(c.Request.Context(), now, c.GetHeader("If-None-Match"))
 	if err != nil {
-		common.ApiError(c, err)
+		common.SysError(common.LogText("build edge manifest failed: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
 		return
 	}
 	etag := `"` + version + `"`

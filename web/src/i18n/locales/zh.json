@@ -960,6 +960,13 @@
     "Enter the installation token provided by the server administrator.": "请输入服务器管理员提供的安装口令。",
     "The installation token is missing or invalid. Ask the server administrator.": "安装口令未填写或不正确，请联系服务器管理员。",
     "Unused holds are returned. Billable usage still settles; cancelling a per-image stream bills the requested image count.": "未用预扣会退回；已发生的应计费用照常结算，主动断开按张计费的生图流仍按请求张数结算。",
-    "{{network}} withdrawal fee: {{fee}} USDT": "{{network}} 提现手续费为 {{fee}} USDT"
+    "{{network}} withdrawal fee: {{fee}} USDT": "{{network}} 提现手续费为 {{fee}} USDT",
+    "Connecting to support…": "正在连接客服…",
+    "Live chat": "在线咨询",
+    "Sign in to submit a ticket": "登录后提交工单",
+    "Submit ticket": "提交工单",
+    "Live chat is unavailable right now.": "在线客服暂时无法连接。",
+    "Minimize chat": "收起聊天窗口",
+    "Try again": "重试"
   }
 }

@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -20,6 +23,7 @@ import (
 
 func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	t.Setenv("ADTY_EDGE_ALLOW_IPS", "")
 	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
 
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
@@ -145,6 +149,30 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 	assert.Contains(t, pullAfter.Nodes, "47.242.10.21")
 	assert.GreaterOrEqual(t, len(pullAfter.Nodes), 2)
 
+	t.Run("build failure is not a successful pull", func(t *testing.T) {
+		// Cancel the database query even though the supplied ETag is current.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		req := req304.Clone(ctx)
+		req.RemoteAddr = "127.0.0.1:41234"
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+		assert.Empty(t, rec.Header().Get("ETag"))
+		var body gin.H
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, gin.H{
+			"success":     false,
+			"message":     "Service temporarily unavailable",
+			"message_key": "Service temporarily unavailable",
+		}, body)
+		pull, err := service.GetAdtyEdgeManifestPullState()
+		require.NoError(t, err)
+		assert.Equal(t, pullAfter, pull)
+	})
+
 	recAllowed := httptest.NewRecorder()
 	reqAllowed := httptest.NewRequest(http.MethodGet, "/api/adty/internal/edge/manifest", nil)
 	reqAllowed.Host = "origin.adtyaicf.top"
@@ -224,6 +252,59 @@ func TestAdtyEdgeManifestEndpointAuthETagAndSiteContextBypass(t *testing.T) {
 			reqCF.Header.Set("CF-Ray", tc.cfRay)
 			engine.ServeHTTP(recCF, reqCF)
 			assert.Equal(t, http.StatusForbidden, recCF.Code)
+		})
+	}
+}
+
+func TestAdtyEdgeMainSiteSettingsUseLockedDomainOwnership(t *testing.T) {
+	db, root := setupWave2ControlPlaneTestDB(t)
+	cfg := config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting)
+	common.OptionMapRWMutex.Lock()
+	old, oldServer := *cfg, system_setting.ServerAddress
+	*cfg = adty_setting.DefaultResellerSetting()
+	system_setting.ServerAddress = "https://stale.business.net"
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		*cfg, system_setting.ServerAddress = old, oldServer
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, db.Create(&model.AdtySite{Id: 7, OwnerUserId: 42, Subdomain: "shop", RootDomain: "shops.net", Status: model.AdtySiteStatusActive}).Error)
+	require.NoError(t, db.Create(&model.AdtySiteDomain{SiteId: 7, Hostname: "pending.business.net", Role: model.AdtySiteDomainRoleSite, Status: model.AdtySiteDomainPending}).Error)
+
+	for _, tc := range []struct {
+		server, host string
+		wantOK       bool
+	}{
+		{"https://panel.business.net", "stale.business.net", false},
+		{"https://panel.business.net", "api.business.net", false},
+		{"https://pending.business.net", "pending.business.net", false},
+		{"https://shop.shops.net", "shop.shops.net", false},
+		{"https://api-s7-2.shops.net", "api-s7-2.shops.net", false},
+		{"https://PANEL.business.net.:8443", "Panel.Business.Net.", true},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			require.NoError(t, model.SaveOptionsTx(db, map[string]string{
+				"ServerAddress": tc.server, "adty_site_setting.api_base_url": "https://api.business.net",
+			}))
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			body := `{"edge_main_site_enabled":true,"edge_main_site_host":"` + tc.host + `","edge_main_site_origin_sni":"origin.business.net"}`
+			c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/admin/reseller/settings", strings.NewReader(body))
+			root.apply(c, root.issueProof(t, service.AdtyAdminResellerSettingsOperation()))
+			UpdateAdtyResellerSettings(c)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var response struct {
+				Success bool `json:"success"`
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+			assert.Equal(t, tc.wantOK, response.Success, rec.Body.String())
+			host, present, err := model.ReadOptionInTx(db, "adty_reseller_setting.edge_main_site_host")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantOK, present)
+			if tc.wantOK {
+				assert.Equal(t, "panel.business.net", host)
+			}
 		})
 	}
 }

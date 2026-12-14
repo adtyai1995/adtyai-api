@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import type {
+  ChatSettings,
   OwnerCustomer,
   OwnerPage,
   OwnerSiteStatus,
@@ -74,15 +75,13 @@ export type OwnerSiteTierProgress = {
 }
 
 /** Brand fields the owner may edit; rendered as plain text everywhere. */
-export type SiteBrand = {
+export type SiteBrand = Partial<ChatSettings> & {
   name: string
   logo_url: string
   title?: string
   favicon_url?: string
   notice: string
   support_contact: string
-  tawk_property_id?: string
-  tawk_widget_id?: string
   wallet_notice?: string
   voucher_purchase_url?: string
   docs_url?: string

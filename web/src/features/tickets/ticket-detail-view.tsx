@@ -28,6 +28,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { useGroupDisplay } from '@/hooks/use-group-display'
+import { ChatAction } from '@/lib/chat/chat-action'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { formatDateTimeObject } from '@/lib/time'
 import { parsePositiveIntId } from '@/lib/url-validation'
@@ -52,6 +53,8 @@ export function TicketDetailView(props: {
   detail: TicketDetail | undefined
   isPending: boolean
   isError: boolean
+  denied: boolean
+  onShowPersonal?: () => void
   isFetching: boolean
   imagePolicy?: TicketPolicy
   busy: boolean
@@ -136,6 +139,9 @@ export function TicketDetailView(props: {
           {t('Back to ticket list')}
         </Button>
         <div className='flex flex-wrap items-center gap-2'>
+          {(props.scope === 'personal' || props.scope === 'team') && (
+            <ChatAction />
+          )}
           {detail && (
             <>
               <TicketPriorityPill priority={detail.ticket.priority} />
@@ -172,7 +178,22 @@ export function TicketDetailView(props: {
 
       {props.isError && (
         <div className='p-6'>
-          <ErrorState onRetry={props.onRefresh} />
+          <ErrorState
+            className={detail ? 'min-h-0 p-0' : undefined}
+            title={
+              props.denied
+                ? t('No permission to perform this action')
+                : undefined
+            }
+            onRetry={props.onRefresh}
+            action={
+              props.onShowPersonal && (
+                <Button type='button' size='sm' onClick={props.onShowPersonal}>
+                  {t('My tickets')}
+                </Button>
+              )
+            }
+          />
         </div>
       )}
 
@@ -239,6 +260,14 @@ export function TicketDetailView(props: {
               )}
             </div>
           </div>
+
+          {props.scope === 'personal' && detail.ticket.type === 'complaint' && (
+            <p className='text-foreground text-sm font-medium'>
+              {t(
+                'Only you and platform support can see this complaint. Site staff cannot see it.'
+              )}
+            </p>
+          )}
 
           {relatedEntries.length > 0 && (
             <dl className='bg-muted/30 border-border grid gap-2 rounded-xl border p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-3'>

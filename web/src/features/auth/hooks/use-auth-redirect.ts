@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef } from 'react'
 
 import {
   getSavedLanguage,
+  authRedirectSearch,
   sanitizeAuthRedirect,
 } from '@/features/auth/lib/auth-redirect'
 import { applyAuthBundle, isAuthBundle } from '@/lib/api'
@@ -93,12 +94,12 @@ export function useAuthRedirect() {
           'Login flow expired. Please sign in again.'
         )
       }
+      const search = authRedirectSearch({ redirect: redirectTo })
       useAuthStore.getState().auth.setPendingLoginVerification({
         challenge: result,
-        redirectTo:
-          sanitizeAuthRedirect(redirectTo, window.location.origin) ?? undefined,
+        redirectTo: search.redirect,
       })
-      await navigate({ to: '/otp', replace: true })
+      await navigate({ to: '/otp', search, replace: true })
       return false
     },
     [handleLoginSuccess, navigate, sessionID]
@@ -107,9 +108,16 @@ export function useAuthRedirect() {
   /**
    * Redirect to login page
    */
-  const redirectToLogin = useCallback(() => {
-    void navigate({ to: '/sign-in', replace: true })
-  }, [navigate])
+  const redirectToLogin = useCallback(
+    (redirect?: string) => {
+      void navigate({
+        to: '/sign-in',
+        search: authRedirectSearch({ redirect }),
+        replace: true,
+      })
+    },
+    [navigate]
+  )
 
   /**
    * Redirect to register page

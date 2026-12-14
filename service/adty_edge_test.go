@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +76,7 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 		common.OptionMap = map[string]string{}
 	}
 	oldRS := *rsPtr
+	oldServer := system_setting.ServerAddress
 	nextRS := adty_setting.DefaultResellerSetting()
 	nextRS.RootDomains = []string{"adtyai-fz.top"}
 	nextRS.AliyunDomain = "adtyai-fz.top"
@@ -94,6 +96,9 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 		configure(&nextRS)
 	}
 	*rsPtr = nextRS
+	if nextRS.EdgeMainSiteEnabled {
+		system_setting.ServerAddress = "https://" + nextRS.EdgeMainSiteHost
+	}
 	common.OptionMapRWMutex.Unlock()
 
 	t.Cleanup(func() {
@@ -112,6 +117,7 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 		adtyEdgeProbeRootCAs = oldEdgeRoots
 		common.OptionMapRWMutex.Lock()
 		*rsPtr = oldRS
+		system_setting.ServerAddress = oldServer
 		common.OptionMapRWMutex.Unlock()
 	})
 	return db
@@ -535,8 +541,64 @@ func TestAdtyPhase1AliDNSSplitAndPruning(t *testing.T) {
 	encLegacy, _ := common.Marshal(legacyAPI)
 	require.NoError(t, db.Model(&model.AdtySiteDomain{}).Where("id = ?", rows[1].Id).Update("dns_records", string(encLegacy)).Error)
 
-	require.NoError(t, RunAdtyDomainAutomationOnce(context.Background(), time.Now()))
+	// Mainland resolvers use the internal line in preference to the default.
+	// An explicit Edge allowlist cannot serve this name until the probe succeeds.
+	now := time.Now()
+	probes := 0
+	adtyProbeDomainHTTPS = func(ctx context.Context, domain *model.AdtySiteDomain) error {
+		if domain.Id != rows[0].Id || domain.Status != model.AdtySiteDomainPending {
+			return nil
+		}
+		probes++
+		manifest, err := BuildAdtyEdgeManifest(ctx, now)
+		require.NoError(t, err)
+		require.True(t, manifest.PlatformSubdomainsEnforced)
+		assert.NotContains(t, manifest.PlatformSubdomains, domain.Hostname)
+		assert.NotContains(t, manifest.RedirectOnlyPlatformSubdomains, domain.Hostname)
+		lines := map[string]string{}
+		aliStore.mu.Lock()
+		for _, rec := range aliStore.records {
+			if rec.Type == "CNAME" && rec.Name == domain.Hostname {
+				lines[rec.Line] = rec.Value
+			}
+		}
+		aliStore.mu.Unlock()
+		assert.Equal(t, map[string]string{"default": "edge.adtyaicf.top"}, lines)
+		if probes == 1 {
+			return common.NewMessage("Domain HTTPS verification failed")
+		}
+		identity, err := AdtyDomainProbeForHost(domain.Hostname)
+		require.NoError(t, err)
+		assert.Equal(t, &AdtyDomainProbeIdentity{SiteID: site.Id, Role: domain.Role, Hostname: domain.Hostname}, identity)
+		return nil
+	}
+	require.ErrorContains(t, RunAdtyDomainAutomationOnce(t.Context(), now), "Domain HTTPS verification failed")
+	var pending model.AdtySiteDomain
+	require.NoError(t, db.First(&pending, rows[0].Id).Error)
+	require.Equal(t, model.AdtySiteDomainPending, pending.Status)
 
+	// A pending binding created before the fix may already have a managed
+	// internal CNAME. Remove it before retrying, preserving the default and TXT.
+	var records []AdtyDNSRecord
+	require.NoError(t, common.UnmarshalJsonStr(pending.DNSRecords, &records))
+	legacySite := AdtyDNSRecord{ID: "old-site-cn", Type: "CNAME", Name: pending.Hostname, Value: pending.MainlandTarget, Line: "internal"}
+	aliStore.mu.Lock()
+	aliStore.records[legacySite.ID] = legacySite
+	aliStore.mu.Unlock()
+	encoded, err := common.Marshal(append(records, legacySite))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&pending).Update("dns_records", string(encoded)).Error)
+	require.NoError(t, RunAdtyDomainAutomationOnce(t.Context(), now.Add(time.Minute)))
+	require.Equal(t, 2, probes)
+	active, err := BuildAdtyEdgeManifest(t.Context(), now.Add(time.Minute))
+	require.NoError(t, err)
+	require.Contains(t, active.PlatformSubdomains, pending.Hostname)
+	aliStore.mu.Lock()
+	assert.NotContains(t, aliStore.records, legacySite.ID)
+	aliStore.mu.Unlock()
+
+	// The next regular reconcile now sees an active binding in the allowlist.
+	require.NoError(t, RunAdtyDomainAutomationOnce(t.Context(), now.Add(7*time.Minute)))
 	aliStore.mu.Lock()
 	siteLines := map[string]string{}
 	apiLines := map[string]string{}
@@ -566,7 +628,7 @@ func TestAdtyPhase1AliDNSSplitAndPruning(t *testing.T) {
 	common.OptionMapRWMutex.Unlock()
 	require.NoError(t, db.Model(&model.AdtySiteDomain{}).Where("id = ?", rows[0].Id).Update("next_run_at", 0).Error)
 
-	require.NoError(t, RunAdtyDomainAutomationOnce(context.Background(), time.Now().Add(time.Minute)))
+	require.NoError(t, RunAdtyDomainAutomationOnce(t.Context(), now.Add(8*time.Minute)))
 
 	aliStore.mu.Lock()
 	siteLinesAfter := map[string]string{}
@@ -1504,6 +1566,52 @@ func TestAdtyMultiNodeProbeAutoEjectAndRecovery(t *testing.T) {
 	assert.ElementsMatch(t, []string{ip1, ip2}, liveIPs)
 	assert.Empty(t, liveCNAME)
 	assert.False(t, liveProxied)
+}
+
+func TestAdtyEdgeLegacyMainHostCannotBecomeTenantRoute(t *testing.T) {
+	const host = "shop.adtyai-fz.top"
+	db := setupEdgeTestEnv(t, func(rs *adty_setting.ResellerSetting) {
+		rs.EdgeMainSiteEnabled = true
+		rs.EdgeMainSiteHost = host
+	})
+	now := time.Now()
+	ctx := t.Context()
+	before, err := BuildAdtyEdgeManifest(ctx, now)
+	require.NoError(t, err)
+	require.Equal(t, host, before.MainSiteHost)
+
+	// A second node moved ServerAddress; this node has not reloaded yet.
+	require.NoError(t, db.Create(&model.Option{Key: "ServerAddress", Value: "https://new.business.net"}).Error)
+	withdrawn, _, unchanged, err := BuildAdtyEdgeManifestIfModified(ctx, now, before.Version)
+	require.NoError(t, err)
+	require.False(t, unchanged)
+	require.Empty(t, withdrawn.MainSiteHost)
+	assert.Empty(t, withdrawn.CustomDomains)
+
+	// Once the new ServerAddress is loaded locally, the stale Edge name
+	// must not fall through to a legacy or materialized tenant website.
+	common.OptionMapRWMutex.Lock()
+	system_setting.ServerAddress = "https://new.business.net"
+	common.OptionMapRWMutex.Unlock()
+	site := model.AdtySite{OwnerUserId: 19, Subdomain: "shop", RootDomain: "adtyai-fz.top", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+	legacy, err := BuildAdtyEdgeManifest(ctx, now)
+	require.NoError(t, err)
+	assert.NotContains(t, legacy.PlatformSubdomains, host)
+	require.NoError(t, db.Create(&model.AdtySiteDomain{SiteId: site.Id, Hostname: host, ManagedBy: "platform", Role: model.AdtySiteDomainRoleSite, Status: model.AdtySiteDomainActive, DesiredState: "serve"}).Error)
+	cfg := resellerSetting()
+	names, err := adtyEnsureEdgeCertRows(ctx, cfg, adtyEdgeACMEEnvironment(cfg), now)
+	require.NoError(t, err)
+	assert.NotContains(t, names, host)
+	target, _, _, err := adtySelectEdgeProbeTargetAt(ctx, cfg, now)
+	require.NoError(t, err)
+	assert.Equal(t, "adty-edge-probe.adtyai-fz.top", target)
+	current, err := BuildAdtyEdgeManifest(ctx, now)
+	require.NoError(t, err)
+	assert.Empty(t, current.MainSiteHost)
+	assert.Empty(t, current.CustomDomains)
+	assert.NotContains(t, current.PlatformSubdomains, host)
+	assert.NotContains(t, current.RedirectOnlyPlatformSubdomains, host)
 }
 
 func TestAdtyEdgeMainSiteCertManifestAndValidation(t *testing.T) {

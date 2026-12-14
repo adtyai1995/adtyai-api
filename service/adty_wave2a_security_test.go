@@ -654,7 +654,12 @@ func TestWave2AEdgeManifestSubdomainEnforcementMainHostAndBadCertETag(t *testing
 	_, hasSubdomainsKey := decoded["platform_subdomains"]
 	assert.True(t, hasSubdomainsKey, "platform_subdomains must never be omitted from JSON")
 
-	// 2. A reseller custom domain matching EdgeMainSiteHost must never shadow main site IsMainSite=true.
+	// 2. A valid main hostname is unique. An old conflicting binding must
+	// withdraw it altogether, never reclassify it as a tenant website.
+	require.Len(t, manifest.CustomDomains, 1)
+	assert.Equal(t, "adtyai.com", manifest.MainSiteHost)
+	assert.Equal(t, manifest.MainSiteHost, manifest.CustomDomains[0].Hostname)
+	assert.True(t, manifest.CustomDomains[0].IsMainSite)
 	site := &model.AdtySite{
 		Subdomain:   "shadow",
 		RootDomain:  "adtyai-fz.top",
@@ -696,17 +701,12 @@ func TestWave2AEdgeManifestSubdomainEnforcementMainHostAndBadCertETag(t *testing
 	require.NotNil(t, manifest1)
 	require.NotEmpty(t, ver1)
 
-	mainCount := 0
-	for _, cd := range manifest1.CustomDomains {
-		if cd.Hostname == "adtyai.com" {
-			mainCount++
-			assert.True(t, cd.IsMainSite, "main site entry must keep IsMainSite=true")
-		}
-		if cd.Hostname == "badcert.example.org" {
-			assert.Equal(t, "passthrough_cf", cd.Action, "corrupted cert must fall back to passthrough_cf")
-		}
-	}
-	assert.Equal(t, 1, mainCount, "custom domain matching EdgeMainSiteHost must not shadow or duplicate main site")
+	assert.Empty(t, manifest1.MainSiteHost)
+	assert.NotEqual(t, manifest.Version, ver1)
+	require.Len(t, manifest1.CustomDomains, 1)
+	assert.Equal(t, "badcert.example.org", manifest1.CustomDomains[0].Hostname)
+	assert.False(t, manifest1.CustomDomains[0].IsMainSite)
+	assert.Equal(t, "passthrough_cf", manifest1.CustomDomains[0].Action, "corrupted cert must fall back to passthrough_cf")
 
 	// Second call with ETag from manifest1 must converge to 304 (unchanged=true) without oscillating.
 	manifest2, ver2, unchanged2, err := BuildAdtyEdgeManifestIfModified(context.Background(), now, fmt.Sprintf(`"%s"`, ver1))

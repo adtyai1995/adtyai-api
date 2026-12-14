@@ -26,13 +26,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
-import { requestSiteClose, saveOwnerSite, siteOwnerKeys } from '../api'
+import { requestSiteClose, siteOwnerKeys } from '../api'
+import { saveOwnerSettings } from '../lib/site-settings-cache'
 import type { OwnerSite } from '../types'
 import { useOwnerVerification } from './owner-verification-context'
 import { SiteLegalCard } from './site-legal-card'
@@ -44,9 +44,8 @@ function SearchCard(props: { site: OwnerSite }) {
   const queryClient = useQueryClient()
   const closing = props.site.status === 'closing'
   const seo = useMutation({
-    mutationFn: (value: boolean) => saveOwnerSite({ seo_index: value }),
-    onSuccess: () =>
-      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all }),
+    mutationFn: (value: boolean) =>
+      saveOwnerSettings(queryClient, { seo_index: value }, t),
     onError: (error) => handleServerError(error),
   })
   return (
@@ -150,14 +149,12 @@ function HomePageCard(props: { site: OwnerSite }) {
   useDraftNavigation(dirty)
   const closing = props.site.status === 'closing'
   const save = useMutation({
-    mutationFn: () => saveOwnerSite({ home_page_content: content }),
+    mutationFn: () =>
+      saveOwnerSettings(queryClient, { home_page_content: content }, t),
     onSuccess: (updated) => {
-      setAuthQueryData(queryClient, siteOwnerKeys.site, updated)
       const nextSaved = updated.home_page_content ?? ''
       previousSaved.current = nextSaved
       setContent(nextSaved)
-      toast.success(t('Saved successfully'))
-      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
       void queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
     },

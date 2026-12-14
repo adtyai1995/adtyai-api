@@ -45,9 +45,9 @@ import {
   clearAuthentication,
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
+import { SiteChat } from '@/lib/chat/site-chat'
 import { isHomePath } from '@/lib/home-langs'
 import { useAdtyPrerenderCleanup } from '@/lib/home-seo/prerender-cleanup'
-import { TawkChatLink, TawkWidget } from '@/lib/tawk/tawk-widget'
 import { useAuthStore } from '@/stores/auth-store'
 
 const LazyReactQueryDevtools = import.meta.env.DEV
@@ -65,43 +65,6 @@ const LazyTanStackRouterDevtools = import.meta.env.DEV
       }))
     )
   : null
-
-const TAWK_PUBLIC_EXACT_PATHS = new Set([
-  '/pricing',
-  '/affiliate',
-  '/partner',
-  '/privacy-policy',
-  '/user-agreement',
-  '/docs',
-])
-
-const TAWK_PUBLIC_PATH_PREFIXES = ['/pricing/', '/docs/']
-
-function isTawkAllowedPublicPathname(pathname: string): boolean {
-  const normalized = (pathname.replace(/\/+$/, '') || '/').toLowerCase()
-  if (isHomePath(normalized)) return true
-  if (TAWK_PUBLIC_EXACT_PATHS.has(normalized)) return true
-  return TAWK_PUBLIC_PATH_PREFIXES.some((prefix) =>
-    normalized.startsWith(prefix)
-  )
-}
-
-function hasLoadedTawkRuntime(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return false
-  }
-  if (document.documentElement.dataset.adtyTawkLoaded === '1') {
-    return true
-  }
-  if (
-    document.querySelector(
-      '#adty-tawk-script, script[src*="embed.tawk.to"]'
-    ) !== null
-  ) {
-    return true
-  }
-  return Boolean(window.Tawk_API || window.$_Tawk)
-}
 
 function RootComponent() {
   const navigate = useNavigate()
@@ -121,14 +84,6 @@ function RootComponent() {
   // adty task 12.5: first-visit UTM, landing page and referrer for sign-up stats
 
   const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
-  const allowTawkWidget =
-    !isAuthenticated && isTawkAllowedPublicPathname(pathname)
-
-  useEffect(() => {
-    if (!allowTawkWidget && hasLoadedTawkRuntime()) {
-      window.location.assign(window.location.href)
-    }
-  }, [allowTawkWidget])
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -175,10 +130,11 @@ function RootComponent() {
       <NavigationProgress />
       <GroupDisplaySync />
       <ReferralEntryConfirmed.Provider value={referralEntryConfirmed}>
-        <Outlet />
+        <SiteChat pathname={pathname}>
+          <Outlet />
+        </SiteChat>
       </ReferralEntryConfirmed.Provider>
       <Toaster closeButton duration={5000} position='top-center' richColors />
-      {allowTawkWidget ? <TawkWidget pathname={pathname} /> : <TawkChatLink />}
       {import.meta.env.DEV &&
         LazyReactQueryDevtools &&
         LazyTanStackRouterDevtools && (

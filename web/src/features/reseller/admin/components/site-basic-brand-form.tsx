@@ -22,6 +22,8 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { chatSnapshot } from '@/components/settings/live-chat'
+import { LiveChatFields } from '@/components/settings/live-chat-fields'
 import { SettingsSection } from '@/components/settings/settings-section'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -37,22 +39,23 @@ import {
   EDITABLE_BRAND_KEYS,
   type EditableBrandKey,
 } from '@/features/reseller/shared/brand-fields'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
+import { useBrandSupport } from '@/features/reseller/shared/use-brand-chat'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { CHAT_FIELDS, type ChatSettings } from '@/lib/site-types'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   adjustSite,
   clearSiteNotice,
-  type getSite,
   resumeSiteSettlement,
   reviewSite,
   siteAdminKeys,
 } from '../api'
 import { VISIBILITY_KEYS } from '../lib/settings'
+import { mergeSiteUpdate } from '../lib/site-detail-cache'
 import {
   readSiteVisibility,
   serializeSiteVisibility,
@@ -89,9 +92,6 @@ function brandSnapshot(
     name: brand.name ?? '',
     title: brand.title ?? '',
     notice: brand.notice ?? '',
-    support_contact: brand.support_contact ?? '',
-    tawk_property_id: brand.tawk_property_id ?? '',
-    tawk_widget_id: brand.tawk_widget_id ?? '',
     wallet_notice: brand.wallet_notice ?? '',
     voucher_purchase_url: brand.voucher_purchase_url ?? '',
     docs_url: brand.docs_url ?? '',
@@ -113,7 +113,27 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   const canDelete = canAdmin(user, ADTY_PERMISSIONS.SITE_DELETE)
   const site = props.site
 
-  const savedBrand = brandSnapshot(parseSiteBrand(site.brand))
+  const [acknowledged, setAcknowledged] = useState<{
+    previous: AdminSite
+    current: AdminSiteBrand
+  } | null>(null)
+  const parsedBrand =
+    acknowledged?.previous === site
+      ? acknowledged.current
+      : parseSiteBrand(site.brand)
+  const chat = useBrandSupport(parsedBrand, site.status === 'active')
+  const canDisableChat =
+    isRoot && site.status === 'closing' && chat.value.chat_provider !== 'off'
+  const [emergency, setEmergency] = useState<{
+    reason: string
+    expected: ChatSettings
+  } | null>(null)
+  const chatChanged =
+    emergency &&
+    CHAT_FIELDS.some(
+      (key) => emergency.expected[key] !== (parsedBrand[key] ?? '')
+    )
+  const savedBrand = brandSnapshot(parsedBrand)
   const savedHomePage = site.home_page_content ?? ''
   const savedContact = site.contact_info ?? ''
   const savedSeo = Boolean(site.seo_index)
@@ -195,7 +215,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
     (key) => visibility[key] !== savedVisibility[key]
   )
 
-  const hasChanges =
+  const otherChanges =
     changedBrandKeys.length > 0 ||
     homePageChanged ||
     contactChanged ||
@@ -203,9 +223,15 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
     allowedGroupsChanged ||
     visibilityChanged
 
+  const hasChanges = chat.dirty || otherChanges
+  // A support-only patch leaves historical brand URLs untouched. Do not let
+  // native URL validation block it before the submit handler can run.
+  const supportOnly = chat.dirty && !otherChanges
   const voucherUrlInvalid = !isValidOptionalHttpUrl(brand.voucher_purchase_url)
   const docsUrlInvalid = !isValidOptionalHttpsUrl(brand.docs_url)
 
+  const brandInvalid =
+    chat.invalid || (!supportOnly && (voucherUrlInvalid || docsUrlInvalid))
   const dirty = hasChanges || reason !== ''
   useDraftNavigation(dirty)
 
@@ -268,52 +294,73 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
     onError: (err) => handleServerError(err),
   })
 
-  const save = useMutation({
-    mutationFn: async () => {
-      if (
-        !canAdmin(
-          useAuthStore.getState().auth.user,
-          ADTY_PERMISSIONS.SITE_ADJUST
+  function siteChanges() {
+    const body: Parameters<typeof adjustSite>[1] = {
+      reason: reason.trim(),
+    }
+    const clear: Array<'cost_factor' | 'allowed_groups'> = []
+    if (changedBrandKeys.length > 0 || chat.dirty) {
+      body.brand = {
+        ...Object.fromEntries(changedBrandKeys.map((key) => [key, brand[key]])),
+        ...chat.patch,
+      }
+      if (chat.expected) body.expected_brand = chat.expected
+    }
+    if (homePageChanged) {
+      body.home_page_content = homePageContent
+    }
+    if (contactChanged) {
+      body.contact_info = contactInfo.trim()
+    }
+    if (seoChanged) {
+      body.seo_index = seoIndex
+    }
+    if (visibilityChanged) {
+      body.visibility = serializeSiteVisibility(visibility)
+    }
+    if (allowedGroupsChanged) {
+      if (allowedGroups.trim() === '') {
+        clear.push('allowed_groups')
+      } else {
+        body.allowed_groups = JSON.stringify(
+          allowedGroups
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
         )
+      }
+    }
+    if (clear.length > 0) {
+      body.clear = clear
+    }
+    return body
+  }
+
+  const save = useMutation({
+    mutationFn: async (shutdown: typeof emergency) => {
+      const actor = useAuthStore.getState().auth.user
+      if (shutdown) {
+        if (
+          !canDisableChat ||
+          actor?.role !== ROLE.SUPER_ADMIN ||
+          !shutdown.reason.trim() ||
+          chatChanged
+        ) {
+          return null
+        }
+      } else if (
+        site.status !== 'active' ||
+        !canAdmin(actor, ADTY_PERMISSIONS.SITE_ADJUST)
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      const body: Parameters<typeof adjustSite>[1] = {
-        reason: reason.trim(),
-      }
-      const clear: Array<'cost_factor' | 'allowed_groups'> = []
-      if (changedBrandKeys.length > 0) {
-        body.brand = Object.fromEntries(
-          changedBrandKeys.map((key) => [key, brand[key]])
-        )
-      }
-      if (homePageChanged) {
-        body.home_page_content = homePageContent
-      }
-      if (contactChanged) {
-        body.contact_info = contactInfo.trim()
-      }
-      if (seoChanged) {
-        body.seo_index = seoIndex
-      }
-      if (visibilityChanged) {
-        body.visibility = serializeSiteVisibility(visibility)
-      }
-      if (allowedGroupsChanged) {
-        if (allowedGroups.trim() === '') {
-          clear.push('allowed_groups')
-        } else {
-          body.allowed_groups = JSON.stringify(
-            allowedGroups
-              .split(',')
-              .map((id) => id.trim())
-              .filter(Boolean)
-          )
-        }
-      }
-      if (clear.length > 0) {
-        body.clear = clear
-      }
+      const body = shutdown
+        ? {
+            reason: shutdown.reason.trim(),
+            brand: { chat_provider: 'off' },
+            expected_brand: shutdown.expected,
+          }
+        : siteChanges()
       const proof = await verification.requestVerification({
         scope: 'adty.admin.site.adjust',
         context: { site_id: site.id, action: 'adjust' },
@@ -321,25 +368,52 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
         description: t('Updating site settings requires a fresh verification.'),
       })
       if (!proof?.proof_token) return null
-      return adjustSite(site.id, body, proof.proof_token)
+      const updated = await adjustSite(site.id, body, proof.proof_token)
+      return { updated, body }
     },
-    onSuccess: (updated) => {
-      if (!updated) return
-      const nextBrand = brandSnapshot(parseSiteBrand(updated.brand))
-      setBrand(nextBrand)
-      setHomePageContent(updated.home_page_content ?? '')
-      setContactInfo(updated.contact_info ?? '')
-      setSeoIndex(Boolean(updated.seo_index))
-      setAllowedGroups(readAllowedGroups(updated.allowed_groups))
-      setVisibility(readSiteVisibility(updated.visibility))
-      setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
+    onSuccess: async (result, shutdown) => {
+      if (!result) return
+      const confirmed = await mergeSiteUpdate(
         queryClient,
-        siteAdminKeys.site(site.id),
-        (cached) => (cached ? { ...cached, site: updated } : cached)
+        result.updated,
+        result.body
       )
-      refresh()
+      if (confirmed.brand) {
+        setAcknowledged({
+          previous: site,
+          current: { ...parsedBrand, ...confirmed.brand },
+        })
+        if (shutdown || chat.dirty) chat.reset()
+        setBrand((current) => brandSnapshot({ ...current, ...confirmed.brand }))
+      }
+      if (shutdown) {
+        setEmergency(null)
+      } else {
+        if ('home_page_content' in confirmed) {
+          setHomePageContent(confirmed.home_page_content ?? '')
+        }
+        if ('contact_info' in confirmed) {
+          setContactInfo(confirmed.contact_info ?? '')
+        }
+        if ('seo_index' in confirmed) setSeoIndex(Boolean(confirmed.seo_index))
+        if ('allowed_groups' in confirmed) {
+          setAllowedGroups(readAllowedGroups(confirmed.allowed_groups))
+        }
+        if ('visibility' in confirmed) {
+          setVisibility(readSiteVisibility(confirmed.visibility))
+        }
+        setReason('')
+      }
+      toast.success(t('Saved successfully'))
     },
-    onError: (err) => handleServerError(err),
+    onError: (err, shutdown) => {
+      handleServerError(err)
+      if (shutdown || chat.dirty) {
+        void queryClient.invalidateQueries({
+          queryKey: siteAdminKeys.site(site.id),
+        })
+      }
+    },
   })
 
   const settlement = useMutation({
@@ -367,21 +441,16 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
         proof.proof_token
       )
     },
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       if (!updated) return
       setReleaseHold('')
       setReleaseReason('')
-      setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
-        queryClient,
-        siteAdminKeys.site(site.id),
-        (cached) => (cached ? { ...cached, site: updated } : cached)
-      )
+      await mergeSiteUpdate(queryClient, updated, 'settlement')
       if (updated.settle_hold_reason) {
         toast.error(settlementHoldMessage(updated.settle_hold_reason))
       } else {
         toast.success(t('Settlement resumed'))
       }
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (err) => handleServerError(err),
   })
@@ -419,11 +488,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
 
   const isClosedOrDeleting =
     site.status === 'closed' || site.status === 'deleting'
-  const editable =
-    canAdjust &&
-    !isClosedOrDeleting &&
-    site.status !== 'closing' &&
-    site.status !== 'pending'
+  const editable = canAdjust && site.status === 'active'
   const busy =
     save.isPending ||
     review.isPending ||
@@ -432,6 +497,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   const savedNoticeText = siteNotice(site.brand)
 
   const handleReset = () => {
+    chat.reset()
     setBrand(savedBrand)
     setHomePageContent(savedHomePage)
     setContactInfo(savedContact)
@@ -444,13 +510,20 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   return (
     <>
       <form
+        noValidate={supportOnly}
         className='flex flex-col gap-6'
         onSubmit={(event) => {
           event.preventDefault()
-          if (!editable || !hasChanges || voucherUrlInvalid || docsUrlInvalid) {
+          if (
+            !editable ||
+            busy ||
+            !hasChanges ||
+            brandInvalid ||
+            !visibilityValid
+          ) {
             return
           }
-          save.mutate()
+          save.mutate(null)
         }}
       >
         {Object.entries(holds).map(([code, detail]) => (
@@ -545,13 +618,8 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
                   id={`${fieldId}-support-contact`}
                   maxLength={BRAND_LIMITS.support_contact}
                   disabled={!editable || busy}
-                  value={brand.support_contact}
-                  onChange={(event) =>
-                    setBrand((prev) => ({
-                      ...prev,
-                      support_contact: event.target.value,
-                    }))
-                  }
+                  value={chat.contact}
+                  onChange={(event) => chat.onContactChange(event.target.value)}
                 />
               </div>
             </div>
@@ -675,41 +743,63 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
               )}
             </div>
 
-            <div className='grid max-w-3xl gap-4 sm:grid-cols-2'>
-              <div className='space-y-1.5'>
-                <Label htmlFor={`${fieldId}-tawk-property`}>
-                  {t('Tawk.to property ID')}
-                </Label>
-                <Input
-                  id={`${fieldId}-tawk-property`}
-                  maxLength={BRAND_LIMITS.tawk_property_id}
-                  disabled={!editable || busy}
-                  value={brand.tawk_property_id}
-                  onChange={(event) =>
-                    setBrand((prev) => ({
-                      ...prev,
-                      tawk_property_id: event.target.value,
-                    }))
+            <div className='border-t pt-5'>
+              <LiveChatFields
+                value={chat.value}
+                validation={chat.validation}
+                disabled={!editable || busy}
+                onChange={chat.onChange}
+              />
+              {canDisableChat && (
+                <Button
+                  type='button'
+                  variant='destructive'
+                  className='mt-4'
+                  disabled={busy}
+                  onClick={() =>
+                    setEmergency({
+                      reason: '',
+                      expected: chatSnapshot(parsedBrand),
+                    })
                   }
-                />
-              </div>
-              <div className='space-y-1.5'>
-                <Label htmlFor={`${fieldId}-tawk-widget`}>
-                  {t('Tawk.to widget ID')}
-                </Label>
-                <Input
-                  id={`${fieldId}-tawk-widget`}
-                  maxLength={BRAND_LIMITS.tawk_widget_id}
-                  disabled={!editable || busy}
-                  value={brand.tawk_widget_id}
-                  onChange={(event) =>
-                    setBrand((prev) => ({
-                      ...prev,
-                      tawk_widget_id: event.target.value,
-                    }))
-                  }
-                />
-              </div>
+                >
+                  {t('Emergency disable live chat')}
+                </Button>
+              )}
+              {chat.conflicts.length > 0 && (
+                <div
+                  role='alert'
+                  className='mt-3 flex flex-wrap items-center gap-3 text-sm'
+                >
+                  {chat.conflicts.includes('support_contact') && (
+                    <p className='basis-full wrap-anywhere'>
+                      {t('Support contact')} · {t('Current value')}:{' '}
+                      {parsedBrand.support_contact} · {t('Previous value')}:{' '}
+                      {chat.expected?.support_contact}
+                    </p>
+                  )}
+                  {chat.conflicts.some((key) => key !== 'support_contact') &&
+                    t('Live chat settings changed elsewhere.')}
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={!editable || busy}
+                    onClick={chat.reset}
+                  >
+                    {t('Reset')}
+                  </Button>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    disabled={!editable || busy}
+                    onClick={chat.keepChanges}
+                  >
+                    {t('Keep my changes')}
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
         </SettingsSection>
@@ -720,8 +810,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           busy={busy}
           hasChanges={hasChanges}
           dirty={dirty}
-          voucherUrlInvalid={voucherUrlInvalid}
-          docsUrlInvalid={docsUrlInvalid}
+          brandInvalid={brandInvalid}
           visibilityValid={visibilityValid}
           homePageContent={homePageContent}
           contactInfo={contactInfo}
@@ -738,6 +827,42 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           onReset={handleReset}
         />
       </form>
+
+      {canDisableChat && emergency && (
+        <ConfirmDialog
+          open={!verification.isActive}
+          onOpenChange={(open) => {
+            if (!open && !verification.isActive && !busy) setEmergency(null)
+          }}
+          title={t('Emergency disable live chat')}
+          desc={t(
+            'Customers can still use live chat while the site is closing. Disable it immediately?'
+          )}
+          destructive
+          isLoading={save.isPending}
+          disabled={!emergency.reason.trim() || !!chatChanged}
+          handleConfirm={() => save.mutate(emergency)}
+        >
+          <Label htmlFor={`${fieldId}-emergency-reason`}>
+            {t('Reason (required)')}
+          </Label>
+          <Textarea
+            id={`${fieldId}-emergency-reason`}
+            required
+            rows={3}
+            disabled={busy}
+            value={emergency.reason}
+            onChange={(event) =>
+              setEmergency({ ...emergency, reason: event.target.value })
+            }
+          />
+          {chatChanged && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Live chat settings changed elsewhere.')}
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
 
       <ConfirmDialog
         open={releaseHold !== '' && !verification.isActive}

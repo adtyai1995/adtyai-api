@@ -119,6 +119,13 @@ func IsAllowedWritableOptionKey(key string) bool {
 	if IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) || IsRetiredAdtyGroupOptionKey(key) {
 		return false
 	}
+	switch key {
+	case SiteChatOptionKey:
+		return true
+	case "adty_site_setting.chat_provider", "adty_site_setting.salesmartly_project":
+		// Only the composite operation validates these against the active IDs.
+		return false
+	}
 	if key == operation_setting.ToolPriceOptionKey ||
 		key == operation_setting.ChannelTestConcurrencyOptionKey ||
 		key == operation_setting.LogMaxRangeDaysOptionKey ||
@@ -317,6 +324,9 @@ func loadOptionsFromDatabase() {
 			common.SysError(common.LogText("invalid request policy: %s", err.Error()))
 		}
 	}()
+	// Serialize the SQL snapshot and its publication with local chat writes.
+	siteChatOptionMutex.Lock()
+	defer siteChatOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		// 只清解不开的那一条：一条坏密文不该连带清掉另一条完好的密钥（ISS-R4-0122）。
@@ -344,7 +354,12 @@ func loadOptionsFromDatabase() {
 		}
 		return 0
 	})
+	chat := make(map[string]string)
 	for _, option := range options {
+		if slices.Contains(siteChatOptionKeys, option.Key) {
+			chat[strings.TrimPrefix(option.Key, "adty_site_setting.")] = option.Value
+			continue
+		}
 		if strings.HasPrefix(option.Key, AdtyStoreOptionPrefix) {
 			continue
 		}
@@ -352,6 +367,9 @@ func loadOptionsFromDatabase() {
 		if err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
+	}
+	if err := applySiteChatOptions(chat); err != nil {
+		common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 	}
 }
 
@@ -569,13 +587,20 @@ func preLockOptionKeysTx(tx *gorm.DB, keys []string) error {
 			return err
 		}
 	}
+	_, err := lockOptionRowsTx(tx, sorted)
+	return err
+}
+
+func lockOptionRowsTx(tx *gorm.DB, keys []string) ([]Option, error) {
 	var rows []Option
-	return lockForUpdate(tx).Where(commonKeyCol+" IN ?", sorted).Order(commonKeyCol + " ASC").Find(&rows).Error
+	err := lockForUpdate(tx).Where(map[string]any{"key": keys}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&rows).Error
+	return rows, err
 }
 
 // UpdateOptionWithAudit freezes the optional SQL snapshot inside the writer's
 // transaction. Policy, pricing and group writers retain their existing locks.
-func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(string) (AuditLog, error)) error {
+func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(*gorm.DB, string) (AuditLog, error)) error {
 	freeze := func(tx *gorm.DB) error {
 		if len(snapshot) > 0 {
 			seed := Option{Key: key}
@@ -586,7 +611,7 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(s
 			if err != nil {
 				return err
 			}
-			event, err = snapshot[0](before)
+			event, err = snapshot[0](tx, before)
 			if err != nil {
 				return err
 			}
@@ -617,6 +642,11 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(s
 		valueKeys = append(valueKeys, k)
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if key == "ServerAddress" || key == "adty_site_setting.api_base_url" {
+			if err := LockResellerOptionsTx(tx); err != nil {
+				return err
+			}
+		}
 		// Pre-lock every target option key in canonical key ASC order BEFORE
 		// freeze(tx) locks `key` (prevents DisplayInCurrencyEnabled vs
 		// general_setting.quota_display_type AB-BA deadlock, R6-P1-05).

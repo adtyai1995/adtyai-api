@@ -44,6 +44,8 @@ export function SignIn() {
                 {t("Don't have an account?")}{' '}
                 <Link
                   to='/sign-up'
+                  search={{ redirect }}
+                  replace={Boolean(redirect)}
                   className='hover:text-primary font-medium underline underline-offset-4'
                 >
                   {t('Sign up')}

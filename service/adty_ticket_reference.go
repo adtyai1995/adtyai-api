@@ -44,7 +44,8 @@ func validateTicketReference(tx *gorm.DB, actor adtyTicketActor, teamID int64, k
 		if teamID != 0 {
 			return ErrAdtyTicketInvalid
 		}
-		q = tx.Model(&model.AdtyBalanceLedger{}).Where("user_id=?", actor.User.Id).Where("id=? OR ref_id=?", id, ref)
+		q = tx.Model(&model.AdtyBalanceLedger{}).Where("owner_type=? AND owner_id=?", model.AdtyBalanceOwnerUser, actor.User.Id).
+			Where("id=? OR ref_id=?", id, ref)
 	case "voucher":
 		if teamID != 0 {
 			return ErrAdtyTicketInvalid
@@ -110,24 +111,13 @@ func ticketRequestSnapshot(tx *gorm.DB, actor adtyTicketActor, ref string, ticke
 		return 0, ErrAdtyTicketInvalid
 	}
 	var op model.BillingOperation
-	found := tx.Select("user_id", "payer_team_id", "created_at", "billing_context", "price_snapshot").Where("kind=? AND operation_key IN ?", "request", []string{"request:" + ref, ref}).Order("operation_key DESC").Limit(1).Find(&op)
+	found := ticketBillingOperations(tx).
+		Where("kind=? AND operation_key IN ?", "request", []string{"request:" + ref, ref}).
+		Order("operation_key DESC").Limit(1).Find(&op)
 	if found.Error != nil {
 		return 0, found.Error
 	}
-	if found.RowsAffected > 0 {
-		own := op.UserId == actor.User.Id
-		if op.PayerTeamId > 0 {
-			if actor.TeamId != op.PayerTeamId || (!own && actor.TeamRole != model.AdtyTeamRoleLeader) {
-				return 0, ErrAdtyTicketInvalid
-			}
-		} else if !own {
-			return 0, ErrAdtyTicketInvalid
-		}
-		if ticket == nil {
-			return op.PayerTeamId, nil
-		}
-	}
-	payerTeamID := op.PayerTeamId
+
 	var log model.Log
 	if model.LOG_DB != nil {
 		logDB := model.LOG_DB
@@ -140,79 +130,344 @@ func ticketRequestSnapshot(tx *gorm.DB, actor adtyTicketActor, ref string, ticke
 				}
 			}
 		}
+		query := logDB.Select("user_id", "token_id", "model_name", "group", "created_at", "use_time", "type", "other", "id").Where("request_id=?", ref)
 		if found.RowsAffected > 0 {
-			if err := logDB.Select("user_id", "token_id", "model_name", "group", "created_at", "type", "other", "id").Where("user_id=? AND request_id=?", op.UserId, ref).Order("id DESC").Limit(1).Find(&log).Error; err != nil {
-				return 0, err
-			}
+			query = query.Where("user_id=?", op.UserId)
 		} else {
-			if err := logDB.Select("user_id", "token_id", "model_name", "group", "created_at", "type", "other", "id").Where("request_id=?", ref).Order("CASE WHEN user_id = " + strconv.Itoa(actor.User.Id) + " THEN 0 ELSE 1 END, id DESC").Limit(1).Find(&log).Error; err != nil {
-				return 0, err
-			}
+			query = query.Order("CASE WHEN user_id = " + strconv.Itoa(actor.User.Id) + " THEN 0 ELSE 1 END")
+		}
+		if err := query.Order("id DESC").Limit(1).Find(&log).Error; err != nil {
+			return 0, err
 		}
 	}
-	if log.Id == 0 && found.RowsAffected == 0 {
-		return 0, ErrAdtyTicketInvalid
+
+	// A request ID on a top-up or system event is only a trace ID. Even a
+	// matching token or operation must not turn it into a request reference.
+	var meta struct {
+		Admin     usageLogEvidence `json:"admin_info"`
+		TaskID    string           `json:"task_id"`
+		IsTask    bool             `json:"is_task"`
+		ErrorType string           `json:"error_type"`
 	}
-	if found.RowsAffected == 0 && log.Id > 0 {
-		if log.TokenId > 0 {
-			var tok model.Token
-			tk := tx.Unscoped().Select("team_id").Where("id = ?", log.TokenId).Limit(1).Find(&tok)
-			if tk.Error != nil {
-				return 0, tk.Error
-			}
-			if tk.RowsAffected > 0 && tok.TeamId > 0 {
-				payerTeamID = tok.TeamId
-			}
+	userID := op.UserId
+	if log.Id > 0 {
+		if log.Type != model.LogTypeConsume && log.Type != model.LogTypeError && log.Type != model.LogTypeRefund {
+			return 0, ErrAdtyTicketInvalid
 		}
-		own := log.UserId == actor.User.Id
-		if payerTeamID > 0 {
-			if actor.TeamId != payerTeamID || (!own && actor.TeamRole != model.AdtyTeamRoleLeader) {
+		if log.Other != "" && common.UnmarshalJsonStr(log.Other, &meta) != nil {
+			return 0, ErrAdtyTicketInvalid
+		}
+		userID = log.UserId
+		if key := meta.Admin.OperationKey; key != "" {
+			if op.OperationKey != "" && op.OperationKey != key {
 				return 0, ErrAdtyTicketInvalid
 			}
-		} else if !own {
+			if op.OperationKey == "" {
+				if err := ticketBillingOperations(tx).Where("operation_key=?", key).Limit(1).Find(&op).Error; err != nil {
+					return 0, err
+				}
+			}
+		}
+		// A direct playground reservation deliberately has no billable token.
+		checkToken := found.RowsAffected == 0 || op.TokenId > 0
+		if op.OperationKey != "" && (op.UserId != userID || checkToken && op.TokenId != log.TokenId) {
 			return 0, ErrAdtyTicketInvalid
 		}
 	}
-	if ticket != nil {
+	if userID <= 0 {
+		return 0, ErrAdtyTicketInvalid
+	}
+
+	var evidence ticketRequestEvidence
+	if owner := meta.Admin.Owner; owner != nil {
+		if err := evidence.addOwner(*owner); err != nil {
+			return 0, err
+		}
+	}
+	if op.OperationKey != "" {
+		switch op.Kind {
+		case "request":
+		case "task", "mj_charge", "mj_refund":
+			if log.Type == model.LogTypeError || (op.Kind == "mj_refund" && log.Type != model.LogTypeRefund) {
+				return 0, ErrAdtyTicketInvalid
+			}
+		default:
+			return 0, ErrAdtyTicketInvalid
+		}
+		if err := evidence.addOperation(tx, op); err != nil {
+			return 0, err
+		}
+	}
+	taskLog := meta.IsTask || meta.TaskID != "" || log.Type == model.LogTypeRefund ||
+		op.ReferenceId > 0 || op.Kind == "task" || op.Kind == "mj_charge" || op.Kind == "mj_refund"
+	if taskLog && log.Id > 0 {
+		if err := evidence.addOriginalTask(tx, log, meta.TaskID, op); err != nil {
+			return 0, err
+		}
+	} else if evidence.owner.PayerKind == "" && op.OperationKey == "" && meta.Admin.OperationKey == "" {
+		// Only a timed synchronous request can establish a start from its end.
+		if err := evidence.addSynchronousBinding(tx, log); err != nil {
+			return 0, err
+		}
+	}
+	if evidence.owner.PayerKind == "" {
+		return 0, ErrAdtyTicketInvalid
+	}
+	teamID := evidence.owner.PayerTeamID
+	if teamID > 0 && actor.TeamId != teamID {
+		return 0, ErrAdtyTicketInvalid
+	}
+	if userID != actor.User.Id && (teamID == 0 || actor.TeamRole != model.AdtyTeamRoleLeader) {
+		return 0, ErrAdtyTicketInvalid
+	}
+	if ticket == nil {
+		return teamID, nil
+	}
+
+	ticket.RelatedAt = log.CreatedAt
+	if ticket.RelatedAt == 0 {
 		ticket.RelatedAt = op.CreatedAt
-		var bc model.TaskBillingContext
-		_ = common.UnmarshalJsonStr(op.BillingContext, &bc)
-		ticket.RelatedModel, ticket.RelatedGroup, ticket.RelatedError = bc.OriginModelName, "", ""
-		var snap model.RequestPriceSnapshot
-		_ = common.UnmarshalJsonStr(op.PriceSnapshot, &snap)
+	}
+	ticket.RelatedModel, ticket.RelatedGroup, ticket.RelatedError = log.ModelName, log.Group, ""
+	if ticket.RelatedModel == "" {
+		ticket.RelatedModel = evidence.originModel
+	}
+	if snap := evidence.price; snap != nil {
 		if snap.ModelName != "" {
 			ticket.RelatedModel = snap.ModelName
 		}
-		ticket.RelatedGroup = snap.BillingGroup
-		if snap.AcceptedAt > 0 {
-			ticket.RelatedAt = snap.AcceptedAt
+		if snap.BillingGroup != "" {
+			ticket.RelatedGroup = snap.BillingGroup
 		}
-		if log.Id > 0 {
-			if log.CreatedAt > 0 {
-				ticket.RelatedAt = log.CreatedAt
-			}
-			if log.ModelName != "" {
-				ticket.RelatedModel = log.ModelName
-			}
-			if log.Group != "" {
-				ticket.RelatedGroup = log.Group
-			}
-			if log.Type == model.LogTypeError {
-				var classification struct {
-					ErrorType string `json:"error_type"`
-				}
-				_ = common.UnmarshalJsonStr(log.Other, &classification)
-				ticket.RelatedError = classification.ErrorType
-				if ticket.RelatedError == "" {
-					ticket.RelatedError = "request_error"
-				}
-			}
-		}
-		ticket.RelatedModel = boundedTicketHint(ticket.RelatedModel, 80)
-		ticket.RelatedGroup = boundedTicketHint(ticket.RelatedGroup, 64)
-		ticket.RelatedError = boundedTicketHint(ticket.RelatedError, 64)
+		ticket.RelatedAt = snap.AcceptedAt
 	}
-	return payerTeamID, nil
+	if log.Type == model.LogTypeError {
+		ticket.RelatedError = meta.ErrorType
+		if ticket.RelatedError == "" {
+			ticket.RelatedError = "request_error"
+		}
+	}
+	ticket.RelatedModel = boundedTicketHint(ticket.RelatedModel, 80)
+	ticket.RelatedGroup = boundedTicketHint(ticket.RelatedGroup, 64)
+	ticket.RelatedError = boundedTicketHint(ticket.RelatedError, 64)
+	return teamID, nil
+}
+
+func ticketBillingOperations(tx *gorm.DB) *gorm.DB {
+	return tx.Select("operation_key", "kind", "reference_id", "earning_root_key", "user_id", "token_id", "site_id",
+		"payer_kind", "payer_team_id", "created_at", "billing_context", "price_snapshot", "movements")
+}
+
+type ticketRequestEvidence struct {
+	owner       requestUsageOwner
+	price       *model.RequestPriceSnapshot
+	originModel string
+}
+
+// A conflicting source must never replace a personal payer with a team.
+func (e *ticketRequestEvidence) addOwner(owner requestUsageOwner) error {
+	if owner.payer() == "" {
+		return ErrAdtyTicketInvalid
+	}
+	if prior := e.owner; prior.PayerKind != "" {
+		if prior.PayerKind != owner.PayerKind || prior.PayerTeamID != owner.PayerTeamID ||
+			(prior.SiteID != nil && owner.SiteID != nil && *prior.SiteID != *owner.SiteID) {
+			return ErrAdtyTicketInvalid
+		}
+		if prior.SiteID != nil {
+			return nil
+		}
+	}
+	e.owner = owner
+	return nil
+}
+
+func (e *ticketRequestEvidence) addPrice(snap *model.RequestPriceSnapshot) error {
+	if !snap.HasOfficialFields() {
+		return nil
+	}
+	e.price = snap
+	if snap.PayerKind == "" && snap.PayerTeamID == 0 {
+		return nil // Pre-payer snapshots supply investigation hints only.
+	}
+	return e.addOwner(requestUsageOwner{PayerKind: snap.PayerKind, PayerTeamID: snap.PayerTeamID, SiteID: &snap.SiteId})
+}
+
+func (e *ticketRequestEvidence) addOperation(tx *gorm.DB, op model.BillingOperation) error {
+	price := op.RequestPriceSnapshot()
+	if op.BillingContext != "" {
+		var bc model.TaskBillingContext
+		if common.UnmarshalJsonStr(op.BillingContext, &bc) == nil {
+			if bc.OriginModelName != "" {
+				e.originModel = bc.OriginModelName
+			}
+			if price == nil {
+				price = bc.PriceSnapshot
+			}
+		}
+	}
+	if err := e.addPrice(price); err != nil {
+		return err
+	}
+	owner := requestUsageOwner{PayerKind: op.PayerKind, PayerTeamID: op.PayerTeamId, SiteID: &op.SiteId}
+	if owner.PayerKind == "" && owner.PayerTeamID > 0 {
+		owner.PayerKind = model.BillingPayerTeam // Legacy operations retained only the team ID.
+	}
+	if owner.payer() != "" || owner.PayerTeamID != 0 {
+		return e.addOwner(owner)
+	}
+	for _, movement := range op.Movements {
+		if movement.WalletDelta == 0 {
+			continue
+		}
+		if movement.OperationKey != op.OperationKey || movement.UserId != op.UserId {
+			return ErrAdtyTicketInvalid
+		}
+		if err := e.addOwner(requestUsageOwner{PayerKind: model.BillingPayerPersonal}); err != nil {
+			return err
+		}
+	}
+	hasLedger, err := model.AdtyTableExists(tx, &model.AdtyBalanceLedger{})
+	if err != nil || !hasLedger {
+		return err
+	}
+	var rows []model.AdtyBalanceLedger
+	if err := tx.Where("owner_type = ? AND ref_id = ? AND type IN ?", model.AdtyBalanceOwnerTeam, op.OperationKey, []string{"reserve", "settle", "refund"}).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.OwnerId <= 0 || row.OperatorId != op.UserId {
+			return ErrAdtyTicketInvalid
+		}
+		if err := e.addOwner(requestUsageOwner{PayerKind: model.BillingPayerTeam, PayerTeamID: row.OwnerId}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordTaskBillingLog generates a new trace ID at settlement. Follow its
+// durable operation back to admission, or a unique user task for older logs.
+func (e *ticketRequestEvidence) addOriginalTask(tx *gorm.DB, log model.Log, taskID string, op model.BillingOperation) error {
+	rootKey := op.EarningRootKey
+	if op.Kind == "request" || op.Kind == "mj_charge" {
+		rootKey = op.OperationKey
+	} else if rootKey == op.OperationKey {
+		rootKey = ""
+	}
+	ref := op.ReferenceId
+	task, err := ticketOriginalTask(tx, log, taskID, ref)
+	if err != nil {
+		return err
+	}
+	if task != nil {
+		ref = task.ID
+		data := task.PrivateData
+		if key := data.BillingOperationKey; key != "" {
+			if rootKey != "" && rootKey != key {
+				return ErrAdtyTicketInvalid
+			}
+			rootKey = key
+		}
+		if mj := data.MidjourneyBilling; mj != nil {
+			if mj.BillingPayerKind != "" || mj.BillingPayerTeamId != 0 {
+				owner := requestUsageOwner{PayerKind: mj.BillingPayerKind, PayerTeamID: mj.BillingPayerTeamId, SiteID: &mj.BillingSiteId}
+				if err := e.addOwner(owner); err != nil {
+					return err
+				}
+			}
+			if err := e.addPrice(model.DecodeRequestPriceSnapshot(mj.BillingPriceSnapshot)); err != nil {
+				return err
+			}
+		} else if data.BillingContext != nil {
+			if err := e.addPrice(data.BillingContext.PriceSnapshot); err != nil {
+				return err
+			}
+		}
+		if rootKey == "" && data.Execution != nil && data.Execution.RequestID != "" {
+			rootKey = "request:" + data.Execution.RequestID
+		}
+	}
+	if rootKey == op.OperationKey && rootKey != "" {
+		return nil
+	}
+	var roots []model.BillingOperation
+	query := ticketBillingOperations(tx)
+	if rootKey != "" {
+		query = query.Where("operation_key=?", rootKey)
+	} else if ref > 0 {
+		query = query.Where("reference_id=? AND kind IN ?", ref, []string{"request", "mj_charge"})
+	} else {
+		return nil
+	}
+	if err := query.Limit(2).Find(&roots).Error; err != nil {
+		return err
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	root := roots[0]
+	if len(roots) != 1 || (root.Kind != "request" && root.Kind != "mj_charge") || root.UserId != log.UserId || root.TokenId != log.TokenId ||
+		(ref > 0 && root.ReferenceId > 0 && ref != root.ReferenceId) {
+		return ErrAdtyTicketInvalid
+	}
+	return e.addOperation(tx, root)
+}
+
+func ticketOriginalTask(tx *gorm.DB, log model.Log, taskID string, ref int64) (*model.Task, error) {
+	query := tx.Select("id", "user_id", "task_id", "private_data")
+	if ref > 0 {
+		query = query.Where("id=?", ref)
+	} else if taskID != "" {
+		query = query.Where("user_id=? AND task_id=?", log.UserId, taskID)
+	} else {
+		return nil, nil
+	}
+	var tasks []model.Task
+	if err := query.Limit(2).Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	if len(tasks) == 0 {
+		return nil, nil // Retention can leave only the billing and log snapshots.
+	}
+	task := &tasks[0]
+	if len(tasks) != 1 || task.UserId != log.UserId || (taskID != "" && task.TaskID != taskID) {
+		return nil, ErrAdtyTicketInvalid
+	}
+	data := &task.PrivateData
+	if mj := data.MidjourneyBilling; mj != nil {
+		if mj.TokenId != 0 {
+			if data.TokenId != 0 && data.TokenId != mj.TokenId {
+				return nil, ErrAdtyTicketInvalid
+			}
+			data.TokenId = mj.TokenId
+		}
+		if key := mj.BillingOperationKey; key != "" {
+			if data.BillingOperationKey != "" && data.BillingOperationKey != key {
+				return nil, ErrAdtyTicketInvalid
+			}
+			data.BillingOperationKey = key
+		}
+	}
+	if data.TokenId != log.TokenId {
+		return nil, ErrAdtyTicketInvalid
+	}
+	return task, nil
+}
+
+func (e *ticketRequestEvidence) addSynchronousBinding(tx *gorm.DB, log model.Log) error {
+	if log.TokenId <= 0 || log.UseTime <= 0 || log.CreatedAt <= int64(log.UseTime) {
+		return ErrAdtyTicketInvalid
+	}
+	requestStartedAt := log.CreatedAt - int64(log.UseTime)
+	var token model.Token
+	if err := tx.Unscoped().Select("team_id").
+		Where("id = ? AND user_id = ?", log.TokenId, log.UserId).
+		Where("team_id > 0 AND team_bound_at > 0 AND team_bound_at < ?", requestStartedAt).
+		Limit(1).Find(&token).Error; err != nil {
+		return err
+	}
+	return e.addOwner(requestUsageOwner{PayerKind: model.BillingPayerTeam, PayerTeamID: token.TeamId})
 }
 
 func boundedTicketHint(value string, limit int) string {

@@ -1,36 +1,54 @@
 package router
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 func setupAuthMatrixTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	require.NoError(t, i18n.Init())
-	gin.SetMode(gin.TestMode)
-
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+	return useAuthMatrixDB(t, db, common.DatabaseTypeSQLite)
+}
+
+func useAuthMatrixDB(t *testing.T, db *gorm.DB, dbType common.DatabaseType) *gorm.DB {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
 
 	prevDB, prevLogDB := model.DB, model.LOG_DB
 	prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
@@ -39,7 +57,7 @@ func setupAuthMatrixTestDB(t *testing.T) *gorm.DB {
 
 	model.DB = db
 	model.LOG_DB = db
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.SetDatabaseTypes(dbType, dbType)
 	common.RedisEnabled = false
 	common.RDB = nil
 	system_setting.ServerAddress = "https://www.adtyai.test"
@@ -53,7 +71,6 @@ func setupAuthMatrixTestDB(t *testing.T) *gorm.DB {
 		common.RDB = prevRDB
 		system_setting.ServerAddress = prevServerAddr
 		service.InvalidateAdtySiteCache()
-		assert.NoError(t, sqlDB.Close())
 	})
 
 	require.NoError(t, db.AutoMigrate(
@@ -86,7 +103,12 @@ func issueTestDashboardBearer(t *testing.T, db *gorm.DB, username string, role i
 		AuthVersion: 1,
 	}
 	require.NoError(t, db.Create(&user).Error)
-	bundle, err := service.CreateLoginSessionOnSite(user.Id, 0, "password", "127.0.0.1", "auth-matrix-test")
+	return dashboardBearerOnSite(t, user.Id, 0)
+}
+
+func dashboardBearerOnSite(t *testing.T, userID, siteID int) string {
+	t.Helper()
+	bundle, err := service.CreateLoginSessionOnSite(userID, siteID, "password", "127.0.0.1", "auth-matrix-test")
 	require.NoError(t, err)
 	require.NotEmpty(t, bundle.AccessToken)
 	return "Bearer " + bundle.AccessToken
@@ -198,6 +220,227 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, resp.Code, "PAT must be rejected on %s %s: %s", rt.method, rt.path, resp.Body.String())
 		assert.Contains(t, resp.Body.String(), "AUTH_SESSION_REQUIRED")
 	}
+}
+
+func setupTicketHTTPTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := os.Getenv("ADTY_TEST_PG_DSN")
+	if dsn == "" {
+		return setupAuthMatrixTestDB(t)
+	}
+	schema := fmt.Sprintf("adty_ticket_http_%d", time.Now().UnixNano())
+	cfg, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	cfg.RuntimeParams["search_path"] = schema
+	conn := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: conn}))
+	require.NoError(t, err)
+	var version int
+	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+	t.Logf("PostgreSQL server_version_num=%d", version)
+	require.GreaterOrEqual(t, version, 180000)
+	require.Less(t, version, 190000)
+	require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+	return useAuthMatrixDB(t, db, common.DatabaseTypePostgreSQL)
+}
+
+func TestAdtyComplaintHTTP(t *testing.T) {
+	t.Chdir(t.TempDir()) // Ticket images are stored relative to the working directory.
+	t.Setenv("ADTY_TELEGRAM_ALLOW_NETWORK", "")
+	t.Cleanup(authz.AdtyClearAdminBaseline())
+	authz.AdtyRegisterResources()
+	db := setupTicketHTTPTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtySiteStaff{}, &model.AuthzPolicy{}, &model.AdtyTicket{},
+		&model.AdtyTicketMessage{}, &model.AdtyTicketImage{}, &model.AdtyNotificationPublication{},
+		&model.AdtyUserInboxState{}, &model.AdtyTranslationHead{}, &model.AuditIntent{}, &model.AuditLog{}))
+	enabled := adty_setting.GetResellerSetting().Enabled
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"adty_reseller_setting.enabled": "true"}))
+	t.Cleanup(func() {
+		assert.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"adty_reseller_setting.enabled": strconv.FormatBool(enabled)}))
+	})
+
+	newUser := func(name string, role, siteID, staffSiteID int) int {
+		t.Helper()
+		user := model.User{Username: name, Role: role, SiteId: siteID, StaffSiteId: staffSiteID, Status: common.UserStatusEnabled, AuthVersion: 1}
+		require.NoError(t, db.Create(&user).Error)
+		return user.Id
+	}
+	ownerID := newUser("owner", common.RoleCommonUser, 0, 0)
+	site := model.AdtySite{OwnerUserId: ownerID, Subdomain: "alpha", RootDomain: "adtyai.test", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+	customerID := newUser("customer", common.RoleCommonUser, site.Id, 0)
+	staffID := newUser("staff", common.RoleCommonUser, site.Id, site.Id)
+	platformID := newUser("platform", common.RoleAdminUser, 0, 0)
+	require.NoError(t, db.Create(&model.AdtySiteStaff{SiteId: site.Id, OwnerUserId: ownerID, UserId: staffID, Role: "support",
+		Permissions: common.GetJsonString([]string{service.AdtyStaffTicketManage}), Status: "enabled"}).Error)
+	require.NoError(t, db.Create(&model.AuthzPolicy{Subject: authz.UserSubject(platformID),
+		Resource: authz.AdtyTicketManage.Resource, Action: authz.AdtyTicketManage.Action}).Error)
+
+	engine := gin.New()
+	engine.Use(middleware.AdtySiteContext())
+	SetApiRouter(engine)
+	type viewer struct{ origin, bearer, scope string }
+	const subsite = "https://alpha.adtyai.test"
+	customer := viewer{subsite, dashboardBearerOnSite(t, customerID, site.Id), "personal"}
+	platform := viewer{system_setting.ServerAddress, dashboardBearerOnSite(t, platformID, 0), "platform"}
+	owner := viewer{subsite, dashboardBearerOnSite(t, ownerID, site.Id), "owner"}
+	staff := viewer{subsite, dashboardBearerOnSite(t, staffID, site.Id), "staff"}
+	const tickets = "/api/adty/tickets"
+	const notices = "/api/adty/notifications"
+	request := func(v viewer, path string, body gin.H, grant string) *httptest.ResponseRecorder {
+		t.Helper()
+		method := http.MethodGet
+		var payload []byte
+		if body != nil {
+			method = http.MethodPost
+			var err error
+			payload, err = common.Marshal(body)
+			require.NoError(t, err)
+		}
+		req := httptest.NewRequest(method, v.origin+path, bytes.NewReader(payload))
+		if strings.HasPrefix(path, tickets) && (method == http.MethodGet || path != tickets) {
+			query := req.URL.Query()
+			query.Set("scope", v.scope)
+			req.URL.RawQuery = query.Encode()
+		}
+		req.Header.Set("Authorization", v.bearer)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", v.scope+":"+req.URL.Path)
+		}
+		if grant != "" {
+			req.Header.Set("X-Ticket-Image-Grant", grant)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "%s %s %s", v.scope, method, path)
+		return rec
+	}
+	api := func(v viewer, path string, body gin.H, out any) {
+		t.Helper()
+		res := struct {
+			Success bool
+			Message string
+			Data    any
+		}{Data: out}
+		require.NoError(t, common.Unmarshal(request(v, path, body, "").Body.Bytes(), &res))
+		require.True(t, res.Success, "%s %s: %s", v.scope, path, res.Message)
+	}
+
+	const complaint = "请平台核查订单 ORD-7。"
+	var created model.AdtyTicket
+	api(customer, tickets, gin.H{"type": "complaint", "audience": "personal", "title": "Site complaint", "body": complaint}, &created)
+	require.Positive(t, created.Id)
+	require.Positive(t, created.InitialMessageId)
+	assert.Equal(t, site.Id, created.SiteId)
+	require.NotNil(t, created.HandlingSiteId)
+	assert.Zero(t, *created.HandlingSiteId)
+	assert.False(t, created.TeamShared)
+	var replayed model.AdtyTicket
+	api(customer, tickets, gin.H{"type": "complaint", "audience": "personal", "title": "Site complaint", "body": complaint}, &replayed)
+	assert.Equal(t, created.Id, replayed.Id)
+	var ticketCount int64
+	require.NoError(t, db.Model(&model.AdtyTicket{}).Count(&ticketCount).Error)
+	assert.EqualValues(t, 1, ticketCount)
+	path := fmt.Sprintf("%s/%d", tickets, created.Id)
+	var screenshot bytes.Buffer
+	require.NoError(t, png.Encode(&screenshot, image.NewRGBA(image.Rect(0, 0, 3, 2))))
+	var upload struct{ ID int64 }
+	api(customer, path+"/images?initial=1", gin.H{"message_id": created.InitialMessageId, "visibility": "public",
+		"data": base64.StdEncoding.EncodeToString(screenshot.Bytes()), "initial": true}, &upload)
+	require.Positive(t, upload.ID)
+	imagePath := fmt.Sprintf("%s/images/%d", path, upload.ID)
+
+	var queue service.AdtyTicketList
+	api(platform, tickets+"?type=complaint", nil, &queue)
+	require.Len(t, queue.Tickets, 1)
+	assert.Equal(t, created.Id, queue.Tickets[0].Id)
+	type detail struct {
+		service.AdtyTicketDetail
+		ImageGrants map[int64]string `json:"image_grants"`
+	}
+	var main detail
+	api(platform, path, nil, &main)
+	require.Len(t, main.Messages, 1)
+	assert.Equal(t, complaint, main.Messages[0].Body)
+	require.Len(t, main.Images, 1)
+	assert.Equal(t, created.InitialMessageId, main.Images[0].MessageId)
+	grant := main.ImageGrants[upload.ID]
+	require.NotEmpty(t, grant)
+	file := request(platform, imagePath, nil, grant)
+	require.Equal(t, "image/png", file.Header().Get("Content-Type"))
+	decoded, err := png.Decode(bytes.NewReader(file.Body.Bytes()))
+	require.NoError(t, err)
+	assert.Equal(t, image.Rect(0, 0, 3, 2), decoded.Bounds())
+
+	api(platform, path+"/notes", gin.H{"body": "Internal only"}, nil)
+	var beforeReply service.AdtyNotificationInbox
+	api(customer, notices, nil, &beforeReply)
+	require.Len(t, beforeReply.Announcements, 1) // Creation only, not the internal note.
+	const reply = "已核对订单，请确认处理结果。"
+	api(platform, path+"/replies", gin.H{"body": reply}, nil)
+
+	for _, local := range []viewer{staff, owner} {
+		var list service.AdtyTicketList
+		api(local, tickets, nil, &list)
+		require.True(t, list.CanManage, local.scope)
+		assert.Empty(t, list.Tickets, local.scope)
+		assert.Zero(t, list.Total, local.scope)
+		assert.Zero(t, list.Badges, local.scope)
+		var inbox service.AdtyNotificationInbox
+		api(local, notices, nil, &inbox)
+		assert.Empty(t, inbox.Announcements, local.scope)
+		assert.Zero(t, inbox.UnreadPublications, local.scope)
+		// Even the grant that just served the PNG to platform support is viewer-bound.
+		for _, tc := range []struct {
+			target, grant string
+			wantErr       error
+		}{
+			{path, "", gorm.ErrRecordNotFound},
+			{imagePath + "?action=grant", "", gorm.ErrRecordNotFound},
+			{imagePath, grant, service.ErrAdtyTicketForbidden},
+		} {
+			var denied struct {
+				Success bool
+				Message string
+				Data    common.RawMessage
+			}
+			resp := request(local, tc.target, nil, tc.grant)
+			require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &denied), "%s %s", local.scope, tc.target)
+			assert.False(t, denied.Success, "%s %s", local.scope, tc.target)
+			assert.Equal(t, tc.wantErr.Error(), denied.Message, "%s %s", local.scope, tc.target)
+			assert.Empty(t, denied.Data, "%s %s", local.scope, tc.target)
+		}
+	}
+
+	var inbox service.AdtyNotificationInbox
+	api(customer, notices, nil, &inbox)
+	require.Len(t, inbox.Announcements, 2)
+	assert.Equal(t, int64(2), inbox.UnreadPublications)
+	for _, item := range inbox.Announcements {
+		assert.Equal(t, fmt.Sprintf("/support#case-%d", created.Id), item["ticket_path"])
+	}
+	var mine detail
+	api(customer, path, nil, &mine)
+	require.Len(t, mine.Messages, 2)
+	assert.Equal(t, complaint, mine.Messages[0].Body)
+	assert.Equal(t, reply, mine.Messages[1].Body)
+	assert.Equal(t, "support", mine.Messages[1].AuthorRole)
+	assert.Equal(t, model.AdtyTicketWaitingUser, mine.Ticket.Status)
+	assert.Contains(t, mine.Actions, "resolve")
+	require.NotEmpty(t, mine.ImageGrants[upload.ID])
+	customerImage := request(customer, imagePath, nil, mine.ImageGrants[upload.ID])
+	assert.Equal(t, "image/png", customerImage.Header().Get("Content-Type"))
+	assert.Equal(t, file.Body.Bytes(), customerImage.Body.Bytes())
+
+	api(customer, path+"/status", gin.H{"status": "resolve"}, nil)
+	var personal service.AdtyTicketList
+	api(customer, tickets, nil, &personal)
+	require.Len(t, personal.Tickets, 1)
+	assert.Equal(t, created.Id, personal.Tickets[0].Id)
+	assert.Equal(t, model.AdtyTicketResolved, personal.Tickets[0].Status)
 }
 
 func TestTelegramWebhookHasNoRequestRateLimit(t *testing.T) {

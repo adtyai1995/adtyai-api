@@ -24,7 +24,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -266,13 +265,35 @@ func currentGroupRatioDocument() string {
 	return ratio_setting.GroupRatio2JSONString()
 }
 
+var errSiteChatConflict = common.NewMessage("Live chat settings changed. Review the latest settings and try again.")
+
+func siteChatVersion(fields map[string]string) string {
+	// The JSON object has only strings, with deterministic key ordering.
+	raw, _ := common.Marshal(fields)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
 	ratio := currentGroupRatioDocument()
+	chat, err := model.ReadSiteChatOptions()
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, err)
+		return
+	}
+	for field, value := range chat {
+		options = append(options, &model.Option{Key: "adty_site_setting." + field, Value: value})
+	}
+	options = append(options, &model.Option{Key: "SiteChatVersion", Value: siteChatVersion(chat)})
 	common.OptionMapRWMutex.RLock()
 	for k, v := range common.OptionMap {
-		if k == "GroupRatio" || k == "GroupRatioVersion" {
+		if k == "GroupRatio" || k == "GroupRatioVersion" || k == "SiteChatVersion" || k == model.SiteChatOptionKey {
 			continue
+		}
+		if field, ok := strings.CutPrefix(k, "adty_site_setting."); ok {
+			if _, isChat := chat[field]; isChat {
+				continue
+			}
 		}
 		if strings.HasPrefix(k, "model_deployment.") || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "TurnstileSecretConfigured" || k == "BEpusdtSecretConfigured" || isRetiredOptionKey(k) || model.IsInternalSystemOptionKey(k) {
 			continue
@@ -330,7 +351,8 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if option.Value == nil {
+	_, stringValue := option.Value.(string)
+	if option.Value == nil || (option.Key == model.SiteChatOptionKey && !stringValue) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -555,21 +577,6 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-	case "ServerAddress":
-		if err = service.ValidateMainSiteDomainSeparation(option.Value.(string), adty_setting.GetSiteSetting().APIBaseURL); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "adty_site_setting.api_base_url":
-		if err = service.ValidateMainSiteDomainSeparation(system_setting.GetServerAddress(), option.Value.(string)); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	case "adty_site_setting.tawk_property_id", "adty_site_setting.tawk_widget_id":
-		if err = service.ValidateAdtyTawkID(option.Value.(string)); err != nil {
-			common.ApiError(c, err)
-			return
-		}
 	case "adty_site_setting.wallet_notice":
 		trimmed := strings.TrimSpace(option.Value.(string))
 		if utf8.RuneCountInString(trimmed) > 2000 {
@@ -690,7 +697,10 @@ func UpdateOption(c *gin.Context) {
 		return
 	}
 	var auditEvent model.AuditLog
-	if adty_setting.IsEpayTimeoutKey(option.Key) {
+	var chatVersion string
+	if option.Key == model.SiteChatOptionKey || option.Key == "adty_site_setting.tawk_property_id" || option.Key == "adty_site_setting.tawk_widget_id" {
+		auditEvent, chatVersion, err = updateSiteChatOption(c, option.Key, valueStr, option.ExpectedVersion)
+	} else if adty_setting.IsEpayTimeoutKey(option.Key) {
 		var channelSec, totalSec int
 		var values map[string]string
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
@@ -777,16 +787,6 @@ func UpdateOption(c *gin.Context) {
 				common.ApiErrorT(c, "Cannot clear Turnstile settings while Turnstile verification is enabled.")
 				return
 			}
-		case "ServerAddress":
-			if err = service.ValidateMainSiteDomainSeparation(valueStr, adty_setting.GetSiteSetting().APIBaseURL); err != nil {
-				common.ApiError(c, err)
-				return
-			}
-		case "adty_site_setting.api_base_url":
-			if err = service.ValidateMainSiteDomainSeparation(system_setting.GetServerAddress(), valueStr); err != nil {
-				common.ApiError(c, err)
-				return
-			}
 		case setting.BEpusdtOptionKeyEnabled:
 			if strings.EqualFold(strings.TrimSpace(valueStr), "true") {
 				baseURL, hasSecret, tradeTypes := effectiveBEpusdtConfigForValidation()
@@ -815,7 +815,12 @@ func UpdateOption(c *gin.Context) {
 				}
 			}
 		}
-		err = model.UpdateOptionWithAudit(option.Key, valueStr, auditEvent, func(beforeRaw string) (model.AuditLog, error) {
+		err = model.UpdateOptionWithAudit(option.Key, valueStr, auditEvent, func(tx *gorm.DB, beforeRaw string) (model.AuditLog, error) {
+			if option.Key == "ServerAddress" || option.Key == "adty_site_setting.api_base_url" {
+				if err := service.ValidateAdtyMainAddressTx(tx, option.Key, valueStr); err != nil {
+					return model.AuditLog{}, err
+				}
+			}
 			if option.Key == "GroupRatio" && option.ExpectedVersion != groupRatioVersion(beforeRaw) {
 				return model.AuditLog{}, service.ErrAdtySitePricingConflict
 			}
@@ -826,7 +831,7 @@ func UpdateOption(c *gin.Context) {
 			return auditEvent, nil
 		})
 	}
-	if errors.Is(err, service.ErrAdtySitePricingConflict) {
+	if errors.Is(err, service.ErrAdtySitePricingConflict) || errors.Is(err, errSiteChatConflict) {
 		common.ApiErrorStatus(c, http.StatusConflict, err)
 		return
 	}
@@ -849,6 +854,69 @@ func UpdateOption(c *gin.Context) {
 	response := gin.H{"success": true, "message": ""}
 	if option.Key == "GroupRatio" {
 		response["version"] = groupRatioVersion(valueStr)
+	} else if option.Key == model.SiteChatOptionKey {
+		response["version"] = chatVersion
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// The virtual key accepts a complete replacement. Old Tawk clients still submit
+// one ID at a time, validated against the provider locked in the same transaction.
+func updateSiteChatOption(c *gin.Context, key, raw, expectedVersion string) (model.AuditLog, string, error) {
+	var event model.AuditLog
+	field := strings.TrimPrefix(key, "adty_site_setting.")
+	changes := make(map[string]string)
+	if key == model.SiteChatOptionKey {
+		var input map[string]*string
+		fields := []string{"chat_provider", "salesmartly_project", "tawk_property_id", "tawk_widget_id"}
+		data := []byte(raw)
+		if common.ValidateJSONNoDuplicateOrFoldedKeys(data, nil) != nil || common.Unmarshal(data, &input) != nil || len(input) != len(fields) {
+			return event, "", common.NewMessage("Invalid parameters")
+		}
+		for _, name := range fields {
+			if input[name] == nil {
+				return event, "", common.NewMessage("Invalid parameters")
+			}
+			changes[name] = *input[name]
+		}
+		if changes["chat_provider"] == "" {
+			return event, "", common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "chat_provider"})
+		}
+		changes["tawk_property_id"] = strings.TrimSpace(changes["tawk_property_id"])
+		changes["tawk_widget_id"] = strings.TrimSpace(changes["tawk_widget_id"])
+	} else {
+		changes[field] = strings.TrimSpace(raw)
+	}
+	var version string
+	err := model.UpdateSiteChatOptions(changes, func(tx *gorm.DB, before, after map[string]string) (model.AuditLog, error) {
+		if key == model.SiteChatOptionKey {
+			if expectedVersion != siteChatVersion(before) {
+				return event, errSiteChatConflict
+			}
+			if err := service.ValidateAdtyChatConfig(after["chat_provider"], after["salesmartly_project"], after["tawk_property_id"], after["tawk_widget_id"]); err != nil {
+				return event, err
+			}
+		} else {
+			if before["chat_provider"] != "" || before["salesmartly_project"] != "" {
+				return event, errSiteChatConflict
+			}
+			// The old form can repair only one ID per request.
+			if err := service.ValidateAdtyTawkID(after[field]); err != nil {
+				return event, err
+			}
+		}
+		if after["chat_provider"] == "salesmartly" && (before["chat_provider"] != after["chat_provider"] || before["salesmartly_project"] != after["salesmartly_project"]) {
+			if err := service.ValidateAdtyChatOriginTx(tx, c.Request.Host); err != nil {
+				return event, err
+			}
+		}
+		version = siteChatVersion(after)
+		params := map[string]any{"key": key, "before": before, "after": after}
+		if key != model.SiteChatOptionKey {
+			params["before"], params["after"] = before[field], after[field]
+		}
+		event = prepareManageAuditChange(c, c.GetInt("id"), "option.update", params, params["before"], params["after"], "", "")
+		return event, nil
+	})
+	return event, version, err
 }

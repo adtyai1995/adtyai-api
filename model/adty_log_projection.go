@@ -21,7 +21,7 @@ var adtyUserLogOtherKeys = map[string]bool{
 	"reasoning_effort": true, "request_path": true, "ws": true, "audio": true, "is_task": true,
 	"task_sync": true, "task_id": true, "result_discarded": true, "reason": true,
 	"pre_consumed_quota": true, "actual_quota": true, "error_type": true, "error_code": true,
-	"status_code": true, "violation_fee": true, "violation_fee_code": true,
+	"topup_order": true, "status_code": true, "violation_fee": true, "violation_fee_code": true,
 	logOtherContentPartsKey: true, "op": true, "stream_status": true,
 }
 
@@ -150,7 +150,7 @@ func adtyScrubCNYContentParts(raw json.RawMessage) json.RawMessage {
 	return encoded
 }
 
-func adtyProjectUserLogOther(value string, scrubCNYTopUp, scrubTaskRefund bool) string {
+func adtyProjectUserLogOther(value string, isTopUp, scrubTaskRefund bool) string {
 	if value == "" {
 		return ""
 	}
@@ -164,6 +164,11 @@ func adtyProjectUserLogOther(value string, scrubCNYTopUp, scrubTaskRefund bool) 
 			continue
 		}
 		switch key {
+		case "topup_order":
+			if !isTopUp {
+				continue
+			}
+			raw = adtyKeepFields(raw, false, "trade_no", "team_id")
 		case "tool_surcharges":
 			raw = adtyKeepFields(raw, true, "name", "count")
 		case "stream_status":
@@ -189,7 +194,7 @@ func adtyProjectUserLogOther(value string, scrubCNYTopUp, scrubTaskRefund bool) 
 				raw, _ = common.Marshal(PublicTaskFailureReason(reason))
 			}
 		case logOtherContentPartsKey:
-			if scrubCNYTopUp {
+			if isTopUp {
 				raw = adtyScrubCNYContentParts(raw)
 			}
 		}

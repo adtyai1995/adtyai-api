@@ -354,7 +354,10 @@ func adtyReconcileDomainWithOptions(ctx context.Context, row *model.AdtySiteDoma
 			changed = true
 		}
 		wanted := []AdtyDNSRecord{{Type: "CNAME", Name: row.Hostname, Value: row.DNSTarget, Line: "default"}}
-		if row.Role == model.AdtySiteDomainRoleSite && row.MainlandTarget != "" {
+		// Edge admits only active bindings. Probe through the default Cloudflare
+		// line first; the pruning loop also retires a managed internal CNAME
+		// left on an older pending row. Split traffic on the next active pass.
+		if row.Role == model.AdtySiteDomainRoleSite && row.Status == model.AdtySiteDomainActive && row.MainlandTarget != "" {
 			wanted = append(wanted, AdtyDNSRecord{Type: "CNAME", Name: row.Hostname, Value: row.MainlandTarget, Line: "internal"})
 		}
 		for _, record := range wanted {

@@ -54,6 +54,9 @@ export function TicketReplyPanel(props: {
   const allowed = (action: string) => detail.actions?.includes(action) === true
   const canReply = !terminal && allowed('reply')
   const canNote = !terminal && Boolean(detail.can_note) && allowed('note')
+  const capacity = detail.image_capacity
+  const full =
+    capacity && (capacity.remaining_count <= 0 || capacity.remaining_bytes <= 0)
   const canUploadImage =
     !terminal &&
     (allowed('reply') ||
@@ -164,13 +167,32 @@ export function TicketReplyPanel(props: {
               <ImagePlus className='size-3.5' aria-hidden='true' />
               {t('Upload image')}
             </span>
-            {props.imagePolicy && (
-              <span className='text-muted-foreground text-xs tabular-nums'>
-                {t('Images used {{used}}/{{max}}', {
-                  used: detail.images?.length ?? 0,
-                  max: props.imagePolicy.max_count,
-                })}{' '}
-                · {formatTicketFileSize(props.imagePolicy.max_bytes)}
+            {(capacity || props.imagePolicy) && (
+              <span
+                className='text-muted-foreground text-xs tabular-nums'
+                id='ticket-image-limit'
+                title={capacity && `${capacity.remaining_bytes} B`}
+              >
+                {capacity &&
+                  t('Images remaining: {{images}} · Space left: {{size}}', {
+                    images: capacity.remaining_count,
+                    size: formatTicketFileSize(capacity.remaining_bytes),
+                  })}
+                {!capacity &&
+                  props.imagePolicy &&
+                  t('Images used {{used}}/{{max}}', {
+                    used: detail.images?.length ?? 0,
+                    max: props.imagePolicy.max_count,
+                  })}
+                {props.imagePolicy && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    {t('Max per image: {{size}}', {
+                      size: formatTicketFileSize(props.imagePolicy.max_bytes),
+                    })}
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -210,7 +232,12 @@ export function TicketReplyPanel(props: {
                 type='file'
                 multiple
                 accept={TICKET_IMAGE_ACCEPT}
-                disabled={terminal || props.busy}
+                disabled={terminal || props.busy || full}
+                aria-describedby={
+                  capacity || props.imagePolicy
+                    ? 'ticket-image-limit'
+                    : undefined
+                }
                 onChange={(event) => {
                   const files = [...(event.target.files ?? [])]
                   event.target.value = ''

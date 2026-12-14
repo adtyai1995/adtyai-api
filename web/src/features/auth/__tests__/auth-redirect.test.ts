@@ -24,6 +24,9 @@ const ORIGIN = 'https://console.example.com'
 
 describe('sanitizeAuthRedirect', () => {
   it('accepts safe relative in-app paths and preserves query/hash', () => {
+    expect(sanitizeAuthRedirect('/support#new-ticket', ORIGIN)).toBe(
+      '/support#new-ticket'
+    )
     expect(sanitizeAuthRedirect('/dashboard', ORIGIN)).toBe('/dashboard')
     expect(sanitizeAuthRedirect('/usage-logs/common?page=2#top', ORIGIN)).toBe(
       '/usage-logs/common?page=2#top'
@@ -62,6 +65,8 @@ describe('sanitizeAuthRedirect', () => {
       '/sign-up',
       '/sign-up/invite',
       '/otp',
+      '/forgot-password',
+      '/OTP/',
       '/reset',
       '/reset?token=abc',
       '/user/reset',

@@ -206,7 +206,14 @@ func adtySelectEdgeProbeTargetAt(ctx context.Context, cfg *adty_setting.Reseller
 		return "", 0, "", err
 	}
 
+	mainHost, reservedHosts, err := adtyEdgeWebsiteHosts(ctx, cfg)
+	if err != nil {
+		return "", 0, "", err
+	}
 	resolveActiveRoot := func(dom probeSiteDomain, host string) string {
+		if reservedHosts[host] {
+			return ""
+		}
 		root := strings.ToLower(strings.TrimSpace(dom.RootDomain))
 		if root != "" {
 			if rootSet[root] {
@@ -257,7 +264,6 @@ func adtySelectEdgeProbeTargetAt(ctx context.Context, cfg *adty_setting.Reseller
 		}
 	}
 
-	mainHost := adtyEdgeMainSiteHost(cfg)
 	if mainHost != "" {
 		mainReady, err := certReady(model.AdtyEdgeCertKindMain, mainHost)
 		if err != nil {
@@ -770,7 +776,11 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 		summary.WildcardCert = summary.WildcardCerts[0]
 	}
 
-	if mainHost := adtyEdgeMainSiteHost(cfg); mainHost != "" {
+	mainHost, _, err := adtyEdgeWebsiteHosts(context.Background(), cfg)
+	if err != nil {
+		return nil, err
+	}
+	if mainHost != "" {
 		mc := &AdtyEdgeWildcardCertView{
 			CertName:      mainHost,
 			ChallengeHost: adtyEdgeChallengeHost(mainHost),
@@ -778,7 +788,7 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 			Environment:   adtyEdgeACMEEnvironment(cfg),
 			Status:        model.AdtyEdgeCertStatusWaitingDNS,
 		}
-		if row, err := GetAdtyEdgeMainSiteCert(cfg); err != nil {
+		if row, err := adtyEdgeMainCertRow(mainHost, mc.Environment); err != nil {
 			return nil, err
 		} else if row != nil {
 			mc.AliasFQDN = row.AliasFQDN
@@ -818,7 +828,6 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 		}
 	}
 
-	var err error
 	if summary.ManifestPull, err = GetAdtyEdgeManifestPullState(); err != nil {
 		return nil, err
 	}

@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +18,8 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -34,9 +38,14 @@ func setupR37LegalTest(t *testing.T) *r37LegalEnv {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
 	if err := db.AutoMigrate(
+		&model.User{},
 		&model.AdtySite{},
 		&model.AdtySiteDomain{},
+		&model.Option{},
 		&model.AuditIntent{},
 		&model.AuditLog{},
 	); err != nil {
@@ -334,6 +343,7 @@ func TestR37LegalSubsiteStrictIsolationAndBrandingCleanup(t *testing.T) {
 func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 	env := setupR37LegalTest(t)
 
+	require.NoError(t, env.db.Create(&model.User{Id: 2001, Username: "legal_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
 	subsite := model.AdtySite{
 		OwnerUserId: 2001,
 		Subdomain:   "customlegal",
@@ -412,6 +422,9 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 			t.Fatalf("retired policy: want HTTP 404, got %d", rec.Code)
 		}
 		ctx, siteRec := makeR37GinContext(http.MethodGet, "/api/adty/site", site, nil)
+		if site != nil {
+			ctx.Request.Host = service.AdtySiteDisplayHost(site)
+		}
 		GetAdtySite(ctx)
 		if _, exposed := decodeStatusResponse(t, siteRec)["refund_policy_enabled"]; exposed {
 			t.Fatal("site metadata exposed retired policy toggle")
@@ -448,4 +461,119 @@ func TestR37LegalSubsiteSaveAndServeOwnDocs(t *testing.T) {
 	if err := service.SaveAdtySiteLegal(subsite.Id, 2001, parsed); !errors.Is(err, service.ErrAdtySiteClosing) {
 		t.Fatalf("closing site: want ErrAdtySiteClosing, got %v", err)
 	}
+}
+
+func TestAdtyOwnerSiteMixedSave(t *testing.T) {
+	checkAdtyOwnerSiteMixedSave(t, setupR37LegalTest(t).db)
+}
+
+func TestAdtyOwnerSiteMixedSavePG18(t *testing.T) {
+	db := openIsolatedControllerPG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.AdtySite{}, &model.AdtySiteDomain{}, &model.Option{}, &model.AuditIntent{}, &model.AuditLog{}))
+	checkAdtyOwnerSiteMixedSave(t, db)
+}
+
+func checkAdtyOwnerSiteMixedSave(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.AdtySitePrice{}, &model.AdtyGroup{}, &model.AdtyPaymentSceneConfig{}, &model.AdtyEpayChannel{}))
+	owner := model.User{Username: "mixed_owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	site := model.AdtySite{
+		OwnerUserId: owner.Id, Subdomain: "mixed", RootDomain: "shops.test", Status: model.AdtySiteStatusActive,
+		Brand: `{"name":"Before","chat_provider":"off"}`, HomePageContent: "Before",
+		LegalDocs: `{"user_agreement":{"en":"Original"},"refund_policy":{"en":"Archived"}}`,
+	}
+	require.NoError(t, db.Create(&site).Error)
+	service.InvalidateAdtySiteCache()
+	cached := service.AdtySiteById(site.Id)
+	require.NotNil(t, cached)
+	t.Setenv("ADTY_CHAT_ORIGIN", "https://chat.vendor.test")
+	base := gin.H{"name": "Before", "chat_provider": "off", "salesmartly_project": "", "tawk_property_id": "", "tawk_widget_id": ""}
+	agreement := gin.H{"zh_CN": " New agreement "}
+	body := gin.H{
+		"brand":             gin.H{"name": "After", "chat_provider": "salesmartly", "salesmartly_project": "project_1_2_3", "docs_url": "https://docs.customer.test"},
+		"expected_brand":    base,
+		"seo_index":         true,
+		"home_page_content": " https://landing.customer.test/ ",
+		"legal_docs":        gin.H{"user_agreement": agreement, "privacy_policy": gin.H{"en": "Privacy text"}},
+	}
+	put := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := common.Marshal(body)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/site/self"+query, bytes.NewReader(raw))
+		c.Set("id", owner.Id)
+		PutAdtyOwnerSite(c)
+		return w
+	}
+	rejected := func(query string) string {
+		t.Helper()
+		w := put(query)
+		var result struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		require.False(t, result.Success, w.Body.String())
+		require.NotEmpty(t, result.Message)
+		var saved model.AdtySite
+		require.NoError(t, db.First(&saved, site.Id).Error)
+		require.Equal(t, site.Brand, saved.Brand)
+		require.Equal(t, site.SeoIndex, saved.SeoIndex)
+		require.Equal(t, site.HomePageContent, saved.HomePageContent)
+		require.Equal(t, site.LegalDocs, saved.LegalDocs)
+		assert.Same(t, cached, service.AdtySiteById(site.Id))
+		for _, table := range []any{&model.AuditIntent{}, &model.AuditLog{}} {
+			var count int64
+			require.NoError(t, db.Model(table).Count(&count).Error)
+			require.Zero(t, count)
+		}
+		return result.Message
+	}
+	agreement["en"] = strings.Repeat("a", service.AdtySiteLegalDocMaxBytes+1)
+	assert.Contains(t, rejected(""), "Legal document content is too long")
+	delete(agreement, "en")
+	base["chat_provider"] = "tawk"
+	assert.Contains(t, rejected(""), "Setting changed since editing began")
+	base["chat_provider"] = "off"
+	assert.Equal(t, "Invalid parameters", rejected("?archived_site_id="+strconv.Itoa(site.Id)))
+	assert.Equal(t, "Invalid parameters", rejected("?archived_site_id="))
+	body["archived_site_id"] = site.Id
+	assert.Equal(t, "Invalid parameters", rejected(""))
+	delete(body, "archived_site_id")
+
+	// The first audit insert succeeds. Reject the next one after the mutation,
+	// then retry the identical request with the original optimistic baselines.
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX mixed_intent_failure ON audit_intents(category)").Error)
+	rejected("")
+	require.NoError(t, db.Exec("DROP INDEX mixed_intent_failure").Error)
+	data := decodeStatusResponse(t, put(""))
+	assert.EqualValues(t, site.Id, data["id"])
+	assert.Equal(t, true, data["seo_index"])
+	assert.Equal(t, "https://landing.customer.test/", data["home_page_content"])
+	brand, ok := data["brand"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "After", brand["name"])
+	assert.Equal(t, "salesmartly", brand["chat_provider"])
+	assert.Equal(t, "project_1_2_3", brand["salesmartly_project"])
+	assert.Equal(t, map[string]any{"user_agreement": map[string]any{"zh-CN": "New agreement"}, "privacy_policy": map[string]any{"en": "Privacy text"}}, data["legal_docs"])
+	fresh := service.AdtySiteById(site.Id)
+	require.NotNil(t, fresh)
+	assert.Equal(t, "After", service.AdtyBrandFor(fresh).Name)
+	assert.JSONEq(t, `{"user_agreement":{"zh-CN":"New agreement"},"privacy_policy":{"en":"Privacy text"},"refund_policy":{"en":"Archived"}}`, fresh.LegalDocs)
+	for _, action := range []string{"brand_update", "legal_update"} {
+		count, err := model.CountAdtySiteAuditActions(db, site.Id, action, owner.Id, 0)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, count, action)
+	}
+	var logs []model.AuditLog
+	require.NoError(t, db.Find(&logs).Error)
+	var actions []string
+	for _, log := range logs {
+		actions = append(actions, log.Action)
+		assert.NotContains(t, log.AfterValue, "New agreement")
+	}
+	assert.ElementsMatch(t, []string{"adty.site.brand_update", "adty.site.legal_update"}, actions)
 }

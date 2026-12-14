@@ -178,6 +178,9 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
 	if err := migrateManagedModels(db, AdtySiteTables()...); err != nil {
 		return err
 	}
+	if err := ensureSiteChatBrandGuard(db); err != nil {
+		return err
+	}
 	if err := migrateSiteInviteNetworkFees(db); err != nil {
 		return err
 	}

@@ -36,8 +36,7 @@ export function SiteHomeAndOperationsSections(props: {
   busy: boolean
   hasChanges: boolean
   dirty: boolean
-  voucherUrlInvalid: boolean
-  docsUrlInvalid: boolean
+  brandInvalid: boolean
   visibilityValid: boolean
   homePageContent: string
   contactInfo: string
@@ -188,8 +187,7 @@ export function SiteHomeAndOperationsSections(props: {
                 disabled={
                   busy ||
                   !props.hasChanges ||
-                  props.voucherUrlInvalid ||
-                  props.docsUrlInvalid ||
+                  props.brandInvalid ||
                   !props.visibilityValid
                 }
               >

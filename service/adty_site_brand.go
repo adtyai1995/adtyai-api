@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -77,26 +79,59 @@ func AdtyIsPlatformOrSiteDomainHost(host string) bool {
 	if model.DB == nil {
 		return false
 	}
-	return AdtyHostAllowsRelay(h) || AdtyIsApiOnlyHost(h) || AdtyIsCustomDomainHost(h) || AdtySiteForHost(h) != nil
+	snap := loadAdtySiteSnapshot()
+	return snap.apiOnly[h] || snap.byCustom[h] != nil || snap.byHost[h] != nil
 }
 
-func adtyIsPlatformDomainHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if h == "" {
-		return false
+// A writer may already hold the only connection. Check the persisted hosts on
+// that handle, never through the public snapshot (which can reload on model.DB).
+func validateAdtySiteLinkHostTx(tx *gorm.DB, host string, platformErr error) error {
+	host = strings.TrimRight(AdtyNormalizeHost(host), ".")
+	if AdtyIsMainHost(host) || adtyMatchesPlatformBaseSettings(host) {
+		return platformErr
 	}
-	if AdtyIsPlatformOrSiteDomainHost(h) {
-		return true
+	if tx == nil || host == "" {
+		return nil
 	}
-	if model.DB != nil {
-		if hasDomains, err := model.AdtyTableExists(model.DB, &model.AdtySiteDomain{}); err == nil && hasDomains {
-			var cnt int64
-			if err := model.DB.Model(&model.AdtySiteDomain{}).Where("LOWER(hostname) = ?", h).Count(&cnt).Error; err == nil && cnt > 0 {
-				return true
-			}
+	// Historical bindings are reserved even when they no longer serve traffic.
+	hasDomains, err := model.AdtyTableExists(tx, &model.AdtySiteDomain{})
+	if err != nil {
+		return err
+	}
+	var count int64
+	if hasDomains {
+		if err := tx.Model(&model.AdtySiteDomain{}).Where("LOWER(TRIM(hostname)) = ?", host).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return platformErr
 		}
 	}
-	return false
+	// Sites predating managed DNS need not have domain rows.
+	label, root, ok := strings.Cut(host, ".")
+	if !ok {
+		return nil
+	}
+	hasSites, err := model.AdtyTableExists(tx, &model.AdtySite{})
+	if err != nil || !hasSites {
+		return err
+	}
+	if err := tx.Model(&model.AdtySite{}).Where("LOWER(subdomain) = ? AND LOWER(root_domain) = ?", label, root).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return platformErr
+	}
+	if adtyDefaultAPILabel.MatchString(label) {
+		apiOnly, err := AdtyIsApiOnlyHostTx(tx, host)
+		if err != nil {
+			return err
+		}
+		if apiOnly {
+			return platformErr
+		}
+	}
+	return nil
 }
 
 // 站点品牌配置与校验（由 adty_site_mail.go 归位）。
@@ -111,6 +146,8 @@ type AdtySiteBrand struct {
 	Tagline            string `json:"tagline,omitempty"`
 	Notice             string `json:"notice"`
 	SupportContact     string `json:"support_contact"`
+	ChatProvider       string `json:"chat_provider"`
+	SalesmartlyProject string `json:"salesmartly_project"`
 	TawkPropertyID     string `json:"tawk_property_id"`
 	TawkWidgetID       string `json:"tawk_widget_id"`
 	WalletNotice       string `json:"wallet_notice"`
@@ -129,6 +166,8 @@ type AdtySiteBrandInput struct {
 	Tagline            string `json:"tagline,omitempty"`
 	Notice             string `json:"notice"`
 	SupportContact     string `json:"support_contact"`
+	ChatProvider       string `json:"chat_provider"`
+	SalesmartlyProject string `json:"salesmartly_project"`
 	TawkPropertyID     string `json:"tawk_property_id"`
 	TawkWidgetID       string `json:"tawk_widget_id"`
 	WalletNotice       string `json:"wallet_notice"`
@@ -182,6 +221,10 @@ func adtyPlainText(value string, keepNewlines bool) string {
 
 // NormalizeAdtySiteBrand 校验并整理站长提交的品牌：只是模板字段，不接受 HTML 以外的格式，也不渲染 HTML。
 func NormalizeAdtySiteBrand(input AdtySiteBrandInput) (AdtySiteBrandInput, error) {
+	return normalizeAdtySiteBrandTx(model.DB, input)
+}
+
+func normalizeAdtySiteBrandTx(tx *gorm.DB, input AdtySiteBrandInput) (AdtySiteBrandInput, error) {
 	out := AdtySiteBrandInput{
 		Name:               adtyPlainText(input.Name, false),
 		Tagline:            "",
@@ -191,6 +234,8 @@ func NormalizeAdtySiteBrand(input AdtySiteBrandInput) (AdtySiteBrandInput, error
 		Title:              adtyPlainText(input.Title, false),
 		FaviconURL:         strings.TrimSpace(input.FaviconURL),
 		ThemeColor:         "",
+		ChatProvider:       input.ChatProvider,
+		SalesmartlyProject: input.SalesmartlyProject,
 		TawkPropertyID:     strings.TrimSpace(input.TawkPropertyID),
 		TawkWidgetID:       strings.TrimSpace(input.TawkWidgetID),
 		WalletNotice:       adtyPlainText(input.WalletNotice, true),
@@ -215,14 +260,11 @@ func NormalizeAdtySiteBrand(input AdtySiteBrandInput) (AdtySiteBrandInput, error
 		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || parsed.Scheme != "https" || parsed.Hostname() == "" || len(out.DocsURL) > 500 {
 			return out, common.NewMessage("Documentation link must be a valid https:// URL")
 		}
-		if adtyIsPlatformDomainHost(parsed.Hostname()) {
-			return out, common.NewMessage("Documentation link cannot point to a platform domain")
+		if err := validateAdtySiteLinkHostTx(tx, parsed.Hostname(), common.NewMessage("Documentation link cannot point to a platform domain")); err != nil {
+			return out, err
 		}
 	}
-	if err := ValidateAdtyTawkID(out.TawkPropertyID); err != nil {
-		return out, err
-	}
-	if err := ValidateAdtyTawkID(out.TawkWidgetID); err != nil {
+	if err := ValidateAdtyChatConfig(out.ChatProvider, out.SalesmartlyProject, out.TawkPropertyID, out.TawkWidgetID); err != nil {
 		return out, err
 	}
 	if utf8.RuneCountInString(out.Name) > adtyBrandNameMax ||
@@ -270,6 +312,10 @@ func ValidateAdtyHomePageContent(rawHome string) error {
 }
 
 func validateAdtySiteHomePageContent(rawHome string) error {
+	return validateAdtySiteHomePageContentTx(model.DB, rawHome)
+}
+
+func validateAdtySiteHomePageContentTx(tx *gorm.DB, rawHome string) error {
 	rawHome = strings.TrimSpace(rawHome)
 	if rawHome == "" {
 		return nil
@@ -295,6 +341,7 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 	if strings.HasPrefix(compact, "//") {
 		return common.NewMessage("Home page URL must start with https://")
 	}
+	var checkedHost string
 	if !strings.HasPrefix(lower, "<") {
 		if strings.HasPrefix(lower, "http:") {
 			return common.NewMessage("Home page URL must start with https://")
@@ -307,8 +354,9 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 			if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
 				return common.NewMessage("Home page URL must start with https://")
 			}
-			if adtyIsPlatformDomainHost(parsed.Hostname()) {
-				return common.NewMessage("Home page URL cannot point to a platform domain")
+			checkedHost = parsed.Hostname()
+			if err := validateAdtySiteLinkHostTx(tx, checkedHost, common.NewMessage("Home page URL cannot point to a platform domain")); err != nil {
+				return err
 			}
 		}
 	}
@@ -334,8 +382,8 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 				if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
 					return common.NewMessage("Home page URL must start with https://")
 				}
-				if adtyIsPlatformDomainHost(parsed.Hostname()) {
-					return common.NewMessage("Home page URL cannot point to a platform domain")
+				if parsed.Hostname() != checkedHost {
+					return validateAdtySiteLinkHostTx(tx, parsed.Hostname(), common.NewMessage("Home page URL cannot point to a platform domain"))
 				}
 			}
 		}
@@ -343,102 +391,315 @@ func validateAdtySiteHomePageContent(rawHome string) error {
 	return nil
 }
 
-// SaveAdtyBrandPatch checks only edited fields while holding the site's row lock,
-// records an audit event, and invalidates the site snapshot cache on commit.
-func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string, seo *bool, homePageContent ...*string) error {
-	var auditEvent *model.AuditLog
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND owner_user_id = ?", siteID, ownerID).First(&site).Error; err != nil {
-			return err
+var adtySiteChatFields = [...]string{"chat_provider", "salesmartly_project", "tawk_property_id", "tawk_widget_id"}
+
+// Only a Tawk-only client editing a pre-provider site can omit baselines.
+// Even then, check every ID it supplied, including the unedited half of the pair.
+func checkAdtyChatSnapshot(current map[string]*string, fields, expected map[string]string) error {
+	var editsChat, requireAll bool
+	for _, key := range adtySiteChatFields {
+		_, edited := fields[key]
+		editsChat = editsChat || edited
+		if key == "chat_provider" || key == "salesmartly_project" {
+			_, supplied := expected[key]
+			requireAll = requireAll || *current[key] != "" || edited || supplied
 		}
-		if site.Status != model.AdtySiteStatusActive {
-			return ErrAdtySiteClosing
-		}
-		beforeSnap := map[string]any{
-			"brand":             site.Brand,
-			"seo_index":         site.SeoIndex,
-			"home_page_content": site.HomePageContent,
-		}
-		updates := map[string]any{}
-		if seo != nil {
-			updates["seo_index"] = *seo
-		}
-		if len(homePageContent) > 0 && homePageContent[0] != nil {
-			rawHome := strings.TrimSpace(*homePageContent[0])
-			if err := validateAdtySiteHomePageContent(rawHome); err != nil {
-				return err
-			}
-			updates["home_page_content"] = rawHome
-		}
-		if len(fields) > 0 {
-			var brand AdtySiteBrandInput
-			if site.Brand != "" {
-				if err := common.UnmarshalJsonStr(site.Brand, &brand); err != nil {
-					return err
-				}
-			}
-			values := map[string]*string{
-				"name": &brand.Name, "title": &brand.Title, "notice": &brand.Notice,
-				"support_contact": &brand.SupportContact, "logo_url": &brand.LogoURL, "favicon_url": &brand.FaviconURL,
-				"tawk_property_id": &brand.TawkPropertyID, "tawk_widget_id": &brand.TawkWidgetID,
-				"wallet_notice": &brand.WalletNotice, "voucher_purchase_url": &brand.VoucherPurchaseURL,
-				"docs_url": &brand.DocsURL,
-			}
-			for key, value := range fields {
-				if key == "tagline" || key == "theme_color" {
-					continue
-				}
-				dest, ok := values[key]
-				if !ok {
-					return ErrAdtySiteBrandInvalid
-				}
-				base := expected[key]
-				if *dest != base && *dest != value {
-					return common.NewMessage("Setting changed since editing began: {{key}}", map[string]any{"key": key})
-				}
-				*dest = value
-			}
-			normalized, err := NormalizeAdtySiteBrand(brand)
-			if err != nil {
-				return err
-			}
-			// R2-045: Enforce site-<siteID>- ownership & file existence whenever
-			// logo_url or favicon_url is modified.
-			if _, changed := fields["logo_url"]; changed {
-				if err := validateAdtySiteOwnedAsset(siteID, normalized.LogoURL, ErrAdtySiteBrandInvalid); err != nil {
-					return err
-				}
-			}
-			if _, changed := fields["favicon_url"]; changed {
-				if err := validateAdtySiteOwnedAsset(siteID, normalized.FaviconURL, common.NewMessage("Favicon must be an uploaded site image")); err != nil {
-					return err
-				}
-			}
-			raw, err := common.Marshal(normalized)
-			if err != nil {
-				return err
-			}
-			updates["brand"] = string(raw)
-		}
-		if len(updates) == 0 {
-			return nil
-		}
-		if err := tx.Model(&site).Updates(updates).Error; err != nil {
-			return err
-		}
-		var auditErr error
-		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "brand_update", ownerID, beforeSnap, updates, "")
-		return auditErr
-	})
-	if err != nil {
-		return err
 	}
-	InvalidateAdtySiteCache()
-	if auditEvent != nil {
-		deliverAdtyCommittedAudit(*auditEvent)
+	if !editsChat {
+		return nil
+	}
+	for _, key := range adtySiteChatFields {
+		base, present := expected[key]
+		if !present && !requireAll {
+			continue
+		}
+		if !present || *current[key] != base {
+			return common.NewMessage("Setting changed since editing began: {{key}}", map[string]any{"key": key})
+		}
 	}
 	return nil
+}
+
+// Read only the fields needed by this support patch. Historical URLs and
+// unrelated brand data stay in their original JSON types and are not resubmitted.
+func readAdtySupportBrand(raw string, values map[string]*string) (map[string]common.RawMessage, error) {
+	stored := map[string]common.RawMessage{}
+	if strings.TrimSpace(raw) != "" {
+		if err := common.UnmarshalJsonStr(raw, &stored); err != nil {
+			return nil, err
+		}
+	}
+	if stored == nil {
+		return nil, ErrAdtySiteBrandInvalid
+	}
+	for key, dest := range values {
+		if data, ok := stored[key]; ok {
+			if err := common.Unmarshal(data, dest); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return stored, nil
+}
+
+// Emergency shutdown checks only the locked chat snapshot, even if a stored
+// identifier no longer passes validation for activation.
+func disableAdtySiteChatPreservingBrand(raw string, fields, expected map[string]string) (string, error) {
+	current := make(map[string]*string, len(adtySiteChatFields))
+	for _, key := range adtySiteChatFields {
+		current[key] = new(string)
+	}
+	stored, err := readAdtySupportBrand(raw, current)
+	if err != nil {
+		return "", err
+	}
+	if err := checkAdtyChatSnapshot(current, fields, expected); err != nil {
+		return "", err
+	}
+	stored["chat_provider"] = common.RawMessage(`"off"`)
+	encoded, err := common.Marshal(stored)
+	return string(encoded), err
+}
+
+// Both writers check the chat group and support contact under the site lock.
+// Only owners may update uploaded assets and edit other fields by baseline.
+func mergeAdtySiteBrand(tx *gorm.DB, site *model.AdtySite, fields, expected map[string]string, byOwner bool) (string, error) {
+	var brand AdtySiteBrandInput
+	values := map[string]*string{
+		"name":                 &brand.Name,
+		"title":                &brand.Title,
+		"notice":               &brand.Notice,
+		"support_contact":      &brand.SupportContact,
+		"chat_provider":        &brand.ChatProvider,
+		"salesmartly_project":  &brand.SalesmartlyProject,
+		"tawk_property_id":     &brand.TawkPropertyID,
+		"tawk_widget_id":       &brand.TawkWidgetID,
+		"wallet_notice":        &brand.WalletNotice,
+		"voucher_purchase_url": &brand.VoucherPurchaseURL,
+		"docs_url":             &brand.DocsURL,
+	}
+	if byOwner {
+		values["logo_url"] = &brand.LogoURL
+		values["favicon_url"] = &brand.FaviconURL
+	}
+	// Read just the affected groups for a support-only edit. Mixed edits
+	// continue to use full brand validation, including submitted URLs and assets.
+	support := make(map[string]*string)
+	for key := range fields {
+		if key == "support_contact" {
+			support[key] = values[key]
+			continue
+		}
+		if !slices.Contains(adtySiteChatFields[:], key) {
+			support = nil
+			break
+		}
+		for _, field := range adtySiteChatFields {
+			support[field] = values[field]
+		}
+	}
+	var stored map[string]common.RawMessage
+	if support != nil {
+		var err error
+		stored, err = readAdtySupportBrand(site.Brand, support)
+		if err != nil {
+			return "", err
+		}
+	} else if strings.TrimSpace(site.Brand) != "" {
+		if err := common.UnmarshalJsonStr(site.Brand, &brand); err != nil {
+			return "", err
+		}
+	}
+	previousProvider, previousProject := brand.ChatProvider, brand.SalesmartlyProject
+	if err := checkAdtyChatSnapshot(values, fields, expected); err != nil {
+		return "", err
+	}
+	if provider, edited := fields["chat_provider"]; edited && provider == "" {
+		return "", common.NewMessage("Invalid value for {{key}}", map[string]any{"key": "chat_provider"})
+	}
+	for key, value := range fields {
+		if key == "tagline" || key == "theme_color" {
+			continue
+		}
+		dest, ok := values[key]
+		if !ok {
+			return "", ErrAdtySiteBrandInvalid
+		}
+		if (byOwner || key == "support_contact") && *dest != expected[key] && *dest != value {
+			return "", common.NewMessage("Setting changed since editing began: {{key}}", map[string]any{"key": key})
+		}
+		*dest = value
+	}
+	// A versioned Tawk-only edit on a legacy site also ends compatibility
+	// with blind ID writes, including for clients that omit the provider patch.
+	if _, versioned := expected["chat_provider"]; versioned && brand.ChatProvider == "" {
+		_, property := fields["tawk_property_id"]
+		_, widget := fields["tawk_widget_id"]
+		_, project := fields["salesmartly_project"]
+		if property || widget || project {
+			brand.ChatProvider = "off"
+			if strings.TrimSpace(brand.TawkPropertyID) != "" && strings.TrimSpace(brand.TawkWidgetID) != "" {
+				brand.ChatProvider = "tawk"
+			}
+		}
+	}
+	if stored != nil && brand.ChatProvider == "" {
+		// Validate only the submitted IDs on a legacy single-field repair.
+		brand.TawkPropertyID = fields["tawk_property_id"]
+		brand.TawkWidgetID = fields["tawk_widget_id"]
+	}
+	brand, err := normalizeAdtySiteBrandTx(tx, brand)
+	if err != nil {
+		return "", err
+	}
+	if brand.ChatProvider == "salesmartly" && (previousProvider != brand.ChatProvider || previousProject != brand.SalesmartlyProject) {
+		if err := validateSiteChatOriginTx(tx, site); err != nil {
+			return "", err
+		}
+	}
+	if stored != nil {
+		// The pointers now refer to normalized values. Keep unedited IDs verbatim.
+		for key, value := range support {
+			_, edited := fields[key]
+			inferred := key == "chat_provider" && brand.ChatProvider != previousProvider
+			if !edited && !inferred {
+				continue
+			}
+			stored[key], err = common.Marshal(*value)
+			if err != nil {
+				return "", err
+			}
+		}
+		raw, err := common.Marshal(stored)
+		return string(raw), err
+	}
+	// R2-045: enforce site ownership and file existence on asset changes.
+	if _, changed := fields["logo_url"]; changed {
+		if err := validateAdtySiteOwnedAsset(site.Id, brand.LogoURL, ErrAdtySiteBrandInvalid); err != nil {
+			return "", err
+		}
+	}
+	if _, changed := fields["favicon_url"]; changed {
+		if err := validateAdtySiteOwnedAsset(site.Id, brand.FaviconURL, common.NewMessage("Favicon must be an uploaded site image")); err != nil {
+			return "", err
+		}
+	}
+	raw, err := common.Marshal(brand)
+	return string(raw), err
+}
+
+type AdtyOwnerSitePatch struct {
+	Brand           map[string]string        `json:"brand"`
+	ExpectedBrand   map[string]string        `json:"expected_brand"`
+	SeoIndex        *bool                    `json:"seo_index"`
+	HomePageContent *string                  `json:"home_page_content"`
+	LegalDocs       *model.AdtySiteLegalDocs `json:"legal_docs"`
+}
+
+// SaveAdtyBrandPatch keeps the standalone brand and home page entry point.
+func SaveAdtyBrandPatch(siteID, ownerID int, fields, expected map[string]string, seo *bool, homePageContent ...*string) error {
+	patch := AdtyOwnerSitePatch{Brand: fields, ExpectedBrand: expected, SeoIndex: seo}
+	if len(homePageContent) > 0 {
+		patch.HomePageContent = homePageContent[0]
+	}
+	return SaveAdtyOwnerSitePatch(siteID, ownerID, patch)
+}
+
+func SaveAdtyOwnerSitePatch(siteID, ownerID int, patch AdtyOwnerSitePatch) error {
+	_, err := SaveAdtyOwnerSitePatchWithSnapshot(siteID, ownerID, patch)
+	return err
+}
+
+// SaveAdtyOwnerSitePatchWithSnapshot returns the locked row with the normalized
+// settings committed by this PUT, or nil if no setting was submitted.
+func SaveAdtyOwnerSitePatchWithSnapshot(siteID, ownerID int, patch AdtyOwnerSitePatch) (*model.AdtySite, error) {
+	if patch.LegalDocs != nil {
+		if siteID <= 0 || ownerID <= 0 {
+			return nil, ErrAdtySiteNotOwner
+		}
+		docs, err := sanitizeAdtySiteLegalDocs(*patch.LegalDocs)
+		if err != nil {
+			return nil, err
+		}
+		patch.LegalDocs = docs
+	}
+	updatesBrand := len(patch.Brand) > 0 || patch.SeoIndex != nil || patch.HomePageContent != nil
+	var site model.AdtySite
+	var brandAudit, legalAudit *model.AuditLog
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		// The standalone brand entry treats a foreign site as a missing row;
+		// legal edits distinguish a missing site from a different owner.
+		query := model.AdtyLockForUpdate(tx).Where("id = ?", siteID)
+		if patch.LegalDocs == nil {
+			query = query.Where("owner_user_id = ?", ownerID)
+		}
+		if err := query.First(&site).Error; err != nil {
+			if patch.LegalDocs != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtySiteNotFound
+			}
+			return err
+		}
+		if site.OwnerUserId != ownerID {
+			return ErrAdtySiteNotOwner
+		}
+		if site.Status != model.AdtySiteStatusActive {
+			if patch.LegalDocs != nil && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusClosed {
+				return ErrAdtySiteNotOwner
+			}
+			return ErrAdtySiteClosing
+		}
+		var err error
+		if updatesBrand {
+			brandAudit, err = saveAdtyBrandPatchTx(tx, &site, patch)
+			if err != nil {
+				return err
+			}
+		}
+		if patch.LegalDocs != nil {
+			legalAudit, err = saveAdtySiteLegalTx(tx, &site, *patch.LegalDocs)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !updatesBrand && patch.LegalDocs == nil {
+		return nil, nil
+	}
+	InvalidateAdtySiteCache()
+	DeliverAdtyCommittedAudit(brandAudit)
+	DeliverAdtyCommittedAudit(legalAudit)
+	return &site, nil
+}
+
+func saveAdtyBrandPatchTx(tx *gorm.DB, site *model.AdtySite, patch AdtyOwnerSitePatch) (*model.AuditLog, error) {
+	beforeSnap := map[string]any{
+		"brand":             site.Brand,
+		"seo_index":         site.SeoIndex,
+		"home_page_content": site.HomePageContent,
+	}
+	updates := map[string]any{}
+	if patch.SeoIndex != nil {
+		updates["seo_index"] = *patch.SeoIndex
+	}
+	if patch.HomePageContent != nil {
+		rawHome := strings.TrimSpace(*patch.HomePageContent)
+		if err := validateAdtySiteHomePageContentTx(tx, rawHome); err != nil {
+			return nil, err
+		}
+		updates["home_page_content"] = rawHome
+	}
+	if len(patch.Brand) > 0 {
+		brand, err := mergeAdtySiteBrand(tx, site, patch.Brand, patch.ExpectedBrand, true)
+		if err != nil {
+			return nil, err
+		}
+		updates["brand"] = brand
+	}
+	if err := tx.Model(site).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	return recordSiteAuditWithIntentTx(tx, site.Id, "brand_update", site.OwnerUserId, beforeSnap, updates, "")
 }
 
 // AdtyBrandFor 是站点的品牌；nil 返回主站品牌。没填站名的分站用子域名。
@@ -455,10 +716,17 @@ func AdtyBrandFor(site *model.AdtySite) AdtySiteBrand {
 		name = site.Subdomain
 	}
 	return AdtySiteBrand{
-		Name: name, LogoURL: strings.TrimSpace(brand.LogoURL), Notice: brand.Notice,
-		Title: brand.Title, FaviconURL: strings.TrimSpace(brand.FaviconURL),
-		SupportContact: brand.SupportContact, TawkPropertyID: strings.TrimSpace(brand.TawkPropertyID),
-		TawkWidgetID: strings.TrimSpace(brand.TawkWidgetID), WalletNotice: brand.WalletNotice,
+		Name:               name,
+		LogoURL:            strings.TrimSpace(brand.LogoURL),
+		Notice:             brand.Notice,
+		Title:              brand.Title,
+		FaviconURL:         strings.TrimSpace(brand.FaviconURL),
+		SupportContact:     brand.SupportContact,
+		ChatProvider:       brand.ChatProvider,
+		SalesmartlyProject: brand.SalesmartlyProject,
+		TawkPropertyID:     brand.TawkPropertyID,
+		TawkWidgetID:       brand.TawkWidgetID,
+		WalletNotice:       brand.WalletNotice,
 		VoucherPurchaseURL: strings.TrimSpace(brand.VoucherPurchaseURL),
 		DocsURL:            strings.TrimSpace(brand.DocsURL),
 		BaseURL:            AdtySiteBaseURL(site),

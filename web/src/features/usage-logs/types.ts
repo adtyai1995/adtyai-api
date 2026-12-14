@@ -108,6 +108,7 @@ interface ToolSurchargeItem {
 }
 
 export interface LogOtherData {
+  topup_order?: { trade_no: string; team_id: number }
   admin_info?: {
     request_policy?: PolicyEvent[]
     po?: string[]

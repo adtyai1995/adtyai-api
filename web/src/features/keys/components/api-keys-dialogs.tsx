@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useApiBaseUrl } from '@/lib/adty-site'
 
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
@@ -33,7 +32,6 @@ export function ApiKeysDialogs() {
     resolvedKey,
     setResolvedKey,
   } = useApiKeys()
-  const apiBaseUrl = useApiBaseUrl()
 
   return (
     <>
@@ -60,7 +58,6 @@ export function ApiKeysDialogs() {
           }
         }}
         tokenKey={resolvedKey}
-        endpoint={apiBaseUrl}
       />
     </>
   )

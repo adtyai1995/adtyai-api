@@ -37,6 +37,7 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { domainCleanupInterval } from '@/features/reseller/shared/domain-helpers'
 import { QuickMarginVoucherDialog } from '@/features/vouchers/quick-margin-voucher-dialog'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
@@ -45,6 +46,7 @@ import { formatNumber, formatTimestampToDate } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { deleteSite, getSite, getSiteStats, siteAdminKeys } from '../api'
@@ -126,7 +128,12 @@ export function SiteDetailPage(props: { siteId: number }) {
 
   const query = useAuthQuery({
     queryKey: siteAdminKeys.site(props.siteId),
-    queryFn: () => getSite(props.siteId),
+    queryFn: ({ signal }) => getSite(props.siteId, signal),
+    meta: { errorToast: false },
+    refetchInterval: (query) =>
+      activeTab === 'domains'
+        ? domainCleanupInterval(query.state.data?.domains)
+        : false,
   })
   const statsQuery = useAuthQuery({
     queryKey: siteAdminKeys.list('stats', { id: props.siteId }),
@@ -173,6 +180,11 @@ export function SiteDetailPage(props: { siteId: number }) {
   })
 
   const site = query.data?.site
+  // A changed status or deadline invalidates the open confirmation, including
+  // when the server scheduled the closure but could not finish it.
+  useEffect(() => {
+    setClosing(false)
+  }, [site?.id, site?.status, site?.close_execute_at])
   const domains = query.data?.domains ?? []
   const senders = query.data?.sender_domains ?? []
   const audits = query.data?.audits ?? []
@@ -215,7 +227,11 @@ export function SiteDetailPage(props: { siteId: number }) {
             </div>
 
             {query.isError && (
-              <ErrorState onRetry={() => void query.refetch()} />
+              <ErrorState
+                title={t('Failed to load site configuration. Please retry.')}
+                description={getServerErrorMessage(query.error)}
+                onRetry={() => void query.refetch()}
+              />
             )}
             {query.isPending && <LoadingState />}
 
@@ -337,14 +353,17 @@ export function SiteDetailPage(props: { siteId: number }) {
 
                   <TabsContent
                     value='basic'
-                    className='flex flex-col gap-6 pt-2'
+                    keepMounted
+                    className='flex flex-col gap-6 pt-2 data-hidden:hidden'
                   >
                     <SiteBasicBrandForm key={site.id} site={site} />
-                    <SitePartnerReferralCard
-                      key={`partner-${site.id}`}
-                      site={site}
-                      isRoot={isRoot}
-                    />
+                    {activeTab === 'basic' && (
+                      <SitePartnerReferralCard
+                        key={`partner-${site.id}`}
+                        site={site}
+                        isRoot={isRoot}
+                      />
+                    )}
                   </TabsContent>
 
                   <TabsContent value='domains' className='pt-2'>

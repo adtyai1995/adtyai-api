@@ -19,26 +19,25 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
+import { LiveChatFields } from '@/components/settings/live-chat-fields'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { BRAND_LIMITS } from '@/features/reseller/shared/brand-fields'
-import { setAuthQueryData } from '@/hooks/use-auth-query'
+import { useBrandSupport } from '@/features/reseller/shared/use-brand-chat'
 import { useDraftNavigation } from '@/hooks/use-draft-navigation'
-import { adtySiteQueryKey } from '@/lib/adty-site'
 import { handleServerError } from '@/lib/handle-server-error'
 import { toSquareIconFile } from '@/lib/square-icon'
-import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
-import { saveOwnerSite, siteOwnerKeys, uploadLogo } from '../api'
+import { siteOwnerKeys, uploadLogo } from '../api'
 import {
   isValidOptionalHttpUrl,
   isValidOptionalHttpsUrl,
 } from '../lib/site-owner'
+import { saveOwnerSettings } from '../lib/site-settings-cache'
 import type { OwnerSite, SiteBrand } from '../types'
 
 function BrandTextField(props: {
@@ -148,7 +147,7 @@ function BrandImageField(props: {
 export function SiteBrandCard(props: { site: OwnerSite }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const closing = props.site.status === 'closing'
+  const active = props.site.status === 'active'
   const [brand, setBrand] = useState<SiteBrand>(props.site.brand)
   const [acknowledged, setAcknowledged] = useState<{
     previous: SiteBrand
@@ -158,6 +157,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
     acknowledged?.previous === props.site.brand
       ? acknowledged.current
       : props.site.brand
+  const chat = useBrandSupport(observed, active)
   const edits = useRef<Partial<Record<keyof SiteBrand, number>>>({})
   const editBrand = (patch: Partial<SiteBrand>) => {
     for (const key of Object.keys(patch) as (keyof SiteBrand)[]) {
@@ -169,10 +169,15 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
   const changed = (Object.keys(brand) as (keyof SiteBrand)[]).filter(
     (key) => (brand[key] ?? '') !== (baseline[key] ?? '')
   )
-  const conflicts = changed.filter(
-    (key) => baseline[key] !== observed[key] && brand[key] !== observed[key]
-  )
-  useDraftNavigation(changed.length > 0)
+  const conflicts = [
+    ...changed.filter(
+      (key) => baseline[key] !== observed[key] && brand[key] !== observed[key]
+    ),
+    ...chat.conflicts,
+  ]
+  const previousValues = { ...baseline, ...chat.expected }
+  const hasChanges = changed.length > 0 || chat.dirty
+  useDraftNavigation(hasChanges)
   useEffect(() => {
     if (!changed.length) {
       setBrand(observed)
@@ -220,17 +225,27 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
 
   const save = useMutation({
     mutationFn: (_submitted: typeof edits.current) =>
-      saveOwnerSite({
-        brand: Object.fromEntries(
-          changed.map((key) => [key, brand[key] ?? ''])
-        ),
-        expected_brand: Object.fromEntries(
-          changed.map((key) => [key, baseline[key] ?? ''])
-        ),
-      }),
+      saveOwnerSettings(
+        queryClient,
+        {
+          brand: {
+            ...Object.fromEntries(
+              changed.map((key) => [key, brand[key] ?? ''])
+            ),
+            ...chat.patch,
+          },
+          expected_brand: {
+            ...Object.fromEntries(
+              changed.map((key) => [key, baseline[key] ?? ''])
+            ),
+            ...chat.expected,
+          },
+        },
+        t
+      ),
     onSuccess: (updated, submitted) => {
-      setAuthQueryData(queryClient, siteOwnerKeys.site, updated)
       setAcknowledged({ previous: props.site.brand, current: updated.brand })
+      chat.reset()
       setBaseline(updated.brand)
       setBrand((current) => ({
         ...updated.brand,
@@ -240,10 +255,6 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
             .map((key) => [key, current[key]])
         ),
       }))
-      toast.success(t('Saved successfully'))
-      void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
-      void queryClient.invalidateQueries({ queryKey: adtySiteQueryKey })
-      void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
     },
     onError: (error) => {
       handleServerError(error)
@@ -256,6 +267,8 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
     title: t('Website title'),
     notice: t('Announcement'),
     support_contact: t('Support contact'),
+    chat_provider: t('Live chat provider'),
+    salesmartly_project: t('SaleSmartly project ID'),
     tawk_property_id: t('Tawk.to property ID'),
     tawk_widget_id: t('Tawk.to widget ID'),
     wallet_notice: t('Wallet notice'),
@@ -268,7 +281,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
     brand.voucher_purchase_url ?? ''
   )
   const docsUrlInvalid = !isValidOptionalHttpsUrl(brand.docs_url ?? '')
-  const inputDisabled = closing || save.isPending
+  const inputDisabled = !active || save.isPending
 
   return (
     <Card>
@@ -281,7 +294,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
             {conflicts.map((key) => (
               <p key={key}>
                 {brandFieldLabels[key] ?? key} · {t('Current value')}:{' '}
-                {observed[key]} · {t('Previous value')}: {baseline[key]}
+                {observed[key]} · {t('Previous value')}: {previousValues[key]}
               </p>
             ))}
             <Button
@@ -295,6 +308,7 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
                     changed.map((key) => [key, brand[key]])
                   ),
                 })
+                chat.keepChanges()
                 setBaseline(observed)
               }}
             >
@@ -357,36 +371,27 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
           <BrandTextField
             fieldKey='support_contact'
             label={t('Support contact')}
-            value={brand.support_contact ?? ''}
+            value={chat.contact}
             disabled={inputDisabled}
-            onChange={(value) => editBrand({ support_contact: value })}
-          />
-          <BrandTextField
-            fieldKey='tawk_property_id'
-            label={t('Tawk.to property ID')}
-            value={brand.tawk_property_id ?? ''}
-            disabled={inputDisabled}
-            onChange={(value) => editBrand({ tawk_property_id: value })}
-          />
-          <BrandTextField
-            fieldKey='tawk_widget_id'
-            label={t('Tawk.to widget ID')}
-            value={brand.tawk_widget_id ?? ''}
-            disabled={inputDisabled}
-            onChange={(value) => editBrand({ tawk_widget_id: value })}
+            onChange={chat.onContactChange}
           />
         </div>
-        <p className='text-muted-foreground -mt-1 text-xs'>
-          {t('Live chat appears when both Tawk.to IDs are set.')}
-        </p>
+        <div className='border-t pt-4'>
+          <LiveChatFields
+            value={chat.value}
+            validation={chat.validation}
+            disabled={inputDisabled}
+            onChange={chat.onChange}
+          />
+        </div>
         <div className='grid gap-x-6 gap-y-4 border-t pt-4 lg:grid-cols-2'>
           <BrandImageField
             fieldKey='logo_url'
             label={t('Logo')}
             removeLabel={t('Remove logo')}
             imageUrl={brand.logo_url ?? ''}
-            uploadDisabled={closing || upload.isPending}
-            removeDisabled={closing || upload.isPending || save.isPending}
+            uploadDisabled={!active || upload.isPending}
+            removeDisabled={!active || upload.isPending || save.isPending}
             onUpload={(file) => upload.mutate({ key: 'logo_url', file })}
             onRemove={() => editBrand({ logo_url: '' })}
           />
@@ -395,8 +400,8 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
             label={t('Favicon')}
             removeLabel={t('Remove favicon')}
             imageUrl={brand.favicon_url ?? ''}
-            uploadDisabled={closing || upload.isPending}
-            removeDisabled={closing || upload.isPending || save.isPending}
+            uploadDisabled={!active || upload.isPending}
+            removeDisabled={!active || upload.isPending || save.isPending}
             onUpload={(file) => upload.mutate({ key: 'favicon_url', file })}
             onRemove={() => editBrand({ favicon_url: '' })}
           />
@@ -410,10 +415,10 @@ export function SiteBrandCard(props: { site: OwnerSite }) {
             variant='brand'
             disabled={
               inputDisabled ||
-              !changed.length ||
+              !hasChanges ||
+              chat.invalid ||
               conflicts.length > 0 ||
-              voucherUrlInvalid ||
-              docsUrlInvalid
+              (changed.length > 0 && (voucherUrlInvalid || docsUrlInvalid))
             }
             onClick={() => save.mutate({ ...edits.current })}
           >

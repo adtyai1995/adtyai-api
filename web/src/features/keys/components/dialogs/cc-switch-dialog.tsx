@@ -28,11 +28,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { useAuthQuery } from '@/hooks/use-auth-query'
-import { useStatus } from '@/hooks/use-status'
 import { useApiBaseUrl } from '@/lib/adty-site'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { subsiteDocument } from '@/lib/subsite-document'
 import { useAuthStore } from '@/stores/auth-store'
 
 const APP_CONFIGS = {
@@ -99,28 +97,11 @@ export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
   const userId = useAuthStore((s) => s.auth.user?.id)
   const apiBaseUrl = useApiBaseUrl()
-  const { status } = useStatus()
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
 
-  const resolvedEndpoint = useMemo(() => {
-    const statusRecord = status as Record<string, unknown> | null
-    const dataRecord = status?.data as Record<string, unknown> | undefined
-    const explicit = [
-      props.endpoint,
-      apiBaseUrl,
-      statusRecord?.api_base_url,
-      dataRecord?.api_base_url,
-    ]
-    for (const candidate of explicit) {
-      const normalized = normalizeBaseUrl(candidate)
-      if (normalized) return normalized
-    }
-    const tenant = subsiteDocument()
-    if (tenant) return normalizeBaseUrl(tenant.api)
-    return ''
-  }, [props.endpoint, apiBaseUrl, status])
+  const resolvedEndpoint = normalizeBaseUrl(props.endpoint ?? apiBaseUrl)
 
   const {
     data: modelsData,

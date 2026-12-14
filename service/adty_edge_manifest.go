@@ -391,9 +391,9 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		rootSet[r] = true
 	}
 
-	mainHost := adtyEdgeMainSiteHost(cfg)
-	if !adtyIsValidEdgeManifestHostname(mainHost) {
-		mainHost = ""
+	mainHost, reservedHosts, err := adtyEdgeWebsiteHosts(ctx, cfg)
+	if err != nil {
+		return nil, "", false, err
 	}
 
 	fallbackOrigin := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cfg.FallbackOrigin)), ".")
@@ -529,7 +529,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	hostnames := make([]string, 0, len(domRows))
 	for _, r := range domRows {
 		h := strings.ToLower(strings.TrimSpace(r.Hostname))
-		if h == "" || (mainHost != "" && h == mainHost) {
+		if h == "" || reservedHosts[h] {
 			continue
 		}
 		if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
@@ -560,7 +560,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	seenCustom := make(map[string]bool, len(domRows)+1)
 	for _, r := range domRows {
 		h := strings.ToLower(strings.TrimSpace(r.Hostname))
-		if h == "" || (mainHost != "" && h == mainHost) {
+		if h == "" || reservedHosts[h] {
 			continue
 		}
 		if r.SiteStatus == model.AdtySiteStatusClosed && r.DesiredState != "redirect_only" {
@@ -589,7 +589,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		candidates = append(candidates, cand)
 	}
 
-	if mainHost != "" && !seenCustom[mainHost] {
+	if mainHost != "" {
 		cand := customCandidate{
 			entry: AdtyEdgeManifestCustomDomain{
 				Hostname:   mainHost,
@@ -656,7 +656,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 		redirectSubs := make([]string, 0)
 		for _, r := range subRows {
 			h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(r.Hostname)), ".")
-			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
+			if !adtyIsValidEdgeManifestHostname(h) || reservedHosts[h] || seenCustom[h] || rejectedSet[h] || subSeen[h] {
 				continue
 			}
 			firstLabel, rest, ok := strings.Cut(h, ".")
@@ -705,7 +705,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 				continue
 			}
 			h := label + "." + root
-			if !adtyIsValidEdgeManifestHostname(h) || seenCustom[h] || rejectedSet[h] || subSeen[h] {
+			if !adtyIsValidEdgeManifestHostname(h) || reservedHosts[h] || seenCustom[h] || rejectedSet[h] || subSeen[h] {
 				continue
 			}
 			if sr.Status == model.AdtySiteStatusClosed {

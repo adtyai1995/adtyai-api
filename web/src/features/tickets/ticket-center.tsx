@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { keepPreviousData } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -28,36 +28,53 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   fetchTicketDetail,
   fetchTicketList,
+  readTicketQuery,
   resolveEffectiveImageMessage,
+  revokeTicketDetail,
   TICKET_PAGE_SIZE,
+  ticketDetailKey,
+  type TicketListResult,
 } from './ticket-center-api'
-import {
-  TicketCreateDialog,
-  type PendingCreateFile,
-} from './ticket-create-dialog'
+import { TicketCreateDialog } from './ticket-create-dialog'
 import { TicketDetailView } from './ticket-detail-view'
 import { ticketDraftLink } from './ticket-draft'
 import { TicketImagePolicySettings } from './ticket-image-policy'
 import { TicketListPanel } from './ticket-list-panel'
 import { TicketListToolbar } from './ticket-list-toolbar'
-import type { TicketScope } from './ticket-types'
+import { useTicketSession } from './ticket-session'
+import type { TicketDetail, TicketScope } from './ticket-types'
+import { TicketUploadFailures } from './ticket-upload-failures'
 import { useTicketActions } from './use-ticket-actions'
+import { useTicketCreateDraft } from './use-ticket-create-draft'
 import { useTicketFilters } from './use-ticket-filters'
 
-export function TicketCenter(props: { scope?: TicketScope }) {
+export function TicketCenter(props: {
+  scope?: TicketScope
+  allowComplaint?: boolean
+}) {
+  const epoch = useTicketSession((state) => state.epoch)
   const workspace = props.scope ?? 'personal'
   const userId = useAuthStore((state) => state.auth.user?.id)
+  if (!userId) return null
   return (
     <TicketWorkspace
-      key={`${userId}-${workspace}`}
+      key={`${epoch}-${workspace}`}
+      epoch={epoch}
       workspace={workspace}
       userId={userId}
+      allowComplaint={props.allowComplaint}
     />
   )
 }
 
-function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
+function TicketWorkspace(props: {
+  workspace: TicketScope
+  epoch: number
+  userId?: number
+  allowComplaint?: boolean
+}) {
   const workspace = props.workspace
+  const queryClient = useQueryClient()
   const userId = props.userId
   const { t } = useTranslation()
   const isRoot = useAuthStore(
@@ -67,26 +84,17 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
 
   const [scope, setScope] = useState<TicketScope>(workspace)
   const [page, setPage] = useState(1)
+  const [accessCheck, setAccessCheck] = useState(0)
   const [selected, setSelected] = useState<number | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [policyOpen, setPolicyOpen] = useState(false)
 
-  // Create form state
-  const createVersion = useRef(0)
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [type, setType] = useState('other')
-  const [priority, setPriority] = useState('normal')
-  const [audience, setAudience] = useState('personal')
-  const [relatedKind, setRelatedKind] = useState('')
-  const [related, setRelated] = useState('')
-  const [createFiles, setCreateFiles] = useState<PendingCreateFile[]>([])
-
   // Detail state
   const [imageMessage, setImageMessage] = useState<number | null>(null)
   const [assignee, setAssignee] = useState('')
-  const [error, setError] = useState('')
-  const [pending, setPending] = useState(false)
+  const [saving, setPending] = useState(false)
+  const creating = useTicketSession((state) => state.creating)
+  const pending = saving || (!isAdminView && creating)
 
   const resetPage = useCallback(() => setPage(1), [])
   const filters = useTicketFilters({
@@ -101,130 +109,213 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
     setSelected(id)
     setAssignee('')
     setImageMessage(null)
-    setError('')
   }, [])
 
-  // Handle deep-link hashes (#case-123, #case-123-team, #ticket-..., #ticket:kind:ref)
+  const list = useAuthQuery<TicketListResult | null>({
+    queryKey: [
+      'adty-tickets',
+      userId,
+      scope,
+      'list',
+      filters.listParams,
+      props.epoch,
+    ],
+    gcTime: 0,
+    retry: false,
+    refetchInterval: (q) => (q.state.data === null ? false : 30_000),
+    placeholderData: (data, previous) =>
+      previous?.queryKey[2] === scope ? data : undefined,
+    queryFn: (context) =>
+      readTicketQuery(
+        context,
+        fetchTicketList(filters.listParams, t, context.signal)
+      ),
+  })
+  const scopeDenied =
+    list.data === null || (scope === 'team' && list.data?.canViewTeam === false)
+
+  const create = useTicketCreateDraft({
+    userId,
+    teamId: list.data?.teamId,
+    open: createOpen,
+  })
+  const openLink = create.openLink
+
+  function showPersonalTickets() {
+    setScope('personal')
+    setPage(1)
+    selectTicket(null)
+    if (/^#case-\d+-team$/.test(window.location.hash)) {
+      window.history.replaceState(window.history.state, '', '#tickets')
+    }
+  }
+
   useEffect(() => {
     function readLink() {
       const hash = window.location.hash
       const match = /^#case-(\d+)(-team)?$/.exec(hash)
       const source = ticketDraftLink(hash)
       if (match) {
-        if (workspace === 'personal') setScope(match[2] ? 'team' : 'personal')
-        setPage(1)
-        selectTicket(Number(match[1]))
-      }
-      if (source) {
-        createVersion.current += 1
-        setRelatedKind(source.kind)
-        setRelated(source.ref)
-        setType(
-          source.kind === 'request' || source.kind === 'team_key'
-            ? 'api'
-            : 'billing'
-        )
-        setAudience(source.kind.startsWith('team_') ? 'team' : 'personal')
-        if (workspace === 'personal') {
-          setCreateOpen(true)
+        const target = workspace === 'personal' && match[2] ? 'team' : workspace
+        const ticketId = Number(match[1])
+        // A notification is also a retry of the workspace check. Don't use a
+        // previous denial (or an error with stale data) as the new verdict.
+        const listFilter = {
+          queryKey: ['adty-tickets', userId, target, 'list'],
         }
+        const last = queryClient.getQueryCache().find<TicketListResult | null>({
+          ...listFilter,
+          exact: false,
+          type: 'active',
+        })?.state
+        const recheck =
+          last?.status === 'error' ||
+          last?.data === null ||
+          (target === 'team' && last?.data?.canViewTeam === false)
+        // Invalidation alone reuses the initial GET until it first resolves.
+        const filter = { queryKey: ticketDetailKey(userId, target, ticketId) }
+        void queryClient.cancelQueries(filter)
+        if (recheck) {
+          void queryClient.resetQueries(listFilter)
+          // Drop the previous detail observer even for the same notification.
+          // Only a successful list may start the replacement read.
+          setAccessCheck((value) => value + 1)
+        } else {
+          void queryClient.invalidateQueries(filter)
+        }
+        setCreateOpen(false)
+        setScope(target)
+        setPage(1)
+        selectTicket(ticketId)
+      } else if (
+        workspace === 'personal' &&
+        (source || hash === '#new-ticket')
+      ) {
+        if (!source) {
+          window.history.replaceState(
+            window.history.state,
+            '',
+            window.location.pathname + window.location.search
+          )
+          setScope('personal')
+          setPage(1)
+          selectTicket(null)
+        }
+        openLink(source)
+        setCreateOpen(true)
+      } else {
+        return
       }
-      if (match || source) {
-        document.querySelector('#tickets')?.scrollIntoView()
-      }
+      document.querySelector('#tickets')?.scrollIntoView?.()
     }
     readLink()
     window.addEventListener('hashchange', readLink)
     return () => window.removeEventListener('hashchange', readLink)
-  }, [selectTicket, workspace])
+  }, [openLink, queryClient, selectTicket, userId, workspace])
 
-  const list = useAuthQuery({
-    queryKey: ['adty-tickets', userId, filters.listParams],
-    retry: false,
-    refetchInterval: (q) => (q.state.status === 'error' ? false : 30_000),
-    placeholderData: keepPreviousData,
-    queryFn: () => fetchTicketList(filters.listParams, t),
-  })
-
-  const detail = useAuthQuery({
-    queryKey: ['adty-tickets', userId, scope, 'detail', selected],
-    enabled: selected !== null,
+  const detail = useAuthQuery<TicketDetail | null>({
+    queryKey: [
+      ...ticketDetailKey(userId, scope, selected),
+      props.epoch,
+      accessCheck,
+    ],
+    enabled: selected !== null && list.isSuccess && !scopeDenied,
+    staleTime: 0,
+    gcTime: 0,
     retry: false,
     refetchInterval: (q) => {
-      if (q.state.status === 'error') return false
-      if (q.state.data?.ticket?.status === 'closed') return false
+      if (q.state.status === 'error' || q.state.data === null) return false
+      const ticket = q.state.data?.ticket
+      const legacyTeam =
+        !isAdminView &&
+        !list.data?.teamId &&
+        (scope === 'team' || ticket?.team_shared)
+      if (ticket?.status === 'closed' && !legacyTeam) return false
       return 30_000
     },
-    queryFn: () => {
+    queryFn: (context) => {
       if (selected === null) {
         throw new Error(t('Failed to load data'))
       }
-      return fetchTicketDetail(selected, scope, t)
+      return readTicketQuery(
+        context,
+        fetchTicketDetail(selected, scope, t, context.signal)
+      )
     },
   })
+  // My tickets also contains the customer's own team-shared tickets. A
+  // closed detail stops polling, but the list still reports membership.
+  const ticket = detail.data?.ticket
+  const teamMismatch =
+    !isAdminView &&
+    Boolean(
+      list.data &&
+      ticket &&
+      (scope === 'team' || ticket.team_shared) &&
+      (!list.data.canViewTeam ||
+        (list.data.teamId &&
+          ticket.team_id > 0 &&
+          ticket.team_id !== list.data.teamId))
+    )
+  const denied = scopeDenied || teamMismatch || detail.data === null
+  const listUnavailable = list.isError && !detail.data
+  const detailData =
+    denied || !list.data ? undefined : (detail.data ?? undefined)
+  useEffect(() => {
+    if ((!scopeDenied && !teamMismatch) || selected === null) return
+    revokeTicketDetail(queryClient, userId, scope, selected)
+  }, [scopeDenied, teamMismatch, queryClient, userId, scope, selected])
 
-  const draftKey = JSON.stringify([userId, scope, selected])
-  const [drafts, setDrafts] = useState<
-    Record<string, { reply?: string; note?: string }>
-  >({})
-  const reply = drafts[draftKey]?.reply ?? ''
-  const note = drafts[draftKey]?.note ?? ''
+  const draftKey = JSON.stringify([
+    ...ticketDetailKey(userId, scope, selected),
+    scope === 'team' || ticket?.team_shared ? ticket?.team_id : undefined,
+  ])
+  const draft = useTicketSession((state) => state.replies[draftKey])
+  const reply = draft?.reply ?? ''
+  const note = draft?.note ?? ''
 
   const updateDraft = (field: 'reply' | 'note', value: string) => {
-    setDrafts((previous) => ({
-      ...previous,
-      [draftKey]: { ...previous[draftKey], [field]: value },
+    useTicketSession.setState(({ replies }) => ({
+      replies: {
+        ...replies,
+        [draftKey]: { ...replies[draftKey], [field]: value },
+      },
     }))
   }
 
   const clearSubmitted = (field: 'reply' | 'note', submitted: string) => {
-    setDrafts((previous) =>
-      previous[draftKey]?.[field] === submitted
-        ? { ...previous, [draftKey]: { ...previous[draftKey], [field]: '' } }
-        : previous
-    )
+    const state = useTicketSession.getState()
+    if (
+      state.epoch === props.epoch &&
+      state.replies[draftKey]?.[field] === submitted
+    ) {
+      updateDraft(field, '')
+    }
   }
 
   const effectiveImageMessage = resolveEffectiveImageMessage(
-    detail.data?.messages,
+    detailData?.messages,
     userId,
     imageMessage
   )
 
   const actions = useTicketActions({
+    userId,
     scope,
     selected,
     draftKey,
     reply,
     note,
     listParams: filters.listParams,
-    detailData: detail.data,
+    detailData,
     imagePolicy: list.data?.imagePolicy,
     effectiveImageMessage,
-    createVersion,
-    title,
-    body,
-    type,
-    priority,
-    relatedKind,
-    related,
-    createFiles,
+    create,
     setPending,
-    setError,
     setPage,
     setScope,
     setCreateOpen,
-    setCreateFiles,
     selectTicket,
-    resetCreateFields: () => {
-      setTitle('')
-      setBody('')
-      setRelated('')
-      setRelatedKind('')
-      setAudience('personal')
-      setType('other')
-      setPriority('normal')
-    },
     clearSubmittedDraft: clearSubmitted,
   })
 
@@ -242,18 +333,35 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
       id='tickets'
       className='border-border bg-card overflow-hidden rounded-2xl border'
     >
+      {!isAdminView && list.data && !scopeDenied && (
+        <TicketUploadFailures
+          selected={selected}
+          scope={scope}
+          teamId={list.data.teamId}
+          detail={detailData}
+          imagePolicy={list.data.imagePolicy}
+          busy={pending}
+          onRetry={actions.retryUpload}
+        />
+      )}
       {selected !== null ? (
         <TicketDetailView
-          key={selected}
+          key={`${draftKey}-${denied}`}
           scope={scope}
           userId={userId}
-          detail={detail.data}
-          isPending={detail.isPending}
-          isError={detail.isError}
-          isFetching={detail.isFetching}
+          detail={detailData}
+          isPending={!denied && !listUnavailable && detail.isPending}
+          isError={denied || listUnavailable || detail.isError}
+          denied={denied}
+          onShowPersonal={
+            workspace === 'personal' && scope === 'team'
+              ? showPersonalTickets
+              : undefined
+          }
+          isFetching={detail.isFetching || (!list.data && list.isFetching)}
           imagePolicy={list.data?.imagePolicy}
           busy={pending}
-          error={error}
+          error={actions.error}
           reply={reply}
           note={note}
           assignee={assignee}
@@ -277,6 +385,7 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
             scope={scope}
             canViewTeam={canViewTeam}
             canManage={canManage}
+            allowComplaint={props.allowComplaint === true}
             showPolicyButton={showPolicyButton}
             pending={pending}
             isFetching={list.isFetching}
@@ -289,11 +398,16 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
             dateTo={filters.dateTo}
             hasActiveFilters={filters.hasActiveFilters}
             onScopeChange={(value) => {
+              if (value === 'personal') return showPersonalTickets()
               setScope(value)
               setPage(1)
             }}
             onOpenCreate={() => {
-              setError('')
+              create.setComplaint(false)
+              setCreateOpen(true)
+            }}
+            onOpenComplaint={() => {
+              create.setComplaint(true)
               setCreateOpen(true)
             }}
             onOpenPolicy={() => setPolicyOpen(true)}
@@ -331,10 +445,10 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
             totalPages={totalPages}
             isAdminView={isAdminView}
             isPending={list.isPending}
-            isError={list.isError}
+            isError={list.isError || scopeDenied}
             isFetching={list.isFetching}
             pending={pending}
-            error={error}
+            error={actions.error}
             onRetry={() => void list.refetch()}
             onSelectTicket={selectTicket}
             onPrevPage={() => setPage((prev) => Math.max(1, prev - 1))}
@@ -345,34 +459,18 @@ function TicketWorkspace(props: { workspace: TicketScope; userId?: number }) {
 
       {!isAdminView && (
         <TicketCreateDialog
-          open={createOpen}
+          open={
+            createOpen && (!create.complaint || props.allowComplaint === true)
+          }
           onOpenChange={setCreateOpen}
           userId={userId}
-          canViewTeam={canViewTeam}
+          canViewTeam={scopeDenied ? false : list.data?.canViewTeam}
           imagePolicy={list.data?.imagePolicy}
           pending={pending}
-          error={error}
-          onClearError={() => setError('')}
-          onError={setError}
-          title={title}
-          onTitleChange={setTitle}
-          body={body}
-          onBodyChange={setBody}
-          type={type}
-          onTypeChange={setType}
-          priority={priority}
-          onPriorityChange={setPriority}
-          audience={audience}
-          onAudienceChange={setAudience}
-          relatedKind={relatedKind}
-          onRelatedKindChange={setRelatedKind}
-          related={related}
-          onRelatedChange={setRelated}
-          createFiles={createFiles}
-          onCreateFilesChange={setCreateFiles}
-          onDraftMutated={() => {
-            createVersion.current += 1
-          }}
+          error={actions.createError}
+          onClearError={() => actions.setCreateError('')}
+          onError={actions.setCreateError}
+          draft={create}
           onJumpToTicket={(ticket) => {
             setCreateOpen(false)
             setScope(ticket.team_shared ? 'team' : 'personal')

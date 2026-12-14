@@ -31,10 +31,17 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import {
+  confirmDomainRemoval,
   domainLabel,
   edgeCertLabel,
+  isDomainAddressRemoved,
+  isDomainBound,
+  isDomainCleanupPending,
 } from '@/features/reseller/shared/domain-helpers'
-import { DomainVerificationBadge } from '@/features/reseller/shared/domain-verification-badge'
+import {
+  DomainCleanupRow,
+  DomainVerificationBadge,
+} from '@/features/reseller/shared/domain-verification-badge'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { formatDomainLastError } from '@/lib/domain-error'
 import { formatTimestampToDate } from '@/lib/format'
@@ -94,8 +101,13 @@ export function SiteDomainsCard(props: {
       await disableSiteDomain(id, proof.proof_token)
       return true
     },
-    onSuccess: (completed) => {
+    onSuccess: async (completed, id) => {
       if (!completed) return
+      await confirmDomainRemoval(
+        queryClient,
+        siteAdminKeys.site(props.site.id),
+        id
+      )
       toast.success(t('Saved successfully'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
@@ -126,113 +138,108 @@ export function SiteDomainsCard(props: {
     },
   })
 
+  const cleanup = props.domains.filter(isDomainCleanupPending)
+  const domains = props.domains.filter(isDomainBound)
   const defaultHost =
     props.site.host || `${props.site.subdomain}.${props.site.root_domain}`
   const apiHost =
-    props.site.api_host ||
-    props.domains.find((d) => d.role === 'base_url' && d.status !== 'removed')
-      ?.hostname ||
-    ''
+    (props.site.api_host &&
+    !isDomainAddressRemoved(props.site.api_host, props.domains)
+      ? props.site.api_host
+      : domains.find((d) => d.role === 'base_url')?.hostname) ?? ''
+  const showSiteAddress = !isDomainAddressRemoved(defaultHost, props.domains)
+  const showApiAddress =
+    apiHost ||
+    (!cleanup.some((d) => d.role === 'base_url') && siteStatus === 'active')
   const defaultSiteDomain =
-    props.domains.find(
-      (d) =>
-        d.status !== 'removed' &&
-        d.hostname.toLowerCase() === defaultHost.toLowerCase()
+    domains.find(
+      (d) => d.hostname.toLowerCase() === defaultHost.toLowerCase()
     ) ??
-    props.domains.find(
-      (d) =>
-        d.status !== 'removed' &&
-        d.managed_by === 'platform' &&
-        d.role !== 'base_url'
-    )
+    domains.find((d) => d.managed_by === 'platform' && d.role !== 'base_url')
   const defaultApiDomain =
-    props.domains.find(
-      (d) =>
-        d.status !== 'removed' &&
-        apiHost !== '' &&
-        d.hostname.toLowerCase() === apiHost.toLowerCase()
-    ) ??
-    props.domains.find(
-      (d) =>
-        d.status !== 'removed' &&
-        d.managed_by === 'platform' &&
-        d.role === 'base_url'
-    )
+    domains.find((d) => d.hostname.toLowerCase() === apiHost.toLowerCase()) ??
+    domains.find((d) => d.managed_by === 'platform' && d.role === 'base_url')
 
   return (
     <div className='flex flex-col gap-8'>
-      <ContentSection
-        title={t('Default access URLs')}
-        description={t(
-          'Primary platform-allocated website and API addresses for this subsite.'
-        )}
-      >
-        <dl className='border-border bg-border grid gap-px overflow-hidden rounded-[14px] border text-sm sm:grid-cols-2'>
-          <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
-            <dt className='flex items-center justify-between gap-2'>
-              <span className='text-dim text-[12px] leading-none'>
-                {t('Website address')}
-              </span>
-              {defaultSiteDomain && (
-                <DomainVerificationBadge
-                  status={defaultSiteDomain.status}
-                  label={domainLabel(t, defaultSiteDomain.status, {
-                    preserveUnknown: true,
-                  })}
-                />
-              )}
-            </dt>
-            <dd className='flex items-center justify-between gap-2 font-mono text-xs break-all'>
-              <span>https://{defaultHost}</span>
-              <CopyButton
-                value={`https://${defaultHost}`}
-                size='sm'
-                variant='outline'
-                aria-label={t('Copy link')}
-              />
-            </dd>
-          </div>
-          <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
-            <dt className='flex items-center justify-between gap-2'>
-              <span className='text-dim text-[12px] leading-none'>
-                {t('API address')}
-              </span>
-              {defaultApiDomain && (
-                <DomainVerificationBadge
-                  status={defaultApiDomain.status}
-                  label={domainLabel(t, defaultApiDomain.status, {
-                    preserveUnknown: true,
-                  })}
-                />
-              )}
-            </dt>
-            <dd className='flex items-center justify-between gap-2 text-xs break-all'>
-              {apiHost ? (
-                <>
-                  <span className='font-mono'>https://{apiHost}</span>
+      {(showSiteAddress || showApiAddress) && (
+        <ContentSection
+          title={t('Default access URLs')}
+          description={t(
+            'Primary platform-allocated website and API addresses for this subsite.'
+          )}
+        >
+          <dl className='border-border bg-border grid gap-px overflow-hidden rounded-[14px] border text-sm sm:grid-cols-2'>
+            {showSiteAddress && (
+              <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
+                <dt className='flex items-center justify-between gap-2'>
+                  <span className='text-dim text-[12px] leading-none'>
+                    {t('Website address')}
+                  </span>
+                  {defaultSiteDomain && (
+                    <DomainVerificationBadge
+                      status={defaultSiteDomain.status}
+                      label={domainLabel(t, defaultSiteDomain.status, {
+                        preserveUnknown: true,
+                      })}
+                    />
+                  )}
+                </dt>
+                <dd className='flex items-center justify-between gap-2 font-mono text-xs break-all'>
+                  <span>https://{defaultHost}</span>
                   <CopyButton
-                    value={`https://${apiHost}`}
+                    value={`https://${defaultHost}`}
                     size='sm'
                     variant='outline'
                     aria-label={t('Copy link')}
                   />
-                </>
-              ) : (
-                <span className='text-muted-foreground'>
-                  {t('Configure a custom API domain after opening')}
-                </span>
-              )}
-            </dd>
-          </div>
-        </dl>
-      </ContentSection>
+                </dd>
+              </div>
+            )}
+            {showApiAddress && (
+              <div className='bg-card flex flex-col gap-1.5 px-5 py-4'>
+                <dt className='flex items-center justify-between gap-2'>
+                  <span className='text-dim text-[12px] leading-none'>
+                    {t('API address')}
+                  </span>
+                  {defaultApiDomain && (
+                    <DomainVerificationBadge
+                      status={defaultApiDomain.status}
+                      label={domainLabel(t, defaultApiDomain.status, {
+                        preserveUnknown: true,
+                      })}
+                    />
+                  )}
+                </dt>
+                <dd className='flex items-center justify-between gap-2 text-xs break-all'>
+                  {apiHost ? (
+                    <>
+                      <span className='font-mono'>https://{apiHost}</span>
+                      <CopyButton
+                        value={`https://${apiHost}`}
+                        size='sm'
+                        variant='outline'
+                        aria-label={t('Copy link')}
+                      />
+                    </>
+                  ) : (
+                    <span className='text-muted-foreground'>
+                      {t('Configure a custom API domain after opening')}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </ContentSection>
+      )}
 
       <ContentSection title={t('Custom domains')}>
-        {props.domains.length === 0 ? (
+        {domains.length === 0 && cleanup.length === 0 ? (
           <EmptyState className='min-h-20' title={t('No data')} bordered />
         ) : (
           <div className='border-border divide-border bg-card divide-y overflow-hidden rounded-[14px] border'>
-            {props.domains.map((domain) => (
+            {domains.map((domain) => (
               <div
                 key={domain.id}
                 className='flex flex-col gap-2 px-5 py-3.5 text-sm'
@@ -353,7 +360,6 @@ export function SiteDomainsCard(props: {
                       )}
                     {!isDeleting &&
                       user?.role === ROLE.SUPER_ADMIN &&
-                      domain.status !== 'removed' &&
                       domain.automation_state && (
                         <Button
                           type='button'
@@ -370,7 +376,6 @@ export function SiteDomainsCard(props: {
                       )}
                     {!isDeleting &&
                       canDelete &&
-                      domain.status !== 'removed' &&
                       domain.managed_by !== 'platform' && (
                         <Button
                           type='button'
@@ -385,6 +390,9 @@ export function SiteDomainsCard(props: {
                   </div>
                 </div>
               </div>
+            ))}
+            {cleanup.map((domain) => (
+              <DomainCleanupRow key={domain.id} domain={domain} />
             ))}
           </div>
         )}

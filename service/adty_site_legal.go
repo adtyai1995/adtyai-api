@@ -3,7 +3,6 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,9 +203,8 @@ func AdtyAppendLegalConsentAuditTx(tx *gorm.DB, c *gin.Context, userID int, site
 		"adty.legal.consent_accepted", flow, "", ip, nil, after, model.AuditResultSuccess)
 }
 
-// DeliverAdtyCommittedAudit hands an audit record returned by
-// AdtyAppendLegalConsentAuditTx to the audit pipeline. Call it after the
-// transaction that wrote the record has committed; nil is accepted.
+// DeliverAdtyCommittedAudit delivers a prepared audit intent after the business
+// transaction has committed. A nil event needs no delivery.
 func DeliverAdtyCommittedAudit(event *model.AuditLog) {
 	if event != nil {
 		deliverAdtyCommittedAudit(*event)
@@ -334,98 +332,44 @@ func adtySiteLegalAuditSummary(docs model.AdtySiteLegalDocs) map[string]any {
 	}
 }
 
-// SaveAdtySiteLegal validates ownership and site status, sanitizes formal languages
-// (en, zh-CN), writes legal_docs on AdtySite, records a legal_update audit row, and
-// invalidates the site cache.
+// SaveAdtySiteLegal replaces only the two editable legal documents.
 func SaveAdtySiteLegal(siteId, ownerUserId int, input model.AdtySiteLegalDocs) error {
-	if siteId <= 0 || ownerUserId <= 0 {
-		return ErrAdtySiteNotOwner
-	}
+	return SaveAdtyOwnerSitePatch(siteId, ownerUserId, AdtyOwnerSitePatch{LegalDocs: &input})
+}
+
+func sanitizeAdtySiteLegalDocs(input model.AdtySiteLegalDocs) (*model.AdtySiteLegalDocs, error) {
 	userAgreement, err := sanitizeAdtySiteLegalMap(input.UserAgreement)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	privacyPolicy, err := sanitizeAdtySiteLegalMap(input.PrivacyPolicy)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	sanitized := model.AdtySiteLegalDocs{
-		UserAgreement: userAgreement,
-		PrivacyPolicy: privacyPolicy,
-	}
-	var auditEvent *model.AuditLog
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		var site model.AdtySite
-		if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteId).First(&site).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAdtySiteNotFound
-			}
-			return err
-		}
-		if site.OwnerUserId != ownerUserId {
-			return ErrAdtySiteNotOwner
-		}
-		switch site.Status {
-		case model.AdtySiteStatusActive:
-		case model.AdtySiteStatusClosing, model.AdtySiteStatusClosed:
-			return ErrAdtySiteClosing
-		default:
-			return ErrAdtySiteNotOwner
-		}
-		oldDocs := AdtySiteLegalFor(&site)
-		// Merge only the two editable documents, preserving archived fields on upgrades.
-		stored := map[string]any{}
-		if strings.TrimSpace(site.LegalDocs) != "" {
-			var err error
-			stored, err = common.DecodeJsonObjectUseNumber(site.LegalDocs)
-			if err != nil {
-				return err
-			}
-		}
-		stored["user_agreement"] = sanitized.UserAgreement
-		stored["privacy_policy"] = sanitized.PrivacyPolicy
-		raw, err := common.Marshal(stored)
+	return &model.AdtySiteLegalDocs{UserAgreement: userAgreement, PrivacyPolicy: privacyPolicy}, nil
+}
+
+// Merge against the locked row so upgrades retain archived fields. Only the
+// language lists, never the document bodies, belong in either audit view.
+func saveAdtySiteLegalTx(tx *gorm.DB, site *model.AdtySite, docs model.AdtySiteLegalDocs) (*model.AuditLog, error) {
+	oldSummary := adtySiteLegalAuditSummary(AdtySiteLegalFor(site))
+	stored := map[string]any{}
+	if strings.TrimSpace(site.LegalDocs) != "" {
+		var err error
+		stored, err = common.DecodeJsonObjectUseNumber(site.LegalDocs)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := tx.Model(&site).Update("legal_docs", string(raw)).Error; err != nil {
-			return err
-		}
-		oldSummary := adtySiteLegalAuditSummary(oldDocs)
-		newSummary := adtySiteLegalAuditSummary(sanitized)
-		if err := recordSiteCompatibilityAuditTx(
-			tx,
-			site.Id,
-			"legal_update",
-			ownerUserId,
-			oldSummary,
-			newSummary,
-			"",
-		); err != nil {
-			return err
-		}
-		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditTx(
-			tx,
-			ownerUserId,
-			site.Id,
-			"site_legal",
-			strconv.Itoa(site.Id),
-			"adty.site.legal_update",
-			"",
-			"",
-			oldSummary,
-			newSummary,
-			model.AuditResultSuccess,
-		)
-		return auditErr
-	})
+	}
+	stored["user_agreement"] = docs.UserAgreement
+	stored["privacy_policy"] = docs.PrivacyPolicy
+	raw, err := common.Marshal(stored)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if auditEvent != nil {
-		deliverAdtyCommittedAudit(*auditEvent)
+	if err := tx.Model(site).Update("legal_docs", string(raw)).Error; err != nil {
+		return nil, err
 	}
-	InvalidateAdtySiteCache()
-	return nil
+	newSummary := adtySiteLegalAuditSummary(docs)
+	return recordSiteAuditWithIntentTx(tx, site.Id, "legal_update", site.OwnerUserId, oldSummary, newSummary, "")
 }

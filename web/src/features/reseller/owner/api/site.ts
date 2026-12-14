@@ -76,8 +76,13 @@ export async function requestSiteClose(
   return requireServerSuccess(res.data).data
 }
 
-export async function getOwnerSite(): Promise<OwnerSite> {
-  const res = await api.get<ApiResponse<OwnerSite>>(`${BASE}/self`)
+export async function getOwnerSite({
+  signal,
+}: { signal?: AbortSignal } = {}): Promise<OwnerSite> {
+  const res = await api.get<ApiResponse<OwnerSite>>(`${BASE}/self`, {
+    signal,
+    disableDuplicate: true,
+  })
   return requireServerSuccess(res.data).data
 }
 
@@ -88,6 +93,19 @@ export async function getOwnerSiteTierProgress(): Promise<OwnerSiteTierProgress>
   return requireServerSuccess(res.data).data
 }
 
+/** A committed PUT can confirm the settings even when pricing or domains cannot be read. */
+export type OwnerSiteSave =
+  | OwnerSite
+  | (Pick<
+      OwnerSite,
+      | 'id'
+      | 'status'
+      | 'brand'
+      | 'seo_index'
+      | 'home_page_content'
+      | 'legal_docs'
+    > & { refresh_required: true })
+
 /** Brand, custom home page, legal docs, and the SEO switch do not need verification. */
 export async function saveOwnerSite(body: {
   brand?: Partial<SiteBrand>
@@ -95,8 +113,8 @@ export async function saveOwnerSite(body: {
   seo_index?: boolean
   home_page_content?: string
   legal_docs?: SiteLegalDocs
-}): Promise<OwnerSite> {
-  const res = await api.put<ApiResponse<OwnerSite>>(`${BASE}/self`, body)
+}): Promise<OwnerSiteSave> {
+  const res = await api.put<ApiResponse<OwnerSiteSave>>(`${BASE}/self`, body)
   return requireServerSuccess(res.data).data
 }
 

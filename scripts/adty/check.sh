@@ -3,10 +3,10 @@
 # 默认拒绝在 WSL 的 /mnt 挂载目录下运行（防止把 Linux 构建产物写入 Windows 盘）；如需显式跳过，设 ADTY_ALLOW_MNT=1。
 # 用法：
 #   bash scripts/adty/check.sh             完整门禁（后端 + 前端 + 文档站 + 单测）
-#   bash scripts/adty/check.sh --backend   只跑根模块与 relaykit 的 go vet、go build、go test
+#   bash scripts/adty/check.sh --backend   跑根模块与 relaykit 的 go vet、go build、go test 和脚本单测
 #   bash scripts/adty/check.sh --frontend  只跑 plugins、web 的 install、typecheck、build、lint、i18n、copyright、vitest
 #   bash scripts/adty/check.sh --docs      只跑 docs-site 构建与 doc-refs --strict
-#   bash scripts/adty/check.sh --test      只跑根模块与 relaykit Go 单测及前端 Vitest 单测
+#   bash scripts/adty/check.sh --test      只跑 Go、Node、Python 和前端 Vitest 单测
 #   bash scripts/adty/check.sh --skip-tests  跳过单测（仍执行全部编译、lint 与静态检查）
 set -euo pipefail
 
@@ -148,8 +148,9 @@ if [ "$run_backend" -eq 1 ]; then
     bash scripts/adty/run-go-tests.sh --timeout=20m -- "${root_go_test_packages[@]}"
     step "relaykit：Go 单元测试（go test -json 包集校验）"
     (cd relaykit && bash ../scripts/adty/run-go-tests.sh --timeout=10m -- ./...)
-    step "运维与门禁脚本纯逻辑单元测试"
+    step "运维、门禁脚本与客服页单元测试"
     node --test scripts/adty/adty_scripts_test.mjs
+    node --test scripts/adty/chat_frame_test.mjs
     python3 -m unittest discover -s deploy/adty -p 'test_*.py' -v
   fi
 fi

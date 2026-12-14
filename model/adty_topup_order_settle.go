@@ -526,7 +526,13 @@ func FinishAdtyTopUpCredit(order *PaymentOrder, credited int, callerIp string) {
 func finishAdtyTopUpCredit(order *PaymentOrder, credited int, callerIp string) {
 	syncCreditUserQuotaCache(order.UserId, credited, common.LogText("adty topup"))
 	common.SysLog(common.LogText("adty top-up credited trade_no=%s user_id=%d quota=%d", order.TradeNo, order.UserId, credited))
-	RecordTopupLog(order.UserId, adtyTopUpCreditedMessage(order, credited), callerIp, order.Method, order.Provider)
+	// The log's generated trace ID is not a payment reference. Capture the
+	// credited customer's order here, before the log is written to LOG_DB.
+	other := NewLogOther()
+	if !order.IsOwnerBusiness() && order.TradeNo != "" && (!order.IsTeamTopup() || order.TeamId > 0) {
+		other.SetPublic("topup_order", map[string]any{"trade_no": order.TradeNo, "team_id": order.TeamId})
+	}
+	recordTopupLog(order.UserId, adtyTopUpCreditedMessage(order, credited), callerIp, order.Method, order.Provider, other)
 	if AdtyAfterTopUpCompleted != nil {
 		AdtyAfterTopUpCompleted(order)
 	}

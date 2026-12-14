@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // adtyAPIPathPrefixes identifies API requests for closed-site and custom-domain handling.
@@ -83,11 +85,11 @@ func adtyAbortRelayOnWebHost(c *gin.Context) {
 }
 
 // AdtySiteContext 按请求的 Host 识别当前主站/分站（任务 11.2），放进 c.Set("adty_site", site)；主站或查不到时不放。
-// 只认站点表（带缓存），不信任 X-Forwarded-Host 之类的头（执行层决定 28）。分站关闭时仅主站 Host 可用。
+// 以已提交的域名与站点状态为准，不信任 X-Forwarded-Host 之类的头（执行层决定 28）。
 // 主站与分站统一双域名规则：
 //   - 网站/首页域名：承接网页与控制台，禁止调用 AI 模型中转 API（403）；
 //   - API 调用域名：承接全部 AI 模型中转 API，同时也允许打开本站首页并完整登录操作控制台；
-//   - active、paused、closing 的分站照常识别；pending 的站还没开，当作查不到；
+//   - active、closing 的分站照常识别；pending 的站还没开，当作查不到；
 //   - closed 的分站：网站页面请求 302 到主站首页，接口与 API 域名请求拒绝；
 //   - 查不到的 Host：所有请求返回 404，不回退到主站。
 func AdtySiteContext() gin.HandlerFunc {
@@ -120,14 +122,25 @@ func AdtySiteContext() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// R1-013: Before initial /setup completes on a fresh install with default
-		// ServerAddress (localhost) and reseller disabled, allow first-time setup on
-		// the deployment domain.
-		if !cfg.Enabled && !model.IsSetupComplete() && service.AdtyIsDefaultServerAddress() {
+		// Check the public settings against the same committed main-site
+		// options the controller will publish, including initial setup. A
+		// remote host change need not wait for this node's next reload.
+		if method == http.MethodGet && path == "/api/adty/site" {
+			c.Header("Cache-Control", "private, no-store")
+			main, err := service.AdtyLiveMainSiteForRequest(c)
+			if err != nil {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
+				return
+			}
+			if main != nil {
+				c.Next()
+				return
+			}
+		} else if !cfg.Enabled && !model.IsSetupComplete() && service.AdtyIsDefaultServerAddress() {
+			// R1-013: Before /setup completes, allow the deployment domain.
 			c.Next()
 			return
-		}
-		if service.AdtyIsMainHost(host) {
+		} else if service.AdtyIsMainHost(host) {
 			if adtyIsRelayPath(path) && !service.AdtyHostAllowsRelay(host) {
 				adtyAbortRelayOnWebHost(c)
 				return
@@ -148,80 +161,33 @@ func AdtySiteContext() gin.HandlerFunc {
 		if method == http.MethodGet && path == service.AdtyDomainProbePath {
 			c.Header("Cache-Control", "no-store")
 			identity, err := service.AdtyDomainProbeForHost(host)
-			if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+			if err != nil {
+				c.AbortWithStatus(http.StatusServiceUnavailable)
 				return
 			}
 			c.AbortWithStatusJSON(http.StatusOK, identity)
 			return
 		}
-		if adtyIsAPIPath(method, path) {
+		api := adtyIsAPIPath(method, path)
+		if api {
 			c.Header("Cache-Control", "private, no-store")
 		}
-		site, lookupErr := service.AdtySiteForHostWithError(host)
-		if lookupErr != nil {
+		route, err := service.AdtySiteRouteForRequest(c)
+		if err != nil {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		// R1-099: Only return api_domain_required when the site is actively serving
-		// customers; closed sites fall through to unified closed-site 403/302 handling.
-		if adtyIsRelayPath(path) && service.AdtySiteServesCustomers(site) && !service.AdtyHostAllowsRelay(host) {
-			adtyAbortRelayOnWebHost(c)
-			return
-		}
-		isCustom := service.AdtyIsCustomDomainHost(host)
-		isAPIHost := service.AdtyIsApiOnlyHost(host)
-		if isCustom || isAPIHost {
-			adtyHandleCustomDomain(c, host, site, isAPIHost)
-			return
-		}
-		if adtyIsSessionAPI(path) {
-			if status := service.AdtyRejectSessionAPIStatus(host); status != 0 {
-				c.AbortWithStatus(status)
-				return
-			}
-		}
-		api := adtyIsAPIPath(method, path)
-		switch {
-		case service.AdtySiteServesCustomers(site):
-			// R1-012: Block all platform administration routes on every subsite domain
-			// (platform subdomains, API subdomains, and custom domains alike).
-			if adtyPlatformSubdomainAdminAPI(path) {
-				c.AbortWithStatus(http.StatusForbidden)
-				return
-			}
-			c.Set(service.AdtySiteContextKey, site)
-		case site != nil && site.Status == model.AdtySiteStatusClosed:
-			// Closed websites retain only a redirect to the main-site root.
-			target := service.AdtySiteBaseURL(nil)
-			if !api && target != "" && (method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" && !isAPIHost {
-				c.Header("Cache-Control", "no-store")
-				c.Redirect(http.StatusFound, strings.TrimRight(target, "/")+"/")
-				c.Abort()
-				return
-			}
-			c.AbortWithStatus(http.StatusForbidden)
-			return
-		default:
+		site := route.Site
+		if site == nil {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
-		c.Next()
-	}
-}
-
-func adtyHandleCustomDomain(c *gin.Context, host string, site *model.AdtySite, isAPIHost bool) {
-	if site == nil {
-		// 域名表里还留着这个 Host，但站点已经查不到：按未知 Host 处理，不回退到主站。
-		c.AbortWithStatus(http.StatusNotFound)
-		return
-	}
-	c.Set(service.AdtySiteContextKey, site)
-	path := c.Request.URL.Path
-	method := c.Request.Method
-	if !service.AdtySiteServesCustomers(site) {
-		// 已关停的站点域名仅保留页面 302 跳转主站；已关停的 API 域名一律 403 拒绝。
-		if !isAPIHost && site.Status == model.AdtySiteStatusClosed && !adtyIsAPIPath(method, path) && (method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" {
+		if site.Status == model.AdtySiteStatusClosed && !route.API && !api &&
+			(method == http.MethodGet || method == http.MethodHead) && c.GetHeader("Upgrade") == "" {
 			if target := service.AdtySiteBaseURL(nil); target != "" {
 				c.Header("Cache-Control", "no-store")
 				c.Redirect(http.StatusFound, strings.TrimRight(target, "/")+"/")
@@ -229,23 +195,27 @@ func adtyHandleCustomDomain(c *gin.Context, host string, site *model.AdtySite, i
 				return
 			}
 		}
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
-	// 自定义域名（网站域名或自定义 API 域名）以及平台 API 域名均拒绝平台级管理接口，
-	// 但承接完整的本站客户端体验（首页、登录、注册、邮箱绑定、充值、用量、令牌等）；
-	// API 域名同时放行全部模型中转 API 与插件路由。
-	if adtyPlatformSubdomainAdminAPI(path) {
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
-	if adtyIsSessionAPI(path) {
-		if status := service.AdtyRejectSessionAPIStatus(host); status != 0 {
-			c.AbortWithStatus(status)
+		if !service.AdtySiteServesCustomers(site) {
+			if site.Status == model.AdtySiteStatusClosed || route.API || route.Custom || adtyIsSessionAPI(path) {
+				c.AbortWithStatus(http.StatusForbidden)
+			} else {
+				c.AbortWithStatus(http.StatusNotFound)
+			}
 			return
 		}
+		if adtyIsRelayPath(path) && !route.API {
+			adtyAbortRelayOnWebHost(c)
+			return
+		}
+		// Both roles support customer pages, but neither grants access to
+		// platform administration. The live lookup above also gates login.
+		if adtyPlatformSubdomainAdminAPI(path) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Set(service.AdtySiteContextKey, site)
+		c.Next()
 	}
-	c.Next()
 }
 
 var adtyPlatformAdminAPIPrefixes = []string{

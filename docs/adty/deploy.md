@@ -303,6 +303,8 @@ sudo env PGSERVICEFILE=/root/adty-restore.pg_service.conf \
 4. 先以 `NODE_TYPE=master` 启动一个新节点完成前向迁移，分别检查主库和单独配置的日志库；slave 不执行这两类迁移。确认用户和令牌的 `quota_pending` 列为 bigint、非空、默认值为 0。迁移必须保留已提交的非零差额；启用 batch 的完整应用启动允许将差额按值精确一次折入原始额度，并保持活余额和令牌已用量一致，重复启动不能再次扣减。旧库额度列若来自 32 位结构，启动预检会拒绝，须先完成单独验证过的额度列迁移，不能跳过预检。迁移和刷盘出错时保持维护状态。
 5. 所有节点统一到新标签后，检查用户活余额、令牌剩余/已用、账本和订单；确认没有待刷差额，再恢复定时任务、回调和业务写入。缓存失效只清理本应用的相关键，不能清空共享 Redis 实例。
 
+**启用 SaleSmartly 的存量节点**请先按[在线客服升级步骤](live-chat.md#已有服务器如何升级)更新独立静态页，并在原 Compose 的 `services.adtyai-api.environment` 下增量合并 `ADTY_CHAT_ORIGIN: ${ADTY_CHAT_ORIGIN:-}`。保留服务器的其他设置。仅补环境映射可重建同版容器。从旧版升级时须切换镜像，先由新主节点在 PG18 安装分站品牌保护触发器 `adty_site_chat_brand_guard`。旧版不得处理品牌、客服或团队工单写入。逐节点核验版本及 `GET /api/adty/site` 的 `site_id` 和 `chat_origin`。触发器不能阻止旧 API 误读保留的 Tawk 标识；旧版会重新打开已关闭的客服时禁止回退。
+
 以下是应用标签切换命令，不代替上述停写、排空、备份和账目核验：
 
 ```bash
@@ -336,7 +338,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 ### Cloudflare 与分站 DNS
 
-1. 平台默认分站根域名 `adtyai-fz.top` 托管于阿里云权威 DNS，配置泛解析 `*.adtyai-fz.top` CNAME 指向 `edge.adtyaicf.top`（各分站开通后系统按用途自动补充精确 CNAME 记录，见第 12 节）。
+1. 平台默认分站根域名 `adtyai-fz.top` 托管于阿里云权威 DNS，配置泛解析 `*.adtyai-fz.top` CNAME 指向 `edge.adtyaicf.top`（开通后先补默认线路，激活后按用途补大陆线路，见第 12 节）。
 2. 在 Cloudflare 的 `adtyaicf.top` Zone 上开启 Cloudflare for SaaS（SSL/TLS → 自定义主机名），建两条记录，都开小云朵：
    - 回源主机名 `origin.adtyaicf.top`，A 记录指向源站公网 IP。在「自定义主机名」页把它设为回源（fallback origin），状态要变成 active。
    - 默认 CNAME 接入目标 `edge.adtyaicf.top`，CNAME 到 `origin.adtyaicf.top`。平台分站域名与站长自定义域名默认线路均 CNAME 到它。
@@ -378,16 +380,20 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 ### 路由与证书机制
 
-- 阿里云解析分线路：`role=site` 平台网站域名写 `default -> edge.adtyaicf.top`（Cloudflare）+ `internal -> cn.adtyaicf.top`（大陆边缘加速目标）；`role=base_url` 平台 API 域名仅写 `default -> edge.adtyaicf.top`，不走边缘节点。
+- 阿里云解析分线路：`role=site` 平台网站域名处于 `pending` 时只写 `default -> edge.adtyaicf.top`（Cloudflare），并清理残留的托管 `internal` 记录。默认线路 HTTPS 探针通过且状态变为 `active` 后，下一轮同步才按配置写 `internal -> cn.adtyaicf.top`（大陆边缘加速目标）。`role=base_url` 平台 API 域名仅写 `default -> edge.adtyaicf.top`，不走边缘节点。
 - 源站主节点进程内通过 ACME DNS-01（`*.acme.adtyaicf.top` 别名委托，复用 Cloudflare API Token）自动签发与续期泛域名证书（`*.adtyai-fz.top`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.adtyai.com`，别名 `main.acme.adtyaicf.top`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI；裸域 `adtyai.com` 保留 Cloudflare 301 跳转至 `https://www.adtyai.com`，切勿配置 API 域名）及已配置 CNAME 委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 加密存库（`adty_edge_certs`）。
 - 香港节点 100% 无持久化状态（无 `certbot`、无本地证书持久卷），边缘节点配置模板、环境变量模板（`.env.example`）与同步程序统一由独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 作为唯一真相源维护（`deploy/adty/edge/` 仅保留 `README.md` 与内核 BBR 参数 `sysctl-bbr.conf`）。生产环境统一锁定不可变标签 **`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`**（严禁 `:latest`）；容器启用 **`read_only: true`** 并执行**目录分离**：镜像内置只读资产（静态配置、入口包含文件、Origin CA PEM 等）存放于 **`/etc/nginx/adty-edge-ro`**，运行时配置同步目录独立挂载 **`tmpfs /run/adty-edge`**（严禁直接用 `tmpfs` 覆盖 `/etc/nginx/adty-edge`），**`/var/cache/nginx` 使用命名卷 `edge_cache`**（普通磁盘卷，可随时丢弃重建，严禁放 `tmpfs`），`/run` 与 `/tmp` 挂可写 `tmpfs`，并配合 `security_opt: [no-new-privileges:true]`、`cap_drop: [ALL]` 与最小权限 `cap_add: [NET_BIND_SERVICE, CHOWN, SETUID, SETGID]`。节点启动强校验 `ORIGIN_CONNECT_IP` 为合法公网 IP，每分钟拉取 `GET /api/adty/internal/edge/manifest`（带 `X-Adty-Edge-Token` 与 `ETag`/`If-None-Match`），写入运行时目录并生成 Nginx 配置，`nginx -t` 通过才热重载，失败自动回滚。
+
+主站加速域名必须等于 `ServerAddress` 的规范化主机名，且不能占用分站或客服域名。换域时先把主站大陆线路切回 Cloudflare，确认生效后关闭主站加速，再修改网站地址、加速域名和验证委托。旧配置的冲突域名应从清单撤下，不会转给同名分站。
+
+清单构建失败返回 `503 + success:false`，旧版可能返回 `200 + success:false`。纯错误体只在本地证书环境已确认且切换完成时保留原路由和证书等待重试。环境未知、切换未完成或上述错误体带有清单字段时撤除旧 TLS，修复后重新拉取完整清单。
 
 ### 步骤 A：Cloudflare 权限与初始 DNS
 
 1. 复用后台已填的 Cloudflare API Token，在原 `SSL and Certificates: Edit` 基础上补充 `adtyaicf.top` Zone 的 **`Zone:DNS:Edit`** 权限。
 2. 在阿里云解析的平台根域名 `adtyai-fz.top` 添加一次泛域名验证委托（**默认线路**）：
    - `_acme-challenge.adtyai-fz.top` `CNAME` `wild.acme.adtyaicf.top`
-3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（默认 `www.adtyai.com`；若源站主站站点未使用 `origin.adtyaicf.top` 证书，可在「主站回源 SNI（可选）」填写 `www.adtyai.com`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.adtyai.com` `CNAME` `main.acme.adtyaicf.top`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.adtyaicf.top`。裸域 `adtyai.com` 保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.adtyai.com`，同时保留 `api.adtyai.com` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
+3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（默认 `www.adtyai.com`；若源站主站站点未使用 `origin.adtyaicf.top` 证书，可在「主站回源 SNI（可选）」填写 `www.adtyai.com`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.adtyai.com` `CNAME` `main.acme.adtyaicf.top`，待状态卡片显示「证书已就绪」且通过步骤 D 正式证书和节点验收后，再将主站大陆线路 `www` `CNAME` 指向 `cn.adtyaicf.top`。裸域 `adtyai.com` 保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.adtyai.com`，同时保留 `api.adtyai.com` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
 4. 先核对后台「分站管理 → 域名设置 → 中国大陆首页加速」的大陆 CNAME 目标 `cn.adtyaicf.top`、ACME 验证别名后缀 `acme.adtyaicf.top`；服务端拒绝 `.invalid` / `.example` / `.test` / `.localhost` 等保留占位域。此时不要填写尚未上线的节点 IP 或把主站大陆线路切向香港。**保存节点 IP 会立即写入 DNS，并非仅登记配置**；须先完成步骤 B、C，再按步骤 D 接流量。步骤 A.3 的主站大陆 CNAME 也须等步骤 D 验收通过后再切换。
 
 ### 步骤 B：源站放行香港节点

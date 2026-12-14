@@ -25,7 +25,8 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { TicketCenter } from '@/features/tickets/ticket-center'
 import { useStatus } from '@/hooks/use-status'
 import { useAdtySite } from '@/lib/adty-site'
-import { isHttpUrl } from '@/lib/content-format'
+import { supportTelegramUrl } from '@/lib/chat/support-contact'
+import { isPureSiteOwnerAccount, ROLE } from '@/lib/roles'
 import { subsiteDocument } from '@/lib/subsite-document'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -43,6 +44,12 @@ function SupportCenterPage() {
     tenant || status?.adty_site || (user?.site_id ?? 0) > 0
   )
 
+  const allowComplaint =
+    user?.role === ROLE.USER &&
+    (user.site_id ?? 0) > 0 &&
+    !user.staff_site_id &&
+    !isPureSiteOwnerAccount(user)
+
   const siteBrandName = (
     tenant?.name ||
     tenant?.title ||
@@ -52,14 +59,7 @@ function SupportCenterPage() {
   const supportContact = siteQuery.data?.support_contact?.trim() ?? ''
   const supportEmail = siteQuery.data?.support_email?.trim() ?? ''
   const supportHours = siteQuery.data?.support_hours?.trim() ?? ''
-  const rawTelegramUrl = siteQuery.data?.telegram_url?.trim() ?? ''
-  const telegramUrl =
-    !isSubsite &&
-    rawTelegramUrl &&
-    !rawTelegramUrl.includes('\\') &&
-    isHttpUrl(rawTelegramUrl)
-      ? rawTelegramUrl
-      : ''
+  const telegramUrl = supportTelegramUrl(siteQuery.data, isSubsite)
 
   let description = t('Submit and track support tickets with our support team.')
   if (isSubsite) {
@@ -125,7 +125,7 @@ function SupportCenterPage() {
               </AlertDescription>
             </Alert>
           )}
-          <TicketCenter scope='personal' />
+          <TicketCenter scope='personal' allowComplaint={allowComplaint} />
         </div>
       </SectionPageLayout.Content>
     </SectionPageLayout>

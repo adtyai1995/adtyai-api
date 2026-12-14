@@ -17,9 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { AlertCircle, CheckCircle2, Clock } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
 import { cn } from '@/lib/utils'
+
+import { domainCleanupLabel, type DomainState } from './domain-helpers'
 
 type VerificationBadgeTone =
   | 'success'
@@ -125,5 +128,26 @@ export function DomainVerificationBadge(props: {
       )}
       <span>{props.label}</span>
     </span>
+  )
+}
+
+export function DomainCleanupRow(props: { domain: DomainState }) {
+  const { t } = useTranslation()
+  const domain = props.domain
+  return (
+    <div className='flex flex-wrap items-center justify-between gap-2 p-3 text-sm'>
+      <div className='flex min-w-0 flex-wrap items-center gap-2'>
+        <span className='font-mono font-medium break-all'>
+          {domain.hostname}
+        </span>
+        <span className='text-muted-foreground text-xs'>
+          {domain.role === 'base_url' ? t('API domain') : t('Site domain')}
+        </span>
+      </div>
+      <DomainVerificationBadge
+        variant='warning'
+        label={domainCleanupLabel(t, domain)}
+      />
+    </div>
   )
 }

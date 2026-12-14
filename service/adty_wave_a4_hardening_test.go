@@ -593,6 +593,8 @@ func TestS05_P2_08_TicketBadgesSingleSQLAndImageViewThrottle(t *testing.T) {
 		&model.AdtyTeamMember{},
 		&model.AdtyTicket{},
 		&model.AdtyTicketMessage{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
 		&model.AdtyTicketImage{},
 	)
 

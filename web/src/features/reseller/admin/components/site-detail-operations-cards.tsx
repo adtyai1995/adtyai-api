@@ -250,6 +250,20 @@ export function CloseMailCard(props: { siteId: number }) {
   )
 }
 
+function siteAuditText(action: string, value: string) {
+  // Configuration snapshots can contain arbitrary notices and support links.
+  // A mention of refunds does not turn them into legacy financial activity.
+  switch (action) {
+    case 'adjust':
+    case 'brand_update':
+    case 'legal_update':
+    case 'notice_takedown':
+      return value || '-'
+    default:
+      return financialDisplayText(value, '-')
+  }
+}
+
 export function SiteAuditCard(props: { audits: SiteAudit[] }) {
   const { t } = useTranslation()
   return (
@@ -291,15 +305,15 @@ export function SiteAuditCard(props: { audits: SiteAudit[] }) {
             header: t('Change'),
             cell: (row) => (
               <span className='font-mono text-xs break-all'>
-                {financialDisplayText(row.old_value, '-')} →{' '}
-                {financialDisplayText(row.new_value, '-')}
+                {siteAuditText(row.action, row.old_value)} →{' '}
+                {siteAuditText(row.action, row.new_value)}
               </span>
             ),
           },
           {
             id: 'reason',
             header: t('Reason'),
-            cell: (row) => financialDisplayText(row.reason, '-'),
+            cell: (row) => siteAuditText(row.action, row.reason),
           },
         ]}
       />

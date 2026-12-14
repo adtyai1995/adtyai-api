@@ -32,7 +32,7 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { useAuthQuery, setAuthQueryData } from '@/hooks/use-auth-query'
+import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -43,11 +43,11 @@ import {
   adjustSite,
   getAdminSiteBonusMarginFill,
   getAdminSiteCommissionMargin,
-  type getSite,
   saveAdminSiteBonusMarginFill,
   saveAdminSiteCommissionMargin,
   siteAdminKeys,
 } from '../api'
+import { mergeSiteUpdate } from '../lib/site-detail-cache'
 import type { AdminSite } from '../types'
 import { SwitchRow } from './setting-fields'
 
@@ -110,19 +110,15 @@ export function SiteSupplyDiscountCard(props: { site: AdminSite }) {
         ),
       })
       if (!proof?.proof_token) return null
-      return adjustSite(site.id, body, proof.proof_token)
+      const updated = await adjustSite(site.id, body, proof.proof_token)
+      return { updated, body }
     },
-    onSuccess: (updated) => {
-      if (!updated) return
-      setCostFactor(updated.cost_factor ?? '')
+    onSuccess: async (result) => {
+      if (!result) return
+      await mergeSiteUpdate(queryClient, result.updated, result.body)
+      setCostFactor(result.updated.cost_factor ?? '')
       setReason('')
-      setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
-        queryClient,
-        siteAdminKeys.site(site.id),
-        (cached) => (cached ? { ...cached, site: updated } : cached)
-      )
       toast.success(t('Saved successfully'))
-      void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
     onError: (error) => handleServerError(error),
   })
