@@ -33,6 +33,8 @@ func setupR41TestDB(t *testing.T) *gorm.DB {
 		&model.AdtySiteStaff{},
 		&model.ReferralCommission{},
 		&model.AdtyTeam{},
+		&model.AdtyGroup{},
+		&model.AdtyTeamPriceRule{},
 		&model.AdtyTeamMember{},
 		&model.AdtyTeamInvite{},
 		&model.AuditLog{},

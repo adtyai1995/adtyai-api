@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, securityProofConfig, type ApiRequestConfig } from '@/lib/api'
 
 import type {
   GetModelsParams,
@@ -111,14 +111,19 @@ export async function updateModelStatus(
 export async function deleteModel(
   id: number,
   removeFromChannels = false,
-  removePricing = false
+  removePricing = false,
+  proofToken?: string
 ): Promise<{ success: boolean; message?: string; data: ModelDeleteResult }> {
-  const res = await api.delete(`/api/models/${id}`, {
+  const config: ApiRequestConfig = {
     params: {
       remove_from_channels: removeFromChannels,
       remove_pricing: removePricing,
     },
-  })
+  }
+  const res = await api.delete(
+    `/api/models/${id}`,
+    proofToken ? securityProofConfig(proofToken, config) : config
+  )
   return res.data
 }
 
@@ -285,12 +290,17 @@ export interface ModelDeleteResult {
 export async function deleteModels(
   modelIds: number[],
   removeFromChannels = false,
-  removePricing = false
+  removePricing = false,
+  proofToken?: string
 ): Promise<{ success: boolean; message?: string; data: ModelDeleteResult }> {
-  const res = await api.post('/api/models/delete', {
-    model_ids: modelIds,
-    remove_from_channels: removeFromChannels,
-    remove_pricing: removePricing,
-  })
+  const res = await api.post(
+    '/api/models/delete',
+    {
+      model_ids: modelIds,
+      remove_from_channels: removeFromChannels,
+      remove_pricing: removePricing,
+    },
+    proofToken ? securityProofConfig(proofToken) : undefined
+  )
   return res.data
 }

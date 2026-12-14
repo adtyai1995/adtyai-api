@@ -385,5 +385,8 @@ func ListAdtySiteDomainsBySiteID(siteID int) ([]model.AdtySiteDomain, error) {
 			}
 		}
 	}
+	if err := ProjectAdtyDomainEdgeCertificates(context.Background(), domains); err != nil {
+		return nil, err
+	}
 	return domains, nil
 }

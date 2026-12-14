@@ -199,10 +199,15 @@ func GetTokenKey(c *gin.Context) {
 
 func GetTokenUsage(c *gin.Context) {
 	var token *model.Token
+	var lookupErr error
 	if cached, ok := c.Get("token_obj"); ok {
-		token, _ = cached.(*model.Token)
+		if identity, ok := cached.(*model.Token); ok && identity != nil {
+			// Authentication caches identity and policy. Amounts are a durable
+			// projection and may change without invalidating that metadata cache.
+			token, lookupErr = model.GetTokenByIds(identity.Id, identity.UserId)
+		}
 	}
-	if token == nil {
+	if token == nil && lookupErr == nil {
 		tokenKey := strings.TrimSpace(c.GetString("token_key"))
 		if tokenKey == "" {
 			authHeader := c.GetHeader("Authorization")
@@ -219,13 +224,12 @@ func GetTokenUsage(c *gin.Context) {
 			tokenKey = strings.Split(strings.TrimPrefix(parts[1], "sk-"), "-")[0]
 		}
 
-		var err error
-		token, err = model.GetTokenByKey(tokenKey, false)
-		if err != nil {
-			common.SysError(common.LogText("failed to get token by key: %s", err.Error()))
-			common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
-			return
-		}
+		token, lookupErr = model.GetTokenByKey(tokenKey, true)
+	}
+	if lookupErr != nil {
+		common.SysError(common.LogText("failed to get current token usage: %s", lookupErr.Error()))
+		common.ApiErrorI18n(c, i18n.MsgTokenGetInfoFailed)
+		return
 	}
 
 	expiredAt := token.ExpiredTime

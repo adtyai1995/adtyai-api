@@ -76,10 +76,17 @@ const TASK_MATRIX_GROUP_THRESHOLD = 24
 
 type TaskPricingMatrixProps = {
   currency?: PricingCurrency
+  unconfigured?: boolean
+  unconfiguredPrices?: ReadonlySet<string>
   rows: TaskMatrixRow[]
   usageSchema: BillingUsageSchema
   matchedRowIndex: number | null
-  onRowChange: (index: number, next: TaskMatrixRow) => void
+  onRowChange: (
+    index: number,
+    next: TaskMatrixRow,
+    priceKey: string,
+    configured: boolean
+  ) => void
   onFillColumn: (priceKey: string, value: number) => void
 }
 
@@ -173,6 +180,8 @@ function FillColumnPopover(props: FillColumnPopoverProps) {
 
 type TaskMatrixTableProps = {
   currency?: PricingCurrency
+  unconfigured?: boolean
+  unconfiguredPrices?: ReadonlySet<string>
   entries: IndexedTaskMatrixRow[]
   enumFields: [string, BillingUsageFieldSchema][]
   numberFields: [string, BillingUsageFieldSchema][]
@@ -180,7 +189,7 @@ type TaskMatrixTableProps = {
   firstRow: TaskMatrixRow
   allRowsFree: boolean
   matchedRowIndex: number | null
-  onRowChange: (index: number, next: TaskMatrixRow) => void
+  onRowChange: TaskPricingMatrixProps['onRowChange']
   onFillColumn: (priceKey: string, value: number) => void
   onPriceKeyDown: (
     event: KeyboardEvent<HTMLInputElement>,
@@ -269,6 +278,7 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
       <TableBody>
         {props.entries.map((entry) => {
           const isFree =
+            !props.unconfigured &&
             entry.row.constant === 0 &&
             props.numberFields.every(
               ([field]) => !(entry.row.unitPrices[field] > 0)
@@ -307,7 +317,11 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                     currency={props.currency}
                     min={0}
                     step={0.000001}
-                    value={entry.row.unitPrices[field] ?? 0}
+                    value={
+                      props.unconfiguredPrices?.has(`${entry.index}:${field}`)
+                        ? ''
+                        : String(entry.row.unitPrices[field] ?? 0)
+                    }
                     data-matrix-col={field}
                     data-matrix-row={entry.index}
                     aria-label={`${taskPriceLabel(usageSchema[field]?.description, t('Unit price: {{field}}', { field }), i18n.language)}: ${rowLabel}`}
@@ -318,14 +332,19 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                     }}
                     onChange={(usd) => {
                       const value = Number(usd)
-                      props.onRowChange(entry.index, {
-                        ...entry.row,
-                        unitPrices: {
-                          ...entry.row.unitPrices,
-                          [field]:
-                            Number.isFinite(value) && value >= 0 ? value : 0,
+                      props.onRowChange(
+                        entry.index,
+                        {
+                          ...entry.row,
+                          unitPrices: {
+                            ...entry.row.unitPrices,
+                            [field]:
+                              Number.isFinite(value) && value >= 0 ? value : 0,
+                          },
                         },
-                      })
+                        field,
+                        usd !== ''
+                      )
                     }}
                     onKeyDown={(event) =>
                       props.onPriceKeyDown(event, entry.index, field)
@@ -350,11 +369,16 @@ function TaskMatrixTable(props: TaskMatrixTableProps) {
                   }}
                   onChange={(usd) => {
                     const value = Number(usd)
-                    props.onRowChange(entry.index, {
-                      ...entry.row,
-                      constant:
-                        Number.isFinite(value) && value >= 0 ? value : 0,
-                    })
+                    props.onRowChange(
+                      entry.index,
+                      {
+                        ...entry.row,
+                        constant:
+                          Number.isFinite(value) && value >= 0 ? value : 0,
+                      },
+                      'constant',
+                      true
+                    )
                   }}
                   onKeyDown={(event) =>
                     props.onPriceKeyDown(event, entry.index, 'constant')
@@ -432,7 +456,7 @@ function TaskMatrixGroup(props: TaskMatrixGroupProps) {
           <span className='text-muted-foreground text-xs'>
             {t('{{count}} combinations', { count: props.entries.length })}
           </span>
-          {!props.allRowsFree && freeCount > 0 ? (
+          {!props.unconfigured && !props.allRowsFree && freeCount > 0 ? (
             <span className='text-warning inline-flex items-center gap-1 text-xs'>
               <AlertTriangle aria-hidden='true' />
               {freeCount}
@@ -469,11 +493,13 @@ export function TaskPricingMatrix(props: TaskPricingMatrixProps) {
   const numberFields = getTaskNumberFields(props.usageSchema)
   const entries = props.rows.map((row, index) => ({ row, index }))
   const firstRow = props.rows[0]
-  const allRowsFree = props.rows.every(
-    (row) =>
-      row.constant === 0 &&
-      numberFields.every(([field]) => !(row.unitPrices[field] > 0))
-  )
+  const allRowsFree =
+    !props.unconfigured &&
+    props.rows.every(
+      (row) =>
+        row.constant === 0 &&
+        numberFields.every(([field]) => !(row.unitPrices[field] > 0))
+    )
   const firstEnumField = enumFields[0]
   const shouldGroup =
     props.rows.length > TASK_MATRIX_GROUP_THRESHOLD && Boolean(firstEnumField)
@@ -529,6 +555,8 @@ export function TaskPricingMatrix(props: TaskPricingMatrixProps) {
             {(firstEnumField[1].enum ?? []).map((groupValue) => (
               <TaskMatrixGroup
                 currency={props.currency}
+                unconfigured={props.unconfigured}
+                unconfiguredPrices={props.unconfiguredPrices}
                 key={groupValue}
                 entries={entries.filter(
                   (entry) =>
@@ -561,6 +589,8 @@ export function TaskPricingMatrix(props: TaskPricingMatrixProps) {
         ) : (
           <TaskMatrixTable
             currency={props.currency}
+            unconfigured={props.unconfigured}
+            unconfiguredPrices={props.unconfiguredPrices}
             entries={entries}
             enumFields={enumFields}
             numberFields={numberFields}

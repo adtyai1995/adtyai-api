@@ -34,6 +34,7 @@ type AdtySiteCustomerReferralProfile struct {
 	SiteName          string `json:"site_name"`
 	SiteStatus        string `json:"site_status"`
 	Enabled           bool   `json:"enabled"`
+	FundingPaused     bool   `json:"funding_paused"`
 	AffiliateDisabled bool   `json:"affiliate_disabled,omitempty"`
 	RateConfigured    bool   `json:"rate_configured"`
 	Rate              string `json:"rate,omitempty"`
@@ -253,6 +254,7 @@ func GetAdtySiteCustomerReferralProfile(userID int) (*AdtySiteCustomerReferralPr
 		SiteName:             siteName,
 		SiteStatus:           site.Status,
 		Enabled:              enabled,
+		FundingPaused:        enabled && siteInviteFundingPauseReason(&site) != "",
 		AffiliateDisabled:    affiliateDisabled,
 		RateConfigured:       rateConfigured,
 		ObservationDays:      &obsDays,

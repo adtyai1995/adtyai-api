@@ -215,6 +215,9 @@ type adtyEdgeIssuedCert struct {
 }
 
 func adtyIssueEdgeCert(ctx context.Context, cfg *adty_setting.ResellerSetting, cert *model.AdtyEdgeCert, env string) (*adtyEdgeIssuedCert, error) {
+	if cert == nil || cert.Environment != env || env != adtyEdgeACMEEnvironment(cfg) {
+		return nil, fmt.Errorf("edge certificate environment does not match issuance environment")
+	}
 	if cert == nil || strings.TrimSpace(cert.CertName) == "" || strings.TrimSpace(cert.AliasFQDN) == "" {
 		return nil, common.NewMessage("Edge certificate configuration is incomplete")
 	}

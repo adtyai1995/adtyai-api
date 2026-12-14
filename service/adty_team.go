@@ -188,15 +188,15 @@ func GetAdtyTeamMine(userId int) (*AdtyTeamMine, error) {
 		Discount: team.Discount, SharedQuota: team.SharedQuota, Status: team.Status, ClosedAt: team.ClosedAt,
 		Members: []AdtyTeamMemberView{}, Keys: []AdtyTeamKeyView{},
 	}
-	if err := fillAdtyTeamPage(page, membership); err != nil {
+	if err := fillAdtyTeamPage(model.DB, page, membership); err != nil {
 		return nil, err
 	}
 	return page, nil
 }
 
-func fillAdtyTeamPage(page *AdtyTeamMine, membership model.AdtyTeamMember) error {
-	memberQuery := model.DB.Where("team_id = ?", page.TeamId)
-	keyQuery := model.DB.Unscoped().
+func fillAdtyTeamPage(tx *gorm.DB, page *AdtyTeamMine, membership model.AdtyTeamMember) error {
+	memberQuery := tx.Where("team_id = ?", page.TeamId)
+	keyQuery := tx.Unscoped().
 		Select("id", "user_id", "team_id", "team_key_status", "team_bound_at", "name", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").
 		Where("team_id = ?", page.TeamId)
 	if membership.Role != model.AdtyTeamRoleLeader {
@@ -214,7 +214,7 @@ func fillAdtyTeamPage(page *AdtyTeamMine, membership model.AdtyTeamMember) error
 	names := map[int]string{}
 	if len(ids) > 0 {
 		var users []model.User
-		if err := model.DB.Unscoped().Select("id", "username").Where("id IN ?", ids).Find(&users).Error; err != nil {
+		if err := tx.Unscoped().Select("id", "username").Where("id IN ?", ids).Find(&users).Error; err != nil {
 			return err
 		}
 		for _, user := range users {

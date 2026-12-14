@@ -12,7 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 )
 
@@ -65,6 +64,7 @@ var paramOverrideSensitivePathPrefixes = []string{
 
 type paramOverrideAuditRecorder struct {
 	lines []string
+	seen  map[string]struct{}
 }
 
 type ConditionOperation struct {
@@ -176,11 +176,13 @@ func ApplyParamOverride(jsonData []byte, paramOverride map[string]any, condition
 	}
 	auditRecorder := getParamOverrideAuditRecorder(conditionContext)
 
-	// 尝试断言为操作格式
-	if operations, ok := tryParseOperations(paramOverride); ok {
+	operations, hasOperations, err := tryParseOperations(paramOverride)
+	if err != nil {
+		return nil, err
+	}
+	if hasOperations {
 		legacyOverride := buildLegacyParamOverride(paramOverride)
 		workingJSON := jsonData
-		var err error
 		if len(legacyOverride) > 0 {
 			workingJSON, err = applyOperationsLegacy(workingJSON, legacyOverride, auditRecorder)
 			if err != nil {
@@ -365,7 +367,7 @@ func shouldEnableParamOverrideAudit(paramOverride map[string]any) bool {
 	if len(paramOverride) == 0 {
 		return false
 	}
-	if operations, ok := tryParseOperations(paramOverride); ok {
+	if operations, ok, err := tryParseOperations(paramOverride); ok && err == nil {
 		for _, operation := range operations {
 			if shouldAuditParamPath(strings.TrimSpace(operation.Path)) ||
 				shouldAuditParamPath(strings.TrimSpace(operation.From)) ||
@@ -404,9 +406,13 @@ func (r *paramOverrideAuditRecorder) recordOperation(mode, path, from, to string
 	if line == "" {
 		return
 	}
-	if lo.Contains(r.lines, line) {
+	if _, exists := r.seen[line]; exists {
 		return
 	}
+	if r.seen == nil {
+		r.seen = make(map[string]struct{})
+	}
+	r.seen[line] = struct{}{}
 	r.lines = append(r.lines, line)
 }
 

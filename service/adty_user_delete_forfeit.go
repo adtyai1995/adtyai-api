@@ -45,7 +45,7 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 		return nil
 	}
 	siteSet := map[int]struct{}{}
-	if extraVal, ok := tx.InstanceGet(model.AdtyUserDeleteExtraSitesKey); ok {
+	if extraVal, ok := tx.Statement.Settings.Load(model.AdtyUserDeleteExtraSitesKey); ok {
 		if extraMap, ok := extraVal.(map[int]struct{}); ok {
 			for sid := range extraMap {
 				if sid > 0 {
@@ -123,6 +123,15 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 			}
 		}
 	}
+	fundedInviteSites, err := model.PendingSiteInviteFundingSitesTx(tx, userId)
+	if err != nil {
+		return err
+	}
+	for _, siteID := range fundedInviteSites {
+		if siteID > 0 {
+			siteSet[siteID] = struct{}{}
+		}
+	}
 	if len(siteSet) > 0 {
 		if hasSite, err := model.AdtyTableExists(tx, &model.AdtySite{}); err != nil {
 			return err
@@ -138,7 +147,7 @@ func preLockAdtyUserDeleteHook(tx *gorm.DB, userId int) error {
 			}
 		}
 	}
-	tx.InstanceSet(model.AdtyUserDeletePreLockedSitesKey, siteSet)
+	tx.Statement.Settings.Store(model.AdtyUserDeletePreLockedSitesKey, siteSet)
 	return preLockAdtyTeamForUserDelete(tx, userId)
 }
 
@@ -217,7 +226,7 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			siteIDs = append(siteIDs, sid)
 		}
 		sort.Ints(siteIDs)
-		prelockedVal, hasPreLock := tx.InstanceGet(model.AdtyUserDeletePreLockedSitesKey)
+		prelockedVal, hasPreLock := tx.Statement.Settings.Load(model.AdtyUserDeletePreLockedSitesKey)
 		if hasPreLock {
 			prelocked, _ := prelockedVal.(map[int]struct{})
 			var missing []int
@@ -365,9 +374,12 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 				if hasSiteTbl, sErr := model.AdtyTableExists(tx, &model.AdtySite{}); sErr != nil {
 					return sErr
 				} else if hasSiteTbl {
-					if err := tx.Model(&model.AdtySite{}).
-						Where("id = ? AND settle_hold_reason <> ?", sid, AdtyAnomalyOperatingShortfall).
-						Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error; err != nil {
+					var heldSite model.AdtySite
+					if err := tx.First(&heldSite, sid).Error; err != nil {
+						return err
+					}
+					// The delete entrypoint already prelocked every affected site.
+					if err := model.SetAdtySettlementHoldTx(tx, &heldSite, model.AdtyHoldOperatingShortfall, AdtyAnomalyOperatingShortfall); err != nil {
 						return err
 					}
 				}

@@ -67,6 +67,7 @@ vi.mock('react-i18next', () => ({
 describe('public Footer', () => {
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     mockStatusRef.current = {
       adty_site: undefined,
       user_agreement_enabled: false,
@@ -78,6 +79,15 @@ describe('public Footer', () => {
       footerHtml: '',
       demoSiteEnabled: false,
     }
+  })
+
+  it('shows the Shanghai copyright year while other regions are still in the previous year', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-31T16:30:00Z'))
+
+    render(<Footer />)
+
+    expect(screen.getByText(/^© 2027 ADTY AI\./)).not.toBeNull()
   })
 
   it.each(['main site', 'white-label subsite'])(

@@ -23,9 +23,16 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { api } from '@/lib/api'
+import { useAuthQuery } from '@/hooks/use-auth-query'
+import { useGroupDisplay } from '@/hooks/use-group-display'
+import { api, getUserGroups } from '@/lib/api'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
-import { createServerError } from '@/lib/server-error-message'
+import { formatGroupRatio, groupQuote } from '@/lib/group-quote'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { TeamActionRunner, TeamMine } from './team-types'
 
@@ -66,7 +73,7 @@ export function TeamOverviewSection(props: TeamOverviewSectionProps) {
         {(team.site_id ?? 0) === 0 && Boolean(team.discount?.trim()) && (
           <div className='flex flex-col gap-1'>
             <dt className='text-muted-foreground'>
-              {t('Post-discount payment ratio')}
+              {t('Default team discount')}
             </dt>
             <dd className='tabular-nums'>{team.discount}</dd>
           </div>
@@ -84,7 +91,71 @@ export function TeamOverviewSection(props: TeamOverviewSectionProps) {
           </div>
         )}
       </dl>
+      {props.isActive && (
+        <section className='space-y-2 text-sm'>
+          <h3 className='font-medium'>
+            {t('Effective multipliers for team keys')}
+          </h3>
+          <TeamGroupPrices />
+        </section>
+      )}
     </>
+  )
+}
+
+function TeamGroupPrices() {
+  const { t } = useTranslation()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const display = useGroupDisplay()
+  const prices = useAuthQuery({
+    queryKey: ['user-groups', userId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUserGroups(signal)),
+    enabled: Boolean(userId),
+    staleTime: 0,
+  })
+  const quotes = prices.data
+  const groups = Object.keys(quotes?.data ?? {}).sort(display.compare)
+  if (prices.isPending) return <span>{t('Loading...')}</span>
+  if (
+    prices.isError ||
+    !quotes ||
+    (quotes.price_scope !== 'team' && !quotes.team_group_ratio)
+  ) {
+    return (
+      <div className='text-muted-foreground flex items-center gap-2'>
+        {t('Team pricing is unavailable.')}
+        <Button
+          variant='outline'
+          size='sm'
+          disabled={prices.isFetching}
+          onClick={() => void prices.refetch()}
+        >
+          {t('Retry')}
+        </Button>
+      </div>
+    )
+  }
+  if (groups.length === 0) return <span>{t('No active billing groups')}</span>
+  return (
+    <dl className='grid gap-x-5 gap-y-2 sm:grid-cols-2'>
+      {groups.map((id) => {
+        const ratio = groupQuote(quotes, id, true)
+        const name = display.name(id)
+        return (
+          <div key={id} className='flex items-baseline justify-between gap-3'>
+            <dt className='text-muted-foreground wrap-anywhere'>
+              {name === '—' ? id : name}
+            </dt>
+            <dd className='tabular-nums'>
+              {typeof ratio === 'number'
+                ? `${formatGroupRatio(ratio)}x`
+                : t('Unavailable')}
+            </dd>
+          </div>
+        )
+      })}
+    </dl>
   )
 }
 

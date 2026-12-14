@@ -39,6 +39,7 @@ import type { AdtyOrderExt } from '@/features/wallet/adty/types'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { formatFixedPayAmount, formatUsd } from '@/lib/money-bigint'
 import {
   createServerError,
@@ -201,7 +202,7 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
         topupMethodKey,
       ])
       if (attempt.current.body !== body) {
-        attempt.current = { body, key: crypto.randomUUID() }
+        attempt.current = { body, key: createIdempotencyKey() }
       }
       const response = await api.post(
         `/api/adty/teams/${props.team.team_id}/topups`,

@@ -123,6 +123,18 @@ func SiteGroupAllowed(siteID int, group string) bool {
 	if err != nil {
 		return false
 	}
+	return adtySiteRowAllowsGroup(site, group)
+}
+
+// adtySiteRowAllowsGroup is the transaction-safe half of SiteGroupAllowed.
+// Callers that already hold a site row must not query model.DB again: on the
+// SQLite test backend that would wait for the transaction's only connection,
+// and on PostgreSQL it would also read outside the writer's snapshot.
+func adtySiteRowAllowsGroup(site *model.AdtySite, group string) bool {
+	group = strings.TrimSpace(group)
+	if site == nil || site.Id <= 0 || group == "" || group == "auto" {
+		return true
+	}
 	raw := strings.TrimSpace(site.AllowedGroups)
 	if raw == "" {
 		return true

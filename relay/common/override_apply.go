@@ -1,15 +1,16 @@
 package common
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -38,6 +39,9 @@ func applyOperationsLegacy(jsonData []byte, paramOverride map[string]any, auditR
 			return nil, err
 		}
 		result = next
+		if err := checkOutboundJSONBodySize(len(result)); err != nil {
+			return nil, err
+		}
 		auditRecorder.recordOperation("set", key, "", "", value)
 	}
 
@@ -84,15 +88,16 @@ func applyOperations(jsonData []byte, operations []ParamOperation, conditionCont
 		}
 		// 处理路径中的负数索引
 		opPath := processNegativeIndex(result, op.Path)
+		if isPathBasedOperation(op.Mode) && slices.Contains(splitUnescapedPathSegments(opPath), "*") {
+			result, err = applyWildcardOperation(result, op, context, contextJSON, auditRecorder)
+			if err != nil {
+				return nil, fmt.Errorf("operation %s failed: %w", op.Mode, err)
+			}
+			continue
+		}
 		var opPaths []string
 		if isPathBasedOperation(op.Mode) {
-			opPaths, err = resolveOperationPaths(result, opPath)
-			if err != nil {
-				return nil, err
-			}
-			if len(opPaths) == 0 {
-				continue
-			}
+			opPaths = []string{opPath}
 		}
 
 		switch op.Mode {
@@ -313,6 +318,9 @@ func applyOperations(jsonData []byte, operations []ParamOperation, conditionCont
 		if err != nil {
 			return nil, fmt.Errorf("operation %s failed: %w", op.Mode, err)
 		}
+		if err := checkOutboundJSONBodySize(len(result)); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }
@@ -366,74 +374,272 @@ func isPathBasedOperation(mode string) bool {
 	}
 }
 
-func resolveOperationPaths(data []byte, path string) ([]string, error) {
-	if !strings.Contains(path, "*") {
-		return []string{path}, nil
-	}
-	return expandWildcardPaths(data, path)
+// wildcardJSONNode keeps scalar bytes and object order intact. One operation
+// visits a decoded tree and encodes the resulting body once, rather than
+// scanning/copying the complete body for each wildcard match.
+type wildcardJSONNode struct {
+	raw    string
+	object map[string]*wildcardJSONNode
+	keys   []string
+	array  []*wildcardJSONNode
+	dirty  bool
 }
 
-func expandWildcardPaths(data []byte, path string) ([]string, error) {
-	var root any
-	if err := common.Unmarshal(data, &root); err != nil {
+type wildcardValueOperation struct {
+	op          ParamOperation
+	context     map[string]any
+	contextJSON string
+	audit       *paramOverrideAuditRecorder
+	outputBytes int64
+}
+
+func decodeWildcardJSONNode(value gjson.Result) *wildcardJSONNode {
+	node := &wildcardJSONNode{raw: value.Raw}
+	if value.IsObject() {
+		node.object = make(map[string]*wildcardJSONNode)
+		value.ForEach(func(key, value gjson.Result) bool {
+			node.keys = append(node.keys, key.String())
+			node.object[key.String()] = decodeWildcardJSONNode(value)
+			return true
+		})
+	} else if value.IsArray() {
+		node.array = make([]*wildcardJSONNode, 0)
+		value.ForEach(func(_, value gjson.Result) bool {
+			node.array = append(node.array, decodeWildcardJSONNode(value))
+			return true
+		})
+	}
+	return node
+}
+
+type wildcardJSONWriter struct {
+	bytes.Buffer
+	err error
+}
+
+func (w *wildcardJSONWriter) append(raw string) {
+	if w.err != nil {
+		return
+	}
+	if int64(w.Len())+int64(len(raw)) > maxOutboundJSONBodyBytes() {
+		w.err = fmt.Errorf("parameter override output: %w", common.ErrRequestBodyTooLarge)
+		return
+	}
+	w.WriteString(raw)
+}
+
+func (node *wildcardJSONNode) writeJSON(w *wildcardJSONWriter) {
+	if !node.dirty {
+		w.append(node.raw)
+		return
+	}
+	if node.object != nil {
+		w.append("{")
+		first := true
+		for _, key := range node.keys {
+			child, exists := node.object[key]
+			if !exists {
+				continue
+			}
+			if !first {
+				w.append(",")
+			}
+			first = false
+			keyBytes, err := common.Marshal(key)
+			if err != nil {
+				w.err = err
+				return
+			}
+			w.append(string(keyBytes))
+			w.append(":")
+			child.writeJSON(w)
+			if w.err != nil {
+				return
+			}
+		}
+		w.append("}")
+	} else {
+		w.append("[")
+		for i, child := range node.array {
+			if i > 0 {
+				w.append(",")
+			}
+			child.writeJSON(w)
+			if w.err != nil {
+				return
+			}
+		}
+		w.append("]")
+	}
+}
+
+func (node *wildcardJSONNode) MarshalJSON() ([]byte, error) {
+	w := &wildcardJSONWriter{}
+	node.writeJSON(w)
+	return w.Bytes(), w.err
+}
+
+func applyWildcardOperation(data []byte, op ParamOperation, context map[string]any, contextJSON string, audit *paramOverrideAuditRecorder) ([]byte, error) {
+	if !common.Valid(data) {
+		return nil, fmt.Errorf("invalid JSON request body")
+	}
+	root := decodeWildcardJSONNode(gjson.ParseBytes(data))
+	operation := &wildcardValueOperation{op: op, context: context, contextJSON: contextJSON, audit: audit}
+	root, err := root.applyWildcard(splitUnescapedPathSegments(op.Path), nil, operation)
+	if err != nil {
 		return nil, err
 	}
-
-	segments := strings.Split(path, ".")
-	paths := collectWildcardPaths(root, segments, nil)
-	return lo.Uniq(paths), nil
+	if !root.dirty {
+		return data, nil
+	}
+	result, err := common.Marshal(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkOutboundJSONBodySize(len(result)); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
-func collectWildcardPaths(node any, segments []string, prefix []string) []string {
+func (operation *wildcardValueOperation) applyValue(raw, path string) (string, error) {
+	op := operation.op
+	data := []byte(`{"value":` + raw + `}`)
+	var result []byte
+	var err error
+	switch op.Mode {
+	case "set":
+		result, err = sjson.SetBytes(data, "value", op.Value)
+	case "prepend", "append":
+		result, err = modifyValue(data, "value", op.Value, op.KeepOrigin, op.Mode == "prepend")
+	case "trim_prefix", "trim_suffix":
+		result, err = trimStringValue(data, "value", op.Value, op.Mode == "trim_prefix")
+	case "ensure_prefix", "ensure_suffix":
+		result, err = ensureStringAffix(data, "value", op.Value, op.Mode == "ensure_prefix")
+	case "trim_space":
+		result, err = transformStringValue(data, "value", strings.TrimSpace)
+	case "to_lower":
+		result, err = transformStringValue(data, "value", strings.ToLower)
+	case "to_upper":
+		result, err = transformStringValue(data, "value", strings.ToUpper)
+	case "replace":
+		result, err = replaceStringValue(data, "value", op.From, op.To)
+	case "regex_replace":
+		result, err = regexReplaceStringValue(data, "value", op.From, op.To)
+	case "prune_objects":
+		result, err = pruneObjects(data, "value", operation.context, operation.contextJSON, op.Value)
+	}
+	if err != nil {
+		var valueErr *ParamOverrideRequestValueError
+		if errors.As(err, &valueErr) {
+			valueErr.Path = path
+		}
+		return "", err
+	}
+	operation.audit.recordOperation(op.Mode, path, op.From, op.To, op.Value)
+	value := gjson.GetBytes(result, "value").Raw
+	// Matches are disjoint. Their compact values alone cannot exceed the
+	// complete body's cap; stop before retaining an unbounded expanded tree.
+	operation.outputBytes += int64(len(value))
+	if operation.outputBytes > maxOutboundJSONBodyBytes() {
+		return "", fmt.Errorf("parameter override output: %w", common.ErrRequestBodyTooLarge)
+	}
+	return value, nil
+}
+
+func (node *wildcardJSONNode) applyWildcard(segments, prefix []string, operation *wildcardValueOperation) (*wildcardJSONNode, error) {
+	op := operation.op
 	if len(segments) == 0 {
-		return []string{strings.Join(prefix, ".")}
+		path := strings.Join(prefix, ".")
+		if op.Mode == "prune_objects" && node == nil {
+			return nil, nil
+		}
+		if op.Mode == "set" && op.KeepOrigin && node != nil {
+			return node, nil
+		}
+		if op.Mode == "delete" {
+			operation.audit.recordOperation(op.Mode, path, "", "", nil)
+			return nil, nil
+		}
+		raw := "null"
+		if node != nil {
+			raw = node.raw
+		}
+		value, err := operation.applyValue(raw, path)
+		if err != nil {
+			return nil, err
+		}
+		return &wildcardJSONNode{raw: value}, nil
 	}
-
+	if node == nil {
+		return nil, nil
+	}
 	segment := strings.TrimSpace(segments[0])
-	if segment == "" {
-		return nil
-	}
-	isLast := len(segments) == 1
-
-	if segment == "*" {
-		switch typed := node.(type) {
-		case map[string]any:
-			keys := lo.Keys(typed)
+	if node.object != nil {
+		keys := []string{unescapeSegment(segment)}
+		if segment == "*" {
+			keys = append([]string(nil), node.keys...)
 			sort.Strings(keys)
-			return lo.FlatMap(keys, func(key string, _ int) []string {
-				return collectWildcardPaths(typed[key], segments[1:], append(prefix, key))
-			})
-		case []any:
-			return lo.FlatMap(lo.Range(len(typed)), func(index int, _ int) []string {
-				return collectWildcardPaths(typed[index], segments[1:], append(prefix, strconv.Itoa(index)))
-			})
-		default:
-			return nil
 		}
+		for _, key := range keys {
+			child, exists := node.object[key]
+			if !exists && len(segments) > 1 {
+				continue
+			}
+			next, err := child.applyWildcard(segments[1:], append(prefix, escapeSjsonLiteralKey(key)), operation)
+			if err != nil {
+				return nil, err
+			}
+			if next == nil {
+				if exists {
+					delete(node.object, key)
+					node.dirty = true
+				}
+				continue
+			}
+			if next != child || next.dirty {
+				if !exists {
+					node.keys = append(node.keys, key)
+				}
+				node.object[key] = next
+				node.dirty = true
+			}
+		}
+	} else if node.array != nil {
+		index := -1
+		if segment != "*" {
+			var err error
+			index, err = strconv.Atoi(segment)
+			if err != nil {
+				return node, nil
+			}
+			if index < 0 {
+				index += len(node.array)
+			}
+			if index < 0 || index >= len(node.array) {
+				return node, nil
+			}
+		}
+		kept := node.array[:0]
+		for i, child := range node.array {
+			next := child
+			if segment == "*" || i == index {
+				var err error
+				next, err = child.applyWildcard(segments[1:], append(prefix, strconv.Itoa(i)), operation)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if next != child || (next != nil && next.dirty) {
+				node.dirty = true
+			}
+			if next != nil {
+				kept = append(kept, next)
+			}
+		}
+		node.array = kept
 	}
-
-	switch typed := node.(type) {
-	case map[string]any:
-		if isLast {
-			return []string{strings.Join(append(prefix, segment), ".")}
-		}
-		next, exists := typed[segment]
-		if !exists {
-			return nil
-		}
-		return collectWildcardPaths(next, segments[1:], append(prefix, segment))
-	case []any:
-		index, err := strconv.Atoi(segment)
-		if err != nil || index < 0 || index >= len(typed) {
-			return nil
-		}
-		if isLast {
-			return []string{strings.Join(append(prefix, segment), ".")}
-		}
-		return collectWildcardPaths(typed[index], segments[1:], append(prefix, segment))
-	default:
-		return nil
-	}
+	return node, nil
 }
 
 func deleteValue(data []byte, path string) ([]byte, error) {

@@ -206,11 +206,17 @@ func adtyPartnerEligibleSupplyUSD(event *model.AdtySiteEarningEvent, platform de
 	if event.PartnerExcludedQuota == 0 {
 		return platform.Round(8)
 	}
-	absQuota := int64(event.Quota)
+	absQuota := event.AccountedQuota()
 	if absQuota < 0 {
 		absQuota = -absQuota
 	}
 	absExcl := event.PartnerExcludedQuota
+	if data := event.PartnerAccounting.Data; data != nil && event.Quota > 0 && data.ExternalReversal != nil {
+		absExcl -= data.ExternalReversal.ExcludedQuota
+	}
+	if data := event.PartnerAccounting.Data; data != nil && event.Quota < 0 && !model.AdtyEarningIsSkipped(event.ReviewStatus) {
+		absExcl += data.UnearnedExcludedQuota + data.ExternalOverlapExcludedQuota
+	}
 	if absExcl < 0 {
 		absExcl = -absExcl
 	}
@@ -319,13 +325,13 @@ func adtyDiscoverPendingHourSlots(now time.Time, loc *time.Location) (latestSlot
 		// (or sites with unresolved needs_review rows) so held sites do not re-trigger
 		// historical slots on every tick; once the hold clears, those slots re-enter immediately.
 		earnFilter := "projected = ? AND (review_status <> ? OR review_status IS NULL) AND (" +
-			"quota < 0 OR review_status = ? OR NOT EXISTS (" +
-			"SELECT 1 FROM adty_sites s WHERE s.id = adty_site_earning_events.site_id AND (s.status = ? OR s.settle_hold_reason <> ''))" +
+			"quota < 0 OR review_status IN ? OR NOT EXISTS (" +
+			"SELECT 1 FROM adty_sites s WHERE s.id = adty_site_earning_events.site_id AND (s.status = ? OR " + model.AdtySettlementHeldSQL("s") + "))" +
 			" AND NOT EXISTS (" +
 			"SELECT 1 FROM adty_site_earning_events r WHERE r.site_id = adty_site_earning_events.site_id AND r.review_status = ?))"
 		if err := discoverBuckets(&model.AdtySiteEarningEvent{},
 			earnFilter,
-			false, model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtySiteStatusPending, model.AdtyEarningNeedsReview); err != nil {
+			false, model.AdtyEarningNeedsReview, []string{model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}, model.AdtySiteStatusPending, model.AdtyEarningNeedsReview); err != nil {
 			return latestSlot, nil, err
 		}
 	}

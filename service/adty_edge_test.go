@@ -117,6 +117,173 @@ func setupEdgeTestEnv(t *testing.T, configure func(*adty_setting.ResellerSetting
 	return db
 }
 
+func TestEdgeCertificateEnvironmentIsolation(t *testing.T) {
+	for _, database := range []string{"offline", "postgres18"} {
+		t.Run(database, func(t *testing.T) {
+			db := setupEdgeTestEnv(t, func(cfg *adty_setting.ResellerSetting) {
+				cfg.EdgeMainSiteEnabled = true
+				cfg.EdgeMainSiteHost = "www.adtyai.com"
+			})
+			if database == "postgres18" {
+				db = openIsolatedServicePG18DB(t)
+				var version int
+				require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+				require.Less(t, version, 190000)
+				t.Logf("PostgreSQL server_version_num=%d", version)
+			}
+			now := time.Now()
+			ctx := context.Background()
+			site := model.AdtySite{OwnerUserId: 74001, Status: model.AdtySiteStatusActive}
+			require.NoError(t, db.Create(&site).Error)
+			domain := model.AdtySiteDomain{SiteId: site.Id, Hostname: "customer.example.com", Role: model.AdtySiteDomainRoleSite,
+				Status: model.AdtySiteDomainActive, DesiredState: "serve", EdgeACMEAlias: "customer", EdgeCertStatus: model.AdtyEdgeCertStatusReady}
+			platform := model.AdtySiteDomain{SiteId: site.Id, Hostname: "shop.adtyai-fz.top", Role: model.AdtySiteDomainRoleSite,
+				ManagedBy: "platform", DNSRoot: "adtyai-fz.top", Status: model.AdtySiteDomainActive}
+			require.NoError(t, db.Create(&domain).Error)
+			require.NoError(t, db.Create(&platform).Error)
+			cfg := resellerSetting()
+			_, err := adtyEnsureEdgeCertRows(ctx, cfg, model.AdtyEdgeACMEEnvProduction, now)
+			require.NoError(t, err)
+			var production []model.AdtyEdgeCert
+			require.NoError(t, db.Order("id").Find(&production).Error)
+			require.Len(t, production, 3)
+			for i := range production {
+				row := &production[i]
+				key, err := model.SealAdtyPurposeSecret(adtyEdgeCertKeyPurpose(row.CertName), "production key")
+				require.NoError(t, err)
+				require.NoError(t, db.Model(row).Updates(map[string]any{"cert_pem": "production cert", "key_encrypted": key,
+					"not_after": now.Add(80 * 24 * time.Hour).Unix(), "status": model.AdtyEdgeCertStatusReady,
+					"next_run_at": now.Add(time.Hour).Unix()}).Error)
+			}
+			require.NoError(t, db.Order("id").Find(&production).Error)
+			setStaging := func(staging bool) {
+				common.OptionMapRWMutex.Lock()
+				config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting).EdgeACMEStaging = staging
+				common.OptionMapRWMutex.Unlock()
+			}
+			setStaging(true)
+			cfg = resellerSetting()
+			_, err = adtyEnsureEdgeCertRows(ctx, cfg, model.AdtyEdgeACMEEnvStaging, now)
+			require.NoError(t, err)
+			var originals []model.AdtyEdgeCert
+			require.NoError(t, db.Where("environment = ?", model.AdtyEdgeACMEEnvProduction).Order("id").Find(&originals).Error)
+			require.Equal(t, production, originals, "switch must preserve all production material and scheduling")
+			rows, err := ListAdtySiteDomainsBySiteID(site.Id)
+			require.NoError(t, err)
+			for _, row := range rows {
+				assert.Equal(t, model.AdtyEdgeCertStatusWaitingDNS, row.EdgeCertStatus, "cached production readiness must not leak")
+				assert.Zero(t, row.EdgeCertNotAfter)
+			}
+			var cachedBefore, cachedAfter model.AdtySiteDomain
+			require.NoError(t, db.First(&cachedBefore, domain.Id).Error)
+			for _, cert := range production {
+				if cert.DomainId == domain.Id {
+					adtySyncDomainEdgeCertColumns(ctx, &cert, model.AdtyEdgeCertStatusFailed, "old environment result", 1)
+				}
+			}
+			require.NoError(t, db.First(&cachedAfter, domain.Id).Error)
+			assert.Equal(t, cachedBefore, cachedAfter, "old in-flight issuance cannot refresh the current cache")
+			manifest, err := BuildAdtyEdgeManifest(ctx, now)
+			require.NoError(t, err)
+			require.Empty(t, manifest.WildcardCerts)
+			for _, row := range manifest.CustomDomains {
+				assert.Equal(t, "passthrough_cf", row.Action)
+			}
+			assert.Contains(t, manifest.WildcardDegradedRoots, "adtyai-fz.top", "missing target material must explicitly allow safe degradation")
+			status, err := GetAdtyEdgeStatus()
+			require.NoError(t, err)
+			assert.Equal(t, model.AdtyEdgeACMEEnvStaging, status.WildcardCert.Environment)
+			assert.Equal(t, model.AdtyEdgeCertStatusWaitingDNS, status.MainSiteCert.Status)
+			assert.Equal(t, 0, status.CustomCertCounts.Ready)
+			// Existing production leases/backoff must not block retrying only staging.
+			require.NoError(t, db.Model(&model.AdtyEdgeCert{}).Where("environment = ?", model.AdtyEdgeACMEEnvProduction).Update("next_run_at", 0).Error)
+			require.NoError(t, db.Model(&model.AdtyEdgeCert{}).Where("environment = ? AND kind = ?", model.AdtyEdgeACMEEnvProduction, model.AdtyEdgeCertKindMain).
+				Updates(map[string]any{"lease_token": "production-lease", "lease_until": now.Add(time.Hour).Unix()}).Error)
+			require.NoError(t, db.Where("environment = ?", model.AdtyEdgeACMEEnvProduction).Order("id").Find(&production).Error)
+			require.NoError(t, RetryAdtyEdgeCert("www.adtyai.com"))
+			cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, map[string]any{"success": true, "result": map[string]string{"id": "zone-adtyaicf", "name": "adtyaicf.top"}})
+			}))
+			t.Cleanup(cfSrv.Close)
+			AdtyCloudflare = &AdtyCloudflareClient{BaseURL: cfSrv.URL, HTTP: cfSrv.Client(), Token: func() string { return "cf-test-token" }}
+			adtyEdgeLookupCNAME = func(context.Context, string) (string, error) { return "", &net.DNSError{IsNotFound: true} }
+			require.NoError(t, RunAdtyEdgeCertOnce(ctx, now))
+			require.NoError(t, CheckAdtyCustomEdgeCertNow(ctx, &domain, false))
+			require.NoError(t, db.Where("environment = ?", model.AdtyEdgeACMEEnvProduction).Order("id").Find(&originals).Error)
+			assert.Equal(t, production, originals, "staging issuance/retry must not claim or overwrite production rows")
+			var staging []model.AdtyEdgeCert
+			require.NoError(t, db.Where("environment = ?", model.AdtyEdgeACMEEnvStaging).Find(&staging).Error)
+			for _, cert := range staging {
+				key, err := model.SealAdtyPurposeSecret(adtyEdgeCertKeyPurpose(cert.CertName), "staging key")
+				require.NoError(t, err)
+				require.NoError(t, db.Model(&cert).Updates(map[string]any{"status": model.AdtyEdgeCertStatusReady, "cert_pem": "staging cert", "key_encrypted": key, "not_after": now.Add(80 * 24 * time.Hour).Unix()}).Error)
+			}
+			stageManifest, err := BuildAdtyEdgeManifest(ctx, now)
+			require.NoError(t, err)
+			require.Len(t, stageManifest.WildcardCerts, 1)
+			assert.Equal(t, "staging cert", stageManifest.WildcardCerts[0].CertPEM)
+			assert.Equal(t, "staging key", stageManifest.WildcardCerts[0].KeyPEM)
+			for _, row := range stageManifest.CustomDomains {
+				assert.Equal(t, "staging cert", row.CertPEM)
+			}
+			require.NoError(t, db.Model(&site).Update("status", model.AdtySiteStatusClosed).Error)
+			archived, err := ListAdtyArchivedWebsiteDomains(site.OwnerUserId, site.Id)
+			require.NoError(t, err)
+			require.Len(t, archived, 1)
+			assert.Equal(t, model.AdtyEdgeCertStatusReady, archived[0].EdgeCertStatus)
+			setStaging(false)
+			_, err = adtyEnsureEdgeCertRows(ctx, resellerSetting(), model.AdtyEdgeACMEEnvProduction, now)
+			require.NoError(t, err)
+			require.NoError(t, db.Where("environment = ?", model.AdtyEdgeACMEEnvProduction).Order("id").Find(&originals).Error)
+			assert.Equal(t, production, originals, "returning to production restores original stored material")
+			main, err := GetAdtyEdgeMainSiteCert(resellerSetting())
+			require.NoError(t, err)
+			require.NotNil(t, main)
+			assert.Equal(t, "production cert", main.CertPEM)
+			prodManifest, err := BuildAdtyEdgeManifest(ctx, now)
+			require.NoError(t, err)
+			require.Len(t, prodManifest.WildcardCerts, 1)
+			assert.Equal(t, "production cert", prodManifest.WildcardCerts[0].CertPEM)
+			assert.Equal(t, "production key", prodManifest.WildcardCerts[0].KeyPEM)
+			// Removing an ownership binding must remove both environments.
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return adtyInvalidateCustomEdgeCertTx(tx, domain.Id, domain.Hostname) }))
+			var remaining int64
+			require.NoError(t, db.Model(&model.AdtyEdgeCert{}).Where("cert_name = ?", domain.Hostname).Count(&remaining).Error)
+			assert.Zero(t, remaining)
+			require.NoError(t, db.Model(&domain).Update("status", model.AdtySiteDomainRemoved).Error)
+			common.OptionMapRWMutex.Lock()
+			liveCfg := config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting)
+			liveCfg.RootDomains, liveCfg.AliyunDomain, liveCfg.EdgeMainSiteEnabled = []string{"replacement.example.com"}, "replacement.example.com", false
+			common.OptionMapRWMutex.Unlock()
+			_, err = adtyEnsureEdgeCertRows(ctx, resellerSetting(), model.AdtyEdgeACMEEnvProduction, now)
+			require.NoError(t, err)
+			_, err = adtyEnsureEdgeCertRows(ctx, resellerSetting(), model.AdtyEdgeACMEEnvProduction, now.Add(adtyEdgeCertCleanupGrace+time.Second))
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&model.AdtyEdgeCert{}).Where("cert_name IN ?", []string{"*.adtyai-fz.top", "www.adtyai.com"}).Count(&remaining).Error)
+			assert.Zero(t, remaining, "one grace period must remove every environment of an inactive managed certificate")
+		})
+	}
+}
+
+func TestEdgeManifestVersionIncludesCertificateEnvironment(t *testing.T) {
+	setupEdgeTestEnv(t, func(cfg *adty_setting.ResellerSetting) { cfg.EdgeMainlandEnabled = false })
+	first, err := BuildAdtyEdgeManifest(context.Background(), time.Now())
+	require.NoError(t, err)
+	common.OptionMapRWMutex.Lock()
+	config.GlobalConfig.Get(adty_setting.ResellerSettingModule).(*adty_setting.ResellerSetting).EdgeACMEStaging = true
+	common.OptionMapRWMutex.Unlock()
+	second, version, unchanged, err := BuildAdtyEdgeManifestIfModified(context.Background(), time.Now(), first.Version)
+	require.NoError(t, err)
+	assert.False(t, unchanged, "environment-only change requires a new manifest")
+	assert.NotEqual(t, first.Version, version)
+	require.NotNil(t, second)
+	var wire map[string]any
+	body, err := common.Marshal(second)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(body, &wire))
+	assert.Equal(t, model.AdtyEdgeACMEEnvStaging, wire["certificate_environment"])
+}
+
 func TestAdtyEdgeDefaultsAndValidation(t *testing.T) {
 	def := adty_setting.DefaultResellerSetting()
 	assert.Equal(t, []string{"adtyai-fz.top"}, def.RootDomains)
@@ -951,6 +1118,45 @@ func TestAdtyPhase4DNSSyncFailoverAndProbe(t *testing.T) {
 		assert.Equal(t, "A", rec.Type)
 		assert.Equal(t, "47.242.10.20", rec.Content)
 		assert.False(t, rec.Proxied)
+	}
+	cfMu.Unlock()
+
+	// Another replica enabled Cloudflare failover and this node's in-memory snapshot is still
+	// stale (false): "sync now" must follow the persisted switch, not undo the failover.
+	failoverKey := adty_setting.ResellerSettingModule + ".edge_failover_to_cf"
+	require.NoError(t, db.Save(&model.Option{Key: failoverKey, Value: "true"}).Error)
+	require.False(t, adty_setting.GetResellerSetting().EdgeFailoverToCF)
+	state, err = SyncAdtyEdgeMainlandDNS(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "CNAME", state.RecordType)
+	assert.True(t, state.Proxied)
+	cfMu.Lock()
+	require.Len(t, records, 1)
+	for _, rec := range records {
+		assert.Equal(t, "CNAME", rec.Type, "a stale replica must not point the entry back at the failed edge")
+	}
+	cfMu.Unlock()
+
+	// When the persisted switch cannot be read, DNS is left untouched instead of guessed from memory.
+	require.NoError(t, db.Migrator().RenameTable("options", "options_unreadable"))
+	_, err = SyncAdtyEdgeMainlandDNS(context.Background())
+	require.Error(t, err)
+	require.NoError(t, db.Migrator().RenameTable("options_unreadable", "options"))
+	cfMu.Lock()
+	for _, rec := range records {
+		assert.Equal(t, "CNAME", rec.Type)
+	}
+	cfMu.Unlock()
+
+	// Back to the direct edge: the persisted switch is the single source for both directions.
+	require.NoError(t, db.Save(&model.Option{Key: failoverKey, Value: "false"}).Error)
+	state, err = SyncAdtyEdgeMainlandDNS(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "A", state.RecordType)
+	assert.False(t, state.Proxied)
+	cfMu.Lock()
+	for _, rec := range records {
+		assert.Equal(t, "A", rec.Type)
 	}
 	cfMu.Unlock()
 

@@ -39,7 +39,7 @@ const (
 
 var (
 	ErrAdtySitePricingConflict           = common.NewMessage("The prices were changed elsewhere. Reload and try again")
-	ErrAdtySiteSingleMultiplierOnly      = common.NewMessage("Subsite pricing only supports a single site-wide multiplier between 1x and 10x")
+	ErrAdtySiteSingleMultiplierOnly      = common.NewMessage("Retail multiplier must be between 1 and 10 (up to 4 decimal places).")
 	ErrAdtySubsiteTeamDiscountBelowFloor = common.NewMessage("Subsite team multiplier cannot be below 1 (supply price floor)")
 	adtySiteMinMarkup                    = decimal.NewFromInt(1)
 	adtySiteMaxMarkup                    = decimal.NewFromInt(10)
@@ -57,32 +57,39 @@ func adtySitePrices(siteID int) ([]model.AdtySitePrice, error) {
 	return rows, err
 }
 
-// Load the site-level price rows and scope counter in one statement so a concurrent
-// edit cannot pair an old price with a new revision. The site anchors the joins
-// even after the last override is deleted. Only the single site-wide multiplier
-// row (user_id=0, group="", model="") governs retail pricing (R-32).
-func adtyAdmittedSitePrice(siteID int) (model.AdtySitePrice, string, error) {
+// Load supply, retail rules and their version from a single SQL snapshot.
+// The site anchors the join even when the last override has been removed.
+func readRetailTerms(siteID int) (model.AdtySite, []model.AdtySitePrice, error) {
 	var rows []struct {
 		model.AdtySitePrice
 		SiteVersion int64
+		SiteStatus  string
+		SiteOwner   int
+		SiteCost    *decimal.Decimal
+		TierCost    *decimal.Decimal
 	}
 	err := model.DB.Model(&model.AdtySite{}).
-		Select("prices.*, COALESCE(adty_sites.price_version, 0) AS site_version").
-		Joins("LEFT JOIN adty_site_prices AS prices ON prices.site_id = adty_sites.id AND prices.user_id = 0").
+		Select(`prices.*, COALESCE(adty_sites.price_version, 0) AS site_version,
+   adty_sites.status AS site_status, adty_sites.owner_user_id AS site_owner,
+   adty_sites.cost_factor AS site_cost, adty_sites.tier_cost_factor AS tier_cost`).
+		Joins(`LEFT JOIN adty_site_prices AS prices ON prices.site_id = adty_sites.id AND prices.user_id = 0 AND prices.model = '' AND (prices."group" = '' OR prices.group_enabled)`).
 		Where("adty_sites.id = ?", siteID).Order("prices.id").Scan(&rows).Error
 	if err != nil {
-		return model.AdtySitePrice{}, "", err
+		return model.AdtySite{}, nil, err
 	}
 	if len(rows) == 0 {
-		return model.AdtySitePrice{}, "", gorm.ErrRecordNotFound
+		return model.AdtySite{}, nil, gorm.ErrRecordNotFound
 	}
-	prices := make([]model.AdtySitePrice, len(rows))
-	for i, row := range rows {
-		prices[i] = row.AdtySitePrice
+	first := rows[0]
+	site := model.AdtySite{Id: siteID, Status: first.SiteStatus, OwnerUserId: first.SiteOwner, PriceVersion: first.SiteVersion, CostFactor: first.SiteCost, TierCostFactor: first.TierCost}
+	prices := make([]model.AdtySitePrice, 0, len(rows))
+	for _, row := range rows {
+		if row.Id != 0 {
+			prices = append(prices, row.AdtySitePrice)
+			site.PriceVersion = max(site.PriceVersion, row.Version)
+		}
 	}
-	selected := resolveAdtySitePrice(prices, 0, "", "")
-	revision := fmt.Sprintf("site:%d:v%d:user:0:row:%d:v%d", siteID, rows[0].SiteVersion, selected.Id, selected.Version)
-	return selected, revision, nil
+	return site, prices, nil
 }
 
 // AdtyBillingSiteForUser 是用户所属、并且按分站价扣费的站点：active、paused、closing 都按分站价，
@@ -98,7 +105,8 @@ func AdtyBillingSiteForUser(userId int) *model.AdtySite {
 	return site
 }
 
-// AdtySiteMarkup 返回分站客户的全站单一零售倍率 M（1 <= M <= 10，加价比例 = M-1）；主站客户、站点没有开着时返回 1。
+// AdtySiteMarkup 返回分站客户在指定计费分组下的零售倍率 M（1 <= M <= 10）；
+// 未配置分组覆盖时继承站点默认值。
 func AdtySiteMarkup(userId int, group, modelName string) decimal.Decimal {
 	site := AdtyBillingSiteForUser(userId)
 	if site == nil {
@@ -109,7 +117,7 @@ func AdtySiteMarkup(userId int, group, modelName string) decimal.Decimal {
 		common.SysError(common.LogText("load adty site prices failed: %s", err.Error()))
 		return adtySiteMinMarkup
 	}
-	return adtyValidStoredMarkup(ResolveAdtySiteMarkup(prices, 0, "", ""), userId, group)
+	return adtyValidStoredMarkup(ResolveAdtySiteMarkupForGroup(prices, group), userId, group)
 }
 
 // AdtySiteCostFactor 是站点当前的供货折扣：单站覆盖 → 分站等级供货折扣（历史无等级行才回退旧全局值）。
@@ -172,7 +180,7 @@ func adtyDecimalFiniteNonNegative(d decimal.Decimal) bool {
 }
 
 // adtySiteOrdinarySellRatioDec 用精确十进制计算：供货价因子 = 分组倍率 × 供货倍率，
-// 普通售价因子 = 供货价因子 × 全站单一倍率 M（1 <= M <= 10）。计费结果不再经过 float64 往返。
+// 普通售价因子 = 供货价因子 × 分组零售倍率 M（1 <= M <= 10）。计费结果不再经过 float64 往返。
 func adtySiteOrdinarySellRatioDec(groupRatio, k, costFactor decimal.Decimal, userId int, group string) (marked, storedK decimal.Decimal, ok bool) {
 	storedK = adtyValidStoredMarkup(k, userId, group)
 	if !costFactor.IsPositive() {
@@ -218,7 +226,7 @@ func AdtyApplySiteMarkupDecimal(c *gin.Context, userId int, group string, groupR
 			return billed, k
 		}
 	}
-	teamFound, team, teamBlocked := adtyResolveTeamForRequest(c, userId)
+	teamFound, team, teamBlocked := adtyResolveTeamForRequest(c, userId, group)
 	if teamFound && !teamBlocked && team.SiteId == 0 {
 		// 主站团队 Key 优先判定：直接跳过分站加价链路，避免因客户所属分站缺少
 		// 供货系数等配置误置 AdtyTeamPriceBlockedKey 导致 403，同时省去无效分站查询。
@@ -226,23 +234,33 @@ func AdtyApplySiteMarkupDecimal(c *gin.Context, userId int, group string, groupR
 		adtyRememberBilledRatio(c, billed)
 		return billed, storedK
 	}
-	marked, storedK := adtyApplySiteMarkupOnlyDecimal(c, userId, group, groupRatio, modelName)
+	marked, storedK := adtyApplySiteMarkupOnlyDecimal(c, userId, group, groupRatio, team)
 	billed, storedK = adtyApplyResolvedTeamProtocolPriceDecimal(c, group, groupRatio, marked, storedK, teamFound, team, teamBlocked)
 	adtyRememberBilledRatio(c, billed)
 	return billed, storedK
 }
 
-func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, groupRatio decimal.Decimal, modelName string) (decimal.Decimal, decimal.Decimal) {
+func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, groupRatio decimal.Decimal, team adtyTeamPrice) (decimal.Decimal, decimal.Decimal) {
 	one := decimal.NewFromInt(1)
 	factors := adtyDefaultPriceFactors(group, groupRatio)
-	site := AdtyBillingSiteForUser(userId)
-	if site == nil {
+	siteID := team.SiteId
+	if siteID == 0 && resellerSetting().Enabled && userId > 0 {
+		if c != nil {
+			siteID = common.GetContextKeyInt(c, constant.ContextKeyUserSiteId)
+		}
+		if siteID == 0 {
+			if site := AdtyBillingSiteForUser(userId); site != nil {
+				siteID = site.Id
+			}
+		}
+	}
+	if siteID == 0 {
 		adtyRememberPriceFactors(c, factors)
 		return groupRatio, one
 	}
 	factors.MainSite = false
-	factors.SiteId = site.Id
-	selected, revision, err := adtyAdmittedSitePrice(site.Id)
+	factors.SiteId = siteID
+	site, prices, err := readRetailTerms(siteID)
 	if err != nil {
 		if c != nil {
 			c.Set(AdtyTeamPriceBlockedKey, true)
@@ -250,18 +268,27 @@ func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, gr
 		common.SysError(common.LogText("load adty site prices failed: %s", err.Error()))
 		return groupRatio, one
 	}
-	factors.RuleVersion = revision
+	// For a team key the team query already captured the supply terms. Use
+	// those same terms for the retail comparison and the charged team price.
+	if team.SiteId > 0 {
+		site.CostFactor, site.TierCostFactor = team.SiteCostFactor, team.SiteTierCostFactor
+	}
+	if !AdtySiteServesCustomers(&site) {
+		if c != nil {
+			c.Set(AdtyTeamPriceBlockedKey, true)
+		}
+		return groupRatio, one
+	}
+	selected := ResolveAdtySitePriceForGroup(prices, group)
+	factors.RuleVersion = fmt.Sprintf("site:%d:v%d:user:0:group:%s:row:%d:v%d", site.Id, site.PriceVersion, group, selected.Id, selected.Version)
 	kDec := selected.Markup
 	kUsed := adtyValidStoredMarkup(kDec, userId, group)
 	k := kUsed.InexactFloat64()
-	d, dOK := AdtySiteCostFactor(site)
+	d, dOK := AdtySiteCostFactor(&site)
 	if c != nil {
 		c.Set(AdtySiteMarkupContextKey, k)
 		c.Set(AdtySiteIdContextKey, site.Id)
-		ownerID, err := model.CurrentAdtySiteFinancialOwnerTx(model.DB, site.Id)
-		if err != nil {
-			common.SysError("Request earning owner snapshot unavailable")
-		}
+		ownerID := site.OwnerUserId
 		c.Set(AdtySiteOwnerContextKey, ownerID)
 		factors.SiteOwnerUserId = ownerID
 		if dOK {
@@ -284,6 +311,7 @@ func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, gr
 		adtyRememberPriceFactors(c, factors)
 		return marked, storedK
 	}
+	factors.RetailK = storedK
 	factors.StoredK = storedK
 	factors.MarkupRatio = adtyStoredMarkupRatio(storedK)
 	factors.CostFactor = d
@@ -293,7 +321,7 @@ func adtyApplySiteMarkupOnlyDecimal(c *gin.Context, userId int, group string, gr
 	return marked, storedK
 }
 
-func adtyResolveTeamForRequest(c *gin.Context, userId int) (found bool, team model.AdtyTeam, blocked bool) {
+func adtyResolveTeamForRequest(c *gin.Context, userId int, group string) (found bool, team adtyTeamPrice, blocked bool) {
 	if c == nil || userId <= 0 {
 		return false, team, false
 	}
@@ -309,10 +337,8 @@ func adtyResolveTeamForRequest(c *gin.Context, userId int) (found bool, team mod
 	if lookup.RowsAffected == 0 || tok.TeamId <= 0 {
 		return false, team, false
 	}
-	if err := model.DB.First(&team, tok.TeamId).Error; err != nil || team.Status != model.AdtyTeamStatusActive {
-		return true, team, true
-	}
-	if !adtySiteTeamPayRatioConfigValidForSite(team.SiteId, team.Discount) || adtyDecimalFloatInvalid(team.Discount) {
+	team, err := readAdtyTeamPrice(model.DB, tok.TeamId, group)
+	if err != nil || team.Status != model.AdtyTeamStatusActive || !team.valid() {
 		return true, team, true
 	}
 	return true, team, false
@@ -325,11 +351,11 @@ func adtyResolveTeamForRequest(c *gin.Context, userId int) (found bool, team mod
 //
 // 支付比例无效或结果溢出时置 AdtyTeamPriceBlockedKey，在预扣前拒绝。
 func adtyApplyTeamProtocolPriceDecimal(c *gin.Context, userId int, groupRatio, marked, storedK decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
-	found, team, blocked := adtyResolveTeamForRequest(c, userId)
+	found, team, blocked := adtyResolveTeamForRequest(c, userId, "")
 	return adtyApplyResolvedTeamProtocolPriceDecimal(c, "", groupRatio, marked, storedK, found, team, blocked)
 }
 
-func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, groupRatio, marked, storedK decimal.Decimal, found bool, team model.AdtyTeam, blocked bool) (decimal.Decimal, decimal.Decimal) {
+func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, groupRatio, marked, storedK decimal.Decimal, found bool, team adtyTeamPrice, blocked bool) (decimal.Decimal, decimal.Decimal) {
 	if c == nil {
 		return marked, storedK
 	}
@@ -340,7 +366,7 @@ func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, gro
 	if !found {
 		return marked, storedK
 	}
-	factorDec := team.Discount
+	factorDec := team.PayRatio
 	var nextDec decimal.Decimal
 	var supply decimal.Decimal
 	var teamSiteID int
@@ -353,8 +379,8 @@ func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, gro
 			c.Set(AdtyTeamPriceBlockedKey, true)
 			return marked, storedK
 		}
-		var site model.AdtySite
-		if err := model.DB.First(&site, team.SiteId).Error; err != nil || !AdtySiteServesCustomers(&site) {
+		site := team.site()
+		if site.Id <= 0 || !AdtySiteServesCustomers(&site) {
 			c.Set(AdtyTeamPriceBlockedKey, true)
 			return marked, storedK
 		}
@@ -363,8 +389,8 @@ func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, gro
 			c.Set(AdtyTeamPriceBlockedKey, true)
 			return marked, storedK
 		}
-		ownerID, ownerErr := model.CurrentAdtySiteFinancialOwnerTx(model.DB, site.Id)
-		if ownerErr != nil || ownerID <= 0 {
+		ownerID := site.OwnerUserId
+		if ownerID <= 0 {
 			common.SysError("Request earning owner snapshot unavailable for team site billing")
 			c.Set(AdtyTeamPriceBlockedKey, true)
 			return marked, storedK
@@ -373,15 +399,11 @@ func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, gro
 		teamSiteOwnerID = ownerID
 		teamCostFactor = d
 		supply = groupRatio.Mul(d)
-		nextDec = decimal.Max(supply, supply.Mul(factorDec))
+		nextDec = team.billed(groupRatio, d)
 		floorApplied = true
-		if supply.IsPositive() {
-			effectiveK = decimal.Max(adtySiteMinMarkup, nextDec.Div(supply))
-		} else {
-			effectiveK = decimal.Max(adtySiteMinMarkup, factorDec)
-		}
+		effectiveK = decimal.Max(adtySiteMinMarkup, factorDec)
 	} else {
-		nextDec = groupRatio.Mul(factorDec)
+		nextDec = team.billed(groupRatio, decimal.NewFromInt(1))
 	}
 	if !adtyDecimalFiniteNonNegative(nextDec) {
 		c.Set(AdtyTeamPriceBlockedKey, true)
@@ -434,6 +456,14 @@ func adtyApplyResolvedTeamProtocolPriceDecimal(c *gin.Context, group string, gro
 		factors.TeamApplied = true
 		factors.TeamPayRatio = factorDec
 	}
+	if factors.RuleVersion == "" {
+		factors.RuleVersion = "platform"
+	}
+	factors.TeamID = team.Id
+	factors.TeamPricingVersion = team.PricingVersion
+	factors.TeamRuleVersion = team.RuleVersion
+	factors.TeamPriceSource = team.source()
+	factors.RuleVersion += fmt.Sprintf(":team:%d:v%d:%s:row:%d:v%d", team.Id, team.PricingVersion, team.source(), team.RuleID, team.RuleVersion)
 	adtyRememberPriceFactors(c, factors)
 	return nextDec, storedK
 }
@@ -523,6 +553,20 @@ func adtySitePricingVersionTx(tx *gorm.DB, siteId, userId int) (int64, error) {
 	return max(version, scopeVersion), nil
 }
 
+func recordRetailRevisionTx(tx *gorm.DB, siteID, actorID int, next, now int64, before, after model.AdtySitePrice, existsBefore, existsAfter bool, group, kind, action string) error {
+	beforeState, err := common.Marshal(map[string]any{"override": existsBefore, "price": before})
+	if err != nil {
+		return err
+	}
+	afterState, err := common.Marshal(map[string]any{"override": existsAfter, "price": after})
+	if err != nil {
+		return err
+	}
+	rev := model.AdtyPriceRevision{SiteId: siteID, ActorId: actorID, UserId: 0, Group: group, Model: "", Kind: kind, Action: action, Version: next, EffectiveAt: now, BeforeState: string(beforeState), AfterState: string(afterState), Before: before.Markup.String(), After: after.Markup.String(), CreatedAt: now}
+	_, err = model.RecordAdtyPriceRevisionAuditTx(tx, rev)
+	return err
+}
+
 // Newly saved retail prices take effect at commit. Pending maps are retained for API compatibility.
 type AdtySitePricingResult struct {
 	Version        int64                 `json:"version"`
@@ -540,12 +584,48 @@ func validRetailMarkup(k decimal.Decimal) bool {
 	return !adtyDecimalFloatInvalid(k) && !k.LessThan(adtySiteMinMarkup) && !k.GreaterThan(adtySiteMaxMarkup) && k.Equal(k.Truncate(4))
 }
 
-// SaveAdtySitePricing commits the single site-wide retail multiplier (1x–10x),
-// clears any legacy per-group/per-model/per-customer override rows for the site,
-// and records immutable revision history under the site lock.
+// Only the final set of overrides determines which groups inherit a changed
+// default. The positive supply factor cancels; a zero base stays free.
+func retailRaisesTx(tx *gorm.DB, site *model.AdtySite, before, after []model.AdtySitePrice, now int64) ([]model.AdtySitePrice, error) {
+	var groups []string
+	if err := tx.Model(&model.AdtyGroup{}).Order("id").Pluck("id", &groups).Error; err != nil {
+		return nil, err
+	}
+	var option model.Option
+	if err := tx.Where(&model.Option{Key: "GroupRatio"}).Limit(1).Find(&option).Error; err != nil {
+		return nil, err
+	}
+	var bases map[string]decimal.Decimal
+	if option.Value != "" {
+		if err := common.UnmarshalJsonStr(option.Value, &bases); err != nil {
+			return nil, err
+		}
+	}
+	var raised []model.AdtySitePrice
+	for _, group := range groups {
+		if model.IsReservedAdtyGroupID(group) || !adtySiteRowAllowsGroup(site, group) {
+			continue
+		}
+		if base, ok := bases[group]; ok && base.IsZero() {
+			continue
+		}
+		old := adtyValidStoredMarkup(ResolveAdtySiteMarkupForGroup(before, group), 0, group)
+		next := ResolveAdtySitePriceForGroup(after, group)
+		next.Markup = adtyValidStoredMarkup(next.Markup, 0, group)
+		if next.Markup.GreaterThan(old) {
+			next.Group, next.UpdatedAt = group, now
+			raised = append(raised, next)
+		}
+	}
+	return raised, nil
+}
+
+// SaveAdtySitePricing commits the site default and optional per-group retail
+// multipliers. Legacy customer/model rows are retained for audit but are not
+// considered by the new group resolver.
 func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, error) {
-	if input.UserId != 0 || len(input.GroupMarkups) > 0 || len(input.ModelMarkups) > 0 {
-		return nil, ErrAdtySiteSingleMultiplierOnly
+	if input.UserId != 0 || len(input.ModelMarkups) > 0 {
+		return nil, common.NewMessage("Invalid parameters")
 	}
 	if input.ClearDefault && input.DefaultMarkup != nil {
 		return nil, common.NewMessage("Invalid parameters")
@@ -553,12 +633,21 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 	if input.DefaultMarkup != nil && !validRetailMarkup(*input.DefaultMarkup) {
 		return nil, ErrAdtySiteSingleMultiplierOnly
 	}
+	for rawGroup, value := range input.GroupMarkups {
+		group := strings.TrimSpace(rawGroup)
+		if group == "" || model.IsReservedAdtyGroupID(group) || !value.IsZero() && !validRetailMarkup(value) {
+			return nil, ErrAdtySiteSingleMultiplierOnly
+		}
+	}
 	now := input.Now
 	if now == 0 {
 		now = time.Now().Unix()
 	}
 	result := &AdtySitePricingResult{Pending: map[string]int64{}, ModelPending: map[string]int64{}}
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockPricingGroupsTx(tx, input.GroupMarkups); err != nil {
+			return err
+		}
 		var site model.AdtySite
 		if err := model.AdtyLockForUpdate(tx).Where("id = ?", input.SiteId).First(&site).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -566,10 +655,13 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 			}
 			return err
 		}
-		switch site.Status {
-		case model.AdtySiteStatusActive:
-		default:
+		if site.Status != model.AdtySiteStatusActive {
 			return ErrAdtySiteStatus
+		}
+		for rawGroup, value := range input.GroupMarkups {
+			if !value.IsZero() && !adtySiteRowAllowsGroup(&site, strings.TrimSpace(rawGroup)) {
+				return model.ErrAdtyGroupNotFound
+			}
 		}
 		var allRows []model.AdtySitePrice
 		if err := model.AdtyLockForUpdate(tx).Where("site_id = ?", site.Id).Order("id asc").Find(&allRows).Error; err != nil {
@@ -577,18 +669,24 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 		}
 		var defaultRow model.AdtySitePrice
 		hasDefault := false
-		var deleteIDs []int
+		groupRows := make(map[string]model.AdtySitePrice)
 		for _, row := range allRows {
-			if row.UserId == 0 && strings.TrimSpace(row.Group) == "" && adtyNormalizeSitePriceModel(row.Model) == "" {
-				if hasDefault {
-					deleteIDs = append(deleteIDs, defaultRow.Id)
-				}
-				defaultRow = row
-				hasDefault = true
+			if row.UserId != 0 || adtyNormalizeSitePriceModel(row.Model) != "" {
 				continue
 			}
-			// Clear all legacy per-group, per-model, and per-customer override rows.
-			deleteIDs = append(deleteIDs, row.Id)
+			group := strings.TrimSpace(row.Group)
+			if group == "" {
+				if !hasDefault || row.Id > defaultRow.Id {
+					defaultRow, hasDefault = row, true
+				}
+				continue
+			}
+			if !row.GroupEnabled {
+				continue
+			}
+			if prior, exists := groupRows[group]; !exists || row.Id > prior.Id {
+				groupRows[group] = row
+			}
 		}
 		version, err := adtySitePricingVersionTx(tx, site.Id, 0)
 		if err != nil {
@@ -598,100 +696,108 @@ func SaveAdtySitePricing(input AdtySitePricingInput) (*AdtySitePricingResult, er
 			return ErrAdtySitePricingConflict
 		}
 		next := version + 1
-		actorId := input.ActorId
-		if actorId <= 0 {
-			actorId = site.OwnerUserId
+		actorID := input.ActorId
+		if actorID <= 0 {
+			actorID = site.OwnerUserId
 		}
-		if len(deleteIDs) > 0 {
-			if err := tx.Where("id IN ?", deleteIDs).Delete(&model.AdtySitePrice{}).Error; err != nil {
-				return err
-			}
+		writeRevision := func(before, after model.AdtySitePrice, existsBefore, existsAfter bool, group, kind, action string) error {
+			return recordRetailRevisionTx(tx, site.Id, actorID, next, now, before, after, existsBefore, existsAfter, group, kind, action)
 		}
-		before := adtySiteMinMarkup
+		beforeDefault := adtySiteMinMarkup
 		if hasDefault && defaultRow.Markup.IsPositive() {
-			before = defaultRow.Markup
+			beforeDefault = defaultRow.Markup
 		}
-		changed := false
-		after := before
-		action := "immediate"
-		var afterRow model.AdtySitePrice
-		hasAfter := hasDefault
 		if input.ClearDefault {
 			if hasDefault {
-				after = adtySiteMinMarkup
 				if err := tx.Delete(&defaultRow).Error; err != nil {
 					return err
 				}
-				changed = true
-				action = "deleted"
-				hasAfter = false
-			}
-		} else if input.DefaultMarkup != nil {
-			after = *input.DefaultMarkup
-			if after.GreaterThan(before) {
-				if err := EnsureAdtySiteMailConfiguredTx(tx, &site); err != nil {
+				if err := writeRevision(defaultRow, model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: "", Model: "", Markup: adtySiteMinMarkup, Version: next, UpdatedAt: now}, true, false, "", "default", "deleted"); err != nil {
 					return err
 				}
+				result.Immediate = append(result.Immediate, "")
+				hasDefault = false
 			}
+		} else if input.DefaultMarkup != nil {
+			after := *input.DefaultMarkup
+			before := defaultRow
+			if !hasDefault {
+				before = model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: "", Model: "", Markup: beforeDefault}
+			}
+			afterRow := model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: "", Model: "", Markup: after, Version: next, UpdatedAt: now}
 			if hasDefault {
-				if err := tx.Model(&defaultRow).Updates(map[string]any{
-					"markup": after, "pending_markup": decimal.Zero, "pending_at": 0, "version": next, "updated_at": now,
-				}).Error; err != nil {
+				if err := tx.Model(&defaultRow).Updates(map[string]any{"markup": after, "pending_markup": decimal.Zero, "pending_at": 0, "version": next, "updated_at": now}).Error; err != nil {
 					return err
 				}
 				afterRow = defaultRow
 				afterRow.Markup, afterRow.PendingMarkup, afterRow.PendingAt, afterRow.Version, afterRow.UpdatedAt = after, decimal.Zero, 0, next, now
-			} else {
-				afterRow = model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: "", Model: "", Markup: after, Version: next, UpdatedAt: now}
-				if err := tx.Create(&afterRow).Error; err != nil {
-					return err
-				}
+			} else if err := tx.Create(&afterRow).Error; err != nil {
+				return err
 			}
-			changed = true
-			hasAfter = true
-		}
-		if changed {
-			beforeState, encodeErr := common.Marshal(map[string]any{"override": hasDefault, "price": defaultRow})
-			if encodeErr != nil {
-				return encodeErr
-			}
-			afterState, encodeErr := common.Marshal(map[string]any{"override": hasAfter, "price": afterRow})
-			if encodeErr != nil {
-				return encodeErr
-			}
-			rev := model.AdtyPriceRevision{
-				SiteId:      site.Id,
-				ActorId:     actorId,
-				UserId:      0,
-				Group:       "",
-				Model:       "",
-				Kind:        "default",
-				Action:      action,
-				Version:     next,
-				EffectiveAt: now,
-				BeforeState: string(beforeState),
-				AfterState:  string(afterState),
-				Before:      before.String(),
-				After:       after.String(),
-				CreatedAt:   now,
-			}
-			if _, revErr := model.RecordAdtyPriceRevisionAuditTx(tx, rev); revErr != nil {
-				return revErr
+			if err := writeRevision(before, afterRow, hasDefault, true, "", "default", "immediate"); err != nil {
+				return err
 			}
 			result.Immediate = append(result.Immediate, "")
-			if after.GreaterThan(before) {
-				result.Raised = append(result.Raised, model.AdtySitePrice{Markup: after, UpdatedAt: now})
-			}
+			hasDefault, defaultRow = true, afterRow
 		}
-		// 没有变更的行也要把版本推上去，这样下次带旧版本保存会冲突。
-		if err := tx.Model(&model.AdtySitePrice{}).Where("site_id = ? AND user_id = 0", site.Id).Update("version", next).Error; err != nil {
+		afterDefault := adtySiteMinMarkup
+		if hasDefault {
+			afterDefault = defaultRow.Markup
+		}
+		for rawGroup, value := range input.GroupMarkups {
+			group := strings.TrimSpace(rawGroup)
+			before, exists := groupRows[group]
+			if value.IsZero() {
+				if !exists {
+					continue
+				}
+				if err := tx.Delete(&before).Error; err != nil {
+					return err
+				}
+				after := model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: group, Model: "", Markup: afterDefault, Version: next, UpdatedAt: now}
+				if err := writeRevision(before, after, true, false, group, "group", "deleted"); err != nil {
+					return err
+				}
+				result.Immediate = append(result.Immediate, group)
+				delete(groupRows, group)
+				continue
+			}
+			if !exists {
+				before = model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: group, Model: "", Markup: beforeDefault}
+			}
+			after := model.AdtySitePrice{SiteId: site.Id, UserId: 0, Group: group, GroupEnabled: true, Model: "", Markup: value, Version: next, UpdatedAt: now}
+			if exists {
+				after.Id = before.Id
+				if err := tx.Model(&after).Updates(map[string]any{"markup": value, "pending_markup": decimal.Zero, "pending_at": 0, "version": next, "updated_at": now}).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&after).Error; err != nil {
+				return err
+			}
+			if err := writeRevision(before, after, exists, true, group, "group", "immediate"); err != nil {
+				return err
+			}
+			result.Immediate = append(result.Immediate, group)
+			groupRows[group] = after
+		}
+		if err := tx.Model(&model.AdtySitePrice{}).Where(`site_id = ? AND user_id = 0 AND model = '' AND ("group" = '' OR group_enabled)`, site.Id).Update("version", next).Error; err != nil {
 			return err
 		}
 		if err := adtyUpsertPriceScopeVersion(tx, site.Id, 0, next, now); err != nil {
 			return err
 		}
 		result.Version, result.Site = next, &site
-		return tx.Where("site_id = ? AND user_id = 0", site.Id).Order("id").Find(&result.Prices).Error
+		if err := tx.Where(`site_id = ? AND user_id = 0 AND model = '' AND ("group" = '' OR group_enabled)`, site.Id).Order("id").Find(&result.Prices).Error; err != nil {
+			return err
+		}
+		result.Raised, err = retailRaisesTx(tx, &site, allRows, result.Prices, now)
+		if err != nil {
+			return err
+		}
+		if len(result.Raised) > 0 {
+			return EnsureAdtySiteMailConfiguredTx(tx, &site)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -726,25 +832,20 @@ func AdtyStampTaskSiteBilling(c *gin.Context, bc *model.TaskBillingContext) {
 	}
 }
 
-func adtyTaskRecalcGroupRatioDecimal(task *model.Task, group string, groupRatio decimal.Decimal) decimal.Decimal {
-	if task == nil {
-		return groupRatio
-	}
+// A legacy task without an accepted price keeps its original reservation.
+// Today's group and site configuration cannot reconstruct yesterday's charge.
+func adtyTaskRecalcGroupRatioDecimal(task *model.Task) (decimal.Decimal, bool) {
 	if bc := task.PrivateData.BillingContext; bc != nil {
-		if snap := bc.PriceSnapshot; snap != nil {
-			if billed, ok := snap.BilledGroupRatioDecimal(); ok {
-				return billed
+		if bc.PriceSnapshot != nil {
+			if billed, ok := bc.PriceSnapshot.BilledGroupRatioDecimal(); ok && !billed.IsNegative() {
+				return billed, true
 			}
 		}
-		// Old rows: keep the previously stored billed ratio and do not
-		// reprice from live site markup / cost factor / team pay.
 		if bc.GroupRatio > 0 {
-			return decimal.NewFromFloat(bc.GroupRatio)
+			return safeDecimalFromFiniteFloat(bc.GroupRatio)
 		}
 	}
-	modelName := adtyNormalizeSitePriceModel(task.Properties.OriginModelName)
-	billed, _ := AdtyApplySiteMarkupDecimal(nil, task.UserId, group, groupRatio, modelName)
-	return billed
+	return decimal.Zero, false
 }
 
 // adtyOnConsumeLog 在每条消费日志之前调用：记下 k、d（admin_info），再交给 11.5 的收益记账。
@@ -794,6 +895,10 @@ func AdtyApplySitePricing(c *gin.Context, groupRatio map[string]float64) error {
 
 // AdtySitePriceList presents group and model prices from the same committed overrides.
 func AdtySitePriceList(c *gin.Context, groupRatio map[string]float64, displayGroup string, pricing []model.Pricing) ([]model.Pricing, error) {
+	return retailPriceList(c, groupRatio, pricing, nil)
+}
+
+func retailPriceList(c *gin.Context, groupRatio map[string]float64, pricing []model.Pricing, supply *decimal.Decimal) ([]model.Pricing, error) {
 	userID := c.GetInt("id")
 	priceUserID := userID
 	var site *model.AdtySite
@@ -812,20 +917,25 @@ func AdtySitePriceList(c *gin.Context, groupRatio map[string]float64, displayGro
 	if !AdtySiteServesCustomers(site) || !resellerSetting().Enabled {
 		return pricing, nil
 	}
-	d, ok := AdtySiteCostFactor(site)
-	if !ok {
-		return nil, common.NewMessage("Subsite pricing configuration is invalid")
-	}
-	prices, err := adtySitePrices(site.Id)
+	terms, prices, err := readRetailTerms(site.Id)
 	if err != nil {
 		return nil, err
 	}
-	siteMultiplier := adtyValidStoredMarkup(ResolveAdtySiteMarkup(prices, 0, "", ""), priceUserID, "")
+	d, ok := AdtySiteCostFactor(&terms)
+	if supply != nil {
+		d, ok = *supply, supply.IsPositive()
+	}
+	if !ok || !AdtySiteServesCustomers(&terms) {
+		return nil, common.NewMessage("Subsite pricing configuration is invalid")
+	}
 	for group, ratio := range groupRatio {
-		marked, _, _ := adtySiteOrdinarySellRatioDec(decimal.NewFromFloat(ratio), siteMultiplier, d, priceUserID, group)
+		siteMultiplier := adtyValidStoredMarkup(ResolveAdtySiteMarkupForGroup(prices, group), priceUserID, group)
+		marked, _, valid := adtySiteOrdinarySellRatioDec(decimal.NewFromFloat(ratio), siteMultiplier, d, priceUserID, group)
+		if !valid {
+			return nil, common.NewMessage("Subsite pricing configuration is invalid")
+		}
 		groupRatio[group] = marked.InexactFloat64()
 	}
-	_ = displayGroup
 	return adtyAdjustModelPriceList(groupRatio, pricing), nil
 }
 

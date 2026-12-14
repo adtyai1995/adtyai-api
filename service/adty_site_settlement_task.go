@@ -189,20 +189,15 @@ func settleAdtySiteLocked(siteId int, cutoff string, now int64) (bool, error) {
 func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlementLock bool) (bool, error) {
 	// Unlocked pre-check: reconcile usage earnings without holding FOR UPDATE lock on adty_sites.
 	var preSite model.AdtySite
-	if err := model.DB.Select("id", "status", "settle_hold_reason").Where("id = ?", siteId).First(&preSite).Error; err != nil {
+	if err := model.DB.Select("id", "status", "settle_hold_reason", "settle_holds").Where("id = ?", siteId).First(&preSite).Error; err != nil {
 		return false, err
 	}
 	var preUnresolved int64
 	if err := model.DB.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, model.AdtyEarningNeedsReview).Count(&preUnresolved).Error; err != nil {
 		return false, err
 	}
-	preHoldReason := preSite.SettleHoldReason
-	if preUnresolved == 0 && preHoldReason == model.AdtyEarningReviewHoldReason {
-		preHoldReason = ""
-	}
-	preHoldPositive := preSite.Status == model.AdtySiteStatusPending || strings.TrimSpace(preHoldReason) != "" || preUnresolved > 0
 	reconcileMismatch := false
-	if !preHoldPositive {
+	{
 		var recErr error
 		if model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres" {
 			recErr = model.DB.Transaction(func(snapTx *gorm.DB) error {
@@ -229,15 +224,17 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 		if err := tx.Model(&model.AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, model.AdtyEarningNeedsReview).Count(&unresolved).Error; err != nil {
 			return err
 		}
-		if unresolved == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
-			if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
+		if unresolved == 0 {
+			_, hadReviewHold := site.AdtySettlementHolds()[model.AdtyHoldEarningReview]
+			if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldEarningReview, ""); err != nil {
 				return err
 			}
-			site.SettleHoldReason = ""
-			clearedReviewHold = true
+			clearedReviewHold = hadReviewHold && !site.HasAdtySettlementHold()
+		} else if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldEarningReview, model.AdtyEarningReviewHoldReason); err != nil {
+			return err
 		}
-		holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolved > 0
-		if !holdPositive && reconcileMismatch {
+		holdPositive := site.Status == model.AdtySiteStatusPending || site.HasAdtySettlementHold() || unresolved > 0
+		if reconcileMismatch {
 			// Re-verify under the AdtySite FOR UPDATE lock so a concurrent hourly
 			// settlement commit during the unlocked pre-check never causes a false hold.
 			confirmedMismatch, confirmedReason, confErr := adtyUsageReconcileMismatch(tx, site.Id, cutoff)
@@ -245,7 +242,7 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 				return confErr
 			}
 			if confirmedMismatch {
-				if err := tx.Model(&site).Update("settle_hold_reason", confirmedReason).Error; err != nil {
+				if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldUsageMismatch, confirmedReason); err != nil {
 					return err
 				}
 				holdPositive = true
@@ -434,6 +431,14 @@ func adtySiteEarningsByOwnerTx(tx *gorm.DB, siteID int, rows []model.AdtySiteEar
 // full history on every tick), batch-loads billing_operations, and only scans
 // legacy non-durable logs when pending legacy non-+op daily rows exist (S05-P1-08).
 func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, string, error) {
+	return adtyUsageReconcileMismatchScope(tx, siteId, cutoff, false)
+}
+
+// adtyUsageReconcileMismatchScope is adtyUsageReconcileMismatch with an explicit scope. The daily
+// check keeps the cheap seven-day lookback; fullHistory re-verifies every recorded durable day and
+// is used when a usage_reconcile_mismatch hold is being lifted, because the difference that raised
+// the hold may be older than the window.
+func adtyUsageReconcileMismatchScope(tx *gorm.DB, siteId int, cutoff string, fullHistory bool) (bool, string, error) {
 	nextDay, err := adtyEarningDayEndExclusive(cutoff)
 	if err != nil {
 		return false, "", err
@@ -445,16 +450,19 @@ func adtyUsageReconcileMismatch(tx *gorm.DB, siteId int, cutoff string) (bool, s
 	// Determine incremental start day for durable (+op) reconciliation.
 	var opRange struct {
 		MinPendingDay string
+		MinDay        string
 		MaxDay        string
 	}
 	if err := tx.Model(&model.AdtySiteEarningDaily{}).
-		Select("COALESCE(MIN(CASE WHEN status = ? THEN day END), '') AS min_pending_day, COALESCE(MAX(day), '') AS max_day", model.AdtySiteEarningPending).
+		Select("COALESCE(MIN(CASE WHEN status = ? THEN day END), '') AS min_pending_day, COALESCE(MIN(day), '') AS min_day, COALESCE(MAX(day), '') AS max_day", model.AdtySiteEarningPending).
 		Where("site_id = ? AND day LIKE ? AND day < ? AND kind IN ? AND status IN ?", siteId, "%+op%", nextDay, earningKinds, activeStatuses).
 		Scan(&opRange).Error; err != nil {
 		return false, "", err
 	}
 	windowStart := normalizeAdtyEarningDay(opRange.MinPendingDay)
-	if windowStart == "" && strings.TrimSpace(opRange.MaxDay) != "" {
+	if fullHistory {
+		windowStart = normalizeAdtyEarningDay(opRange.MinDay)
+	} else if windowStart == "" && strings.TrimSpace(opRange.MaxDay) != "" {
 		// No pending +op rows remain; keep a bounded 7-day incremental lookback
 		// from cutoff (or last settlement sheet watermark) instead of full history.
 		if t, err := time.Parse("2006-01-02", cutoff); err == nil {
@@ -689,7 +697,12 @@ func ResumeAdtySiteSettlementWithAudit(siteId, operatorId int, now time.Time) (*
 	return ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, 0, false, now)
 }
 
-func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int, denyAdminTarget bool, now time.Time) (*model.AdtySite, string, error) {
+type AdtySettlementHoldRelease struct {
+	HoldCode string `json:"hold_code"`
+	Reason   string `json:"reason"`
+}
+
+func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int, denyAdminTarget bool, now time.Time, selection ...AdtySettlementHoldRelease) (*model.AdtySite, string, error) {
 	if actorRole > 0 && actorRole != common.RoleRootUser {
 		return nil, "", model.ErrUserQuotaPermission
 	}
@@ -710,9 +723,25 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 		if site.Status == model.AdtySiteStatusDeleting {
 			return ErrAdtySiteStatus
 		}
-		if strings.TrimSpace(site.SettleHoldReason) == "" {
+		if !site.HasAdtySettlementHold() {
 			return common.NewMessage("This site is not on settlement hold")
 		}
+		chosen := AdtySettlementHoldRelease{HoldCode: model.AdtySettlementHoldCode(site.SettleHoldReason)}
+		if len(selection) > 0 {
+			chosen = selection[0]
+		}
+		chosen.HoldCode, chosen.Reason = strings.TrimSpace(chosen.HoldCode), strings.TrimSpace(chosen.Reason)
+		holds := site.AdtySettlementHolds()
+		if _, ok := holds[chosen.HoldCode]; !ok {
+			return common.NewMessage("Invalid parameters")
+		}
+		if len(selection) > 0 && chosen.HoldCode == model.AdtyHoldEarningReview {
+			return ErrAdtySiteSettlementHeld
+		}
+		if chosen.HoldCode == model.AdtyHoldLegacyManual && len(selection) > 0 && chosen.Reason == "" {
+			return common.NewMessage("A reason is required")
+		}
+		before := site.AdtySettlementHolds()
 		// Never allow manually clearing an earning_needs_review hold while unresolved
 		// needs_review earning events remain; those must be adjudicated via the earning review flow.
 		if hasEarn, eErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); eErr != nil {
@@ -725,7 +754,12 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 				return err
 			}
 			if pendingReviews > 0 {
-				return ErrAdtySiteSettlementHeld
+				if chosen.HoldCode == model.AdtyHoldEarningReview || len(selection) == 0 {
+					return ErrAdtySiteSettlementHeld
+				}
+				if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldEarningReview, model.AdtyEarningReviewHoldReason); err != nil {
+					return err
+				}
 			}
 		}
 		// Always require open/reviewing operating_shortfall anomaly dispositions to be
@@ -741,22 +775,39 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 				return err
 			}
 			if openShortfalls > 0 {
-				return ErrAdtySiteShortfallUnresolved
+				if chosen.HoldCode == model.AdtyHoldOperatingShortfall || len(selection) == 0 {
+					return ErrAdtySiteShortfallUnresolved
+				}
+				if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldOperatingShortfall, AdtyAnomalyOperatingShortfall); err != nil {
+					return err
+				}
 			}
 		}
-		// Keep the hold visible to hourly payouts until reconciliation succeeds.
-		_, reason, err := adtyUsageReconcileMismatch(tx, site.Id, cutoff)
+		// Keep the hold visible to hourly payouts until reconciliation succeeds. A site that is
+		// on a usage_reconcile_mismatch hold is re-verified over every recorded day, not only the
+		// seven-day window: the difference that raised the hold may be older than that.
+		_, heldForUsage := holds[model.AdtyHoldUsageMismatch]
+		_, reason, err := adtyUsageReconcileMismatchScope(tx, site.Id, cutoff, heldForUsage)
 		if err != nil {
 			return err
 		}
-		old := site.SettleHoldReason
-		if err := tx.Model(&site).Update("settle_hold_reason", reason).Error; err != nil {
-			return err
+		if chosen.HoldCode == model.AdtyHoldUsageMismatch {
+			if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldUsageMismatch, reason); err != nil {
+				return err
+			}
+		} else {
+			if err := model.SetAdtySettlementHoldTx(tx, &site, chosen.HoldCode, ""); err != nil {
+				return err
+			}
+			if reason != "" {
+				if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldUsageMismatch, reason); err != nil {
+					return err
+				}
+			}
 		}
-		site.SettleHoldReason = reason
 		var auditErr error
 		auditEvent, auditErr = recordSiteAuditWithIntentTx(tx, site.Id, "settlement_resume", operatorId,
-			map[string]any{"settle_hold_reason": old}, map[string]any{"settle_hold_reason": site.SettleHoldReason}, "")
+			map[string]any{"settle_holds": before}, map[string]any{"settle_holds": site.AdtySettlementHolds(), "hold_code": chosen.HoldCode}, chosen.Reason)
 		return auditErr
 	})
 	if err != nil {
@@ -766,6 +817,9 @@ func ResumeAdtySiteSettlementWithAuditForActor(siteId, operatorId, actorRole int
 	if auditEvent != nil {
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
+	}
+	if site.HasAdtySettlementHold() {
+		return &site, eventID, nil
 	}
 	if _, err := settleAdtySite(siteId, cutoff, now.Unix()); err != nil {
 		return nil, eventID, err

@@ -51,6 +51,7 @@ import type {
   BillingSimulationContext,
   DiagnosticCode,
 } from '@/lib/billing-engine/types'
+import { formatShanghai } from '@/lib/dayjs'
 
 const DIAGNOSTIC_LABELS: Record<DiagnosticCode, string> = {
   syntax: 'Invalid expression syntax',
@@ -102,7 +103,9 @@ export function RequestSimulation(props: RequestSimulationProps) {
   const [body, setBody] = useState('{}')
   const [headers, setHeaders] = useState('{}')
   const [timeMode, setTimeMode] = useState('current')
-  const [fixedTime, setFixedTime] = useState(() => new Date().toISOString())
+  const [fixedTime, setFixedTime] = useState(() =>
+    formatShanghai(Date.now(), 'YYYY-MM-DDTHH:mm:ss.SSSZ')
+  )
   const liveTime = useBillingTime(
     props.expression,
     open && timeMode === 'current'

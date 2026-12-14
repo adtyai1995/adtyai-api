@@ -25,6 +25,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useResetAuthQueries } from '@/hooks/use-auth-query'
 import { api, getSelf } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
 import { createServerError } from '@/lib/server-error-message'
@@ -36,6 +37,9 @@ import {
   type TeamActionRunner,
   type TeamMine,
 } from './team-types'
+
+// Never show an old payer or price while the new quote is loading.
+const TEAM_KEY_QUERIES = ['keys', 'api-key', 'pricing', 'user-groups']
 
 type TeamBindAndLifecycleActionsProps = {
   team: TeamMine
@@ -51,6 +55,7 @@ export function TeamBindAndLifecycleActions(
 ) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const resetKeyPrices = useResetAuthQueries(TEAM_KEY_QUERIES)
   const navigate = useNavigate()
   const [tokenId, setTokenId] = useState('')
   const [confirmClose, setConfirmClose] = useState(false)
@@ -92,6 +97,7 @@ export function TeamBindAndLifecycleActions(
       if (!response.data?.success) {
         throw createServerError(response.data, t('Failed to save'))
       }
+      resetKeyPrices()
       setTokenId('')
     })
   }
@@ -159,6 +165,7 @@ export function TeamBindAndLifecycleActions(
               if (!response.data?.success) {
                 throw createServerError(response.data, t('Failed to save'))
               }
+              resetKeyPrices()
               setConfirmClose(false)
             })
           }}
@@ -210,6 +217,7 @@ export function TeamBindAndLifecycleActions(
             if (!response.data?.success) {
               throw createServerError(response.data, t('Failed to save'))
             }
+            resetKeyPrices()
             setConfirmLeave(false)
             try {
               const selfRes = await getSelf()
@@ -248,6 +256,7 @@ type TeamKeysSectionProps = {
 /** Displays keys bound to the team with revoke action while active. */
 export function TeamKeysSection(props: TeamKeysSectionProps) {
   const { t } = useTranslation()
+  const resetKeyPrices = useResetAuthQueries(TEAM_KEY_QUERIES)
   const keys = props.team.keys ?? []
 
   return (
@@ -284,6 +293,7 @@ export function TeamKeysSection(props: TeamKeysSectionProps) {
                         t('Failed to save')
                       )
                     }
+                    resetKeyPrices()
                   })
                 }
               >

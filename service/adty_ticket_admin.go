@@ -276,6 +276,13 @@ func nextAdtyTicketStatus(tx *gorm.DB, actor adtyTicketActor, ticket model.AdtyT
 			return "", ErrAdtyTicketForbidden
 		}
 		if current == model.AdtyTicketResolved || current == model.AdtyTicketClosed {
+			allowed, err := canReopenAdtySupportTicket(tx, ticket, time.Now())
+			if err != nil {
+				return "", err
+			}
+			if !allowed {
+				return "", ErrAdtyTicketInvalid
+			}
 			return "reopen:" + landing, nil
 		}
 		if idempotentAdtyTicketReopen(tx, ticket, current, ticket.AssigneeId) {

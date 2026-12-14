@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const maxChannelBatchSize = 500
@@ -17,8 +19,6 @@ const maxChannelBatchSize = 500
 type ChannelTag struct {
 	Tag            string  `json:"tag"`
 	NewTag         *string `json:"new_tag"`
-	Priority       *int64  `json:"priority"`
-	Weight         *uint   `json:"weight"`
 	ModelMapping   *string `json:"model_mapping"`
 	Models         *string `json:"models"`
 	Groups         *string `json:"groups"`
@@ -175,12 +175,9 @@ func EditTagChannels(c *gin.Context) {
 	}
 	if channelTag.ParamOverride != nil {
 		trimmed := strings.TrimSpace(*channelTag.ParamOverride)
-		if trimmed != "" {
-			var parsed map[string]any
-			if err := common.Unmarshal([]byte(trimmed), &parsed); err != nil || parsed == nil {
-				common.ApiErrorT(c, "Parameter override must be valid JSON format")
-				return
-			}
+		if err := (&model.Channel{ParamOverride: &trimmed}).ValidateParamOverride(); err != nil {
+			common.ApiError(c, err)
+			return
 		}
 		channelTag.ParamOverride = common.GetPointer[string](trimmed)
 	}
@@ -211,7 +208,7 @@ func EditTagChannels(c *gin.Context) {
 			return
 		}
 	}
-	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
+	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.ParamOverride, channelTag.HeaderOverride)
 	if err != nil {
 		writeChannelMutationError(c, err)
 		return
@@ -298,6 +295,71 @@ func BatchUpdateChannelStatus(c *gin.Context) {
 		"message": "",
 		"data":    changedCount,
 	})
+}
+
+func BatchSetChannelSource(c *gin.Context) {
+	// This endpoint accepts only IDs and a source. In particular, a client
+	// cannot accidentally send a cost default or a full channel edit here.
+	var fields map[string]common.RawMessage
+	var ids []int
+	var source model.ChannelSource
+	data, err := c.GetRawData()
+	if err != nil || common.ValidateJSONNoDuplicateOrFoldedKeys(data, nil) != nil ||
+		common.Unmarshal(data, &fields) != nil || len(fields) != 2 ||
+		common.Unmarshal(fields["ids"], &ids) != nil || len(ids) == 0 || len(ids) > maxChannelBatchSize ||
+		common.Unmarshal(fields["channel_source"], &source) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if source != model.ChannelSourceOfficialPool && source != model.ChannelSourceUpstreamRelay {
+		common.ApiErrorT(c, "Select a valid channel source.")
+		return
+	}
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		seen[id] = true
+	}
+
+	var event model.AuditLog
+	missing := make([]int, 0, len(ids))
+	err = model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		channels, err := model.LockChannelSources(tx, ids)
+		if err != nil {
+			return err
+		}
+		if len(channels) != len(ids) {
+			return common.NewMessage("Channel does not exist")
+		}
+		for _, channel := range channels {
+			if channel.ChannelSource == "" {
+				missing = append(missing, channel.Id)
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if err := tx.Model(&model.Channel{}).Where("id IN ?", missing).UpdateColumn("channel_source", source).Error; err != nil {
+			return err
+		}
+		event = prepareManageAuditChange(c, c.GetInt("id"), "channel.source_batch_set", map[string]any{
+			"ids": missing, "count": len(missing), "channel_source": source,
+		}, gin.H{"channel_source": ""}, gin.H{"channel_source": source}, "", "")
+		event.Content = fmt.Sprintf("Set missing source to %s for %d channels", source, len(missing))
+		return model.AppendAuditIntentTx(tx, event)
+	})
+	if err != nil {
+		writeChannelSafeError(c, "failed to set channel sources", err, "Failed to update channel")
+		return
+	}
+	if len(missing) > 0 {
+		_ = model.RefreshChannelCache()
+		deliverCommittedAudits(c, []model.AuditLog{event})
+	}
+	common.ApiSuccess(c, len(missing))
 }
 
 func BatchSetChannelTag(c *gin.Context) {

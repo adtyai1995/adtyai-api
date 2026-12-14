@@ -18,6 +18,8 @@ services:
     image: ${ADTY_IMAGE:?set ADTY_IMAGE in .env, e.g. ghcr.io/adtyai1995/adtyai-api:sha-xxxxxxx}
     container_name: adtyai-api
     restart: always
+    # HTTP 排空默认 120s，另留后台停止、审计与最终刷盘时间。
+    stop_grace_period: 150s
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -39,6 +41,7 @@ services:
       # 两个密钥都要固定：换了会让登录会话、推广 cookie 签名和任务产物的签名全部失效
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
       CRYPTO_SECRET: ${CRYPTO_SECRET:?set CRYPTO_SECRET in .env}
+      ADTY_SETUP_TOKEN: ${ADTY_SETUP_TOKEN:-}
       # 生产强制开启 Secure Cookie（common/session_cookie.go），并在本编排中必填反代可信 HTTPS Origin
       SESSION_COOKIE_SECURE: "true"
       SESSION_COOKIE_TRUSTED_URL: ${SESSION_COOKIE_TRUSTED_URL:?set SESSION_COOKIE_TRUSTED_URL in .env}
@@ -54,7 +57,13 @@ services:
       ADTY_DOCS_DIR: ${ADTY_DOCS_DIR:-/data/docs}
       # Telegram 出站总开关：本期暂缓，默认 0（禁用外部投递且不启动空转重试协程）；后续正式启用时改为 1 即可。
       ADTY_TELEGRAM_ALLOW_NETWORK: ${ADTY_TELEGRAM_ALLOW_NETWORK:-0}
+      NODE_TYPE: ${NODE_TYPE:-master}
       NODE_NAME: ${NODE_NAME:-adtyai-node-1}
+      MAX_REQUEST_BODY_MB: ${MAX_REQUEST_BODY_MB:-128}
+      ANONYMOUS_REQUEST_BODY_LIMIT_KB: ${ANONYMOUS_REQUEST_BODY_LIMIT_KB:-512}
+      TASK_PLUGIN_ENABLED: ${TASK_PLUGIN_ENABLED:-true}
+      TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS: ${TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS:-600}
+      ADTY_TOPUP_MAINTENANCE_INTERVAL_SECONDS: ${ADTY_TOPUP_MAINTENANCE_INTERVAL_SECONDS:-60}
       TZ: ${TZ:-Asia/Shanghai}
       # Nginx 的请求经下面这个网络的网关进入容器，只信任它
       TRUSTED_PROXIES: 172.30.0.1

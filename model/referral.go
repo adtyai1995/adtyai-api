@@ -239,6 +239,37 @@ const (
 	ReferralProgramRecovery    = "recovery"
 )
 
+// ReferralReversalCause distinguishes a genuine consumption refund from a
+// Root-verified provider reversal. The latter must consume undelivered
+// commission responsibility before touching delivered balances.
+type ReferralReversalCause string
+
+const (
+	ReferralReversalSettledConsumeRefund ReferralReversalCause = "settled_consume_refund"
+	ReferralReversalVerifiedProvider     ReferralReversalCause = "verified_provider_reversal"
+)
+
+// Direct provider reversals can leave paid or deferred cash in the book.
+// Keep their economic responsibility separate from that cash balance and
+// from the original debt offset which the commission had already repaid.
+type ReferralCommissionReversalAccounting struct {
+	TotalUSD       decimal.Decimal `json:"total_usd"`
+	DebtUSD        decimal.Decimal `json:"debt_usd"`
+	BookReducedUSD decimal.Decimal `json:"book_reduced_usd"`
+}
+
+// MainReferralCommissionReversalParts is shared by read-only previews and
+// execution. Its result is converted, externally paid, frozen, available.
+func MainReferralCommissionReversalParts(wanted, converted, external, frozen, available decimal.Decimal, cause ReferralReversalCause) []decimal.Decimal {
+	if cause != ReferralReversalVerifiedProvider {
+		return SplitDecimalByWeights(wanted, []decimal.Decimal{converted, external, frozen, available})
+	}
+	fromFrozen := decimal.Min(wanted, frozen)
+	fromAvailable := decimal.Min(wanted.Sub(fromFrozen), available)
+	paid := SplitDecimalByWeights(wanted.Sub(fromFrozen).Sub(fromAvailable), []decimal.Decimal{converted, external})
+	return []decimal.Decimal{paid[0], paid[1], fromFrozen, fromAvailable}
+}
+
 type ReferralCommission struct {
 	Id                   int             `json:"id"`
 	ProgramKind          string          `json:"-" gorm:"type:varchar(24);not null;default:'main_referral';uniqueIndex:idx_referral_commission_source,priority:1;index:idx_ref_comm_prog_site_status,priority:1"`
@@ -283,9 +314,10 @@ type ReferralCommission struct {
 	CoveredAt             int64                                             `json:"-" gorm:"not null;default:0"`
 	CoverageCancellations AdtyJSONSlice[AdtyCommissionCoverageCancellation] `json:"-" gorm:"column:coverage_cancellations"`
 
-	// Original consumption commission still reversible by its own refunds.
+	// Original consumption commission still reversible by refunds or verified provider reversals.
 	// Wallet holds can also pay a different charge's refund within the pair.
-	RefundableCommissionUSD *decimal.Decimal `json:"-" gorm:"type:numeric(20,8)"`
+	RefundableCommissionUSD *decimal.Decimal                                     `json:"-" gorm:"type:numeric(20,8)"`
+	ExternalReversal        AdtyJSONObject[ReferralCommissionReversalAccounting] `json:"-"`
 
 	// Unified partner referral hourly settlement fields (program_kind='site_partner').
 	HourSlot         string          `json:"-" gorm:"type:varchar(48);index"`
@@ -588,6 +620,7 @@ type ReferralWithdrawalItem struct {
 	CommissionId          int             `json:"commission_id"`
 	AllocatedAmount       decimal.Decimal `json:"allocated_amount"`
 	PendingClawbackAmount decimal.Decimal `json:"pending_clawback_amount"`
+	ProviderClawbackUSD   decimal.Decimal `json:"-"`
 	Status                string          `json:"status"`
 	CreatedAt             int64           `json:"created_at"`
 }

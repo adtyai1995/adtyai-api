@@ -14,30 +14,9 @@ import (
 )
 
 const (
-	adtySiteCommissionCapKey  = "adty_site_referral.pending_coverage_cap"
 	adtySiteBatchThresholdKey = "adty_site_referral.batch_register_threshold"
 	adtySiteBatchWindowKey    = "adty_site_referral.batch_register_window_hours"
 )
-
-func loadLegacySiteCommissionCapTx(tx *gorm.DB) (*decimal.Decimal, error) {
-	var row model.Option
-	res := tx.Where(map[string]any{"key": adtySiteCommissionCapKey}).Limit(1).Find(&row)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	capRaw := strings.TrimSpace(row.Value)
-	if capRaw == "" {
-		return nil, nil
-	}
-	capVal, err := decimal.NewFromString(capRaw)
-	if err != nil || !capVal.IsPositive() {
-		return nil, nil
-	}
-	return &capVal, nil
-}
 
 // isActiveSiteReferrerUserTx verifies that inviterID is a live, enabled,
 // non-staff customer belonging to siteID (R4-11).
@@ -315,22 +294,7 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 	if days < 0 {
 		days = effectiveSiteInviteObservationDays(site.MarketingPolicy)
 	}
-	if cap == nil {
-		if site.MarketingPolicy.PendingCoverageCap != nil && site.MarketingPolicy.PendingCoverageCap.IsPositive() {
-			cap = site.MarketingPolicy.PendingCoverageCap
-		} else {
-			legacyCap, err := loadLegacySiteCommissionCapTx(tx)
-			if err != nil {
-				return false, err
-			}
-			cap = legacyCap
-		}
-	}
 	initUpdates := map[string]any{}
-	if row.PendingCoverageCap == nil && cap != nil {
-		initUpdates["pending_coverage_cap"] = cap
-		row.PendingCoverageCap = cap
-	}
 	if days != row.ObservationDays {
 		initUpdates["observation_days"] = days
 		row.ObservationDays = days
@@ -371,6 +335,11 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 			return mc, err
 		}
 		return mc, resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully covered; shortfall resolved")
+	}
+	if site.HasAdtySettlementHold() {
+		// Keep pending coverage without new funds. Returning a benign pause
+		// lets existing refund/clawback and release transactions still commit.
+		return false, nil
 	}
 	siteClosed := site.Status == model.AdtySiteStatusClosed
 	taken, err := freezeSiteCommissionSourceTx(tx, row.SiteId, model.AdtySiteWalletEarnings, need, row.TradeNo)

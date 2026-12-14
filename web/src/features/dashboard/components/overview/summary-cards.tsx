@@ -25,6 +25,7 @@ import { StaggerContainer, StaggerItem } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
+import { useDashboardHour } from '@/features/dashboard/hooks/use-dashboard-hour'
 import { getDashboardMaxRangeDays } from '@/features/dashboard/lib/filters'
 import type { QuotaDataItem } from '@/features/dashboard/types'
 import { useAuthQuery } from '@/hooks/use-auth-query'
@@ -60,8 +61,8 @@ type SummarySparklineKey = 'monthSpend' | 'todayRequests' | 'todayTokens'
  * business date in the product, not the browser's local day. Shanghai has no
  * DST, so a fixed offset is exact.
  */
-function getSummaryWindow() {
-  const now = Math.floor(Date.now() / 1000)
+function getSummaryWindow(nowMs: number) {
+  const now = Math.floor(nowMs / 1000)
   const offsetSeconds = SHANGHAI_UTC_OFFSET_MINUTES * 60
   const shanghaiNow = new Date((now + offsetSeconds) * 1000)
   // Read the shifted instant through the UTC getters: they then hold the
@@ -203,7 +204,8 @@ export function SummaryCards() {
   const showTeamQuotaPanel = isTeamEmployee && hasTeam
   const showRightPanel = !hidePersonalBalance || showTeamQuotaPanel
 
-  const summaryWindow = useMemo(() => getSummaryWindow(), [])
+  const now = useDashboardHour()
+  const summaryWindow = useMemo(() => getSummaryWindow(now), [now])
   const remainQuota = Number(user?.quota ?? 0)
 
   const teamMineQuery = useAuthQuery({

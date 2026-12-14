@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -84,9 +85,9 @@ func FormatAdtyTicketNo(id int64, createdAt int64) string {
 	if id <= 0 {
 		return ""
 	}
-	year := time.Now().Year()
+	year := time.Now().In(common.BusinessLocation).Year()
 	if createdAt > 0 {
-		year = time.Unix(createdAt, 0).Year()
+		year = time.Unix(createdAt, 0).In(common.BusinessLocation).Year()
 	}
 	return fmt.Sprintf("TK%d-%06d", year, id)
 }

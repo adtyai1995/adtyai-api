@@ -26,6 +26,10 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   useCanEditModelPricing,
   invalidateModelPricing,
 } from '@/features/model-pricing/api'
@@ -65,6 +69,7 @@ export function ModelDeleteDialog(props: ModelDeleteDialogProps) {
   const [removePricing, setRemovePricing] = useState(false)
   const [removeFromChannels, setRemoveFromChannels] = useState(false)
   const client = useQueryClient()
+  const verification = useSecureVerification()
   const mutation = useMutation({
     mutationFn: async () => {
       const user = useAuthStore.getState().auth.user
@@ -81,17 +86,36 @@ export function ModelDeleteDialog(props: ModelDeleteDialogProps) {
         throw new Error(t('No permission to perform this action'))
       }
       const ids = props.models.map((model) => model.id)
+      let proofToken: string | undefined
+      if (removePricing) {
+        const proof = await verification.requestVerification({
+          scope: 'adty.admin.pricing_policy',
+          context: {
+            action: 'model_pricing_delete',
+            model_ids: ids,
+            remove_from_channels: removeFromChannels && supportsChannelRemoval,
+          },
+          title: t('Confirm it is you'),
+          description: t(
+            'Updating model pricing requires a fresh verification.'
+          ),
+        })
+        if (!proof?.proof_token) return null
+        proofToken = proof.proof_token
+      }
       const response =
         ids.length === 1
           ? await deleteModel(
               ids[0],
               removeFromChannels && supportsChannelRemoval,
-              removePricing && canEditPricing
+              removePricing && canEditPricing,
+              proofToken
             )
           : await deleteModels(
               ids,
               removeFromChannels && supportsChannelRemoval,
-              removePricing && canEditPricing
+              removePricing && canEditPricing,
+              proofToken
             )
       if (!response.success) {
         throw createServerError(response, t('Failed to delete model'))
@@ -99,6 +123,7 @@ export function ModelDeleteDialog(props: ModelDeleteDialogProps) {
       return response.data
     },
     onSuccess: async (result) => {
+      if (!result) return
       await invalidateVendorData(client)
       if (removePricing) await invalidateModelPricing(client)
       if (removeFromChannels) {
@@ -123,71 +148,76 @@ export function ModelDeleteDialog(props: ModelDeleteDialogProps) {
       getServerMessage(mutation.error.response?.data) || errorMessage
   }
   return (
-    <ConfirmDialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !mutation.isPending) props.onClose()
-      }}
-      title={t('Delete Models?')}
-      desc={description}
-      confirmText={t('Delete')}
-      destructive
-      disabled={
-        !props.models.length ||
-        !canDelete ||
-        (removeFromChannels && supportsChannelRemoval && !canWriteChannels) ||
-        (removePricing && !canEditPricing)
-      }
-      isLoading={mutation.isPending}
-      handleConfirm={() => mutation.mutate()}
-    >
-      <div className='space-y-3'>
-        <div className='flex items-start gap-2'>
-          <Checkbox
-            id={checkboxId}
-            className='mt-0.5'
-            checked={removeFromChannels && supportsChannelRemoval}
-            disabled={
-              mutation.isPending || !supportsChannelRemoval || !canWriteChannels
-            }
-            onCheckedChange={(checked) =>
-              setRemoveFromChannels(checked === true)
-            }
-          />
-          <Label htmlFor={checkboxId} className='flex-wrap leading-normal'>
-            {t('Also remove from all channels')}
-            {!supportsChannelRemoval && (
-              <span className='text-dim text-[12.5px] font-normal'>
-                {t('Only available for exact matching')}
-              </span>
-            )}
-          </Label>
+    <>
+      <ConfirmDialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !mutation.isPending) props.onClose()
+        }}
+        title={t('Delete Models?')}
+        desc={description}
+        confirmText={t('Delete')}
+        destructive
+        disabled={
+          !props.models.length ||
+          !canDelete ||
+          (removeFromChannels && supportsChannelRemoval && !canWriteChannels) ||
+          (removePricing && !canEditPricing)
+        }
+        isLoading={mutation.isPending}
+        handleConfirm={() => mutation.mutate()}
+      >
+        <div className='space-y-3'>
+          <div className='flex items-start gap-2'>
+            <Checkbox
+              id={checkboxId}
+              className='mt-0.5'
+              checked={removeFromChannels && supportsChannelRemoval}
+              disabled={
+                mutation.isPending ||
+                !supportsChannelRemoval ||
+                !canWriteChannels
+              }
+              onCheckedChange={(checked) =>
+                setRemoveFromChannels(checked === true)
+              }
+            />
+            <Label htmlFor={checkboxId} className='flex-wrap leading-normal'>
+              {t('Also remove from all channels')}
+              {!supportsChannelRemoval && (
+                <span className='text-dim text-[12.5px] font-normal'>
+                  {t('Only available for exact matching')}
+                </span>
+              )}
+            </Label>
+          </div>
+          <div className='flex items-start gap-2'>
+            <Checkbox
+              id={pricingCheckboxId}
+              className='mt-0.5'
+              checked={removePricing}
+              disabled={mutation.isPending || !canEditPricing}
+              onCheckedChange={(checked) => setRemovePricing(checked === true)}
+            />
+            <Label htmlFor={pricingCheckboxId} className='leading-normal'>
+              {t('Also remove pricing')}
+            </Label>
+          </div>
+          {(removePricing || !canEditPricing) && (
+            <p className='text-muted-foreground text-sm'>
+              {canEditPricing
+                ? t('Built-in pricing may become effective again.')
+                : t('Model pricing is managed by a super administrator.')}
+            </p>
+          )}
+          {mutation.isError && (
+            <p role='alert' className='text-destructive text-sm'>
+              {errorMessage || t('Failed to delete model')}
+            </p>
+          )}
         </div>
-        <div className='flex items-start gap-2'>
-          <Checkbox
-            id={pricingCheckboxId}
-            className='mt-0.5'
-            checked={removePricing}
-            disabled={mutation.isPending || !canEditPricing}
-            onCheckedChange={(checked) => setRemovePricing(checked === true)}
-          />
-          <Label htmlFor={pricingCheckboxId} className='leading-normal'>
-            {t('Also remove pricing')}
-          </Label>
-        </div>
-        {(removePricing || !canEditPricing) && (
-          <p className='text-muted-foreground text-sm'>
-            {canEditPricing
-              ? t('Built-in pricing may become effective again.')
-              : t('Model pricing is managed by a super administrator.')}
-          </p>
-        )}
-        {mutation.isError && (
-          <p role='alert' className='text-destructive text-sm'>
-            {errorMessage || t('Failed to delete model')}
-          </p>
-        )}
-      </div>
-    </ConfirmDialog>
+      </ConfirmDialog>
+      <SecureVerificationDialog {...verification.dialogProps} />
+    </>
   )
 }

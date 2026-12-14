@@ -205,6 +205,25 @@ describe('SiteTierProgressCard', () => {
     expect(within(rows[3]).getByText('Not yet met')).toBeTruthy()
   })
 
+  it('distinguishes the current level rate from the effective rate for the existing referral', async () => {
+    const progress = {
+      ...makeTierProgress(),
+      effective_referrer_rate: '12',
+      effective_referrer_rate_source: 'tier' as const,
+    }
+    vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(progress)
+
+    renderWithQuery(<SiteTierProgressCard />)
+
+    const effectiveRate = await screen.findByText('Existing referral rate')
+    expect(effectiveRate.nextElementSibling?.textContent).toContain('12%')
+    expect(effectiveRate.nextElementSibling?.textContent).toContain(
+      'Site level'
+    )
+    const policyRate = screen.getByText('Current level referral rate')
+    expect(policyRate.nextElementSibling?.textContent).toBe('5%')
+  })
+
   it('shows highest site level notice when next_tier is null', async () => {
     vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(
       makeTierProgress({
@@ -261,18 +280,32 @@ describe('SiteTierProgressCard', () => {
     ).toBeNull()
   })
 
-  it('hides the top-up margin link and shows closing pause alert when site is closing', async () => {
+  it('explains that automatic level changes continue during the notice period', async () => {
     vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(makeTierProgress())
 
     renderWithQuery(<SiteTierProgressCard closing />)
 
     expect(
       await screen.findByText(
-        'Automatic site level upgrades and margin top-ups are paused while your site is closing.'
+        'Automatic site level upgrades and downgrades continue during the notice period. You can still add margin.'
       )
     ).toBeTruthy()
     expect(screen.getByText('Next level: Gold')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Top up margin' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Top up margin' })).toBeTruthy()
+  })
+
+  it('explains the pinned level behavior during the notice period', async () => {
+    vi.mocked(getOwnerSiteTierProgress).mockResolvedValue(
+      makeTierProgress({ tier_mode: 'manual' })
+    )
+
+    renderWithQuery(<SiteTierProgressCard closing />)
+
+    expect(
+      await screen.findByText(
+        'Your site level remains pinned during the notice period. You can still add margin.'
+      )
+    ).toBeTruthy()
   })
 
   it('does not falsely claim highest level when tiers list is empty and next_tier is null', async () => {
@@ -369,6 +402,9 @@ describe('SitePartnerPanel', () => {
       screen.getByText('https://main.example.com/partner?ref=PARTNER88')
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy()
+    expect(
+      screen.queryByRole('columnheader', { name: 'Net supply cost' })
+    ).toBeNull()
   })
 
   it('shows the platform rate when there are no enabled levels and explains immediate hourly credit with no freeze', async () => {

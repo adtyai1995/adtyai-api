@@ -229,6 +229,22 @@ func TestRound2P1_03_PartnerReconcileOnReviewHoldClearMultiBatchAndOneXRefund(t 
 
 	// Child site 62 settles two batches in slot1 while referrer 61 is held:
 	// Batch 1: negative refund (-$10 supply -> -$0.50 partner carry debt, creates ReferralCommission with base_amount=-10)
+	// Its original paid consumption predates this slot. A bare negative
+	// event without an original commission cannot justify clawing new sales.
+	priorSlot := slotTime.Add(-time.Hour).Format("2006-01-02T15")
+	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
+		OperationKey: "root:62:b1", RootOperationKey: "root:62:b1", SiteId: 62,
+		SiteOwnerUserId: 6102, UserId: 6104, Quota: 5_000_000, Markup: 1, CostFactor: 1,
+		Day: day, CreatedAt: slotTime.Unix() - 1800, Projected: true, HourSlot: priorSlot,
+		SettledAt: slotTime.Unix() - 900,
+	}).Error)
+	priorCommission := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
+		HourSlot: priorSlot, ReferrerSiteId: 61, ReferredSiteId: 62,
+		SupplyNetUSD: decimal.NewFromInt(10), RatePercent: rate5,
+		GrossCommissionUSD: decimal.RequireFromString("0.5"), CreditedUSD: decimal.RequireFromString("0.5"),
+		Status: "settled", SettledAt: slotTime.Unix() - 900,
+	})
+	require.NoError(t, db.Create(&priorCommission).Error)
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey: "ev:62:b1", RootOperationKey: "root:62:b1",
 		SiteId: 62, SiteOwnerUserId: 6102, UserId: 6104,

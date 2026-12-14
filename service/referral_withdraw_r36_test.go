@@ -1,8 +1,9 @@
 package service
 
 import (
-	"github.com/stretchr/testify/require"
+	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -62,6 +65,39 @@ func setupR36TestDB(t *testing.T) *gorm.DB {
 
 func strPtr(s string) *string          { return &s }
 func strSlicePtr(s []string) *[]string { return &s }
+
+func TestReferralCookieLifetimeDoesNotOverflow(t *testing.T) {
+	setupR36TestDB(t)
+	oldTTL := adty_setting.GetReferralSetting().CookieTTLDays
+	t.Cleanup(func() {
+		require.NoError(t, model.UpdateOption("adty_referral_setting.cookie_ttl_days", strconv.Itoa(oldTTL)))
+	})
+	issued := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	cookie, err := BuildReferralCookie("PROMO123", issued)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		ttl   int
+		now   time.Time
+		valid bool
+	}{
+		{"at expiry remains valid", 1, issued.Add(24 * time.Hour), true},
+		{"after expiry is rejected", 1, issued.Add(24*time.Hour + time.Nanosecond), false},
+		{"large positive lifetime remains valid", 106752, issued.Add(time.Minute), true},
+		{"future issue time is rejected", 106752, issued.Add(-6 * time.Minute), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, model.UpdateOption("adty_referral_setting.cookie_ttl_days", strconv.Itoa(tc.ttl)))
+			code, parseErr := ParseReferralCookie(cookie, tc.now)
+			if !tc.valid {
+				require.ErrorIs(t, parseErr, ErrReferralCodeInvalid)
+				return
+			}
+			require.NoError(t, parseErr)
+			require.Equal(t, "PROMO123", code)
+		})
+	}
+}
 
 func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	db := setupR36TestDB(t)
@@ -243,6 +279,57 @@ func TestMainSiteReferralWithdrawConfigAndAlipayEndToEnd(t *testing.T) {
 	require.ErrorIs(t, err, ErrReferralWithdrawUnavailable)
 }
 
+func TestMainReferralAlipayReplaysAfterRateRemoval(t *testing.T) {
+	for _, backend := range []string{"offline", "postgres18"} {
+		t.Run(backend, func(t *testing.T) {
+			var db *gorm.DB
+			if backend == "postgres18" {
+				db = openIsolatedServicePG18DB(t)
+				var version int
+				require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+				t.Logf("PostgreSQL server_version_num=%d", version)
+			} else {
+				db = setupR36TestDB(t)
+			}
+			require.NoError(t, db.AutoMigrate(&model.AuditLog{}, &model.AuditIntent{}))
+			actor := model.User{Username: "rate_actor", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&actor).Error)
+			require.NoError(t, Referral.SaveReferralSettings(map[string]string{
+				"adty_referral_setting.min_withdraw_usd": "10",
+				adty_setting.ReferralKeyWithdrawMethods:  `["alipay"]`,
+			}, "7.2", actor.Id, "127.0.0.1", "test"))
+			user := model.User{Username: "rate_replay", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			affiliate := model.ReferralAffiliate{UserId: user.Id, InviteCode: "RATE_REPLAY", Status: model.ReferralAffiliateStatusApproved, WithdrawalEnabled: true}
+			require.NoError(t, db.Create(&affiliate).Error)
+			account := model.ReferralCommissionAccount{AffiliateId: affiliate.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(200)}
+			require.NoError(t, model.CreateReferralCommissionAccountTx(db, &account))
+			request := ReferralWithdrawalCreateInput{
+				UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToAlipay,
+				AccountName: "Alice", AccountNo: "alice@example.com", ExpectedCNYRate: decimal.RequireFromString("7.2"), IdempotencyKey: "rate-removal-replay",
+			}
+			created, err := Referral.CreateWithdrawal(request)
+			require.NoError(t, err)
+			require.NoError(t, Referral.SaveReferralSettings(map[string]string{adty_setting.ReferralKeyWithdrawMethods: `[]`}, "", actor.Id, "127.0.0.1", "test"))
+			require.NoError(t, model.UpdateOption(adty_setting.ReferralKeyWithdrawCNYRate, ""))
+			replayed, err := Referral.CreateWithdrawal(request)
+			require.NoError(t, err)
+			assert.Equal(t, created.Id, replayed.Id)
+			assert.Equal(t, "7.2", replayed.CNYRate)
+			assert.Equal(t, "144.00", replayed.CNYAmount)
+			request.AccountNo = "other@example.com"
+			_, err = Referral.CreateWithdrawal(request)
+			assert.ErrorIs(t, err, model.ErrAdtyIdempotencyConflict)
+			request.IdempotencyKey = "fresh-after-removal"
+			_, err = Referral.CreateWithdrawal(request)
+			assert.ErrorIs(t, err, ErrReferralRateUnset)
+			var count int64
+			require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Where("user_id = ?", user.Id).Count(&count).Error)
+			assert.EqualValues(t, 1, count)
+		})
+	}
+}
+
 func TestMainReferralNetworkFees(t *testing.T) {
 	t.Run("offline", func(t *testing.T) { checkMainReferralNetworkFees(t, setupR36TestDB(t)) })
 	t.Run("postgres18", func(t *testing.T) { checkMainReferralNetworkFees(t, openIsolatedServicePG18DB(t)) })
@@ -292,18 +379,46 @@ func checkMainReferralNetworkFees(t *testing.T, db *gorm.DB) {
 	require.NoError(t, model.CreateReferralCommissionAccountTx(db, &model.ReferralCommissionAccount{AffiliateId: aff.Id, UserId: user.Id, SettlementCurrency: "USD", AvailableAmount: decimal.NewFromInt(100)}))
 	req := ReferralWithdrawalCreateInput{UserId: user.Id, Amount: decimal.NewFromInt(20), AccountType: model.ReferralWithdrawToUSDT,
 		AccountNetwork: "TRC20", AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", IdempotencyKey: "network-replay"}
-	var changed *ReferralUSDTFeeChanged
-	_, err := Referral.CreateWithdrawal(req)
-	require.ErrorAs(t, err, &changed)
-	require.Equal(t, "18.765432", changed.Net)
 	bounded := func(v string) *common.BoundedDecimal {
 		return &common.BoundedDecimal{Decimal: decimal.RequireFromString(v)}
 	}
-	req.ExpectedUSDTNet, req.ExpectedUSDTFee = bounded(changed.Net), bounded(changed.Fee)
-	require.NoError(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"TRC20":"1.23456788","BEP20":"2.00000050","XLAYER":"","POLYGON":"21"}`))
+	legacyReq := req
+	legacyReq.IdempotencyKey = "prior-eight-decimal"
+	legacyReq.ExpectedUSDTNet, legacyReq.ExpectedUSDTFee = bounded("18.765432"), bounded("1.23456789")
+	historical := model.FromReferralWithdrawal(&model.ReferralWithdrawal{
+		AffiliateId: aff.Id, UserId: user.Id, RequestedAmount: req.Amount, Amount: req.Amount,
+		AccountType: req.AccountType, AccountNetwork: req.AccountNetwork, AccountNo: req.AccountNo,
+		FeeAmount: legacyReq.ExpectedUSDTFee.Decimal, NetAmount: legacyReq.ExpectedUSDTNet.Decimal,
+		Status: model.ReferralWithdrawalStatusPaid, IdempotencyKey: &legacyReq.IdempotencyKey,
+	})
+	require.NoError(t, db.Create(&historical).Error)
+	oldOrder, err := Referral.CreateWithdrawal(legacyReq)
+	require.NoError(t, err)
+	assert.EqualValues(t, historical.Id, oldOrder.Id)
+	assert.Equal(t, "1.23456789", oldOrder.FeeAmount.String())
+	assert.Equal(t, "18.765432", oldOrder.NetAmount.String())
+
+	var changed *ReferralUSDTFeeChanged
+	_, err = Referral.CreateWithdrawal(req)
+	assert.Error(t, err)
+	assert.False(t, errors.As(err, &changed), "the old fee must not generate a confirmable quote")
+	legacyReq.IdempotencyKey = "fresh-eight-decimal"
+	_, err = Referral.CreateWithdrawal(legacyReq)
+	assert.Error(t, err)
+	var count int64
+	require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Where("domain = ? AND user_id = ?", model.AdtyWithdrawalDomainMainReferral, user.Id).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	account, err := model.FindReferralCommissionAccount(db, aff.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "100", account.AvailableAmount.String())
+	assert.True(t, account.FrozenAmount.IsZero())
+
+	req.ExpectedUSDTNet, req.ExpectedUSDTFee = legacyReq.ExpectedUSDTNet, legacyReq.ExpectedUSDTFee
+	require.Error(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"TRC20":"1.23456788","BEP20":"2","XLAYER":"0","POLYGON":"21"}`), "new referral fee schedules use six decimals")
+	require.NoError(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"TRC20":"1.234568","BEP20":"2.000001","XLAYER":"","POLYGON":"21"}`))
 	_, err = Referral.CreateWithdrawal(req)
 	require.ErrorAs(t, err, &changed)
-	require.Equal(t, "1.23456788", changed.Fee)
+	require.Equal(t, "1.234568", changed.Fee)
 	require.Equal(t, "18.765432", changed.Net)
 	req.ExpectedUSDTFee = bounded(changed.Fee)
 	wd, err := Referral.CreateWithdrawal(req)
@@ -314,7 +429,7 @@ func checkMainReferralNetworkFees(t *testing.T, db *gorm.DB) {
 	receipt, err = LookupMainReferralWithdrawal(user.Id+1, req.IdempotencyKey)
 	require.NoError(t, err)
 	require.Zero(t, receipt)
-	require.Equal(t, "1.23456788", wd.FeeAmount.String())
+	require.Equal(t, "1.234568", wd.FeeAmount.String())
 	require.Equal(t, "18.765432", wd.NetAmount.String())
 	require.NoError(t, save(adty_setting.ReferralKeyWithdrawUSDTNetworks, `["BEP20","XLAYER","POLYGON"]`))
 	replay, err := Referral.CreateWithdrawal(req)
@@ -324,7 +439,7 @@ func checkMainReferralNetworkFees(t *testing.T, db *gorm.DB) {
 	_, err = Referral.CreateWithdrawal(req)
 	require.ErrorIs(t, err, model.ErrAdtyIdempotencyConflict)
 	req.AccountNo = "0x1234567890abcdef1234567890abcdef12345678"
-	for _, test := range []struct{ network, fee, net string }{{"BEP20", "2.0000005", "18"}, {"XLAYER", "0", "20"}} {
+	for _, test := range []struct{ network, fee, net string }{{"BEP20", "2.000001", "17.999999"}, {"XLAYER", "0", "20"}} {
 		req.AccountNetwork, req.IdempotencyKey = test.network, test.network
 		req.ExpectedUSDTFee, req.ExpectedUSDTNet = bounded(test.fee), bounded(test.net)
 		wd, err = Referral.CreateWithdrawal(req)
@@ -340,7 +455,7 @@ func checkMainReferralNetworkFees(t *testing.T, db *gorm.DB) {
 	_, err = Referral.CreateWithdrawal(req)
 	require.ErrorContains(t, err, "larger than")
 	require.Error(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{"BEP20":"-1"}`))
-	require.Equal(t, "2.0000005", adty_setting.GetReferralSetting().USDTNetworkFees.Fee("BEP20").String())
+	require.Equal(t, "2.000001", adty_setting.GetReferralSetting().USDTNetworkFees.Fee("BEP20").String())
 	require.NoError(t, save(adty_setting.ReferralKeyUSDTNetworkFees, `{}`))
 	require.NoError(t, save(adty_setting.ReferralKeyWithdrawUSDTNetworks, `["TRC20"]`))
 	require.Empty(t, adty_setting.GetReferralSetting().EffectiveUSDTNetworkFees())

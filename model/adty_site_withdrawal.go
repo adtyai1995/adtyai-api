@@ -42,23 +42,30 @@ type AdtySiteWithdrawal struct {
 	ReviewedAt     int64                                `json:"reviewed_at"`
 	PaidAt         int64                                `json:"paid_at"`
 	CreatedAt      int64                                `json:"created_at"`
+
+	// PlatformSupplementUSD is the platform-funded top-up that rounds a final full clearance up to
+	// whole six-decimal USDT; the debited AmountUSD is unchanged. Zero for ordinary orders.
+	PlatformSupplementUSD decimal.Decimal `json:"platform_supplement_usd"`
 }
 
 // One attempt stays attached to its withdrawal even when a verified failure is retried.
 // Stored inline inside adty_withdrawals.payout_attempts.
 type AdtySitePayoutAttempt struct {
-	Id           int64           `json:"id"`
-	WithdrawalId int64           `json:"withdrawal_id"`
-	Number       int             `json:"number"`
-	Status       string          `json:"status"`
-	AmountUSD    decimal.Decimal `json:"amount_usd"`
-	StartedBy    int             `json:"started_by"`
-	CreatedAt    int64           `json:"created_at"`
-	RecalledBy   int             `json:"recalled_by"`
-	RecalledAt   int64           `json:"recalled_at"`
-	RecallReason string          `json:"recall_reason"`
-	ResolvedBy   int             `json:"resolved_by"`
-	ResolvedAt   int64           `json:"resolved_at"`
-	Reference    string          `json:"reference"`
-	Proof        string          `json:"proof"`
+	Id                    int64            `json:"id"`
+	WithdrawalId          int64            `json:"withdrawal_id"`
+	Number                int              `json:"number"`
+	Status                string           `json:"status"`
+	AmountUSD             decimal.Decimal  `json:"amount_usd"`
+	FeeUSD                *decimal.Decimal `json:"fee_usd,omitempty"`
+	PayoutAmount          string           `json:"payout_amount,omitempty"`
+	PlatformSupplementUSD *decimal.Decimal `json:"platform_supplement_usd,omitempty"`
+	StartedBy             int              `json:"started_by"`
+	CreatedAt             int64            `json:"created_at"`
+	RecalledBy            int              `json:"recalled_by"`
+	RecalledAt            int64            `json:"recalled_at"`
+	RecallReason          string           `json:"recall_reason"`
+	ResolvedBy            int              `json:"resolved_by"`
+	ResolvedAt            int64            `json:"resolved_at"`
+	Reference             string           `json:"reference"`
+	Proof                 string           `json:"proof"`
 }

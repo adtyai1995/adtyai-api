@@ -628,14 +628,14 @@ func protocolRenderVideoFinal(r *moejs.Realm, _ moejs.Value, args []moejs.Value)
 			progressStr = s
 		}
 	}
-	progressNum, err := r.ToNumber(moejs.String(strings.ReplaceAll(progressStr, "%", "")))
-	if err != nil {
-		return moejs.Undefined(), err
+	// Match the host video's integer progress contract before encoding the
+	// renderer result. JavaScript ToNumber would produce NaN or infinity for
+	// malformed stored values, failing retrieval before the host can project it.
+	progress, parseErr := strconv.Atoi(strings.TrimSuffix(progressStr, "%"))
+	if parseErr != nil {
+		progress = 0
 	}
-	progressJSVal, err := jsFloat(r, progressNum)
-	if err != nil {
-		return moejs.Undefined(), err
-	}
+	progressJSVal := moejs.Int(int64(progress))
 
 	createdAtVal, err := getPropOrUndefined(r, optsObj, "createdAt")
 	if err != nil {

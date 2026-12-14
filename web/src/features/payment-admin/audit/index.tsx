@@ -42,7 +42,6 @@ import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { mentionsRefund } from '@/lib/finance-display'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
-import { formatUsd } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -62,6 +61,7 @@ import {
 import { PaymentOrphanPanel } from './components/payment-orphan-panel'
 import { SiteEarningReviewPanel } from './components/site-earning-review-panel'
 import { TaskBillingReviewPanel } from './components/task-billing-review-panel'
+import { formatAuditUsd } from './lib/format-money'
 import {
   traceLabelKey,
   unifiedOrderLabelKey,
@@ -76,6 +76,7 @@ const STATUSES: AdtyOrderStatus[] = [
   'canceled',
   'failed',
   'replaced',
+  'closed',
 ]
 
 /** Shared order list; the owner center uses site-scoped endpoints. */
@@ -140,7 +141,7 @@ export function RechargeAudit(props: {
       'summary',
       { ...filters, page: 1 },
     ],
-    queryFn: () => getRechargeAuditSummary(filters, props.ownerMode),
+    queryFn: () => getRechargeAuditSummary(filters),
     enabled: props.ownerMode !== true && canRead,
   })
   const refresh = () => {
@@ -171,17 +172,11 @@ export function RechargeAudit(props: {
               },
               {
                 label: t('Credited face value'),
-                value: formatUsd(
-                  Number(summaryQuery.data?.credited_usd ?? 0),
-                  locale
-                ),
+                value: formatAuditUsd(summaryQuery.data.credited_usd, locale),
               },
               {
                 label: t('Bonus given'),
-                value: formatUsd(
-                  Number(summaryQuery.data?.bonus_usd ?? 0),
-                  locale
-                ),
+                value: formatAuditUsd(summaryQuery.data.bonus_usd, locale),
               },
             ].map((item) => (
               <div
@@ -284,6 +279,7 @@ export function RechargeAudit(props: {
               {[
                 ...new Set([
                   ...STATUSES,
+                  ...(summaryQuery.data?.status_options ?? []),
                   'settled',
                   'submitted',
                   'approved',
@@ -422,14 +418,14 @@ export function RechargeAudit(props: {
                     className: 'text-right',
                     cellClassName: 'text-right tabular-nums',
                     cell: (row) =>
-                      formatUsd(Number(row.face_usd ?? row.amount), locale),
+                      formatAuditUsd(row.face_usd ?? row.amount, locale),
                   },
                   {
                     id: 'bonus',
                     header: t('Bonus'),
                     className: 'text-right',
                     cellClassName: 'text-right tabular-nums',
-                    cell: (row) => formatUsd(Number(row.bonus_usd), locale),
+                    cell: (row) => formatAuditUsd(row.bonus_usd, locale),
                   },
                   {
                     id: 'pay',

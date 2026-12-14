@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 
@@ -58,7 +59,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	voiceType := mapVoiceType(request.Voice)
-	speedRatio := lo.FromPtrOr(request.Speed, 0.0)
+	speedRatio := lo.FromPtrOr(request.Speed, 1.0)
 	encoding := mapEncoding(request.ResponseFormat)
 
 	c.Set(contextKeyResponseFormat, encoding)
@@ -104,6 +105,9 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 		volcRequest.Request.Model = upstreamModel
 	}
 
+	if speed := volcRequest.Audio.SpeedRatio; math.IsNaN(speed) || math.IsInf(speed, 0) || speed < 0.2 || speed > 3 {
+		return nil, types.NewErrorWithStatusCode(errors.New("volcengine speed must be between 0.2 and 3"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	c.Set(contextKeyTTSRequest, volcRequest)
 
 	baseUrl := info.ChannelBaseUrl

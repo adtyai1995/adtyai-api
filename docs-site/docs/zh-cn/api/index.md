@@ -348,7 +348,7 @@ curl -sS "https://api.adtyai.com/v1beta/models/gemini-2.5-pro:generateContent" \
 | `402 Payment Required` | 仅可能来自上游服务商透传 | ADTY AI 余额不足或令牌额度耗尽不会返回 `402`（而是返回 `403` / `insufficient_user_quota`）。若出现 `402`，仅可能来自上游服务商透传；请查看[渠道可用性与分组选择](/zh-cn/guides/channel-status)或携带 Request ID 联系支持。 |
 | `403 Forbidden` | `insufficient_user_quota`、`api_domain_required` 或权限受限 | 1) 若错误码为 `insufficient_user_quota`，表示个人/团队钱包余额不足或当前令牌触达美元限额，请前往**钱包**充值或在**令牌**页面提高该 Key 限额；2) 若错误码为 `api_domain_required`，请将地址从 `https://www.adtyai.com` 改为 `https://api.adtyai.com`；3) 否则请检查分组可用模型、令牌模型白名单、IP 白名单或团队成员状态。 |
 | `404 Not Found` | 路径错误或模型不存在 | 检查路径是否多拼了 `/v1/v1` 或漏写了 `/v1`，并通过 `GET /v1/models` 核实准确的模型 ID。 |
-| `429 Too Many Requests` | 触发 RPM / TPM / 并发限流 | 降低瞬时并发，读取 `Retry-After`（如有）并采用指数退避重试。 |
+| `429 Too Many Requests` | 上游限流或渠道暂时不可用 | 平台不设业务 RPM / TPM / 并发配额。按返回信息排查上游及渠道状态，读取 `Retry-After`（如有）并采用指数退避重试。 |
 | `500` / `502` / `503` / `504` | 上游服务或网关瞬时异常 | 进行带抖动的指数退避重试；若持续报错请查看[渠道可用性与分组选择](/zh-cn/guides/channel-status)。 |
 
 ## 重试与稳定性最佳实践

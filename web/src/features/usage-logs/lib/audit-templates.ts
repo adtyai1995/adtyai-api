@@ -249,6 +249,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'telegram.unbind': 'Unbound Telegram notification ({{purpose}})',
   'adty.translation.save': 'Updated translation settings ({{mode}})',
   'adty.translation.retry': 'Retried translation job {{object_key}}',
+  'adty.translation.run': 'Ran translation for {{object_key}}',
   'adty.translation.complete': 'Completed translation job {{object_key}}',
   'adty.translation.edit': 'Edited translation entry {{object_key}}',
   'adty.translation.glossary.save': 'Saved translation glossary entry',

@@ -61,12 +61,19 @@ export function EarningsPanel() {
   const [page, setPage] = useState(1)
   const [searchText, setSearchText] = useState('')
   const [groupFilter, setGroupFilter] = useState('')
+  const search = searchText.trim()
   const lines = useAuthQuery({
     queryKey: siteOwnerKeys.list('earning-lines', {
       page,
       pageSize: EARNING_LINES_PAGE_SIZE,
+      search,
+      group: groupFilter,
     }),
-    queryFn: () => getOwnerEarningLines(page, EARNING_LINES_PAGE_SIZE),
+    queryFn: () =>
+      getOwnerEarningLines(page, EARNING_LINES_PAGE_SIZE, {
+        search,
+        group: groupFilter,
+      }),
   })
   const earningsSummary = useOwnerEarnings()
   const balances = earningsSummary.data?.balances
@@ -75,36 +82,16 @@ export function EarningsPanel() {
     onError: (err) => handleServerError(err),
   })
 
-  const rawRows = lines.data ?? EMPTY_EARNING_LINES
-  const groupOptions = useMemo(() => {
-    const groups = new Set<string>()
-    for (const row of rawRows) {
-      if (row.group) groups.add(row.group)
-    }
-    return [...groups].sort(groupDisplay.compare)
-  }, [rawRows, groupDisplay])
+  const rawRows = lines.data?.items ?? EMPTY_EARNING_LINES
+  const total = lines.data?.total ?? 0
+  const groupOptions = useMemo(
+    () => [...(lines.data?.groups ?? [])].sort(groupDisplay.compare),
+    [lines.data?.groups, groupDisplay.compare]
+  )
 
-  const filteredRows = useMemo(() => {
-    const needle = searchText.trim().toLowerCase()
-    return rawRows.filter((row) => {
-      if (groupFilter && row.group !== groupFilter) {
-        return false
-      }
-      if (!needle) {
-        return true
-      }
-      return (
-        row.model_name.toLowerCase().includes(needle) ||
-        row.request_id.toLowerCase().includes(needle) ||
-        String(row.user_id ?? '').includes(needle) ||
-        (row.username ?? '').toLowerCase().includes(needle)
-      )
-    })
-  }, [rawRows, searchText, groupFilter])
-
-  const hasFilters = searchText.trim() !== '' || groupFilter !== ''
+  const hasFilters = search !== '' || groupFilter !== ''
   const money = (value: string | undefined) =>
-    value == null || value === '' ? '—' : formatUsd(Number(value), locale)
+    value == null || value === '' ? '—' : formatUsd(Number(value), locale, 8)
   const amountCell = (value: string | undefined) => (
     <span
       data-negative={isNegativeAmount(value) ? 'true' : undefined}
@@ -117,10 +104,6 @@ export function EarningsPanel() {
   if (lines.isError && !lines.data) {
     return <ErrorState onRetry={() => void lines.refetch()} />
   }
-  if (lines.isPending) {
-    return <LoadingState />
-  }
-
   return (
     <div className='flex flex-col gap-4'>
       {lines.isError && <ErrorState onRetry={() => void lines.refetch()} />}
@@ -159,12 +142,18 @@ export function EarningsPanel() {
             placeholder={t('Filter by model or request ID')}
             className='w-64'
             value={searchText}
-            onChange={(event) => setSearchText(event.target.value)}
+            onChange={(event) => {
+              setSearchText(event.target.value)
+              setPage(1)
+            }}
           />
           <NativeSelect
             aria-label={t('Filter by group')}
             value={groupFilter}
-            onChange={(event) => setGroupFilter(event.target.value)}
+            onChange={(event) => {
+              setGroupFilter(event.target.value)
+              setPage(1)
+            }}
           >
             <NativeSelectOption value=''>{t('All groups')}</NativeSelectOption>
             {groupOptions.map((group) => (
@@ -181,6 +170,7 @@ export function EarningsPanel() {
               onClick={() => {
                 setSearchText('')
                 setGroupFilter('')
+                setPage(1)
               }}
             >
               {t('Clear')}
@@ -211,10 +201,17 @@ export function EarningsPanel() {
       <StaticDataTable
         tableClassName='min-w-[720px]'
         tableProps={{ 'aria-label': t('Request earnings') }}
-        data={filteredRows}
+        data={rawRows}
         getRowKey={(row) => row.id}
         emptyContent={
-          <EmptyState className='min-h-32' title={t('No earnings yet')} />
+          lines.isPending ? (
+            <LoadingState />
+          ) : (
+            <EmptyState
+              className='min-h-32'
+              title={hasFilters ? t('No results found') : t('No earnings yet')}
+            />
+          )
         }
         columns={[
           {
@@ -256,7 +253,7 @@ export function EarningsPanel() {
           },
         ]}
       />
-      {(page > 1 || rawRows.length >= EARNING_LINES_PAGE_SIZE) && (
+      {(page > 1 || total > EARNING_LINES_PAGE_SIZE) && (
         <div className='flex items-center gap-2'>
           <Button
             type='button'
@@ -272,7 +269,7 @@ export function EarningsPanel() {
             size='sm'
             variant='outline'
             disabled={
-              rawRows.length < EARNING_LINES_PAGE_SIZE || lines.isFetching
+              page * EARNING_LINES_PAGE_SIZE >= total || lines.isFetching
             }
             onClick={() => setPage((current) => current + 1)}
           >

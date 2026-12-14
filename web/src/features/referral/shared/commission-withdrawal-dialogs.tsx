@@ -29,6 +29,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { toSafeAssetOrHttpUrl } from '@/lib/url-validation'
+import { usdtNetworkLabel } from '@/lib/withdrawal-shared'
 
 import {
   formatCommissionPayoutDisplay,
@@ -69,6 +70,40 @@ export type CommissionWithdrawalDialogsProps = {
   onConfirmPay: (row: CommissionWithdrawalRow) => void
   onConfirmFail: (row: CommissionWithdrawalRow) => void
   onUploadProof: (file: File, withdrawalId: number) => void
+}
+
+/** Displays the saved payout facts the operator must verify on the original chain. */
+export function UsdtPayoutVerification(props: {
+  network: string
+  address: string
+  payout: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <section
+      aria-label={t('USDT payout verification')}
+      className='space-y-3 rounded-lg border p-3'
+    >
+      <dl className='grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm'>
+        <dt className='text-muted-foreground'>{t('Network')}</dt>
+        <dd>{usdtNetworkLabel(props.network.trim().toUpperCase()) || '—'}</dd>
+        <dt className='text-muted-foreground'>{t('USDT address')}</dt>
+        <dd className='font-mono text-xs break-all'>{props.address || '—'}</dd>
+        <dt className='text-muted-foreground'>{t('Amount to pay')}</dt>
+        <dd className='tabular-nums'>{props.payout || '—'}</dd>
+      </dl>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          "Before confirming payment, verify on the original network that the transfer used that network's designated USDT contract, paid the recipient address and exact net payout shown here, and succeeded with the required confirmations."
+        )}
+      </p>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'A transaction with the same hash on another network does not prove this payout.'
+        )}
+      </p>
+    </section>
+  )
 }
 
 export function CommissionWithdrawalDialogs(
@@ -215,6 +250,16 @@ export function CommissionWithdrawalDialogs(
       >
         {props.paying && (
           <div className='space-y-4'>
+            {props.paying.method === 'usdt' && (
+              <UsdtPayoutVerification
+                network={props.paying.network}
+                address={props.paying.account_no}
+                payout={formatCommissionPayoutDisplay(
+                  props.paying,
+                  props.locale
+                )}
+              />
+            )}
             {props.paying.method === 'alipay' && (
               <div className='bg-muted/40 flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3'>
                 <div className='flex min-w-0 flex-1 flex-col gap-1 text-sm'>

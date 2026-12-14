@@ -1,6 +1,8 @@
 package service
 
 import (
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -9,19 +11,13 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
 
-// maxTimeoutRetrySwitches caps how many times a single relay request may switch
-// channels after gateway timeout status codes (504/524), balancing resilience
-// against long tail latency.
-const maxTimeoutRetrySwitches = 2
-
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
-func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
+func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, hasAlternativeChannel bool) PolicyDecision {
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
 	}
@@ -39,35 +35,39 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
 	if types.IsChannelError(err) {
+		if !hasAlternativeChannel {
+			return PolicyDecision{Action: "stop", Reason: "channel_retry_rounds_exhausted", Source: "routing"}
+		}
 		return PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}
 	}
 	if types.IsSkipRetryError(err) {
 		return PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
 	}
-	if retryTimes <= 0 {
-		return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}
+	if RelayErrorSource(err) == "local" {
+		return PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "system"}
 	}
 	code := err.StatusCode
-	if code >= 200 && code < 300 {
-		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}
+	if code != http.StatusTooManyRequests && isUpstreamBalanceInsufficient(err) {
+		return PolicyDecision{Action: "stop", Reason: "upstream_balance_insufficient", Source: "upstream"}
 	}
-	if code < 100 || code > 599 {
-		return PolicyDecision{Action: "retry", Reason: "unrecognized_status", Source: "system"}
+	if !hasAlternativeChannel {
+		return PolicyDecision{Action: "stop", Reason: "channel_retry_rounds_exhausted", Source: "routing"}
 	}
-	if operation_setting.IsAlwaysSkipRetryCode(err.GetErrorCode()) || operation_setting.IsAlwaysSkipRetryStatusCode(code) {
-		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}
+	return PolicyDecision{Action: "retry", Reason: "upstream_error", Source: "routing"}
+}
+
+func isUpstreamBalanceInsufficient(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
 	}
-	if operation_setting.ShouldRetryByStatusCode(code) {
-		if operation_setting.IsAmbiguousTimeoutStatusCode(code) {
-			state := RequestPolicy(c)
-			if state.TimeoutRetries >= maxTimeoutRetrySwitches {
-				return PolicyDecision{Action: "stop", Reason: "timeout_retry_limit", Source: "system"}
-			}
-			state.TimeoutRetries++
+	code := strings.ToLower(string(err.GetErrorCode()))
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{"insufficient_balance", "balance_insufficient", "insufficient_quota", "insufficient funds", "insufficient balance", "balance is insufficient", "balance not enough", "not enough balance", "insufficient credits", "credit balance is too low", "余额不足", "额度不足"} {
+		if strings.Contains(code, marker) || strings.Contains(message, marker) {
+			return true
 		}
-		return PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "global"}
 	}
-	return PolicyDecision{Action: "stop", Reason: "status_not_retryable", Source: "global"}
+	return false
 }
 
 func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
@@ -83,9 +83,11 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	}
 	if !canceled && ShouldDisableChannel(err) && channelError.AutoBan {
 		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
-		common.Go(func() {
-			DisableChannel(channelError, reason)
-		})
+		// Persist the status before the next retry can choose this channel again.
+		// Notifications remain asynchronous and do not delay failover.
+		if disableChannelStatus(channelError, reason) {
+			common.Go(func() { notifyChannelDisabled(channelError, reason) })
+		}
 	}
 
 	if constant.ErrorLogEnabled && types.IsRecordErrorLog(err) {

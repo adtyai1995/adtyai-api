@@ -541,7 +541,7 @@ func summarizeAdtySiteSettlementTx(tx *gorm.DB, siteID int, day string, start, e
 	}
 	for i := range events {
 		ev := &events[i]
-		if ev.ReviewStatus == model.AdtyEarningOriginalSkipped || ev.ReviewStatus == model.AdtyEarningNeedsReview {
+		if model.AdtyEarningIsSkipped(ev.ReviewStatus) || ev.ReviewStatus == model.AdtyEarningNeedsReview {
 			continue
 		}
 		var op *model.BillingOperation

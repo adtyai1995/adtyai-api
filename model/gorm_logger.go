@@ -51,7 +51,7 @@ func newGormLogger(w io.Writer) logger.Interface {
 	}
 	// 在 Writer 层脱敏而非包装 logger.Interface:后者会让 gorm 的 FileWithLineNum
 	// 把所有 SQL 日志的调用点归因到包装层自身,且需转发 ParamsFilter 类型断言。
-	return logger.New(&sanitizedLogWriter{delegate: log.New(w, "\r\n", log.LstdFlags)}, logger.Config{
+	return logger.New(&sanitizedLogWriter{delegate: log.New(common.ShanghaiLogWriter{Writer: w, Prefix: "\r\n"}, "", 0)}, logger.Config{
 		SlowThreshold:             time.Duration(slowThresholdMs) * time.Millisecond,
 		LogLevel:                  logger.Warn,
 		IgnoreRecordNotFoundError: true,

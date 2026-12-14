@@ -39,6 +39,7 @@ import {
   revokeEpayChannel,
   saveEpayChannel,
   setEpayChannelStatus,
+  testEpayChannel,
   type EpayChannel,
 } from '../api'
 
@@ -231,6 +232,19 @@ describe('Epay PaymentChannels full edit, replace, delete, revoke, status and st
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+  })
+
+  it('can test a disabled submit channel before enabling it and excludes revoked channels', async () => {
+    vi.mocked(getEpayChannels).mockResolvedValue([
+      { ...sampleChannels[0], order_mode: 'submit' },
+      { ...sampleChannels[2], order_mode: 'submit' },
+    ])
+    vi.mocked(testEpayChannel).mockResolvedValue([])
+    renderWithQuery(<PaymentChannels embedded />)
+    expect(await screen.findByText('Futong')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Test order' }))
+    await waitFor(() => expect(testEpayChannel).toHaveBeenCalledWith(1))
+    expect(setEpayChannelStatus).not.toHaveBeenCalled()
   })
 
   it('requests step-up with channel_id=0 and action=create when creating a channel', async () => {

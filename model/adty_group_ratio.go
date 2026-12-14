@@ -157,7 +157,7 @@ func SyncActiveAdtyGroupsToOptions() error {
 // loadAdtyGroupOptionTx 锁住这一行配置再读。没有这一行时返回空串，调用方改用当前内存。
 func loadAdtyGroupOptionTx(tx *gorm.DB, key string) (string, error) {
 	var rows []Option
-	if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", key).Limit(1).Find(&rows).Error; err != nil {
+	if err := lockForUpdate(tx).Where(map[string]any{"key": key}).Limit(1).Find(&rows).Error; err != nil {
 		return "", err
 	}
 	if len(rows) == 0 {
@@ -221,40 +221,6 @@ func adtyGroupOptionsWithout(id string, load func(string) (string, error)) (map[
 	_, had = usable[id]
 	delete(usable, id)
 	if err := put("UserUsableGroups", had, usable); err != nil {
-		return nil, err
-	}
-
-	topupRaw, err := adtyGroupOptionSource(load, "TopupGroupRatio", common.TopupGroupRatio2JSONString())
-	if err != nil {
-		return nil, err
-	}
-	topup := map[string]float64{}
-	if err := adtyUnmarshalObject(topupRaw, &topup); err != nil {
-		return nil, err
-	}
-	_, had = topup[id]
-	delete(topup, id)
-	if err := put("TopupGroupRatio", had, topup); err != nil {
-		return nil, err
-	}
-
-	groupRaw, err := adtyGroupOptionSource(load, "GroupGroupRatio", ratio_setting.GroupGroupRatio2JSONString())
-	if err != nil {
-		return nil, err
-	}
-	nested := map[string]map[string]float64{}
-	if err := adtyUnmarshalObject(groupRaw, &nested); err != nil {
-		return nil, err
-	}
-	_, had = nested[id]
-	delete(nested, id)
-	for _, inner := range nested {
-		if _, ok := inner[id]; ok {
-			delete(inner, id)
-			had = true
-		}
-	}
-	if err := put("GroupGroupRatio", had, nested); err != nil {
 		return nil, err
 	}
 

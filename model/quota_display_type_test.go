@@ -68,9 +68,9 @@ func setupTestOptionDB(t *testing.T, driver gorm.Dialector) *gorm.DB {
 	return db
 }
 
-// #8217: updating general_setting.quota_display_type to CNY must not be overwritten
-// by DisplayInCurrencyEnabled (which defaults to true).
-func TestQuotaDisplayTypeNotOverwrittenByDisplayInCurrency(t *testing.T) {
+// User decision B13: legacy display inputs must normalize to fixed USD across
+// atomic writes, audited writes and reloads, without changing payment FX.
+func TestQuotaDisplayTypeNormalizesLegacyModesToUSD(t *testing.T) {
 	setupTestOptionDB(t, sqlite.Open(":memory:"))
 	InitOptionMap()
 
@@ -80,12 +80,12 @@ func TestQuotaDisplayTypeNotOverwrittenByDisplayInCurrency(t *testing.T) {
 		"DisplayInCurrencyEnabled":           "true",
 	})
 	require.NoError(t, err)
-	require.Equal(t, "CNY", operation_setting.GetQuotaDisplayType(), "Bulk update must preserve CNY")
+	require.Equal(t, "USD", operation_setting.GetQuotaDisplayType(), "Bulk update must normalize legacy display modes")
 
 	// 2. loadOptionsFromDatabase / InitOptionMap (simulating container restart)
-	// Both keys exist in DB; DisplayInCurrencyEnabled must not overwrite quota_display_type.
+	// Both compatibility keys must retain the fixed USD policy after reload.
 	InitOptionMap()
-	require.Equal(t, "CNY", operation_setting.GetQuotaDisplayType(), "Startup init must preserve CNY")
+	require.Equal(t, "USD", operation_setting.GetQuotaDisplayType(), "Startup init must retain USD")
 
 	// 3. Updating via ADTY's UpdateOptionWithAudit (HTTP PUT /api/option/ path)
 	err = UpdateOptionWithAudit("general_setting.quota_display_type", "CUSTOM", AuditLog{
@@ -95,15 +95,16 @@ func TestQuotaDisplayTypeNotOverwrittenByDisplayInCurrency(t *testing.T) {
 		Content:   "update quota display type",
 	})
 	require.NoError(t, err)
-	require.Equal(t, "CUSTOM", operation_setting.GetQuotaDisplayType())
+	require.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
 	require.True(t, common.DisplayInCurrencyEnabled)
 
-	// 4. Setting DisplayInCurrencyEnabled to false switches to TOKENS
+	// 4. A stale legacy flag cannot switch currency display back to raw tokens.
 	err = UpdateOption("DisplayInCurrencyEnabled", "false")
 	require.NoError(t, err)
-	require.Equal(t, "TOKENS", operation_setting.GetQuotaDisplayType())
+	require.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
+	require.True(t, common.DisplayInCurrencyEnabled)
 
-	// 5. Setting DisplayInCurrencyEnabled back to true switches to USD from TOKENS
+	// 5. The legacy true flag also retains USD.
 	err = UpdateOption("DisplayInCurrencyEnabled", "true")
 	require.NoError(t, err)
 	require.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
@@ -136,6 +137,7 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 			for _, enabled := range []string{"true", "false", "true"} {
 				require.NoError(t, UpdateOption("DisplayInCurrencyEnabled", enabled))
 				before := operation_setting.GetQuotaDisplayType()
+				assert.Equal(t, "USD", before)
 				loadOptionsFromDatabase()
 				assert.Equal(t, before, operation_setting.GetQuotaDisplayType(), "legacy updates survive reload")
 			}
@@ -152,7 +154,7 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 				}))
 				loadOptionsFromDatabase()
 				require.NoError(t, db.Callback().Query().Remove("quota_load_order"))
-				assert.Equal(t, "CNY", operation_setting.GetQuotaDisplayType())
+				assert.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
 				assert.True(t, common.DisplayInCurrencyEnabled)
 				assert.Equal(t, "true", common.OptionMap["DisplayInCurrencyEnabled"])
 				var legacy Option
@@ -164,7 +166,7 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 				for _, display := range []string{"CNY", "CUSTOM", "USD", "TOKENS"} {
 					t.Run(display+"/bulk="+strconv.FormatBool(bulk), func(t *testing.T) {
 						const key = "general_setting.quota_display_type"
-						currency := display != "TOKENS"
+						currency := true
 						require.NoError(t, UpdateOption("DisplayInCurrencyEnabled", strconv.FormatBool(!currency)))
 						if bulk {
 							values := map[string]string{key: display, "DisplayInCurrencyEnabled": strconv.FormatBool(!currency)}
@@ -177,17 +179,18 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 						var legacy, modern Option
 						require.NoError(t, db.Where(&Option{Key: "DisplayInCurrencyEnabled"}).First(&legacy).Error)
 						require.NoError(t, db.Where(&Option{Key: key}).First(&modern).Error)
+						assert.Equal(t, "USD", modern.Value)
 						assert.Equal(t, strconv.FormatBool(currency), legacy.Value)
 						for _, rows := range [][]Option{{legacy, modern}, {modern, legacy}} {
 							for _, row := range rows {
 								require.NoError(t, updateOptionMap(row.Key, row.Value))
 							}
-							assert.Equal(t, display, operation_setting.GetQuotaDisplayType())
+							assert.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
 							assert.Equal(t, currency, common.DisplayInCurrencyEnabled)
 						}
 						loadOptionsFromDatabase()
 						InitOptionMap()
-						assert.Equal(t, display, operation_setting.GetQuotaDisplayType())
+						assert.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
 						assert.Equal(t, strconv.FormatBool(currency), common.OptionMap["DisplayInCurrencyEnabled"])
 					})
 				}
@@ -195,6 +198,11 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 
 			// Reject the second save to prove both rows roll back together.
 			require.NoError(t, UpdateOption("general_setting.quota_display_type", "TOKENS"))
+			// Seed genuine pre-upgrade rows. The failed upgrade must leave both
+			// stored values intact while runtime display remains normalized.
+			require.NoError(t, db.Save(&Option{Key: "general_setting.quota_display_type", Value: "TOKENS"}).Error)
+			require.NoError(t, db.Save(&Option{Key: "DisplayInCurrencyEnabled", Value: "false"}).Error)
+			loadOptionsFromDatabase()
 			writes := 0
 			require.NoError(t, db.Callback().Create().Before("gorm:create").Register("quota_save_failure", func(tx *gorm.DB) {
 				if tx.Statement.Table == "quota_display_test_options" {
@@ -206,15 +214,15 @@ func TestQuotaDisplayTypeDatabaseMatrix(t *testing.T) {
 			}))
 			assert.Error(t, UpdateOption("general_setting.quota_display_type", "CNY"))
 			require.NoError(t, db.Callback().Create().Remove("quota_save_failure"))
-			assert.Equal(t, "TOKENS", operation_setting.GetQuotaDisplayType())
+			assert.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
 			var stored Option
 			require.NoError(t, db.Where(&Option{Key: "general_setting.quota_display_type"}).First(&stored).Error)
 			assert.Equal(t, "TOKENS", stored.Value)
 			var legacy Option
 			require.NoError(t, db.Where(&Option{Key: "DisplayInCurrencyEnabled"}).First(&legacy).Error)
 			assert.Equal(t, "false", legacy.Value)
-			assert.False(t, common.DisplayInCurrencyEnabled)
-			assert.Equal(t, "false", common.OptionMap["DisplayInCurrencyEnabled"])
+			assert.True(t, common.DisplayInCurrencyEnabled)
+			assert.Equal(t, "true", common.OptionMap["DisplayInCurrencyEnabled"])
 		})
 	}
 }
@@ -270,11 +278,11 @@ func TestQuotaDisplayConcurrentUpdatesAndReload(t *testing.T) {
 		close(release)
 		<-reloaded
 		require.NoError(t, <-updated)
-		assert.Equal(t, "CNY", operation_setting.GetQuotaDisplayType())
-		assert.Equal(t, "CNY", common.OptionMap["general_setting.quota_display_type"])
+		assert.Equal(t, "USD", operation_setting.GetQuotaDisplayType())
+		assert.Equal(t, "USD", common.OptionMap["general_setting.quota_display_type"])
 		assert.True(t, common.DisplayInCurrencyEnabled)
 		var stored Option
 		require.NoError(t, db.Where(&Option{Key: "general_setting.quota_display_type"}).First(&stored).Error)
-		assert.Equal(t, "CNY", stored.Value)
+		assert.Equal(t, "USD", stored.Value)
 	})
 }

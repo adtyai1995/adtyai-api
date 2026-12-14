@@ -29,6 +29,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
+import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatShanghaiUnix } from '@/lib/dayjs'
 import {
@@ -36,6 +37,7 @@ import {
   formatNumber,
   formatTimestampToDate,
 } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../data/schema'
 import {
@@ -77,6 +79,8 @@ export function CommonLogMobileCard<TData>(props: {
   const { name: groupName } = useGroupDisplay()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const context = useUsageLogsContext()
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canReadUser = canAdmin(currentUser, ADTY_PERMISSIONS.USER_READ)
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)
@@ -392,7 +396,16 @@ export function CommonLogMobileCard<TData>(props: {
               <Button
                 variant='outline'
                 className='min-h-11'
+                disabled={!canReadUser}
                 onClick={() => {
+                  if (
+                    !canAdmin(
+                      useAuthStore.getState().auth.user,
+                      ADTY_PERMISSIONS.USER_READ
+                    )
+                  ) {
+                    return
+                  }
                   setSelectedField(null)
                   context.setSelectedUserId(log.user_id)
                   context.setUserInfoDialogOpen(true)

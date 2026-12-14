@@ -486,20 +486,49 @@ func syncAdtyEdgeMainlandDNSWithIPs(ctx context.Context, cfg *adty_setting.Resel
 	return &state, nil
 }
 
+// adtyLoadPersistedEdgeFailoverToCF reads the authoritative edge_failover_to_cf option from the
+// database. Unlike adtyReadPersistedEdgeFailoverToCF it never guesses: a read or parse failure is
+// returned, so a caller that is about to rewrite DNS stops instead of deciding from a stale local
+// snapshot. A missing row is the default (direct edge).
+func adtyLoadPersistedEdgeFailoverToCF(ctx context.Context) (bool, error) {
+	if model.DB == nil {
+		return false, errors.New("database unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := adty_setting.ResellerSettingModule + ".edge_failover_to_cf"
+	var opt model.Option
+	res := model.DB.WithContext(ctx).Select("value").Where("key = ?", key).Limit(1).Find(&opt)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return false, nil
+	}
+	return strconv.ParseBool(strings.TrimSpace(opt.Value))
+}
+
 // SyncAdtyEdgeMainlandDNS synchronizes the configured mainland target A record(s)
-// in Cloudflare DNS according to the current edge_node_ips and edge_failover_to_cf settings.
+// in Cloudflare DNS according to the current edge_node_ips and the persisted edge_failover_to_cf setting.
+// The switch is read from the database inside the control lock, never from this replica's in-memory
+// snapshot, which may not have received another replica's manual failover yet.
 // Manual sync resets any auto-ejection flags and restores all configured nodes unless manual
 // Cloudflare failover is enabled.
 func SyncAdtyEdgeMainlandDNS(ctx context.Context) (*AdtyEdgeDNSSyncState, error) {
 	var state *AdtyEdgeDNSSyncState
 	err := adtyWithEdgeControlLock(ctx, func() error {
 		cfg := resellerSetting()
-		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg, cfg.EdgeFailoverToCF)
+		failoverToCF, err := adtyLoadPersistedEdgeFailoverToCF(ctx)
+		if err != nil {
+			return err
+		}
+		_, ips, err := validateAdtyEdgeMainlandDNSTarget(cfg, failoverToCF)
 		if err != nil {
 			return err
 		}
 		now := time.Now()
-		synced, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, cfg, ips, cfg.EdgeFailoverToCF, false)
+		synced, syncErr := syncAdtyEdgeMainlandDNSWithIPs(ctx, cfg, ips, failoverToCF, false)
 		state = synced
 		if syncErr != nil {
 			if synced != nil {
@@ -507,7 +536,7 @@ func SyncAdtyEdgeMainlandDNS(ctx context.Context) (*AdtyEdgeDNSSyncState, error)
 			}
 			return syncErr
 		}
-		resetAdtyEdgeAutoFailoverStateLocked(ips, cfg.EdgeFailoverToCF, now)
+		resetAdtyEdgeAutoFailoverStateLocked(ips, failoverToCF, now)
 		return nil
 	})
 	if err != nil {

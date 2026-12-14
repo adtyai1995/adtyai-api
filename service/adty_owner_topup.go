@@ -100,7 +100,7 @@ func adtyPaymentScopeIdentity(db *gorm.DB, user *model.User, scopes []AdtyPaymen
 		if err := q.First(&site, scope.SiteID).Error; err != nil {
 			return 0, "", err
 		}
-		if site.OwnerUserId != user.Id || site.Status != model.AdtySiteStatusActive {
+		if site.OwnerUserId != user.Id || (site.Status != model.AdtySiteStatusActive && !(scope.Business == model.AdtyBusinessOwnerMarginTopup && site.Status == model.AdtySiteStatusClosing)) {
 			return 0, "", common.NewMessage("This payment method is not available")
 		}
 		return site.Id, scope.Business, nil
@@ -108,7 +108,11 @@ func adtyPaymentScopeIdentity(db *gorm.DB, user *model.User, scopes []AdtyPaymen
 	if scope.Business != model.AdtyBusinessOwnerMarginTopup {
 		return 0, "", common.NewMessage("This payment method is not available")
 	}
-	res := q.Where("owner_user_id = ? AND status = ?", user.Id, model.AdtySiteStatusActive).Order("id ASC").Limit(1).Find(&site)
+	statuses := []string{model.AdtySiteStatusActive}
+	if scope.Business == model.AdtyBusinessOwnerMarginTopup {
+		statuses = append(statuses, model.AdtySiteStatusClosing)
+	}
+	res := q.Where("owner_user_id = ? AND status IN ?", user.Id, statuses).Order("id ASC").Limit(1).Find(&site)
 	if res.Error != nil {
 		return 0, "", res.Error
 	}
@@ -118,11 +122,11 @@ func adtyPaymentScopeIdentity(db *gorm.DB, user *model.User, scopes []AdtyPaymen
 	return site.Id, scope.Business, nil
 }
 
-// ResolveAdtyOwnerTopupSiteID resolves the active owned site ID for owner
-// margin top-up checkout flows on both the main host (requestSiteID == 0) and
-// subsite hosts (requestSiteID > 0), verifying active status and current ownership.
+// ResolveAdtyOwnerTopupSiteID resolves the owned site ID for owner margin top-ups
+// on both main and subsite hosts. Active sites and sites in their close notice
+// period may add margin, but a closed site cannot receive new owner top-ups.
 func ResolveAdtyOwnerTopupSiteID(userID, requestSiteID int) int {
-	return resolveAdtyOwnerTopupSiteIDWithStatuses(userID, requestSiteID, []string{model.AdtySiteStatusActive})
+	return resolveAdtyOwnerTopupSiteIDWithStatuses(userID, requestSiteID, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing})
 }
 
 // ResolveAdtyOwnerTopupReadSiteID resolves the owned site ID for read-only

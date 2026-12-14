@@ -19,9 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { createInstance } from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { SiteWalletLedgerPage } from '../site-wallet-labels'
+import en from '@/i18n/locales/en.json'
+import zh from '@/i18n/locales/zh-console.json'
+
+import {
+  siteWalletLedgerTypeLabel,
+  type SiteWalletLedgerPage,
+} from '../site-wallet-labels'
 import { SiteWalletLedger } from '../site-wallet-ledger'
 
 vi.mock('react-i18next', () => ({
@@ -35,6 +42,32 @@ describe('SiteWalletLedger defense-in-depth wallet kind filter', () => {
   afterEach(() => {
     cleanup()
   })
+
+  it.each([
+    [
+      'en',
+      'site_close_negative_settle',
+      'Site-close negative balance settlement',
+    ],
+    ['zhCN', 'site_close_negative_settle', '关站尾账负额抵扣'],
+    [
+      'en',
+      'principal_account_delete_forfeit',
+      'Account deletion principal forfeiture',
+    ],
+    ['zhCN', 'principal_account_delete_forfeit', '账号注销本金核销'],
+  ])(
+    'renders %s wallet type %s as a readable label',
+    async (language, type, label) => {
+      const instance = createInstance()
+      await instance.init({
+        lng: language,
+        fallbackLng: 'en',
+        resources: { en, zhCN: zh },
+      })
+      expect(siteWalletLedgerTypeLabel(instance.t, type)).toBe(label)
+    }
+  )
 
   it('filters out operating wallet rows when only earnings and margin are allowed', async () => {
     const page: SiteWalletLedgerPage = {

@@ -96,31 +96,42 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		if plan.TransferTo != 0 {
 			return ErrAdtySiteTransfer
 		}
-		if site.Status == model.AdtySiteStatusClosing || site.Status == model.AdtySiteStatusClosed {
-			q := tx.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId)
+		closingOrClosed := site.Status == model.AdtySiteStatusClosing || site.Status == model.AdtySiteStatusClosed
+		// Root's emergency close during a running notice period is a new action that
+		// brings the deadline forward to now, not a replay of the original schedule request.
+		// Once the deadline has reached "now" the same request is an ordinary replay.
+		escalate := closingOrClosed && immediate && plan.ExecuteAt == 0 &&
+			site.Status == model.AdtySiteStatusClosing && site.CloseExecuteAt > now
+		if closingOrClosed {
 			// Before the first reschedule the locked site still contains the original
 			// deadline. Later revisions carry the prior deadline explicitly.
 			if err := model.BackfillAdtyCloseMailDeadline(tx, site.Id); err != nil {
 				return err
 			}
-			if plan.ExecuteAt == 0 {
-				q = q.Where("revision = 1")
-			} else {
-				q = q.Where("execute_at = ? AND previous_execute_at = ?", plan.ExecuteAt, plan.ExpectedExecuteAt)
-			}
-			var rawReceipt model.AdtyOutboxDelivery
-			if err := q.Limit(1).Find(&rawReceipt).Error; err != nil {
-				return err
-			}
-			receipt = rawReceipt.ToAdtySiteCloseMailBatch()
-			if plan.ExecuteAt == 0 || receipt.Id != 0 {
-				replay = true
-				return nil
-			}
-			if site.Status == model.AdtySiteStatusClosed || plan.ExpectedExecuteAt != site.CloseExecuteAt || plan.ExecuteAt <= now || strings.TrimSpace(plan.Reason) == "" || immediate {
-				return ErrAdtySiteStatus
+			if !escalate {
+				q := tx.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId)
+				if plan.ExecuteAt == 0 {
+					q = q.Where("revision = 1")
+				} else {
+					q = q.Where("execute_at = ? AND previous_execute_at = ?", plan.ExecuteAt, plan.ExpectedExecuteAt)
+				}
+				var rawReceipt model.AdtyOutboxDelivery
+				if err := q.Limit(1).Find(&rawReceipt).Error; err != nil {
+					return err
+				}
+				receipt = rawReceipt.ToAdtySiteCloseMailBatch()
+				if plan.ExecuteAt == 0 || receipt.Id != 0 {
+					replay = true
+					return nil
+				}
+				if site.Status == model.AdtySiteStatusClosed || plan.ExpectedExecuteAt != site.CloseExecuteAt || plan.ExecuteAt <= now || plan.ExecuteAt < now+int64(adty_setting.MinCloseNoticeDays)*86400 || immediate {
+					return ErrAdtySiteStatus
+				}
 			}
 		} else if plan.ExecuteAt != 0 {
+			return ErrAdtySiteStatus
+		}
+		if strings.TrimSpace(plan.Reason) == "" {
 			return ErrAdtySiteStatus
 		}
 		if site.Status == model.AdtySiteStatusPending {
@@ -129,6 +140,9 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		}
 		executeAt := now + int64(max(resellerSetting().CloseNoticeDays, adty_setting.MinCloseNoticeDays))*86400
 		if plan.ExecuteAt > 0 {
+			if !immediate && plan.ExecuteAt < now+int64(adty_setting.MinCloseNoticeDays)*86400 {
+				return ErrAdtySiteStatus
+			}
 			executeAt = plan.ExecuteAt
 		}
 		if immediate {
@@ -161,7 +175,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			receipt = batch
 		}
 		action := "close_schedule"
-		if plan.ExecuteAt > 0 {
+		if plan.ExecuteAt > 0 || escalate {
 			action = "close_reschedule"
 		}
 		afterSnap := make(map[string]any, len(updates)+2)
@@ -669,9 +683,10 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				"pending_tier_cost_factor":    gorm.Expr("NULL"),
 				"pending_tier_cost_factor_at": 0,
 			}
-			if shortfallHit && site.SettleHoldReason != AdtyAnomalyOperatingShortfall {
-				siteCloseUpdates["settle_hold_reason"] = AdtyAnomalyOperatingShortfall
-				site.SettleHoldReason = AdtyAnomalyOperatingShortfall
+			if shortfallHit {
+				if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldOperatingShortfall, AdtyAnomalyOperatingShortfall); err != nil {
+					return err
+				}
 			}
 			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(siteCloseUpdates).Error; err != nil {
 				return err

@@ -28,6 +28,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { useApiBaseUrl } from '@/lib/adty-site'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { groupQuote } from '@/lib/group-quote'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -44,36 +45,19 @@ import {
 } from './api-keys-cells'
 import { DataTableRowActions } from './data-table-row-actions'
 
-const EMPTY_GROUP_RATIOS: Record<string, number | string> = {}
-
-function useGroupRatios(): Record<string, number | string> {
-  const userId = useAuthStore((state) => state.auth.user?.id)
-  const { data } = useAuthQuery({
-    queryKey: ['user-groups', userId],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
-    enabled: Boolean(userId),
-    staleTime: 0,
-    select: (res) => {
-      if (!res.success || !res.data) return {}
-      const ratios: Record<string, number | string> = {}
-      for (const [group, info] of Object.entries(res.data)) {
-        if (typeof info.ratio === 'number' || typeof info.ratio === 'string') {
-          ratios[group] = info.ratio
-        }
-      }
-      return ratios
-    },
-  })
-
-  return data ?? EMPTY_GROUP_RATIOS
-}
-
 export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.symbol
-  const groupRatios = useGroupRatios()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const { data: quotes } = useAuthQuery({
+    queryKey: ['user-groups', userId],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUserGroups(signal)),
+    enabled: Boolean(userId),
+    staleTime: 0,
+  })
   const apiBaseUrl = useApiBaseUrl()
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -159,7 +143,8 @@ export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
           return (
             <ApiKeyGroupCell
               group={group}
-              ratio={groupRatios[group]}
+              team={Boolean(apiKey.team_id) || quotes?.price_scope === 'team'}
+              ratio={groupQuote(quotes, group, Boolean(apiKey.team_id))}
               crossGroupRetry={apiKey.cross_group_retry}
               shouldReduceMotion={shouldReduceMotion}
               isMobile={isMobile}
@@ -217,7 +202,7 @@ export function useApiKeysColumns(isMobile: boolean): ColumnDef<ApiKey>[] {
     [
       t,
       quotaUnit,
-      groupRatios,
+      quotes,
       apiBaseUrl,
       shouldReduceMotion,
       isMobile,

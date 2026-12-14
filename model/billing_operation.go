@@ -98,7 +98,11 @@ type BillingOperation struct {
 	CreatedAt           int64                                   `gorm:"autoCreateTime;index"`
 	UpdatedAt           int64                                   `gorm:"autoUpdateTime;index"`
 	// Set at reservation even if the upstream task's local insert later fails.
-	TaskDeliveryRequired bool `gorm:"not null;default:false"`
+	TaskDeliveryRequired bool                                      `gorm:"not null;default:false"`
+	SiteInviteFunding    AdtyJSONObject[SiteInviteFundingSnapshot] `gorm:"column:site_invite_funding" json:"-"`
+	// Admission witness supplied by the pricing path, never by a client and
+	// never copied into a follow-up operation. Zero means no proven ceiling.
+	SiteInviteQuotaCeiling int64 `gorm:"-" json:"-"`
 }
 
 // BillingOperationMovement preserves every committed debit/credit stage even
@@ -140,21 +144,22 @@ func recordBillingMovementTx(tx *gorm.DB, op *BillingOperation, stage string, wa
 // AdtySiteEarningEvent is committed with the applied wallet operation. Daily
 // earnings and optional consume logs are projections, never recovery inputs.
 type AdtySiteEarningEvent struct {
-	OperationKey         string  `json:"operation_key" gorm:"type:varchar(191);primaryKey"`
-	RootOperationKey     string  `json:"root_operation_key" gorm:"type:varchar(191);index"`
-	SiteId               int     `json:"site_id" gorm:"index;not null"`
-	SiteOwnerUserId      int     `json:"site_owner_user_id" gorm:"not null;default:0"`
-	UserId               int     `json:"user_id" gorm:"index;not null"`
-	Quota                int     `json:"quota" gorm:"type:bigint;not null;default:0"`
-	PartnerExcludedQuota int64   `json:"partner_excluded_quota" gorm:"not null;default:0"`
-	Markup               float64 `json:"markup" gorm:"type:decimal(20,8);not null;default:0"`
-	CostFactor           float64 `json:"cost_factor" gorm:"type:decimal(20,8);not null;default:0"`
-	RiskFlag             string  `json:"risk_flag" gorm:"type:varchar(16)"`
-	RiskReleased         bool    `json:"risk_released"`
-	ReviewStatus         string  `json:"review_status" gorm:"type:varchar(24);index"`
-	Day                  string  `json:"day" gorm:"type:varchar(16);index"`
-	HourSlot             string  `json:"hour_slot" gorm:"type:varchar(48);index"`
-	Projected            bool    `json:"projected"`
+	OperationKey         string                                     `json:"operation_key" gorm:"type:varchar(191);primaryKey"`
+	RootOperationKey     string                                     `json:"root_operation_key" gorm:"type:varchar(191);index"`
+	SiteId               int                                        `json:"site_id" gorm:"index;not null"`
+	SiteOwnerUserId      int                                        `json:"site_owner_user_id" gorm:"not null;default:0"`
+	UserId               int                                        `json:"user_id" gorm:"index;not null"`
+	Quota                int                                        `json:"quota" gorm:"type:bigint;not null;default:0"`
+	PartnerExcludedQuota int64                                      `json:"partner_excluded_quota" gorm:"not null;default:0"`
+	Markup               float64                                    `json:"markup" gorm:"type:decimal(20,8);not null;default:0"`
+	CostFactor           float64                                    `json:"cost_factor" gorm:"type:decimal(20,8);not null;default:0"`
+	RiskFlag             string                                     `json:"risk_flag" gorm:"type:varchar(16)"`
+	RiskReleased         bool                                       `json:"risk_released"`
+	ReviewStatus         string                                     `json:"review_status" gorm:"type:varchar(24);index"`
+	Day                  string                                     `json:"day" gorm:"type:varchar(16);index"`
+	HourSlot             string                                     `json:"hour_slot" gorm:"type:varchar(48);index"`
+	Projected            bool                                       `json:"projected"`
+	PartnerAccounting    AdtyJSONObject[AdtyPartnerEventAccounting] `json:"-"`
 	// The actual wallet posting determines the unlock date. Refunds can trace
 	// only the credited part of this sale which has not already been reversed.
 	SpreadUnlockAt      int64           `json:"-" gorm:"not null;default:0"`
@@ -164,6 +169,78 @@ type AdtySiteEarningEvent struct {
 }
 
 func (AdtySiteEarningEvent) TableName() string { return "adty_site_earning_events" }
+
+// Partner facts are saved with the charge or its hourly posting. SQL NULL is
+// historical unknown, distinct from an explicitly recorded zero commission.
+type AdtyPartnerEventAccounting struct {
+	Version                      int                          `json:"version"`
+	SourcesKnown                 bool                         `json:"sources_known,omitempty"`
+	Sources                      []AdtyPartnerRefundSource    `json:"sources,omitempty"`
+	Settled                      bool                         `json:"settled,omitempty"`
+	Basis                        *AdtyPartnerSpendBasis       `json:"basis,omitempty"`
+	RefundGross                  decimal.Decimal              `json:"refund_gross,omitempty"`
+	RefundSupply                 decimal.Decimal              `json:"refund_supply,omitempty"`
+	UnearnedQuota                int64                        `json:"unearned_quota,omitempty"`
+	UnearnedExcludedQuota        int64                        `json:"unearned_excluded_quota,omitempty"`
+	ExternalOverlapQuota         int64                        `json:"external_overlap_quota,omitempty"`
+	ExternalOverlapExcludedQuota int64                        `json:"external_overlap_excluded_quota,omitempty"`
+	ExternalReversal             *AdtyEarningExternalReversal `json:"external_reversal,omitempty"`
+}
+
+// The original sale keeps external attribution independently of genuine
+// refund events and their later source-overlap records.
+type AdtyEarningExternalReversal struct {
+	Quota                  int64           `json:"quota"`
+	ExcludedQuota          int64           `json:"excluded_quota"`
+	ProjectedExternalQuota int64           `json:"projected_external_quota,omitempty"`
+	SpreadReversedUSD      decimal.Decimal `json:"spread_reversed_usd,omitempty"`
+}
+
+// Failed delivery can reverse a mixture of historical earned and never-earned
+// charges. Preserve the raw refund while projecting only its earned portion.
+func (e AdtySiteEarningEvent) AccountedQuota() int64 {
+	if facts := e.PartnerAccounting.Data; facts != nil && e.Quota > 0 && facts.ExternalReversal != nil {
+		external := facts.ExternalReversal
+		if e.Projected {
+			return int64(e.Quota) - external.ProjectedExternalQuota
+		}
+		return int64(e.Quota) - external.Quota
+	}
+	if data := e.PartnerAccounting.Data; data != nil && e.Quota < 0 && !AdtyEarningIsSkipped(e.ReviewStatus) {
+		return int64(e.Quota) + data.UnearnedQuota + data.ExternalOverlapQuota
+	}
+	return int64(e.Quota)
+}
+
+type AdtyPartnerRefundSource struct {
+	OperationKey                 string `json:"operation_key"`
+	Quota                        int64  `json:"quota"`
+	ExcludedQuota                int64  `json:"excluded_quota,omitempty"`
+	ExternalOverlapQuota         int64  `json:"external_overlap_quota,omitempty"`
+	ExternalOverlapExcludedQuota int64  `json:"external_overlap_excluded_quota,omitempty"`
+}
+
+type AdtyPartnerSpendBasis struct {
+	CommissionID    int             `json:"commission_id"`
+	Quota           int64           `json:"quota"`
+	EligibleQuota   int64           `json:"eligible_quota"`
+	SupplyUSD       decimal.Decimal `json:"supply_usd"`
+	GrossUSD        decimal.Decimal `json:"gross_usd"`
+	RatePercent     decimal.Decimal `json:"rate_percent"`
+	PostedSupplyUSD decimal.Decimal `json:"posted_supply_usd"`
+	PostedGrossUSD  decimal.Decimal `json:"posted_gross_usd"`
+	// VoidedGrossUSD is the part of PostedGrossUSD that a Root void cancelled
+	// while it was still unreleased. That part was never paid out, so a refund
+	// of this sale has nothing to take back for it.
+	VoidedGrossUSD       decimal.Decimal  `json:"voided_gross_usd"`
+	VoidReversedEligible int64            `json:"void_reversed_eligible,omitempty"`
+	VoidReversedGrossUSD decimal.Decimal  `json:"void_reversed_gross_usd,omitempty"`
+	ReversedGrossUSD     *decimal.Decimal `json:"reversed_gross_usd,omitempty"`
+	ReturnedQuota        int64            `json:"returned_quota,omitempty"`
+	ReturnedEligible     int64            `json:"returned_eligible,omitempty"`
+	AbsorbedEligible     int64            `json:"absorbed_eligible,omitempty"`
+	AbsorbedGrossUSD     decimal.Decimal  `json:"absorbed_gross_usd,omitempty"`
+}
 
 func GetBillingOperation(key string) (*BillingOperation, error) {
 	var row BillingOperation

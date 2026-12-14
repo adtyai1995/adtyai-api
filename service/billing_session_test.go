@@ -9,6 +9,11 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -16,6 +21,52 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestBillingSessionCarriesOnlyProvenSiteInviteQuotaCeilings(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		format    types.RelayFormat
+		mode      int
+		group     string
+		task      bool
+		taskUsage bool
+		want      int64
+	}{
+		{"text includes possible upstream calls", types.RelayFormatOpenAI, relayconstant.RelayModeChatCompletions, "paid", false, false, 10000 + 10000*relaycommon.MaxBillableToolCallCount},
+		{"responses includes tool charges with zero reservation", types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, "paid", false, false, 10000 + 10000*relaycommon.MaxBillableToolCallCount},
+		{"alpha search includes one frozen tool fee", types.RelayFormatOpenAIAlphaSearch, relayconstant.RelayModeAlphaSearch, "paid", false, false, 20000},
+		{"deepseek tools use frozen request price", types.RelayFormatDeepSeekTools, relayconstant.RelayModeToolsFetch, "paid", false, false, 10000},
+		{"auto group has no stable bound", types.RelayFormatOpenAIAlphaSearch, relayconstant.RelayModeAlphaSearch, "auto", false, false, 0},
+		{"task cannot use a chat fixed price", types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, "paid", true, true, 0},
+		{"task without usage contract is unproven", types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, "paid", true, false, 0},
+		{"realtime has multiple usage movements", types.RelayFormatOpenAIRealtime, relayconstant.RelayModeRealtime, "paid", false, false, 0},
+		{"unknown modes are not admitted", types.RelayFormatOpenAI, relayconstant.RelayModeUnknown, "paid", false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1", nil)
+			expr := `tier("request", fixed(0.01))`
+			info := &relaycommon.RelayInfo{
+				RelayFormat: tc.format, RelayMode: tc.mode, UsingGroup: "paid", TokenGroup: tc.group,
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+					BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), TaskUsageBilling: tc.taskUsage,
+					GroupRatio: 2, GroupRatioDecimal: "2", EstimatedQuotaBeforeGroupDecimal: "5000",
+				},
+			}
+			info.PriceData.GroupRatioInfo.SetBilledGroupRatio(decimal.NewFromInt(2))
+			if tc.task {
+				info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+			}
+			c.Set(AdtyPriceSnapshotContextKey, &model.RequestPriceSnapshot{
+				SiteId: 7, GroupRatio: "2", BilledGroupRatio: "2", BillingGroup: "paid", SiteCostFactor: "1",
+				SiteMarkupRatio: "1", Currency: "USD", BillingUnit: model.BillingUnitTieredExpr, AcceptedAt: 1,
+				RuleVersion: "test", ToolPrices: map[string]string{dto.BuildInToolWebSearchPreview: "10"},
+			})
+			session := &BillingSession{operationKey: "request:site-invite-ceiling", requestContext: c, relayInfo: info}
+			require.Equal(t, tc.want, session.durableSpec().SiteInviteQuotaCeiling)
+		})
+	}
+}
 
 func TestBillingSessionNeedsRefundIncludesPreConsumedQuota(t *testing.T) {
 	// P1-6: unlimited token / TokenId=0 pre-consumes wallet quota while tokenConsumed stays 0.

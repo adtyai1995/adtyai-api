@@ -14,6 +14,13 @@ BACKUP_DIR="${BACKUP_DIR:-/var/backups/adtyai}"
 BACKUP_LOCK_FILE="${BACKUP_LOCK_FILE:-/var/lock/adtyai-backup.lock}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
+BACKUP_KEYS_CERT="${BACKUP_KEYS_CERT:?set the offline recovery public certificate path}"
+BACKUP_KEYS_DIR="${BACKUP_KEYS_DIR:-/var/backups/adtyai-keys}"
+BACKUP_KEYS_REMOTE="${BACKUP_KEYS_REMOTE:-}"
+if [ "$(realpath -m "$BACKUP_KEYS_DIR")" = "$(realpath -m "$BACKUP_DIR")" ]; then
+    echo "backup: recovery key packages must use a separate backup directory" >&2
+    exit 1
+fi
 
 case "$KEEP_DAYS" in
     '' | *[!0-9]* | 0)
@@ -25,6 +32,7 @@ esac
 # 备份里有用户数据和渠道密钥，只给 root 读
 umask 077
 mkdir -p "$BACKUP_DIR" "$(dirname "$BACKUP_LOCK_FILE")"
+mkdir -p "$BACKUP_KEYS_DIR"
 
 # 进程级防重入锁，避免上一次备份尚未完成时 cron 再次触发导致并发覆盖或资源争抢。
 exec 9>"$BACKUP_LOCK_FILE"
@@ -33,10 +41,16 @@ if ! flock -n 9; then
     exit 1
 fi
 
-stamp="$(date +%Y%m%d-%H%M%S)"
+stamp="$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)"
 dump="$BACKUP_DIR/adtyai-db-$stamp.dump"
 archive="$BACKUP_DIR/adtyai-data-$stamp.tar.gz"
 log_dump="$BACKUP_DIR/adtyai-logdb-$stamp.dump"
+key_package="$BACKUP_KEYS_DIR/adtyai-keys-$stamp.cms"
+
+# Only the public recovery certificate belongs on this host. The private key
+# must remain offline, separate from the database backup destination.
+python3 "$DEPLOY_DIR/backup_keys.py" backup --deploy-dir "$DEPLOY_DIR" \
+    --certificate "$BACKUP_KEYS_CERT" --output "$key_package"
 
 trap 'rm -f "$dump.partial" "$log_dump.partial" "$archive.partial"' EXIT
 
@@ -143,11 +157,21 @@ if [ -z "$BACKUP_REMOTE" ]; then
     echo "backup: 没有设 BACKUP_REMOTE，本次未执行异地备份，保留本地历史备份不清理" >&2
     exit 1
 fi
+# Validate both destinations before either transfer. Normalize SSH identity and
+# path so /dir, /dir/ and /dir/. cannot bypass separate storage checks.
+if ! python3 "$DEPLOY_DIR/backup_keys.py" validate-remotes \
+    --database "$BACKUP_REMOTE" --keys "$BACKUP_KEYS_REMOTE"; then
+    echo "backup: set valid separate remote targets; preserving all local backups" >&2
+    exit 1
+fi
 # 不带 --delete：本机的备份被删或被改坏时，另一台机器上的旧备份还在。那边的保留期在那台机器上自己清理。
 rsync -a "${backup_files[@]}" "$BACKUP_REMOTE"
+rsync -a "$key_package" "$BACKUP_KEYS_REMOTE"
 echo "backup: 已同步到 $BACKUP_REMOTE"
 
 # 仅在本次备份成功写入且异地 rsync 成功后，再清理本机超过保留天数的三类归档，防止异地故障期间提前删空本地历史备份。
 # -mtime +N 是满 N+1 天，所以用 KEEP_DAYS-1。
 find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'adtyai-db-*.dump' -o -name 'adtyai-logdb-*.dump' -o -name 'adtyai-data-*.tar.gz' \) \
+    -mtime +"$((KEEP_DAYS - 1))" -print -delete
+find "$BACKUP_KEYS_DIR" -maxdepth 1 -type f -name 'adtyai-keys-*.cms' \
     -mtime +"$((KEEP_DAYS - 1))" -print -delete

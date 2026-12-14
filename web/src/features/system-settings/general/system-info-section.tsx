@@ -234,13 +234,13 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                     <FormLabel>{t('Async Task Public Address')}</FormLabel>
                     <FormControl>
                       <Input
-                        placeholder='https://media.example.com/tasks'
+                        placeholder='https://api.example.com/tasks'
                         {...field}
                       />
                     </FormControl>
                     <FormDescription>
                       {t(
-                        'Public base URL for async task media. Supports a dedicated media domain, port, or Nginx path prefix; falls back to Server Address when empty.'
+                        "Public base URL for async task media. Use the same host as the main site's dedicated API domain. A port or Nginx path prefix is supported. Leave blank to use the main site's dedicated API base URL."
                       )}
                     </FormDescription>
                     <FormMessage />

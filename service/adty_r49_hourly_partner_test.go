@@ -340,17 +340,18 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 		require.NoError(t, db.Model(&model.User{}).Where("id = ?", uid).Update("site_id", siteB.Id).Error)
 		require.NoError(t, db.Create(&model.AdtySiteCustomer{SiteId: siteB.Id, UserId: uid}).Error)
 	}
+	require.NoError(t, ensureAdtySiteWalletsTx(db, siteB.Id))
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletOperating).
+		Update("balance", decimal.NewFromInt(500)).Error)
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", siteB.Id, model.AdtySiteWalletMargin).
+		Updates(map[string]any{"balance": decimal.NewFromInt(100), "cycle_tier_usd": decimal.NewFromInt(100)}).Error)
+	require.NoError(t, AuthorizeAdtySiteCommissionMargin(siteB.Id, true))
 	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(siteB.Id, 11, AdtySiteMarketingUpdate{
 		Rate:               strPtr("0.10"),
 		PendingCoverageCap: strPtr("500"),
 		ObservationDays:    strPtr("0"),
 		Enabled:            boolPtr(true),
 	}, "127.0.0.1", "test"))
-
-	// Seed site B operating wallet with $500 so hourly operating debit succeeds.
-	require.NoError(t, db.Create(&model.AdtySiteWallet{
-		SiteId: siteB.Id, Kind: model.AdtySiteWalletOperating, Balance: decimal.NewFromInt(500),
-	}).Error)
 
 	// Bind main-site referrals (mAffNormal -> mInv1, mAffFrozen -> mInv2).
 	mAff1 := model.ReferralAffiliate{UserId: 20, InviteCode: "MAFFOK01", Status: model.ReferralAffiliateStatusApproved, AcquisitionEnabled: true, SettlementEnabled: true, WithdrawalEnabled: true}
@@ -371,6 +372,24 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	}, "127.0.0.1", "test"))
 
 	// === HOUR 1 EVENTS ===
+	historicalCap := decimal.NewFromInt(500)
+	for _, request := range []struct {
+		key           string
+		user, inviter int
+		quota         int64
+		riskHeld      bool
+	}{{"op-sb-h1-1", 32, 30, 80 * oneUSD, false}, {"op-sb-h1-2", 33, 31, 40 * oneUSD, true}} {
+		require.NoError(t, db.Create(&model.BillingOperation{
+			OperationKey: request.key, EarningRootKey: request.key, UserId: request.user,
+			SiteId: siteB.Id, SiteOwnerUserId: 11, Kind: "request", State: model.BillingSettled,
+			PayerKind: model.BillingPayerPersonal, ActualQuota: int(request.quota), CreatedAt: h1EventTime,
+			SiteInviteFunding: model.AdtyJSONObject[model.SiteInviteFundingSnapshot]{Data: &model.SiteInviteFundingSnapshot{
+				Version: model.SiteInviteFundingLegacy, Reason: "pre_cutover", TermsCaptured: true, Eligible: true,
+				InviterID: request.inviter, Rate: decimal.RequireFromString("0.1"), ObservationDays: 0,
+				PendingCoverageCap: &historicalCap, RiskHeld: request.riskHeld,
+			}},
+		}).Error)
+	}
 	// Subsite B usage event: Customer charged $120 at k=1.2 (supply $100, spread $20), of which $24 charged came from adjust:* free credit (20% excluded -> partner supply eligible = $80!).
 	require.NoError(t, db.Create(&model.AdtySiteEarningEvent{
 		OperationKey:         "op-b-h1-1",
@@ -526,6 +545,17 @@ func TestR49UnifiedHourlySettlementOrderOffsetRiskHeldAndCloseFlush(t *testing.T
 	require.Len(t, refSites, 1)
 	assert.Equal(t, fmt.Sprintf("Site #%d", siteB.Id), refSites[0].MaskedName)
 	assert.NotContains(t, refSites[0].MaskedName, "site-b")
+	ownerEarnings, ownerTotal, err := ListAdtyOwnerPartnerEarnings(siteA.Id, 1, 20)
+	require.NoError(t, err)
+	require.Positive(t, ownerTotal)
+	ownerJSON, err := common.Marshal(ownerEarnings)
+	require.NoError(t, err)
+	var ownerFields []map[string]any
+	require.NoError(t, common.Unmarshal(ownerJSON, &ownerFields))
+	require.NotEmpty(t, ownerFields)
+	assert.NotContains(t, ownerFields[0], "supply_net_usd", "owner responses must not disclose referred site supply costs")
+	assert.Contains(t, ownerFields[0], "credited_usd")
+	assert.Contains(t, ownerFields[0], "masked_name")
 
 	// === CLOSE FLUSH ===
 	// Add current-hour unsettled event on site B right before site B closes -> FlushAdtySiteBeforeClose settles it immediately!
@@ -625,7 +655,13 @@ func TestR49HourlySettlementBatchIdempotencyShortfallAndPartnerRecovery(t *testi
 	assert.Equal(t, "", anomalies[0].OrderRef)
 
 	// Root clears the operating_shortfall hold after reconciling -> Batch 1 now settles.
-	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", siteB.Id).Update("settle_hold_reason", "").Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var locked model.AdtySite
+		if err := model.AdtyLockForUpdate(tx).First(&locked, siteB.Id).Error; err != nil {
+			return err
+		}
+		return model.SetAdtySettlementHoldTx(tx, &locked, model.AdtyHoldOperatingShortfall, "")
+	}))
 	slotName := h1Start.Format("2006-01-02T15")
 	require.NoError(t, model.UpsertAdtyHourlySettlementRun(db, model.AdtyHourlySettlementRun{
 		HourSlot: slotName, Status: "failed",

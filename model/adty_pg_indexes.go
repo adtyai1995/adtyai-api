@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"gorm.io/gorm"
 )
@@ -15,6 +14,8 @@ type adtyHotPathIndexSpec struct {
 	predicateCol string
 	whereClause  string
 	unique       bool
+	expression   string
+	legacyName   string
 }
 
 var adtyOutboxEventKeyUniqueIndexSpec = adtyHotPathIndexSpec{
@@ -27,7 +28,7 @@ var adtyOutboxEventKeyUniqueIndexSpec = adtyHotPathIndexSpec{
 
 // EnsureAdtySystemEmailEventKeyUniqueIndex installs the partial unique index
 // on non-empty event_key values so PostgreSQL 18 ON CONFLICT (event_key)
-// WHERE event_key <> '' matches a valid arbiter index (compatible with SQLite).
+// WHERE event_key <> ” matches a valid arbiter index (compatible with SQLite).
 func EnsureAdtySystemEmailEventKeyUniqueIndex(db *gorm.DB) error {
 	return ensureAdtyHotPathIndexSpecs(db, []adtyHotPathIndexSpec{adtyOutboxEventKeyUniqueIndexSpec})
 }
@@ -88,72 +89,13 @@ type existingSchemaIndex struct {
 	Ready   bool
 }
 
-func splitIndexColumns(raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
 func loadExistingSchemaIndexes(db *gorm.DB) (map[string]existingSchemaIndex, error) {
 	existing := make(map[string]existingSchemaIndex)
 	if db == nil {
 		return existing, nil
 	}
-	dialector := ""
-	if db.Dialector != nil {
-		dialector = db.Dialector.Name()
-	}
-	switch dialector {
-	case "postgres":
-		var rows []struct {
-			IndexName  string `gorm:"column:index_name"`
-			TableName  string `gorm:"column:table_name"`
-			IsValid    bool   `gorm:"column:is_valid"`
-			IsReady    bool   `gorm:"column:is_ready"`
-			KeyColumns string `gorm:"column:key_columns"`
-		}
-		err := db.Raw(`
-			SELECT
-				c.relname AS index_name,
-				tbl.relname AS table_name,
-				i.indisvalid AS is_valid,
-				i.indisready AS is_ready,
-				COALESCE(
-					(SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
-					 FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
-					 LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-					 WHERE k.ord <= i.indnkeyatts),
-					''
-				) AS key_columns
-			FROM pg_index i
-			JOIN pg_class c ON c.oid = i.indexrelid
-			JOIN pg_class tbl ON tbl.oid = i.indrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = current_schema()`).Scan(&rows).Error
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if row.IndexName == "" {
-				continue
-			}
-			existing[row.IndexName] = existingSchemaIndex{
-				Name:    row.IndexName,
-				Table:   row.TableName,
-				Columns: splitIndexColumns(row.KeyColumns),
-				Valid:   row.IsValid,
-				Ready:   row.IsReady,
-			}
-		}
-	default:
+	// SQLite metadata for offline fixtures. PostgreSQL uses the catalog comparison below.
+	{
 		var rows []struct {
 			Name    string `gorm:"column:name"`
 			TblName string `gorm:"column:tbl_name"`
@@ -200,6 +142,9 @@ func EnsureAdtyHotPathIndexes(db *gorm.DB) error {
 func ensureAdtyHotPathIndexSpecs(db *gorm.DB, specs []adtyHotPathIndexSpec) error {
 	if db == nil || len(specs) == 0 {
 		return nil
+	}
+	if db.Dialector.Name() == "postgres" {
+		return verifyPGManagedIndexes(db, specs)
 	}
 	// Preload existing index metadata (table, ordered columns, valid/ready state) in one catalog query
 	// so restarts skip matching indexes while halting migration on table/column/invalid drift.
@@ -286,21 +231,13 @@ var logCompositeIndexSpecs = []adtyHotPathIndexSpec{
 	{table: "logs", indexName: "idx_logs_token_time", columns: []string{"token_id", "created_at", "id"}},
 }
 
-func isStrictColumnPrefix(have, want []string) bool {
-	if len(have) == 0 || len(have) >= len(want) {
-		return false
-	}
-	return slices.Equal(have, want[:len(have)])
-}
-
-// EnsureLogCompositeIndexes verifies that the 5 keyset-pagination composite
-// indexes on logs belong to table logs, are valid/ready, and match the exact
-// 3-column sequence (<dim>, created_at, id). Legacy 2-column prefixes and
-// invalid/unready indexes on logs are rebuilt safely; conflicting indexes on
-// other tables or with mismatched column order halt migration explicitly.
+// EnsureLogCompositeIndexes checks the log pagination keys.
 func EnsureLogCompositeIndexes(db *gorm.DB) error {
 	if db == nil {
 		return nil
+	}
+	if db.Dialector.Name() == "postgres" {
+		return verifyPGManagedIndexes(db, logCompositeIndexSpecs)
 	}
 	hasLogs, err := AdtyTableExists(db, "logs")
 	if err != nil || !hasLogs {
@@ -320,15 +257,7 @@ func EnsureLogCompositeIndexes(db *gorm.DB) error {
 			if existing.Valid && existing.Ready && slices.Equal(existing.Columns, spec.columns) {
 				continue
 			}
-			// Safe automatic rebuild is allowed only for invalid/unready indexes on logs
-			// or legacy prefix indexes (e.g. 2-column (<dim>, created_at)).
-			canRebuild := !existing.Valid || !existing.Ready || isStrictColumnPrefix(existing.Columns, spec.columns)
-			if !canRebuild {
-				return fmt.Errorf("log index %s on %s has unexpected columns %v, expected %v", spec.indexName, spec.table, existing.Columns, spec.columns)
-			}
-			if err := db.Exec(fmt.Sprintf("DROP INDEX IF EXISTS %s", statement.Quote(spec.indexName))).Error; err != nil {
-				return fmt.Errorf("drop legacy/invalid log index %s: %w", spec.indexName, err)
-			}
+			return fmt.Errorf("log index %s on %s has unexpected columns %v or invalid state, expected %v", spec.indexName, spec.table, existing.Columns, spec.columns)
 		}
 		ddl := fmt.Sprintf(
 			"CREATE INDEX IF NOT EXISTS %s ON %s (%s)",
@@ -350,57 +279,18 @@ func EnsureAdtyPartnerAndWithdrawalExprIndexes(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	hasLeads, err := AdtyTableExists(db, "adty_partner_leads")
-	if err != nil {
-		return err
+	if db.Dialector.Name() == "postgres" {
+		return verifyPGManagedIndexes(db, partnerWithdrawalSpecs)
 	}
-	if hasLeads {
-		for _, spec := range []struct {
-			name  string
-			expr  string
-			where string
-		}{
-			{
-				name:  "ux_adty_partner_leads_pending_username",
-				expr:  "LOWER(owner_username)",
-				where: "status = 'pending' AND owner_username <> ''",
-			},
-			{
-				name:  "ux_adty_partner_leads_pending_email",
-				expr:  "LOWER(owner_email)",
-				where: "status = 'pending' AND owner_email <> ''",
-			},
-			{
-				name:  "ux_adty_partner_leads_pending_subdomain",
-				expr:  "LOWER(desired_subdomain)",
-				where: "status = 'pending' AND desired_subdomain <> ''",
-			},
-		} {
-			if err := createExprUniqueIndexIdempotent(db, "adty_partner_leads", spec.name, spec.expr, spec.where); err != nil {
-				return fmt.Errorf("create partner lead unique index %s: %w", spec.name, err)
+	for _, spec := range partnerWithdrawalSpecs {
+		exists, err := AdtyTableExists(db, spec.table)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if err := db.Exec(spec.createDDL(spec.table, spec.indexName, "IF NOT EXISTS")).Error; err != nil {
+				return err
 			}
-		}
-	}
-	hasWithdrawals, err := AdtyTableExists(db, "adty_withdrawals")
-	if err != nil {
-		return err
-	}
-	if hasWithdrawals {
-		statement := &gorm.Statement{DB: db}
-		// P1-13: Replace legacy (LOWER(TRIM(account_no)), site_id, id DESC) index with
-		// (LOWER(TRIM(account_no)), id DESC) and exclude terminal canceled/rejected rows
-		// so partner payout overlap lookups use ordered index scans under PG generic plans.
-		dropLegacy := fmt.Sprintf("DROP INDEX IF EXISTS %s", statement.Quote("idx_adty_withdrawals_site_owner_acct_norm"))
-		if err := db.Exec(dropLegacy).Error; err != nil {
-			return fmt.Errorf("drop legacy withdrawal normalized account index: %w", err)
-		}
-		ddl := fmt.Sprintf(
-			"CREATE INDEX IF NOT EXISTS %s ON %s (LOWER(TRIM(account_no)), id DESC) WHERE domain IN ('site_owner', 'site_owner_margin_refund') AND account_no <> '' AND status NOT IN ('canceled', 'cancelled', 'rejected')",
-			statement.Quote("idx_adty_withdrawals_site_owner_acct_norm_v2"),
-			statement.Quote("adty_withdrawals"),
-		)
-		if err := db.Exec(ddl).Error; err != nil {
-			return fmt.Errorf("create withdrawal normalized account index: %w", err)
 		}
 	}
 	return nil

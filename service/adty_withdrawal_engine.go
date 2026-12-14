@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -78,9 +79,11 @@ func canonicalWithdrawalReference(method, reference string) string {
 }
 
 // checkAdtyWithdrawalReceiptUniqueTx ensures a payout reference (USDT tx hash
-// or Alipay transfer/proof reference) has never been used by any withdrawal
-// across all domains.
-func checkAdtyWithdrawalReceiptUniqueTx(tx *gorm.DB, receiptKey string, excludeID int64) error {
+// or Alipay transfer/proof reference) has not been used for the same method and
+// saved network across withdrawal domains. USDT receipts on different networks
+// remain distinct; operators must verify the original chain's transfer facts.
+func checkAdtyWithdrawalReceiptUniqueTx(tx *gorm.DB, method, network, reference string, excludeID int64) error {
+	receiptKey := adtyWithdrawalReceiptKey(method, network, reference)
 	var dupCount int64
 	if err := tx.Model(&model.AdtyWithdrawal{}).
 		Where("receipt_key = ? AND id <> ?", receiptKey, excludeID).
@@ -92,8 +95,8 @@ func checkAdtyWithdrawalReceiptUniqueTx(tx *gorm.DB, receiptKey string, excludeI
 	}
 	// Old rows retain their original digests. Compare their recorded references
 	// canonically too, so upgrading does not make an already-used transfer reusable.
-	var prior []model.AdtyWithdrawal
-	if err := tx.Select("method", "network", "tx_id", "proof_note").Where("id<>? AND (receipt_key IS NOT NULL OR status=?)", excludeID, model.AdtyWithdrawalStatusPaid).Find(&prior).Error; err != nil {
+	prior, err := legacyReceiptCandidates(tx, method, reference, excludeID)
+	if err != nil {
 		return err
 	}
 	for _, row := range prior {
@@ -106,6 +109,45 @@ func checkAdtyWithdrawalReceiptUniqueTx(tx *gorm.DB, receiptKey string, excludeI
 		}
 	}
 	return nil
+}
+
+var withdrawalLowerHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// legacyReceiptCandidates returns the earlier receipt-bearing or paid withdrawals
+// whose recorded reference could be the same payout as reference, so the caller
+// hashes a handful of rows instead of the whole payout history while it holds
+// the site and withdrawal row locks. It narrows with a text match in the
+// database that never excludes a row the exact comparison would accept:
+//   - a hash is matched in lower case, wherever it sits in the stored text, so
+//     "0X"-prefixed, upper-case and space-padded spellings are all found;
+//   - any other reference is compared exactly, so it must appear verbatim.
+//
+// The caller still compares each candidate exactly.
+func legacyReceiptCandidates(tx *gorm.DB, method, reference string, excludeID int64) ([]model.AdtyWithdrawal, error) {
+	query := tx.Select("method", "network", "tx_id", "proof_note").
+		Where("id<>? AND (receipt_key IS NOT NULL OR status=?)", excludeID, model.AdtyWithdrawalStatusPaid)
+	needle := strings.TrimSpace(canonicalWithdrawalReference(method, reference))
+	switch {
+	case needle == "":
+		// Nothing to narrow by: compare every candidate.
+	case withdrawalLowerHex64.MatchString(needle):
+		pattern := "%" + needle + "%"
+		query = query.Where("(LOWER(tx_id) LIKE ? OR LOWER(proof_note) LIKE ?)", pattern, pattern)
+	default:
+		pattern := "%" + escapeLikePattern(needle) + "%"
+		query = query.Where(`(tx_id LIKE ? ESCAPE '\' OR proof_note LIKE ? ESCAPE '\')`, pattern, pattern)
+	}
+	var rows []model.AdtyWithdrawal
+	if err := query.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// escapeLikePattern makes text match literally inside a LIKE pattern that uses
+// backslash as its escape character.
+func escapeLikePattern(text string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
 // findAdtyWithdrawalTx loads one withdrawal scoped strictly to domain.

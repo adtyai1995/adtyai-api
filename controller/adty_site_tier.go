@@ -94,7 +94,7 @@ func PutAdtySiteTiers(c *gin.Context) {
 			common.ApiErrorT(c, "This level does not exist or is disabled")
 			return
 		}
-		if errors.Is(err, service.ErrAdtySiteTierConflict) {
+		if errors.Is(err, service.ErrAdtySiteTierConflict) || errors.Is(err, service.ErrAdtySiteTierRateChanged) {
 			common.ApiErrorStatus(c, http.StatusConflict, err)
 			return
 		}

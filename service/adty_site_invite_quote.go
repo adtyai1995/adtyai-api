@@ -73,6 +73,9 @@ func siteInviteQuote(site *model.AdtySite, amount decimal.Decimal, method, netwo
 			return q, common.NewMessage("This USDT network is not enabled")
 		}
 		q.Rate, q.FeeUSD, q.PayoutCurrency = decimal.NewFromInt(1), p.InviteNetworkFees().Fee(q.Network), "USDT"
+		if !q.FeeUSD.Equal(q.FeeUSD.Truncate(6)) {
+			return q, common.NewMessage("USDT network fee can have at most 6 decimal places")
+		}
 	case "alipay":
 		if !slices.Contains(methods, adty_setting.ReferralWithdrawMethodAlipay) || p.MinUSD == nil || p.CNYRate == nil {
 			return q, common.NewMessage("This withdrawal method is not available")

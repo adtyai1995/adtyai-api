@@ -24,6 +24,7 @@ import type {
   MarketplaceSource,
   TaskPluginDetail,
   TaskPluginListItem,
+  TaskPluginMutationRecovery,
   TaskPluginPricingNotice,
   TaskPluginRecord,
   TaskPluginUsage,
@@ -68,6 +69,19 @@ function requireSuccess<T>(response: ApiResponse<T>): T {
   return response.data
 }
 
+type MutationResponse<T> = ApiResponse<T | null | undefined> &
+  TaskPluginMutationRecovery
+
+function requireMutationSuccess<T extends object>(
+  response: MutationResponse<T>
+): T & TaskPluginMutationRecovery {
+  const data = requireSuccess(response)
+  const { committed, recovery_required, post_commit_warnings } = response
+  // Mutations without a payload, such as deletion, still carry the outcome.
+  return { ...data, committed, recovery_required, post_commit_warnings } as T &
+    TaskPluginMutationRecovery
+}
+
 export async function listTaskPlugins() {
   const response =
     await api.get<ApiResponse<TaskPluginListItem[]>>('/api/plugin/task')
@@ -99,12 +113,12 @@ export async function uploadTaskPlugin(
   icon: string | undefined,
   proofToken: string
 ) {
-  const response = await api.post<ApiResponse<TaskPluginDetail>>(
+  const response = await api.post<MutationResponse<TaskPluginDetail>>(
     '/api/plugin/task',
     { source, remark, icon: icon || undefined },
     securityProofConfig(proofToken, mutationConfig)
   )
-  return requireSuccess(response.data)
+  return requireMutationSuccess(response.data)
 }
 
 /**
@@ -122,7 +136,7 @@ export async function installMarketplacePlugin(
   },
   proofToken: string
 ) {
-  const response = await api.post<ApiResponse<TaskPluginDetail>>(
+  const response = await api.post<MutationResponse<TaskPluginDetail>>(
     '/api/plugin/task',
     {
       source: request.source,
@@ -133,7 +147,7 @@ export async function installMarketplacePlugin(
     },
     securityProofConfig(proofToken, mutationConfig)
   )
-  return requireSuccess(response.data)
+  return requireMutationSuccess(response.data)
 }
 
 export async function listMarketplaceSources() {
@@ -159,13 +173,13 @@ export async function activateTaskPlugin(
   key: string,
   version: string,
   proofToken: string
-) {
-  const response = await api.post<ApiResponse<TaskPluginPricingNotice>>(
+): Promise<TaskPluginPricingNotice> {
+  const response = await api.post<MutationResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/activate`,
     { version },
     securityProofConfig(proofToken, mutationConfig)
   )
-  return requireSuccess(response.data)
+  return requireMutationSuccess(response.data)
 }
 
 export async function setTaskPluginStatus(
@@ -173,13 +187,13 @@ export async function setTaskPluginStatus(
   enabled: boolean,
   options: { cascade?: boolean; force?: boolean } | undefined,
   proofToken: string
-) {
-  const response = await api.post<ApiResponse<TaskPluginPricingNotice>>(
+): Promise<TaskPluginPricingNotice> {
+  const response = await api.post<MutationResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/status`,
     { enabled },
     securityProofConfig(proofToken, { ...mutationConfig, params: options })
   )
-  return requireSuccess(response.data)
+  return requireMutationSuccess(response.data)
 }
 
 export async function deleteTaskPluginVersion(
@@ -187,15 +201,15 @@ export async function deleteTaskPluginVersion(
   version: string,
   force: boolean,
   proofToken: string
-) {
-  const response = await api.delete<ApiResponse<TaskPluginPricingNotice>>(
+): Promise<TaskPluginPricingNotice> {
+  const response = await api.delete<MutationResponse<TaskPluginPricingNotice>>(
     `/api/plugin/task/${encodeURIComponent(key)}/versions/${encodeURIComponent(version)}`,
     securityProofConfig(proofToken, {
       ...mutationConfig,
       params: force ? { force: true } : undefined,
     })
   )
-  return requireSuccess(response.data)
+  return requireMutationSuccess(response.data)
 }
 
 export async function getTaskPluginEnabledOption() {

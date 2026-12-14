@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
+import { ticketRelations } from './ticket-draft'
 import {
   normalizeTicketStatus,
   TICKET_STATUS_LABELS,
@@ -159,6 +160,13 @@ export function TicketActivityLog(props: { detail: TicketDetail }) {
                 } else {
                   detailLabel = event.detail
                 }
+              }
+            } else if (event.action === 'create') {
+              if (
+                event.detail &&
+                Object.hasOwn(ticketRelations, event.detail)
+              ) {
+                detailLabel = t(ticketRelations[event.detail])
               }
             } else if (event.detail) {
               detailLabel = event.detail

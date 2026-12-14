@@ -293,6 +293,19 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
     )
     return (parsed ?? createDefaultTaskMatrixConfig(props.usageSchema)).rows
   })
+  const [unconfiguredPrices, setUnconfiguredPrices] = useState(() => {
+    const missing = new Set<string>()
+    if (!props.billingExpr.trim()) {
+      for (const [index] of getTaskEnumCombinations(
+        props.usageSchema
+      ).entries()) {
+        for (const [field] of getTaskNumberFields(props.usageSchema)) {
+          missing.add(`${index}:${field}`)
+        }
+      }
+    }
+    return missing
+  })
   const [confirmVisualSwitch, setConfirmVisualSwitch] = useState(false)
   const [rawExpr, setRawExpr] = useState(() =>
     combineBillingExpr(props.billingExpr, props.requestRuleExpr)
@@ -343,8 +356,16 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
     previewRequestRuleExpr = split.requestRuleExpr
   }
 
-  const publishRows = (nextRows: TaskMatrixRow[]) => {
+  const publishRows = (
+    nextRows: TaskMatrixRow[],
+    missing = unconfiguredPrices
+  ) => {
     setMatrixRows(nextRows)
+    setUnconfiguredPrices(missing)
+    if (missing.size > 0) {
+      props.onBillingExprChange('')
+      return
+    }
     props.onBillingExprChange(
       generateTaskExprFromConfig(
         {
@@ -355,10 +376,20 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
     )
   }
 
-  const handleRowChange = (index: number, next: TaskMatrixRow) => {
+  const handleRowChange = (
+    index: number,
+    next: TaskMatrixRow,
+    priceKey: string,
+    configured: boolean
+  ) => {
     const nextRows = [...matrixRows]
     nextRows[index] = next
-    publishRows(nextRows)
+    const missing = new Set(unconfiguredPrices)
+    if (priceKey !== 'constant') {
+      if (configured) missing.delete(`${index}:${priceKey}`)
+      else missing.add(`${index}:${priceKey}`)
+    }
+    publishRows(nextRows, missing)
   }
 
   const handleFillColumn = (priceKey: string, value: number) => {
@@ -369,10 +400,17 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
         unitPrices: { ...row.unitPrices, [priceKey]: value },
       }
     })
-    publishRows(nextRows)
+    const missing = new Set(unconfiguredPrices)
+    if (priceKey !== 'constant') {
+      for (const [index] of nextRows.entries()) {
+        missing.delete(`${index}:${priceKey}`)
+      }
+    }
+    publishRows(nextRows, missing)
   }
 
   const handleRawChange = (value: string) => {
+    setUnconfiguredPrices(new Set())
     setRawExpr(value)
     const split = splitBillingExprAndRequestRules(value)
     props.onBillingExprChange(split.billingExpr)
@@ -400,6 +438,7 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
       rawMatrix ?? createDefaultTaskMatrixConfig(props.usageSchema)
     ).rows
     setMatrixRows(nextRows)
+    setUnconfiguredPrices(new Set())
     props.onBillingExprChange(
       generateTaskExprFromConfig(
         { tiers: taskMatrixToTiers({ rows: nextRows }, props.usageSchema) },
@@ -415,11 +454,14 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
     setPreviewSample((current) => ({ ...current, [field]: value }))
   }
 
-  const allRowsFree = matrixRows.every(
-    (row) =>
-      row.constant === 0 &&
-      numberFields.every(([field]) => !(row.unitPrices[field] > 0))
-  )
+  const unconfigured = !props.billingExpr.trim()
+  const allRowsFree =
+    !unconfigured &&
+    matrixRows.every(
+      (row) =>
+        row.constant === 0 &&
+        numberFields.every(([field]) => !(row.unitPrices[field] > 0))
+    )
 
   return (
     <div className='space-y-5'>
@@ -480,6 +522,11 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
       </Alert>
 
       <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
+        {unconfigured && (
+          <Alert>
+            <AlertDescription>{t('Not configured')}</AlertDescription>
+          </Alert>
+        )}
         {editorMode === 'visual' ? (
           <>
             {enumFields.length > 0 ? (
@@ -492,6 +539,8 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                 <TaskPricingMatrix
                   currency={props.currency}
                   rows={matrixRows}
+                  unconfigured={unconfigured}
+                  unconfiguredPrices={unconfiguredPrices}
                   usageSchema={props.usageSchema}
                   matchedRowIndex={matchedRowIndex}
                   onRowChange={handleRowChange}
@@ -531,7 +580,13 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                                 aria-label={field}
                                 min={0}
                                 step={0.000001}
-                                value={matrixRows[0].unitPrices[field] ?? 0}
+                                value={
+                                  unconfiguredPrices.has(`0:${field}`)
+                                    ? ''
+                                    : String(
+                                        matrixRows[0].unitPrices[field] ?? 0
+                                      )
+                                }
                                 onFocus={(event) => {
                                   if (Number(event.currentTarget.value) === 0) {
                                     event.currentTarget.select()
@@ -539,16 +594,21 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                                 }}
                                 onChange={(usd) => {
                                   const value = Number(usd)
-                                  handleRowChange(0, {
-                                    ...matrixRows[0],
-                                    unitPrices: {
-                                      ...matrixRows[0].unitPrices,
-                                      [field]:
-                                        Number.isFinite(value) && value >= 0
-                                          ? value
-                                          : 0,
+                                  handleRowChange(
+                                    0,
+                                    {
+                                      ...matrixRows[0],
+                                      unitPrices: {
+                                        ...matrixRows[0].unitPrices,
+                                        [field]:
+                                          Number.isFinite(value) && value >= 0
+                                            ? value
+                                            : 0,
+                                      },
                                     },
-                                  })
+                                    field,
+                                    usd !== ''
+                                  )
                                 }}
                                 className='font-mono'
                               />
@@ -588,13 +648,18 @@ export const TaskUsagePricingEditor = memo(function TaskUsagePricingEditor(
                             }}
                             onChange={(usd) => {
                               const value = Number(usd)
-                              handleRowChange(0, {
-                                ...matrixRows[0],
-                                constant:
-                                  Number.isFinite(value) && value >= 0
-                                    ? value
-                                    : 0,
-                              })
+                              handleRowChange(
+                                0,
+                                {
+                                  ...matrixRows[0],
+                                  constant:
+                                    Number.isFinite(value) && value >= 0
+                                      ? value
+                                      : 0,
+                                },
+                                'constant',
+                                true
+                              )
                             }}
                             className='font-mono'
                           />

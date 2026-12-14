@@ -163,7 +163,8 @@ func TestAdtyFreshSetupSeedsTrustedServerAddressAndPrevents404Deadlock(t *testin
 			c.String(http.StatusOK, "home")
 		})
 
-		body := `{"username":"rootadmin","password":"StrongPassword!123","confirmPassword":"StrongPassword!123","SelfUseModeEnabled":false,"DemoSiteEnabled":false}`
+		t.Setenv("ADTY_SETUP_TOKEN", "setup-test-only-0123456789-abcdefgh")
+		body := `{"username":"rootadmin","password":"StrongPassword!123","confirmPassword":"StrongPassword!123","SelfUseModeEnabled":false,"DemoSiteEnabled":false,"setup_token":"setup-test-only-0123456789-abcdefgh"}`
 		setupReq := httptest.NewRequest(http.MethodPost, "https://"+requestHost+"/api/setup", strings.NewReader(body))
 		setupReq.Host = requestHost
 		setupReq.Header.Set("Content-Type", "application/json")

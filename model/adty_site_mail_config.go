@@ -1,6 +1,9 @@
 package model
 
 import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -117,4 +120,38 @@ func SaveAdtySiteMailConfigRowTx(tx *gorm.DB, cfg AdtySiteMailConfig) error {
 	stored := ToAdtySiteMailConfigStored(cfg)
 	return tx.Model(&AdtySite{}).Where("id = ?", cfg.SiteId).
 		Update("mail_config", AdtyJSONObject[AdtySiteMailConfigStored]{Data: &stored}).Error
+}
+
+var ErrAdtySiteMailNotConfigured = common.NewMessage("Site email sending is not configured. Configure SMTP or Resend first.")
+
+// Both retail edits and group migrations must check the same sender in their transaction.
+func EnsureAdtySiteMailConfiguredTx(db *gorm.DB, site *AdtySite) error {
+	if site == nil || site.Id <= 0 {
+		return nil
+	}
+	cfg, found, err := GetAdtySiteMailConfigRow(db, site.Id)
+	if err != nil {
+		return err
+	}
+	if !found || cfg == nil {
+		return ErrAdtySiteMailNotConfigured
+	}
+	switch cfg.Provider {
+	case AdtySiteMailProviderSMTP:
+		effectiveFrom := strings.TrimSpace(cfg.SMTPFrom)
+		if effectiveFrom == "" {
+			effectiveFrom = strings.TrimSpace(cfg.SMTPAccount)
+		}
+		if strings.TrimSpace(cfg.SMTPServer) == "" || effectiveFrom == "" {
+			return ErrAdtySiteMailNotConfigured
+		}
+		return nil
+	case AdtySiteMailProviderResend:
+		if strings.TrimSpace(cfg.ResendApiKeyCipher) == "" || strings.TrimSpace(cfg.ResendFrom) == "" {
+			return ErrAdtySiteMailNotConfigured
+		}
+		return nil
+	default:
+		return ErrAdtySiteMailNotConfigured
+	}
 }

@@ -49,6 +49,7 @@ services:
 #      - LOG_SQL_DSN=postgresql://adtyai:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/adtyai-log?sslmode=disable&TimeZone=Asia/Shanghai # OPTIONAL: Separate PostgreSQL 18 log database
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
       - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET}
+      - ADTY_SETUP_TOKEN=${ADTY_SETUP_TOKEN:-}
       - CRYPTO_SECRET=${CRYPTO_SECRET:?set CRYPTO_SECRET}
       - ADTY_FLUSH_TOKEN=${ADTY_FLUSH_TOKEN:?set ADTY_FLUSH_TOKEN}
       - TZ=Asia/Shanghai

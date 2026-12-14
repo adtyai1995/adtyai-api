@@ -30,11 +30,11 @@ const (
 // AdtyEdgeCert 保存边缘节点用的一张 TLS 证书（平台泛域名、主站网站域名或站长网站域名）。
 type AdtyEdgeCert struct {
 	Id           int    `json:"id" gorm:"primaryKey"`
-	CertName     string `json:"cert_name" gorm:"uniqueIndex;type:varchar(253);not null"`
+	CertName     string `json:"cert_name" gorm:"uniqueIndex:idx_adty_edge_cert_environment,priority:1;type:varchar(253);not null"`
 	Kind         string `json:"kind" gorm:"type:varchar(16);not null;index"`
 	DomainId     int    `json:"domain_id" gorm:"default:0;index"`
 	AliasFQDN    string `json:"alias_fqdn" gorm:"type:varchar(253)"`
-	Environment  string `json:"environment" gorm:"type:varchar(16);default:'production'"`
+	Environment  string `json:"environment" gorm:"uniqueIndex:idx_adty_edge_cert_environment,priority:2;type:varchar(16);not null;default:'production'"`
 	Status       string `json:"status" gorm:"type:varchar(24);not null;index"`
 	CertPEM      string `json:"-" gorm:"type:text"`
 	KeyEncrypted string `json:"-" gorm:"type:text"`

@@ -130,6 +130,11 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   const [visibility, setVisibility] = useState(() => savedVisibility)
   const [reason, setReason] = useState('')
   const [takingDown, setTakingDown] = useState(false)
+  const [releaseHold, setReleaseHold] = useState('')
+  const [releaseReason, setReleaseReason] = useState('')
+  const holds =
+    site.settle_holds ??
+    (site.settle_hold_reason ? { legacy_manual: site.settle_hold_reason } : {})
 
   const previousSite = useRef(site)
   useEffect(() => {
@@ -205,6 +210,10 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   useDraftNavigation(dirty)
 
   function settlementHoldMessage(reason: string) {
+    if (reason === 'operating_shortfall') return t('Operating shortfall')
+    if (reason === 'legacy task earnings require finance review') {
+      return t('Earnings require finance review')
+    }
     // Older persisted holds contain only the two totals.
     const mismatch =
       /^usage earnings ([-\d.]+) do not match durable events ([-\d.]+)(?: \(through ([\d-]+), difference ([\d.]+) USD\))?$/.exec(
@@ -340,17 +349,28 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
       }
       const proof = await verification.requestVerification({
         scope: 'adty.admin.site.lifecycle',
-        context: { site_id: site.id, action: 'settlement_resume' },
+        context: {
+          site_id: site.id,
+          action: 'settlement_resume',
+          hold_code: releaseHold,
+          reason: releaseReason.trim(),
+        },
         title: t('Confirm it is you'),
         description: t(
           'Resuming site settlement requires a fresh verification.'
         ),
       })
       if (!proof?.proof_token) return null
-      return resumeSiteSettlement(site.id, proof.proof_token)
+      return resumeSiteSettlement(
+        site.id,
+        { hold_code: releaseHold, reason: releaseReason.trim() },
+        proof.proof_token
+      )
     },
     onSuccess: (updated) => {
       if (!updated) return
+      setReleaseHold('')
+      setReleaseReason('')
       setAuthQueryData<Awaited<ReturnType<typeof getSite>>>(
         queryClient,
         siteAdminKeys.site(site.id),
@@ -367,7 +387,7 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
   })
 
   const takedown = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (
         !canAdmin(
           useAuthStore.getState().auth.user,
@@ -376,9 +396,21 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return clearSiteNotice(site.id, reason.trim())
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.remove',
+        context: {
+          action: 'notice_clear',
+          target_id: site.id,
+          reason: reason.trim(),
+        },
+        title: t('Confirm it is you'),
+        description: t('Updating site settings requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return null
+      return clearSiteNotice(site.id, reason.trim(), proof.proof_token)
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if (!result) return
       setTakingDown(false)
       refresh()
     },
@@ -421,28 +453,29 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           save.mutate()
         }}
       >
-        {(site.settle_hold_reason ?? '') !== '' && (
-          <Alert className='border-warning/40 bg-warning/5'>
+        {Object.entries(holds).map(([code, detail]) => (
+          <Alert key={code} className='border-warning/40 bg-warning/5'>
             <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-sm'>
-              <span>
-                {settlementHoldMessage(site.settle_hold_reason ?? '')}
-              </span>
+              <span>{settlementHoldMessage(detail)}</span>
               {isRoot &&
-                !isClosedOrDeleting &&
-                site.settle_hold_reason !== 'earning_needs_review' && (
+                site.status !== 'deleting' &&
+                code !== 'earning_needs_review' && (
                   <Button
                     type='button'
                     size='sm'
                     variant='outline'
-                    disabled={busy || isClosedOrDeleting}
-                    onClick={() => settlement.mutate()}
+                    disabled={busy}
+                    onClick={() => {
+                      setReleaseHold(code)
+                      setReleaseReason('')
+                    }}
                   >
                     {t('Resume settlement')}
                   </Button>
                 )}
             </AlertDescription>
           </Alert>
-        )}
+        ))}
 
         {isRoot && site.status === 'pending' && (
           <SettingsSection
@@ -705,6 +738,33 @@ export function SiteBasicBrandForm(props: { site: AdminSite }) {
           onReset={handleReset}
         />
       </form>
+
+      <ConfirmDialog
+        open={releaseHold !== '' && !verification.isActive}
+        onOpenChange={(open) => {
+          if (!open && !verification.isActive && !settlement.isPending) {
+            setReleaseHold('')
+          }
+        }}
+        title={t('Resume settlement')}
+        desc={t(
+          'Release only the selected hold. Other unresolved holds continue to block settlement and withdrawals.'
+        )}
+        confirmText={t('Continue')}
+        isLoading={settlement.isPending}
+        disabled={
+          releaseHold === 'legacy_manual' && releaseReason.trim() === ''
+        }
+        handleConfirm={() => settlement.mutate()}
+      >
+        <Label htmlFor={`${fieldId}-hold-reason`}>{t('Reason')}</Label>
+        <Input
+          id={`${fieldId}-hold-reason`}
+          value={releaseReason}
+          maxLength={2000}
+          onChange={(event) => setReleaseReason(event.target.value)}
+        />
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={takingDown && !verification.isActive}

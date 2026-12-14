@@ -16,24 +16,27 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
 import { getCurrencyLabel } from '@/lib/currency'
-import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { adjustUserQuota } from '../api'
+import { formatUserQuota, parseUserQuotaAmount } from '../lib/quota'
 import type { QuotaAdjustMode } from '../types'
 import { useUsers } from './users-context'
 
@@ -47,7 +50,9 @@ interface UserQuotaDialogProps {
 }
 
 export function UserQuotaDialog(props: UserQuotaDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const queryClient = useQueryClient()
   const { requestVerification, verificationActive } = useUsers()
   const [mode, setMode] = useState<QuotaAdjustMode>('add')
   const [amount, setAmount] = useState('')
@@ -90,9 +95,15 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
   const currencyLabel = getCurrencyLabel()
 
-  const amountValue = Number.parseFloat(amount) || 0
-  const quotaValue = parseQuotaFromDollars(Math.abs(amountValue))
-  const overrideQuota = parseQuotaFromDollars(amountValue)
+  const parsedQuota = parseUserQuotaAmount(amount)
+  const quotaValue = parsedQuota ?? 0
+  const overrideQuota = quotaValue
+  const amountError =
+    amount.trim() !== '' && parsedQuota === null
+      ? t(
+          'Enter a USD amount that converts to whole quota units (multiples of $0.000002).'
+        )
+      : ''
   const currentLiveQuota = props.currentLiveQuota ?? props.currentQuota
   const overrideLiveQuota =
     overrideQuota + (currentLiveQuota - props.currentQuota)
@@ -111,23 +122,21 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const noOpOverride =
     mode === 'override' && overrideQuota === props.currentQuota
   const amountValid =
-    amount.trim() !== '' &&
-    Number.isFinite(Number(amount)) &&
-    (mode === 'override'
-      ? amountValue >= 0 && !noOpOverride
-      : amountValue > 0 && quotaValue > 0)
+    parsedQuota !== null &&
+    (mode === 'override' ? !noOpOverride : quotaValue > 0)
 
   const getPreviewText = () => {
     if (floorBlocked) return t('Adjustment cannot make the balance negative')
     const current = currentLiveQuota
     const val = quotaValue
+    const money = (quota: number) => formatUserQuota(quota, locale)
     switch (mode) {
       case 'add':
-        return `${t('Current quota')}: ${formatQuota(current)}  +${formatQuota(val)} = ${formatQuota(current + val)}`
+        return `${t('Current quota')}: ${money(current)}  +${money(val)} = ${money(current + val)}`
       case 'subtract':
-        return `${t('Current quota')}: ${formatQuota(current)}  -${formatQuota(val)} = ${formatQuota(current - val)}`
+        return `${t('Current quota')}: ${money(current)}  -${money(val)} = ${money(current - val)}`
       case 'override': {
-        return `${t('Current quota')}: ${formatQuota(current)} → ${formatQuota(overrideLiveQuota)}`
+        return `${t('Current quota')}: ${money(current)} → ${money(overrideLiveQuota)}`
       }
       default:
         return ''
@@ -150,8 +159,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
 
     setLoading(true)
     try {
-      const value =
-        mode === 'override' ? parseQuotaFromDollars(amountValue) : quotaValue
+      const value = mode === 'override' ? overrideQuota : quotaValue
       const resolvedValue = mode === 'override' ? value : Math.abs(value)
       const trimmedReason = reason.trim()
       const trimmedOrderRef = orderRef.trim()
@@ -209,6 +217,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         proof.proof_token
       )
       if (result.success) {
+        await queryClient.invalidateQueries({
+          queryKey: ['adty-ledger', props.userId],
+        })
         toast.success(t('Quota adjusted successfully'))
         resetForm()
         props.onOpenChange(false)
@@ -308,15 +319,18 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         </div>
 
         <div className='space-y-2'>
-          <Label>
+          <Label htmlFor='quota-amount'>
             {t('Amount')} ({currencyLabel})
           </Label>
           <Input
+            id='quota-amount'
             type='number'
             step={0.000001}
             min={0}
             placeholder={placeholder}
             value={amount}
+            aria-invalid={amountError !== '' || undefined}
+            aria-describedby={amountError ? 'quota-amount-error' : undefined}
             onChange={(e) => {
               setAmount(e.target.value)
             }}
@@ -324,6 +338,9 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
               if (e.key === 'Enter') handleConfirm()
             }}
           />
+          {amountError && (
+            <FieldError id='quota-amount-error'>{amountError}</FieldError>
+          )}
         </div>
 
         <div className='space-y-2'>

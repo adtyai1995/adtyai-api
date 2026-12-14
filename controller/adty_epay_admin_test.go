@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -849,4 +851,364 @@ func TestEpayChannelWriteAndPaymentSceneUpdateRequireRootStepUp(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), updatedCfg.Version)
 	})
+}
+
+func TestPG18EpayAdminMutationSharesAuditIntentTransaction(t *testing.T) {
+	for _, operation := range []string{"create", "update", "delete", "replace", "replace_new", "replace_disable", "status", "revoke"} {
+		for _, failIntent := range []bool{true, false} {
+			t.Run(operation+"/fail_intent_"+strconv.FormatBool(failIntent), func(t *testing.T) {
+				t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+				db := setupTopUpAdminTestDB(t, true)
+				require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AdtyPaymentSceneConfig{}))
+				auth := seedEpayAdminRootAuth(t, db)
+				channel := &model.AdtyEpayChannel{
+					Name: "audit original", GatewayURL: "https://audit.example.com", MerchantId: "1001",
+					MerchantKey: "audit-original-secret", SignType: model.AdtyEpaySignTypeMD5,
+					Status: model.AdtyEpayStatusEnabled, OrderMode: model.AdtyEpayOrderModeAPI,
+					Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", Enabled: true}},
+				}
+				if operation == "revoke" {
+					channel.SignType, channel.MerchantKey = model.AdtyEpaySignTypeRSA, ""
+					channel.MerchantPrivateKey, channel.PlatformPublicKey = generateTestRSAKeyPairPEM(t)
+				}
+				require.NoError(t, model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{}))
+				target := &model.AdtyEpayChannel{
+					Name: "audit replacement", GatewayURL: "https://target.example.com", MerchantId: "1002",
+					MerchantKey: "audit-target-secret", SignType: model.AdtyEpaySignTypeMD5,
+					Status: model.AdtyEpayStatusDisabled, OrderMode: model.AdtyEpayOrderModeAPI,
+					Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", Enabled: true}},
+				}
+				require.NoError(t, model.SaveAdtyEpayChannelWithOptions(target, model.AdtyEpayChannelSaveOptions{}))
+				before, err := model.GetAdtyEpayChannel(channel.Id)
+				require.NoError(t, err)
+				targetBefore, err := model.GetAdtyEpayChannel(target.Id)
+				require.NoError(t, err)
+				scenePayload, err := common.Marshal([]model.AdtyPaymentScene{{
+					Key: "wallet_topup", Name: "Wallet", Business: model.AdtyBusinessWalletTopup, Enabled: true,
+					Providers: []string{model.PaymentProviderAdtyEpay}, SiteScope: "all", ChannelIDs: []int{channel.Id},
+				}})
+				require.NoError(t, err)
+				require.NoError(t, model.SaveAdtyPaymentSceneConfig(db, &model.AdtyPaymentSceneConfig{ID: 1, Version: 1, Payload: string(scenePayload)}))
+				order := model.PaymentOrder{TradeNo: "audit-pending", UserId: auth.user.Id, Provider: model.PaymentProviderAdtyEpay,
+					ChannelId: channel.Id, ChannelName: channel.Name, Status: common.TopUpStatusPending}
+				require.NoError(t, db.Create(&order).Error)
+				require.NoError(t, db.First(&order, order.Id).Error)
+
+				channelBody := `{"name":"audit saved","gateway_url":"https://saved.example.com","merchant_id":"2001","merchant_key":"audit-new-secret","sign_type":"MD5","order_mode":"api","probe_mode":"off","methods":[{"method":"alipay","enabled":true}]}`
+				id := channel.Id
+				method, path, body := http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(id), ""
+				var handler gin.HandlerFunc
+				action := operation
+				op := service.AdtyEpayChannelWriteOperation(id, action)
+				switch operation {
+				case "create":
+					id, path, body, handler = 0, "/api/adty/admin/epay/channels", channelBody, CreateAdtyEpayChannel
+					op = service.AdtyEpayChannelWriteOperation(0, "create")
+				case "update":
+					method, body, handler = http.MethodPut, channelBody, UpdateAdtyEpayChannel
+				case "delete":
+					method, handler = http.MethodDelete, DeleteAdtyEpayChannel
+				case "replace", "replace_new", "replace_disable":
+					action, path, handler = "replace", path+"/replace", ReplaceAdtyEpayChannel
+					op = service.AdtyEpayChannelWriteOperation(id, "replace")
+					body = `{"target_channel_id":` + strconv.Itoa(target.Id) + `,"delete_old":true,"enable_target":true}`
+					if operation == "replace_new" {
+						body = `{"new_channel":` + channelBody + `,"delete_old":true,"enable_target":true}`
+					} else if operation == "replace_disable" {
+						body = `{"target_channel_id":` + strconv.Itoa(target.Id) + `,"delete_old":false,"enable_target":false}`
+					}
+				case "status":
+					path, body, handler = path+"/status", `{"status":"maintenance"}`, SetAdtyEpayChannelStatus
+					op = service.AdtyEpayChannelStatusOperation(id, model.AdtyEpayStatusMaintenance)
+				case "revoke":
+					path, handler = path+"/revoke", RevokeAdtyEpayChannel
+				}
+				proof := auth.issueProof(t, op)
+				if operation == "update" && !failIntent {
+					// Commit a competing edit after the controller's unlocked read.
+					// The audit must describe the later row acquired by the model lock.
+					changed := false
+					const raceCallback = "test:epay_edit_before_lock"
+					require.NoError(t, db.Callback().Query().After("gorm:after_query").Register(raceCallback, func(tx *gorm.DB) {
+						if changed || tx.Statement.Table != "adty_epay_channels" || tx.Statement.Clauses["FOR"].Name != "" {
+							return
+						}
+						changed = true
+						require.NoError(t, db.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Updates(map[string]any{
+							"name": "audit concurrent edit", "status": "maintenance", "status_reason": "manual",
+							"config_version": 7, "merchant_key": "audit-new-secret",
+						}).Error)
+					}))
+					t.Cleanup(func() { db.Callback().Query().Remove(raceCallback) })
+				}
+				const callback = "test:epay_audit_failure"
+				require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if (failIntent && tx.Statement.Table == "audit_intents") || (!failIntent && tx.Statement.Table == "audit_logs") {
+						tx.AddError(errors.New("injected audit storage failure"))
+					}
+				}))
+				t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+				if id > 0 {
+					c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
+				}
+				auth.apply(c, proof)
+				handler(c)
+				var response struct {
+					Success bool `json:"success"`
+					Data    struct {
+						ID int `json:"id"`
+					} `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+				var intents []model.AuditIntent
+				require.NoError(t, db.Find(&intents).Error)
+				var channels []model.AdtyEpayChannel
+				require.NoError(t, db.Order("id").Find(&channels).Error)
+				cfg, err := model.GetAdtyPaymentSceneConfig(db, false)
+				require.NoError(t, err)
+				var savedOrder model.PaymentOrder
+				require.NoError(t, db.First(&savedOrder, order.Id).Error)
+				assert.Equal(t, order, savedOrder, "channel management preserves frozen order facts")
+				if failIntent {
+					assert.False(t, response.Success, "audit failure must reject the mutation: %s", rec.Body.String())
+					assert.Empty(t, intents)
+					assert.Equal(t, []model.AdtyEpayChannel{*before, *targetBefore}, channels, "channel writes must roll back")
+					assert.Equal(t, int64(1), cfg.Version)
+					assert.JSONEq(t, string(scenePayload), cfg.Payload, "scene migration must roll back")
+					var orphanCount int64
+					require.NoError(t, db.Model(&model.PaymentOrphanEvent{}).Count(&orphanCount).Error)
+					assert.Zero(t, orphanCount, "orphan evidence must share the rollback")
+					assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyAuditLogged))
+					return
+				}
+				require.True(t, response.Success, rec.Body.String())
+				require.Len(t, intents, 1, "one durable event per management operation")
+				assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyAuditLogged), "durable evidence suppresses fallback events even during a log outage")
+				assert.Zero(t, intents[0].DeliveredAt)
+				assert.Positive(t, intents[0].Attempts)
+				assert.Equal(t, "log_store_write_failed", intents[0].LastErrorCategory)
+				var event model.AuditLog
+				require.NoError(t, common.UnmarshalJsonStr(intents[0].Payload, &event))
+				assert.Equal(t, "adty.epay_channel."+action, event.Action)
+				assert.Equal(t, "adty.epay_channel", event.ObjectType)
+				if id == 0 {
+					id = response.Data.ID
+				}
+				assert.Equal(t, strconv.Itoa(id), event.ObjectId)
+				assert.Equal(t, auth.user.Id, event.UserId)
+				assert.Equal(t, intents[0].EventID, event.EventId)
+				for _, secret := range []string{"audit-original-secret", "audit-target-secret", "audit-new-secret", "merchant_key", "merchant_private_key", "platform_public_key", "BEGIN PRIVATE KEY", "BEGIN PUBLIC KEY"} {
+					assert.NotContains(t, intents[0].Payload, secret)
+				}
+				var prior, after map[string]any
+				if action != "create" {
+					require.NoError(t, common.UnmarshalJsonStr(event.BeforeValue, &prior))
+					if action == "update" {
+						assert.Equal(t, "audit concurrent edit", prior["name"])
+						assert.Equal(t, "maintenance", prior["status"])
+						assert.Equal(t, float64(7), prior["config_version"])
+					} else {
+						assert.Equal(t, "audit original", prior["name"])
+						assert.Equal(t, "enabled", prior["status"])
+					}
+				}
+				if action != "delete" {
+					require.NoError(t, common.UnmarshalJsonStr(event.AfterValue, &after))
+				}
+				switch action {
+				case "create", "update":
+					assert.Equal(t, "audit saved", after["name"])
+					assert.Equal(t, float64(id), after["id"])
+					saved, err := model.GetAdtyEpayChannel(id)
+					require.NoError(t, err)
+					assert.Equal(t, "audit saved", saved.Name)
+					assert.Equal(t, after["status"], saved.Status)
+					if action == "update" {
+						assert.Equal(t, "maintenance", after["status"])
+						assert.Equal(t, float64(8), after["config_version"])
+						var keyChanged bool
+						encoded, err := common.Marshal(event.Other.Op.Params["key_changed"])
+						require.NoError(t, err)
+						require.NoError(t, common.Unmarshal(encoded, &keyChanged))
+						assert.False(t, keyChanged, "credential comparison uses the locked row")
+					}
+				case "delete":
+					assert.Empty(t, event.AfterValue)
+					require.Len(t, channels, 1)
+					assert.Equal(t, target.Id, channels[0].Id)
+					var scenes []model.AdtyPaymentScene
+					require.NoError(t, common.UnmarshalJsonStr(cfg.Payload, &scenes))
+					require.Len(t, scenes, 1)
+					assert.False(t, scenes[0].Enabled)
+				case "replace":
+					assert.Equal(t, operation != "replace_disable", after["deleted_old"])
+					assert.Equal(t, float64(1), after["updated_scenes"])
+					assert.Equal(t, int64(2), cfg.Version)
+					replacement := after["target"].(map[string]any)
+					replacementID := int(replacement["id"].(float64))
+					saved, err := model.GetAdtyEpayChannel(replacementID)
+					require.NoError(t, err)
+					wantStatus := "enabled"
+					if operation == "replace_disable" {
+						wantStatus = "disabled"
+						old, err := model.GetAdtyEpayChannel(channel.Id)
+						require.NoError(t, err)
+						assert.Equal(t, "disabled", old.Status)
+						assert.Equal(t, "manual", old.StatusReason)
+						oldAfter := after["old_channel"].(map[string]any)
+						assert.Equal(t, "disabled", oldAfter["status"])
+						assert.Equal(t, "manual", oldAfter["status_reason"])
+					} else {
+						_, err = model.GetAdtyEpayChannel(channel.Id)
+						assert.ErrorIs(t, err, model.ErrAdtyEpayChannelNotFound)
+					}
+					assert.Equal(t, wantStatus, saved.Status)
+					assert.Empty(t, saved.StatusReason)
+					assert.Equal(t, wantStatus, replacement["status"])
+					assert.Equal(t, "", replacement["status_reason"])
+					var scenes []model.AdtyPaymentScene
+					require.NoError(t, common.UnmarshalJsonStr(cfg.Payload, &scenes))
+					require.Len(t, scenes, 1)
+					assert.Equal(t, []int{replacementID}, scenes[0].ChannelIDs)
+				case "status":
+					assert.Equal(t, "maintenance", after["status"])
+					assert.Equal(t, "manual", after["status_reason"])
+					assert.Equal(t, "maintenance", channels[0].Status)
+				case "revoke":
+					assert.Equal(t, "revoked", after["status"])
+					assert.Equal(t, false, after["credential_present"])
+					assert.Equal(t, "RSA", prior["sign_type"])
+					assert.Equal(t, "revoked", channels[0].Status)
+					assert.Empty(t, channels[0].MerchantPrivateKey)
+					assert.Empty(t, channels[0].PlatformPublicKey)
+				}
+				require.NoError(t, db.Callback().Create().Remove(callback))
+				require.NoError(t, model.DeliverAuditIntent(context.Background(), event.EventId))
+				require.NoError(t, model.DeliverAuditIntent(context.Background(), event.EventId))
+				var logs []model.AuditLog
+				require.NoError(t, db.Find(&logs).Error)
+				require.Len(t, logs, 1, "retry must deliver the same event once")
+				assert.Equal(t, event.EventId, logs[0].EventId)
+				assert.Equal(t, event.BeforeValue, logs[0].BeforeValue)
+				assert.Equal(t, event.AfterValue, logs[0].AfterValue)
+			})
+		}
+	}
+}
+
+func TestPG18EpayChannelTestPersistsMethodResultsWithAudit(t *testing.T) {
+	for _, scenario := range []string{"intent_failure", "log_outage", "changed_version", "changed_status", "changed_order_mode", "no_changes"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+			db := setupTopUpAdminTestDB(t, true)
+			auth := seedEpayAdminRootAuth(t, db)
+			channel := &model.AdtyEpayChannel{
+				Name: "tested channel", GatewayURL: "https://tested.example.com", MerchantId: "1001",
+				MerchantKey: "tested-channel-secret", Status: model.AdtyEpayStatusDisabled,
+				OrderMode: model.AdtyEpayOrderModeAPI, SignType: model.AdtyEpaySignTypeMD5,
+				Methods: []model.AdtyEpayChannelMethod{{Method: "alipay", Enabled: true}, {Method: "wxpay", Enabled: true}},
+			}
+			require.NoError(t, model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{}))
+			before, err := model.GetAdtyEpayChannel(channel.Id)
+			require.NoError(t, err)
+			const callback = "test:epay_test_audit_failure"
+			require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+				if (scenario == "intent_failure" && tx.Statement.Table == "audit_intents") || (scenario == "log_outage" && tx.Statement.Table == "audit_logs") {
+					tx.AddError(errors.New("injected channel test audit failure"))
+				}
+			}))
+			t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/adty/admin/epay/channels/"+strconv.Itoa(channel.Id)+"/test", nil)
+			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+			auth.apply(c, "")
+			calls := 0
+			// Replace only the external request. Production still routes every
+			// response through service.CreateAdtyEpayOrder's trust checks.
+			testAdtyEpayChannel(c, func(_ context.Context, _ *model.AdtyEpayChannel, method *model.AdtyEpayChannelMethod, _ service.AdtyEpayCreateRequest) (*service.AdtyEpayCreateResult, error) {
+				calls++
+				if calls == 1 {
+					// This statement would block if a DB transaction held the only
+					// connection while waiting for the external gateway.
+					if scenario == "changed_version" {
+						require.NoError(t, db.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("config_version", 2).Error)
+					} else if scenario == "changed_status" {
+						require.NoError(t, db.Model(&model.AdtyEpayChannel{}).Where("id = ?", channel.Id).Update("status", model.AdtyEpayStatusMaintenance).Error)
+					} else if scenario == "changed_order_mode" {
+						updated, err := model.GetAdtyEpayChannel(channel.Id)
+						require.NoError(t, err)
+						updated.OrderMode = model.AdtyEpayOrderModeSubmit
+						require.NoError(t, model.SaveAdtyEpayChannelWithOptions(updated, model.AdtyEpayChannelSaveOptions{}))
+						require.Equal(t, before.ConfigVersion, updated.ConfigVersion, "order mode is not a payment verification identity")
+					}
+				}
+				if scenario == "no_changes" {
+					return nil, service.ErrInvalidEpaySignature
+				}
+				if method.Method == "alipay" {
+					return nil, errors.New("payment method not supported")
+				}
+				return &service.AdtyEpayCreateResult{Mode: "qrcode", QRCode: "https://payment.example.com/qr"}, nil
+			})
+			require.Equal(t, 2, calls)
+			var response struct {
+				Success bool                 `json:"success"`
+				Data    []adtyEpayTestResult `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+			saved, err := model.GetAdtyEpayChannel(channel.Id)
+			require.NoError(t, err)
+			var intents []model.AuditIntent
+			require.NoError(t, db.Find(&intents).Error)
+			if scenario == "intent_failure" || scenario == "changed_version" || scenario == "changed_status" || scenario == "changed_order_mode" {
+				assert.False(t, response.Success, rec.Body.String())
+				assert.Empty(t, response.Data, "uncommitted disables must not be reported as persisted")
+				assert.Equal(t, before.Methods, saved.Methods)
+				assert.Empty(t, intents)
+				if scenario != "intent_failure" {
+					assert.Contains(t, rec.Body.String(), "Channel configuration changed, please retry")
+				}
+				if scenario == "changed_order_mode" {
+					assert.Equal(t, model.AdtyEpayOrderModeSubmit, saved.OrderMode)
+				}
+				return
+			}
+			require.True(t, response.Success, rec.Body.String())
+			require.Len(t, response.Data, 2)
+			require.Len(t, intents, 1)
+			var event model.AuditLog
+			require.NoError(t, common.UnmarshalJsonStr(intents[0].Payload, &event))
+			assert.Equal(t, "adty.epay_channel.test", event.Action)
+			assert.Equal(t, strconv.Itoa(channel.Id), event.ObjectId)
+			assert.NotContains(t, intents[0].Payload, "tested-channel-secret")
+			var prior, after struct {
+				Methods []model.AdtyEpayChannelMethod `json:"methods"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(event.BeforeValue, &prior))
+			require.NoError(t, common.UnmarshalJsonStr(event.AfterValue, &after))
+			assert.Equal(t, before.Methods, model.AdtyJSONSlice[model.AdtyEpayChannelMethod](prior.Methods))
+			assert.Equal(t, saved.Methods, model.AdtyJSONSlice[model.AdtyEpayChannelMethod](after.Methods))
+			if scenario == "log_outage" {
+				assert.True(t, response.Data[0].Disabled)
+				assert.False(t, saved.Methods[0].Enabled)
+				assert.Equal(t, "qrcode", saved.Methods[1].ReturnType)
+				assert.Zero(t, intents[0].DeliveredAt)
+				assert.Equal(t, "log_store_write_failed", intents[0].LastErrorCategory)
+				require.NoError(t, db.Callback().Create().Remove(callback))
+				require.NoError(t, model.DeliverAuditIntent(context.Background(), event.EventId))
+				require.NoError(t, model.DeliverAuditIntent(context.Background(), event.EventId))
+			} else {
+				assert.False(t, response.Data[0].Disabled)
+				assert.Equal(t, before.Methods, saved.Methods)
+			}
+			var logs []model.AuditLog
+			require.NoError(t, db.Find(&logs).Error)
+			require.Len(t, logs, 1)
+			assert.Equal(t, event.EventId, logs[0].EventId)
+		})
+	}
 }

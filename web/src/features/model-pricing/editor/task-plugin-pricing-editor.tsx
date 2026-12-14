@@ -37,10 +37,6 @@ import {
   splitBillingExprAndRequestRules,
 } from '@/features/pricing/lib/billing-expr'
 import { taskExpressionCompatible } from '@/features/pricing/lib/plugin-pricing'
-import {
-  createDefaultTaskVisualConfig,
-  generateTaskExprFromConfig,
-} from '@/features/pricing/lib/task-expr'
 
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 
@@ -254,10 +250,7 @@ export function TaskPluginPricingEditor(props: TaskPluginPricingEditorProps) {
                   next[key] =
                     usesExpression && modelCompatible
                       ? props.modelExpression
-                      : generateTaskExprFromConfig(
-                          createDefaultTaskVisualConfig(variant.usage_schema),
-                          variant.usage_schema
-                        )
+                      : ''
                   return next
                 })
               }

@@ -29,6 +29,7 @@ import {
   renderQuotaCompat,
   resolveChartHoverStroke,
   type ChartTFunction,
+  availableSeriesLabel,
 } from './shared'
 
 export function processUserChartData(
@@ -86,8 +87,12 @@ export function processUserChartData(
   if (!data || data.length === 0) return emptyResult
 
   const userQuotaTotal = new Map<string, number>()
+  const unnamedUser = availableSeriesLabel(
+    tt('Unknown User'),
+    data.map((row) => row.username)
+  )
   for (const item of data) {
-    const username = item.username || 'unknown'
+    const username = item.username || unnamedUser
     const prev = userQuotaTotal.get(username) || 0
     userQuotaTotal.set(username, prev + (Number(item.quota) || 0))
   }
@@ -118,7 +123,7 @@ export function processUserChartData(
     const ts = Number(item.created_at)
     const timeKey = formatChartTime(ts, timeGranularity)
     timeTimestamps.set(timeKey, Math.min(timeTimestamps.get(timeKey) ?? ts, ts))
-    const user = item.username || 'unknown'
+    const user = item.username || unnamedUser
     if (!topUserSet.has(user)) continue
     let map = timeUserMap.get(timeKey)
     if (!map) {

@@ -297,6 +297,10 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	}
 	quota := op.ReservedQuota
 
+	var billingGroup string
+	if snapshot := op.RequestPriceSnapshot(); snapshot != nil {
+		billingGroup = snapshot.BillingGroup
+	}
 	billingChannelId := task.GetBillingChannelId()
 	other := model.NewLogOther()
 	other.SetAdmin("billing_operation_key", key)
@@ -311,6 +315,7 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
 		LogType:   model.LogTypeRefund,
+		Group:     billingGroup,
 		ChannelId: billingChannelId,
 		ModelName: CovertMjpActionToModelName(task.Action),
 		Quota:     quota,

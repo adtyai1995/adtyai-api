@@ -63,6 +63,7 @@ export function buildSetupPayload(
     username: trimmedUsername,
     password,
     confirmPassword,
+    setup_token: values.setupToken ?? '',
     ...basePayload,
   }
 }

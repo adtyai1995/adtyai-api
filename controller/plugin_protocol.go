@@ -41,7 +41,7 @@ type pluginProtocolBridgeDeps struct {
 	// inside the request, and b64_json responses download each image URL.
 	imagePollInterval time.Duration
 	pollTask          func(context.Context, *model.Task) error
-	downloadImage     func(url string) (mimeType string, base64Data string, err error)
+	downloadImage     func(ctx context.Context, url string) (mimeType string, base64Data string, err error)
 }
 
 // taskPluginImagePollInterval paces the in-request polling of asynchronous
@@ -84,7 +84,7 @@ func defaultPluginProtocolBridgeDeps() pluginProtocolBridgeDeps {
 		resolveTaskPlugin:  resolveTaskPluginForTaskRetrieve,
 		imagePollInterval:  taskPluginImagePollInterval,
 		pollTask:           pollTaskPluginImageTask,
-		downloadImage:      service.GetImageFromUrl,
+		downloadImage:      service.GetImageFromUrlWithContext,
 	}
 }
 
@@ -153,6 +153,24 @@ func resolveTaskPluginForTaskRetrieve(task *model.Task) (*pluginruntime.LoadedPl
 	return plugin, generation, ok
 }
 
+func taskPluginResponsesBackground(c *gin.Context) bool {
+	value, exists := c.Get(pluginruntime.ContextKeyProtocolRequest)
+	request, ok := value.(pluginruntime.ProtocolRequestContext)
+	if !exists || !ok || request.Protocol != "openai_responses" {
+		return false
+	}
+	body, ok := request.Body.(map[string]any)
+	if !ok || body["kind"] != string(pluginruntime.BodyJSON) {
+		return false
+	}
+	requestBody, ok := body["value"].(map[string]any)
+	if !ok {
+		return false
+	}
+	background, _ := requestBody["background"].(bool)
+	return background
+}
+
 func serveTaskPluginProtocol(
 	c *gin.Context,
 	pinned pluginruntime.PinnedEndpoint,
@@ -188,12 +206,7 @@ func serveTaskPluginProtocol(
 		return
 	}
 	if definition, known := pluginruntime.HostProtocol(pinned.Protocol); known && len(definition.DefinedModes()) > 0 && pinned.Plugin != nil {
-		background := false
-		if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-			if requestBody, ok := body["value"].(map[string]any); ok {
-				background, _ = requestBody["background"].(bool)
-			}
-		}
+		background := taskPluginResponsesBackground(c)
 		missing := false
 		if protocolRequest.Stream && !pinned.Plugin.Meta.ProtocolSupports(pinned.Protocol, "stream") {
 			missing = true
@@ -337,19 +350,8 @@ func serveTaskPluginProtocol(
 		createdAt,
 		deps.protocolLimits,
 	)
-	background := false
-	if body, ok := protocolRequest.Body.(map[string]any); ok && body["kind"] == string(pluginruntime.BodyJSON) {
-		if requestBody, ok := body["value"].(map[string]any); ok {
-			background, _ = requestBody["background"].(bool)
-		}
-	}
+	background := outcome.Task.PrivateData.ResponsesBackground
 	if background {
-		outcome.Task.PrivateData.ResponsesBackground = true
-		if outcome.Task.ID != 0 {
-			if err := model.TaskWithoutBillingResolution(model.DB.Model(outcome.Task)).Update("private_data", outcome.Task.PrivateData).Error; err != nil {
-				logger.LogError(c, common.LogText("persist task background flag failed: %s", err.Error()))
-			}
-		}
 		machine.SetBackground(true)
 		if !protocolRequest.Stream {
 			logger.LogDebug(

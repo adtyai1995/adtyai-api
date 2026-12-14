@@ -14,6 +14,13 @@ import {
   listRepoFiles,
   slugifyHeading,
 } from './doc-refs.mjs'
+import {
+  extractBlock,
+  placeholderSignature,
+  readStringExpr,
+  readStringOrTernaryExpr,
+  stripComments,
+} from '../../web/scripts/adty/i18n-check-lib.mjs'
 import { isLikelyUntranslated } from '../../web/scripts/sync-i18n.mjs'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
@@ -76,6 +83,70 @@ test('i18n-check / sync-i18n isLikelyUntranslated catches English prose and pres
     isLikelyUntranslated({ locale: 'zh', baseValue: 'USD', value: 'USD' }),
     false
   )
+})
+
+test('i18n-check stripComments drops comments but keeps strings and line numbers', () => {
+  assert.equal(stripComments('a // note\nb'), 'a \nb')
+  // A block comment disappears but its line breaks stay, so later line numbers hold.
+  assert.equal(stripComments('a /* x\ny */ b'), 'a \n b')
+  // Comment markers inside a string are text, not comments.
+  assert.equal(stripComments("const u = 'http://x' // tail"), "const u = 'http://x' ")
+  assert.equal(stripComments('t("a/*b*/c")'), 't("a/*b*/c")')
+  // In a Go raw string a backslash does not escape the closing backtick.
+  const goSource = 'a := `x\\` // c\nb'
+  assert.equal(stripComments(goSource, true), 'a := `x\\` \nb')
+  // In JavaScript it does, so the string runs on and nothing after it is a comment.
+  assert.equal(stripComments(goSource, false), goSource)
+})
+
+test('i18n-check readStringExpr reads literals and concatenations and refuses everything else', () => {
+  assert.equal(readStringExpr('   \'x\',', 0)?.value, 'x')
+  assert.equal(readStringExpr("'Hello' + \" world\")", 0)?.value, 'Hello world')
+  assert.equal(readStringExpr("'x'", 0)?.value, 'x')
+  assert.equal(readStringExpr("'it\\'s',", 0)?.value, "it's")
+  assert.equal(readStringExpr("'a\\nb'\n", 0)?.value, 'a\nb')
+  assert.equal(readStringExpr("'\\u00e9'", 0)?.value, 'é')
+  assert.equal(readStringExpr("'\\u{1F600}'", 0)?.value, '😀')
+  // Not a plain string: a variable operand, another operator, an interpolation.
+  assert.equal(readStringExpr("'a' + name)", 0), null)
+  assert.equal(readStringExpr("'a' || 'b')", 0), null)
+  assert.equal(readStringExpr('`a${b}`', 0), null)
+  assert.equal(readStringExpr('name', 0), null)
+  assert.equal(readStringExpr("'unterminated", 0), null)
+})
+
+test('i18n-check readStringOrTernaryExpr returns every literal a conditional can produce', () => {
+  assert.deepEqual(readStringOrTernaryExpr("'A')", 0), ['A'])
+  assert.deepEqual(readStringOrTernaryExpr("cond ? 'A' : 'B')", 0), ['A', 'B'])
+  assert.deepEqual(readStringOrTernaryExpr("a ? 'A' : b ? 'B' : 'C')", 0), ['A', 'B', 'C'])
+  assert.deepEqual(readStringOrTernaryExpr("a?.b ? 'A' : 'B')", 0), ['A', 'B'])
+  // A branch that is not a literal makes the whole expression unreadable.
+  assert.deepEqual(readStringOrTernaryExpr("cond ? x : 'B')", 0), [])
+  assert.deepEqual(readStringOrTernaryExpr("cond ? 'A' : y)", 0), [])
+  assert.deepEqual(readStringOrTernaryExpr("a ?? 'x')", 0), [])
+  assert.deepEqual(readStringOrTernaryExpr('value)', 0), [])
+})
+
+test('i18n-check extractBlock returns the balanced braces after a marker', () => {
+  assert.equal(
+    extractBlock("const M = { a: '}', b: { c: 1 } }; after", 'const M'),
+    "{ a: '}', b: { c: 1 } }"
+  )
+  assert.equal(extractBlock("const M = { a: 'x\\'}' } tail", 'const M'), "{ a: 'x\\'}' }")
+  assert.equal(extractBlock('const M = { a: 1', 'const M'), '{ a: 1')
+  assert.equal(extractBlock('const M = 1', 'const M'), '')
+  assert.equal(extractBlock('const N = { a: 1 }', 'const M'), '')
+})
+
+test('i18n-check placeholderSignature compares placeholder sets regardless of order', () => {
+  assert.equal(placeholderSignature('{{b}} and {{a}}'), '{{a}}|{{b}}')
+  assert.equal(placeholderSignature('{{b}} and {{a}}'), placeholderSignature('先 {{a}} 再 {{b}}'))
+  assert.equal(placeholderSignature('no placeholders'), '')
+  assert.equal(placeholderSignature('{single} brace'), '')
+  // A dropped, added or repeated placeholder changes the signature.
+  assert.notEqual(placeholderSignature('{{a}} {{b}}'), placeholderSignature('{{a}}'))
+  assert.notEqual(placeholderSignature('{{a}} {{a}}'), placeholderSignature('{{a}}'))
+  assert.notEqual(placeholderSignature('{{a}}'), placeholderSignature('{{ a }}'))
 })
 
 test('go-test-packages.sh enumerates root module packages and excludes relaykit/web/docs-site', { skip: !hasBash }, () => {

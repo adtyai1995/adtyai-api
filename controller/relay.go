@@ -190,17 +190,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	retryParam := &service.RetryParam{
-		Ctx:         c,
-		TokenGroup:  relayInfo.TokenGroup,
-		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
-		Retry:       common.GetPointer(0),
+		Ctx:              c,
+		TokenGroup:       relayInfo.TokenGroup,
+		ModelName:        relayInfo.OriginModelName,
+		RequestPath:      c.Request.URL.Path,
+		Retry:            common.GetPointer(0),
+		UseCostRetryPlan: true,
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
-	retryTimes := common.GetRetryTimes()
-	for attempt := 0; retryParam.GetRetry() <= retryTimes; retryParam.IncreaseRetry() {
+	for attempt := 0; ; retryParam.IncreaseRetry() {
 		if attempt > 0 && keepAliveEnabled {
 			if stop := helper.StartStreamKeepAlive(c, keepAliveInterval); stop != nil {
 				stopKeepAlives = append(stopKeepAlives, stop)
@@ -213,6 +213,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
+			if channel != nil {
+				if relayInfo.LastError == nil || !types.IsChannelError(channelErr) {
+					relayInfo.LastError = channelErr
+				}
+				retry := service.RetryAfterChannelSetupFailure(c, channel, channelErr, retryParam)
+				processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), channelErr, relayInfo)
+				if retry {
+					continue
+				}
+				newAPIError = relayInfo.LastError
+				break
+			}
 			if attempt > 1 && relayInfo.LastError != nil && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
 				service.RequestPolicy(c).AddEvent(service.PolicyEvent{
 					Status:    relayInfo.LastError.StatusCode,
@@ -273,7 +285,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if relayInfo.SendResponseCount > 0 || helper.HasWrittenStreamPayload(c) {
 			decision = service.PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
 		} else {
-			decision = service.DecideRelayRetry(c, newAPIError, retryTimes-retryParam.GetRetry())
+			decision = service.DecideRelayRetry(c, newAPIError, retryParam.HasAvailableChannelRetry())
 		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
@@ -371,7 +383,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
 	if newAPIError != nil {
-		return nil, newAPIError
+		return channel, newAPIError
 	}
 	return channel, nil
 }
@@ -581,15 +593,17 @@ func executeTaskSubmissionWith(
 	}
 
 	retryParam := &service.RetryParam{
-		Ctx:         c,
-		TokenGroup:  relayInfo.TokenGroup,
-		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
-		Retry:       common.GetPointer(0),
+		Ctx:              c,
+		TokenGroup:       relayInfo.TokenGroup,
+		ModelName:        relayInfo.OriginModelName,
+		RequestPath:      c.Request.URL.Path,
+		Retry:            common.GetPointer(0),
+		UseCostRetryPlan: true,
+		RetryRounds:      1,
 	}
 
-	retryTimes := common.GetRetryTimes()
-	for ; retryParam.GetRetry() <= retryTimes; retryParam.IncreaseRetry() {
+	retriesRemaining := common.GetRetryTimes()
+	for ; ; retryParam.IncreaseRetry() {
 		stage = "select_channel"
 		if requestErr := c.Request.Context().Err(); requestErr != nil {
 			diagnostics.cancelled("before_attempt", retryParam.GetRetry()+1)
@@ -612,6 +626,21 @@ func executeTaskSubmissionWith(
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
+				if channel != nil {
+					retry := service.RetryAfterChannelSetupFailure(c, channel, channelErr, retryParam)
+					processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), channelErr, relayInfo)
+					if taskErr == nil || !types.IsChannelError(channelErr) {
+						err := channelErr.Err
+						if err == nil {
+							err = errors.New(channelErr.Error())
+						}
+						taskErr = service.TaskErrorWrapper(err, string(channelErr.GetErrorCode()), channelErr.StatusCode, common.UpstreamAddresses(c)...)
+					}
+					if retry {
+						continue
+					}
+					break
+				}
 				if retryParam.GetRetry() > 0 && taskErr != nil && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
 					service.RequestPolicy(c).AddEvent(service.PolicyEvent{
 						Status:    taskErr.StatusCode,
@@ -672,7 +701,7 @@ func executeTaskSubmissionWith(
 			service.MarkChannelFailedForRequest(c, channel.Id)
 			service.RecordChannelFailureCooldown(c, channel.Id, taskAPIError)
 		}
-		decision := decideTaskRetry(c, taskErr, retryTimes-retryParam.GetRetry())
+		decision := decideTaskRetry(c, taskErr, retriesRemaining)
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
 		if !taskErr.LocalError {
 			processChannelError(c,
@@ -687,6 +716,7 @@ func executeTaskSubmissionWith(
 		if !willRetry {
 			break
 		}
+		retriesRemaining--
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -733,6 +763,8 @@ func executeTaskSubmissionWith(
 
 	stage = "insert"
 	task := initTaskFromRelayInfo(result.Platform, relayInfo)
+	task.PrivateData.UpstreamAddresses = common.PrivateUpstreamAddresses(append(common.UpstreamAddresses(c), relayInfo.ChannelBaseUrl)...)
+	task.PrivateData.ResponsesBackground = taskPluginResponsesBackground(c)
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
@@ -757,6 +789,9 @@ func executeTaskSubmissionWith(
 	if immediate := result.Immediate; immediate != nil {
 		task.Status = model.TaskStatus(immediate.Status)
 		task.Progress = immediate.Progress
+		if immediate.Status == model.TaskStatusSuccess {
+			task.PrivateData.BillingReviewReason = strings.TrimSpace(immediate.UsageExtractError)
+		}
 		if immediate.Status == model.TaskStatusSuccess || immediate.Status == model.TaskStatusFailure {
 			task.FinishTime = time.Now().Unix()
 		}
@@ -924,6 +959,8 @@ func holdAmbiguousTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInf
 		}
 	}
 	task := initTaskFromRelayInfo(platform, relayInfo)
+	task.PrivateData.UpstreamAddresses = common.PrivateUpstreamAddresses(append(common.UpstreamAddresses(c), relayInfo.ChannelBaseUrl)...)
+	task.PrivateData.ResponsesBackground = taskPluginResponsesBackground(c)
 	task.Status = model.TaskStatusSubmitted
 	task.BillingPending = true
 	reason := "ambiguous_upstream_submit"

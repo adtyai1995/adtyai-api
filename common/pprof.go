@@ -97,7 +97,7 @@ func monitorCPUOnceWithContext(ctx context.Context) {
 		monitorSleepContext(ctx, monitorIdleSleep)
 		return
 	}
-	filePath := filepath.Join(pprofDir, fmt.Sprintf("cpu-%s.pprof", time.Now().Format("20060102150405")))
+	filePath := filepath.Join(pprofDir, fmt.Sprintf("cpu-%s.pprof", time.Now().In(BusinessLocation).Format("20060102150405")))
 	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
 	if err != nil {
 		SysLog(LogText("failed to create the pprof file: %s", err.Error()))

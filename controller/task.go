@@ -51,16 +51,12 @@ func GetTask(c *gin.Context) {
 	if createdAt == 0 {
 		createdAt = task.SubmitTime
 	}
-	failReason := task.FailReason
-	if task.Status == model.TaskStatusSuccess {
-		failReason = ""
-	}
 	c.JSON(http.StatusOK, gin.H{
 		"task_id":     task.TaskID,
 		"platform":    task.Platform,
 		"status":      task.Status,
 		"progress":    task.Progress,
-		"fail_reason": failReason,
+		"fail_reason": task.PublicFailReason(),
 		"created_at":  createdAt,
 		"finished_at": task.FinishTime,
 	})
@@ -504,6 +500,12 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 			}
 		}
 		item := relay.TaskModel2Dto(task)
+		item.FailReason = task.PublicFailReason()
+		if task.Status != model.TaskStatusSuccess {
+			// Historical video URLs share the fail_reason column, but only
+			// successful tasks may expose a result URL.
+			item.ResultURL = ""
+		}
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {

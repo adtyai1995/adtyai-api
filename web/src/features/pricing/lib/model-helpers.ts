@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { formatGroupRatio } from '@/lib/group-quote'
+
 import { EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPE_VALUES } from '../constants'
 import type { PricingModel, PricingUsableGroupValue } from '../types'
 
@@ -31,8 +33,7 @@ export function formatEffectiveGroupRatio(
   ratio: number | null | undefined
 ): string | undefined {
   if (ratio == null || !Number.isFinite(ratio)) return undefined
-  const clean = Number(ratio.toFixed(6))
-  return `x${clean}`
+  return `x${formatGroupRatio(ratio)}`
 }
 
 /**
@@ -42,8 +43,7 @@ export function formatGroupRatioMultiplier(
   ratio: number | null | undefined
 ): string {
   if (ratio == null || !Number.isFinite(ratio)) return '1x'
-  const clean = Number(ratio.toFixed(6))
-  return `${clean}x`
+  return `${formatGroupRatio(ratio)}x`
 }
 
 /**

@@ -363,6 +363,7 @@ export function testHelpers(ctx) {
     unsafeCheck: p.isUnsafeObjectKey("__proto__") && p.isUnsafeObjectKey("constructor") && !p.isUnsafeObjectKey("prompt"),
   };
 }
+
 `)
 	loaded, err := CompilePlugin(src, Options{Key: "helpertest"})
 	require.NoError(t, err)
@@ -503,4 +504,39 @@ export function signBoth() {
 	pascalAuth, _ := m["pascal"].(string)
 	assert.Contains(t, camelAuth, "HMAC-SHA256 Credential=ak-test/")
 	assert.Equal(t, pascalAuth, camelAuth, "camelCase and PascalCase inputs must produce identical V4 signatures")
+}
+
+func TestProtocolVideoProgressCanBeEncodedAsHostJSON(t *testing.T) {
+	loaded, err := CompilePlugin(minimalPluginSource("video-progress", `
+export function renderVideo(task) {
+  return utils.protocol.renderVideoFinal(task, {model:"m1"});
+}
+`), Options{Key: "video-progress"})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, raw string
+		want      int
+	}{
+		{"invalid", "not-a-progress", 0},
+		{"infinity", "Infinity", 0},
+		{"fractional", "12.5%", 0},
+		{"misplaced percent", "%75", 0},
+		{"empty", "", 0},
+		{"ordinary", "75%", 75},
+		{"completed", "100%", 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var video struct {
+				ID       string `json:"id"`
+				Progress int    `json:"progress"`
+			}
+			err := loaded.Engine.CallInto(t.Context(), &video, "renderVideo", map[string]any{
+				"task_id": "public-video", "status": "IN_PROGRESS", "progress": tc.raw,
+				"created_at": 100,
+			})
+			require.NoError(t, err, "video retrieval must remain JSON-encodable for a stored progress value")
+			assert.Equal(t, "public-video", video.ID)
+			assert.Equal(t, tc.want, video.Progress)
+		})
+	}
 }

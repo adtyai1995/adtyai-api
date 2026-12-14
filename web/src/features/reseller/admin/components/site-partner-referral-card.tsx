@@ -212,6 +212,8 @@ export function SitePartnerReferralCard(props: {
     props.site.status !== 'closed' &&
     props.site.status !== 'deleting'
   const canStopReferral = props.isRoot && hasReferrer && !isStopped
+  const retainedBasis = props.site.referrer_inheritance_basis
+  const canResetRate = Boolean(props.site.referrer_rate || retainedBasis)
 
   const earningsQuery = useAuthQuery({
     queryKey: siteAdminKeys.list('partner-earnings', {
@@ -327,7 +329,7 @@ export function SitePartnerReferralCard(props: {
       if (!updated) return
       setRateValue('')
       setRateReason('')
-      toast.success(t('Partner referral rate reset to platform default'))
+      toast.success(t('Partner referral rate now follows the current policy'))
       void queryClient.invalidateQueries({
         queryKey: siteAdminKeys.site(props.site.id),
       })
@@ -496,6 +498,15 @@ export function SitePartnerReferralCard(props: {
               <Badge variant='secondary' className='text-[11px]'>
                 {commissionRateSourceLabel}
               </Badge>
+            )}
+            {hasReferrer && retainedBasis && (
+              <span className='text-muted-foreground text-xs'>
+                {retainedBasis.source === 'tier'
+                  ? t('Retained level: {{code}}', {
+                      code: retainedBasis.tier_code || '—',
+                    })
+                  : t('Retained global default')}
+              </span>
             )}
           </dd>
         </div>
@@ -685,20 +696,19 @@ export function SitePartnerReferralCard(props: {
               >
                 {t('Update Rate')}
               </Button>
-              {props.site.referrer_rate != null &&
-                props.site.referrer_rate !== '' && (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    disabled={
-                      rateMutation.isPending || clearRateMutation.isPending
-                    }
-                    onClick={() => clearRateMutation.mutate()}
-                  >
-                    {t('Reset to default')}
-                  </Button>
-                )}
+              {canResetRate && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={
+                    rateMutation.isPending || clearRateMutation.isPending
+                  }
+                  onClick={() => clearRateMutation.mutate()}
+                >
+                  {t('Follow current policy')}
+                </Button>
+              )}
             </form>
           )}
 

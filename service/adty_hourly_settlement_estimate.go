@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type ReferralHourEstimate struct {
@@ -44,22 +46,30 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int, now time.Time) (A
 		return est, err
 	}
 	hourStart := now.Truncate(time.Hour).Unix()
+	delivery, err := billingDeliveryTimeTx(model.DB, "e.created_at * 1000000")
+	if err != nil {
+		return est, err
+	}
 	const batchSize = 500
 	lastOpKey := ""
 	for {
-		q := model.DB.Where("site_id = ? AND projected = ? AND (review_status <> ? OR review_status IS NULL) AND operation_key > ?",
+		q := model.DB.Table("adty_site_earning_events AS e").Where("site_id = ? AND projected = ? AND (review_status <> ? OR review_status IS NULL) AND operation_key > ?",
 			siteID, false, model.AdtyEarningNeedsReview, lastOpKey)
 		if ownerID > 0 {
 			q = q.Scopes(model.AdtyFinancialOwnerScope(siteID, ownerID))
 		}
-		var events []model.AdtySiteEarningEvent
-		if err := q.Order("operation_key ASC").Limit(batchSize).Find(&events).Error; err != nil {
+		var rows []adtyEarningDeliveryRow
+		if err := q.Select("e.*, ? AS delivery_at", delivery).Order("operation_key ASC").Limit(batchSize).Find(&rows).Error; err != nil {
 			return est, err
 		}
-		if len(events) == 0 {
+		if len(rows) == 0 {
 			break
 		}
-		lastOpKey = events[len(events)-1].OperationKey
+		lastOpKey = rows[len(rows)-1].OperationKey
+		events, err := adtyDeliveredEstimateEvents(model.DB, rows)
+		if err != nil {
+			return est, err
+		}
 		opsByKey, err := adtyBatchLoadBillingOpsTx(model.DB, events)
 		if err != nil {
 			return est, err
@@ -75,7 +85,7 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int, now time.Time) (A
 			if err != nil {
 				return est, err
 			}
-			if ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+			if !model.AdtyEarningIsSkipped(ev.ReviewStatus) {
 				est.allPendingEarningUSD = est.allPendingEarningUSD.Add(earning)
 			}
 			if ev.CreatedAt < hourStart || ev.CreatedAt >= hourStart+3600 {
@@ -83,11 +93,11 @@ func getAdtySiteCurrentHourEstimateScoped(siteID, ownerID int, now time.Time) (A
 			}
 			est.PendingRevenueUSD = est.PendingRevenueUSD.Add(revenue)
 			est.PendingPlatformUSD = est.PendingPlatformUSD.Add(platform)
-			if ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+			if !model.AdtyEarningIsSkipped(ev.ReviewStatus) {
 				est.PendingEarningUSD = est.PendingEarningUSD.Add(earning)
 			}
 		}
-		if len(events) < batchSize {
+		if len(rows) < batchSize {
 			break
 		}
 	}
@@ -153,7 +163,7 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 	}
 
 	var referredSites []model.AdtySite
-	if err := model.DB.Select("id", "tier_code", "referrer_rate", "referrer_bound_at", "referrer_stopped_at").
+	if err := model.DB.Select("id", "tier_code", "referrer_rate", "referrer_inheritance_basis", "referrer_bound_at", "referrer_stopped_at").
 		Where("referrer_site_id = ? AND id <> ?", referrerSiteID, referrerSiteID).
 		Find(&referredSites).Error; err != nil {
 		return decimal.Zero, bySite, err
@@ -164,6 +174,10 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 
 	total := decimal.Zero
 	usedOwn := decimal.Zero
+	delivery, err := billingDeliveryTimeTx(model.DB, "e.created_at * 1000000")
+	if err != nil {
+		return decimal.Zero, bySite, err
+	}
 	for i := range referredSites {
 		child := referredSites[i]
 		liveRatePercent, _, rateErr := resolveAdtyPartnerRatePercentTx(model.DB, &child)
@@ -178,16 +192,20 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 		const batchSize = 500
 		lastOpKey := ""
 		for {
-			q := model.DB.Where("site_id = ? AND projected = ? AND (review_status IS NULL OR review_status NOT IN ?) AND operation_key > ?",
-				child.Id, false, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped}, lastOpKey)
-			var events []model.AdtySiteEarningEvent
-			if err := q.Order("operation_key ASC").Limit(batchSize).Find(&events).Error; err != nil {
+			q := model.DB.Table("adty_site_earning_events AS e").Where("site_id = ? AND projected = ? AND (review_status IS NULL OR review_status NOT IN ?) AND operation_key > ?",
+				child.Id, false, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}, lastOpKey)
+			var rows []adtyEarningDeliveryRow
+			if err := q.Select("e.*, ? AS delivery_at", delivery).Order("operation_key ASC").Limit(batchSize).Find(&rows).Error; err != nil {
 				return decimal.Zero, bySite, err
 			}
-			if len(events) == 0 {
+			if len(rows) == 0 {
 				break
 			}
-			lastOpKey = events[len(events)-1].OperationKey
+			lastOpKey = rows[len(rows)-1].OperationKey
+			events, err := adtyDeliveredEstimateEvents(model.DB, rows)
+			if err != nil {
+				return decimal.Zero, bySite, err
+			}
 			opsByKey, err := adtyBatchLoadBillingOpsTx(model.DB, events)
 			if err != nil {
 				return decimal.Zero, bySite, err
@@ -224,7 +242,7 @@ func GetAdtySitePartnerPendingHourUSD(referrerSiteID int) (decimal.Decimal, map[
 				}
 				supplyBySlot[slot] = supplyBySlot[slot].Add(eligible)
 			}
-			if len(events) < batchSize {
+			if len(rows) < batchSize {
 				break
 			}
 		}
@@ -403,6 +421,21 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 	if err != nil || !hasTable {
 		return decimal.Zero, err
 	}
+	active, amount, err := estimateFundedSiteInvite(siteID, inviterID)
+	if active || err != nil {
+		return amount, err
+	}
+	legacyAmount, legacyErr := estimateLegacySiteInvite(siteID, inviterID)
+	// The legacy internals own a separate read snapshot. If the irreversible
+	// cutover happened during that read, do not return a live-rate estimate
+	// that may include newly accepted, unfunded requests.
+	if active, amount, err := estimateFundedSiteInvite(siteID, inviterID); active || err != nil {
+		return amount, err
+	}
+	return legacyAmount, legacyErr
+}
+
+func estimateLegacySiteInvite(siteID, inviterID int) (decimal.Decimal, error) {
 	siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(model.DB, siteID)
 	if rateErr != nil {
 		return decimal.Zero, rateErr
@@ -454,4 +487,187 @@ func GetAdtySiteInvitePendingHourUSD(siteID, inviterID int) (decimal.Decimal, er
 		return decimal.Zero, nil
 	}
 	return pendingReferralCommission(siteID, inviterID, inviterID, inviteeIDs, rate)
+}
+
+func estimateFundedSiteInvite(siteID, inviterID int) (active bool, amount decimal.Decimal, err error) {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		var site model.AdtySite
+		if err := tx.Select("id", "invite_funding_started_at_us").Where("id = ?", siteID).Limit(1).Find(&site).Error; err != nil {
+			return err
+		}
+		hasCapturedTerms := site.InviteFundingStartedAtUS > 0
+		if !hasCapturedTerms {
+			var err error
+			hasCapturedTerms, err = hasPendingLegacySiteInviteTermsTx(tx, &site, inviterID)
+			if err != nil {
+				return err
+			}
+		}
+		if !hasCapturedTerms {
+			return nil
+		}
+		active = true
+		var err error
+		amount, err = estimateFundedSiteInviteTx(tx, &site, inviterID)
+		return err
+	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	return active, amount, err
+}
+
+func hasPendingLegacySiteInviteTermsTx(tx *gorm.DB, site *model.AdtySite, inviterID int) (bool, error) {
+	hasBillingTable, err := model.AdtyTableExists(tx, &model.BillingOperation{})
+	if err != nil || !hasBillingTable {
+		return false, err
+	}
+	delivery, err := referralDeliveryTimeTx(tx)
+	if err != nil {
+		return false, err
+	}
+	bindings := tx.Model(&model.ReferralBinding{}).Select("invitee_user_id").
+		Where("site_id = ? AND inviter_user_id = ? AND invitee_user_id <> ?", site.Id, inviterID, inviterID)
+	const batchSize = 500
+	lastOperationKey := ""
+	for {
+		var events []deliveredReferralEvent
+		// The delivery expression is selected as an alias; repeat it as a bound
+		// SQL expression because PostgreSQL does not allow SELECT aliases in WHERE.
+		query := tx.Table("adty_operating_principal_events AS e").
+			Select("e.*, ? AS delivery_at", delivery).
+			Where("e.event_type = ? AND e.site_id = ? AND e.settled = ? AND e.direction <> ? AND e.operation_key > ?",
+				model.AdtyPrincipalEventTypeConsume, site.Id, false, "refund", lastOperationKey).
+			Where("(?) <> 0", delivery).
+			Where("e.user_id IN (?)", bindings).
+			Order("e.operation_key ASC").Limit(batchSize)
+		if err := query.Find(&events).Error; err != nil {
+			return false, err
+		}
+		if len(events) == 0 {
+			return false, nil
+		}
+		lastOperationKey = events[len(events)-1].OperationKey
+		ops, err := siteInviteFundingOperationsTx(tx, site.Id, events[0].UserId, events)
+		if err != nil {
+			return false, err
+		}
+		for _, event := range events {
+			operation := ops[event.OperationKey]
+			if root, ok := ops[operation.EarningRootKey]; ok {
+				operation = root
+			}
+			snapshot := operation.SiteInviteFunding.Data
+			if snapshot != nil && snapshot.Version == model.SiteInviteFundingLegacy &&
+				snapshot.TermsCaptured && snapshot.InviterID == inviterID {
+				return true, nil
+			}
+		}
+		if len(events) < batchSize {
+			return false, nil
+		}
+	}
+}
+
+func estimateFundedSiteInviteTx(tx *gorm.DB, site *model.AdtySite, inviterID int) (decimal.Decimal, error) {
+	delivery, err := referralDeliveryTimeTx(tx)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	bindings := tx.Model(&model.ReferralBinding{}).Select("invitee_user_id").
+		Where("site_id = ? AND inviter_user_id = ? AND invitee_user_id <> ?", site.Id, inviterID, inviterID)
+	principal := tx.Table("adty_operating_principal_events AS e").Select("e.*, ? AS delivery_at", delivery).
+		Where("e.event_type = ? AND e.site_id = ? AND e.settled = ?", model.AdtyPrincipalEventTypeConsume, site.Id, false).
+		Where("e.user_id IN (?)", bindings)
+	var rows []deliveredReferralEvent
+	if err := tx.Table("(?) AS p", principal).Where("p.delivery_at <> 0").Order("p.id").Find(&rows).Error; err != nil {
+		return decimal.Zero, err
+	}
+	byUser := make(map[int][]deliveredReferralEvent)
+	for _, row := range rows {
+		if row.DeliveryAt < 0 {
+			if row.Direction != "refund" {
+				continue
+			}
+			posted, err := failedTaskRefundHasPosting(tx, row.AdtyOperatingPrincipalEvent)
+			if err != nil {
+				return decimal.Zero, err
+			}
+			if !posted {
+				continue
+			}
+		}
+		byUser[row.UserId] = append(byUser[row.UserId], row)
+	}
+	var total decimal.Decimal
+	for inviteeID, delivered := range byUser {
+		increment, err := estimateFundedSiteInviteeTx(tx, site, inviterID, inviteeID, delivered)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		total = total.Add(increment)
+	}
+	if total.IsPositive() {
+		debt, err := adtySiteInvitePendingNegativeTx(tx, site.Id, inviterID, false)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		total = total.Sub(debt)
+	}
+	return decimal.Max(decimal.Zero, total.Round(8)), nil
+}
+
+func estimateFundedSiteInviteeTx(tx *gorm.DB, site *model.AdtySite, inviterID, inviteeID int, delivered []deliveredReferralEvent) (decimal.Decimal, error) {
+	legacy, decisions, err := splitSiteInviteFundingTx(tx, site, inviteeID, delivered)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	for _, row := range legacy {
+		if row.Direction != "refund" {
+			// Do not reprice a pre-cutover spend with a new policy.
+			return decimal.Zero, fmt.Errorf("%w: pre-cutover site invite spend %d", errReferralRefundNeedsReview, row.Id)
+		}
+	}
+	clocks := make(map[int64]int64, len(delivered))
+	events := make([]model.AdtyOperatingPrincipalEvent, 0, len(delivered))
+	for _, row := range delivered {
+		clocks[row.Id] = absReferralDeliveryClock(row.DeliveryAt)
+		events = append(events, row.AdtyOperatingPrincipalEvent)
+	}
+	batches, err := allocateReferralBatchesTx(tx, events, referralEstimateBases{}.reverse)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	type rateHour struct {
+		hour int64
+		rate string
+	}
+	const hourMicros = int64(time.Hour / time.Microsecond)
+	base := make(map[rateHour]decimal.Decimal)
+	fractions := make(map[rateHour]decimal.Decimal)
+	for _, group := range batches.timeline {
+		if len(group.refunds.ids) > 0 {
+			return decimal.Zero, fmt.Errorf("%w: refund without an original site invite charge", errReferralRefundNeedsReview)
+		}
+		for _, spend := range group.spends {
+			decision := decisions[spend.OperationKey]
+			if (!decision.funded && !decision.legacyEntitlement) || !decision.eligible {
+				continue
+			}
+			snapshot := decision.operation.SiteInviteFunding.Data
+			if snapshot.InviterID != inviterID {
+				continue
+			}
+			key := rateHour{hour: clocks[spend.Id] / hourMicros, rate: snapshot.Rate.String()}
+			base[key] = base[key].Add(spend.AmountUSD)
+			fractions[key] = snapshot.Rate
+		}
+	}
+	var amount decimal.Decimal
+	for key, total := range base {
+		increment, err := estimateReferralChargeIncrementTx(tx, site.Id, inviterID, inviteeID, key.hour*hourMicros, total, fractions[key])
+		if err != nil {
+			return decimal.Zero, err
+		}
+		amount = amount.Add(increment)
+	}
+	refunds, err := estimatePostedReferralRefundTx(tx, site.Id, inviterID, inviterID, inviteeID, batches, decimal.Zero, clocks)
+	return amount.Sub(refunds), err
 }

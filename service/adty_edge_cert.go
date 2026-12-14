@@ -375,7 +375,7 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 		inactiveManaged := make(map[string]bool)
 		for _, cert := range managedCerts {
 			key := strings.ToLower(strings.TrimSpace(cert.CertName))
-			if activeCertSet[key] {
+			if activeCertSet[key] || inactiveManaged[key] {
 				continue
 			}
 			inactiveManaged[key] = true
@@ -388,7 +388,7 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 			if nowUnix-since < graceSecs {
 				continue
 			}
-			if err := tx.Delete(&model.AdtyEdgeCert{}, cert.Id).Error; err != nil {
+			if err := tx.Where("cert_name = ? AND kind IN ?", cert.CertName, []string{model.AdtyEdgeCertKindWildcard, model.AdtyEdgeCertKindMain}).Delete(&model.AdtyEdgeCert{}).Error; err != nil {
 				return err
 			}
 			delete(staleSince, key)
@@ -440,7 +440,7 @@ func adtyEnsureEdgeCertRows(ctx context.Context, cfg *adty_setting.ResellerSetti
 
 func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID int, aliasFQDN, env string) error {
 	var existing model.AdtyEdgeCert
-	res := model.DB.WithContext(ctx).Where("cert_name = ?", certName).Limit(1).Find(&existing)
+	res := model.DB.WithContext(ctx).Where("cert_name = ? AND environment = ?", certName, env).Limit(1).Find(&existing)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -455,12 +455,12 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 			NextRunAt:   0,
 		}
 		if err := model.DB.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "cert_name"}},
+			Columns:   []clause.Column{{Name: "cert_name"}, {Name: "environment"}},
 			DoNothing: true,
 		}).Create(&row).Error; err != nil {
 			return err
 		}
-		if domainID > 0 {
+		if domainID > 0 && env == adtyEdgeACMEEnvironment(resellerSetting()) {
 			q := model.DB.WithContext(ctx).Model(&model.AdtySiteDomain{}).
 				Where("id = ? AND status <> ? AND edge_cert_status = ?", domainID, model.AdtySiteDomainRemoved, "")
 			if kind == model.AdtyEdgeCertKindCustom {
@@ -476,10 +476,6 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 	}
 	updates := map[string]any{}
 	needsReissue := false
-	existingEnv := strings.TrimSpace(existing.Environment)
-	if existingEnv == "" {
-		existingEnv = model.AdtyEdgeACMEEnvProduction
-	}
 	if existing.AliasFQDN != aliasFQDN {
 		updates["alias_fqdn"] = aliasFQDN
 		updates["next_run_at"] = 0
@@ -499,12 +495,6 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 	if existing.DomainId != domainID {
 		updates["domain_id"] = domainID
 		needsReissue = true
-	}
-	if existing.Environment != env {
-		updates["environment"] = env
-		if existingEnv != env {
-			needsReissue = true
-		}
 	}
 	nowUnix := time.Now().Unix()
 	if existing.LeaseToken != "" && existing.LeaseUntil > nowUnix {
@@ -544,9 +534,10 @@ func adtyUpsertEdgeCertRow(ctx context.Context, certName, kind string, domainID 
 	if domainID > 0 {
 		if updatedRow || existing.Status == model.AdtyEdgeCertStatusReady {
 			adtySyncDomainEdgeCertColumns(ctx, &model.AdtyEdgeCert{
-				Kind:      kind,
-				DomainId:  domainID,
-				AliasFQDN: aliasFQDN,
+				Environment: env,
+				Kind:        kind,
+				DomainId:    domainID,
+				AliasFQDN:   aliasFQDN,
 			}, existing.Status, existing.LastError, existing.NotAfter)
 		}
 	}
@@ -592,7 +583,7 @@ func adtyEdgeAliasFirstLabel(fqdn string) string {
 }
 
 func adtySyncDomainEdgeCertColumns(ctx context.Context, cert *model.AdtyEdgeCert, status, lastError string, notAfter int64) {
-	if cert == nil || cert.DomainId <= 0 {
+	if cert == nil || cert.DomainId <= 0 || cert.Environment != adtyEdgeACMEEnvironment(resellerSetting()) {
 		return
 	}
 	q := model.DB.WithContext(ctx).Model(&model.AdtySiteDomain{}).
@@ -609,6 +600,69 @@ func adtySyncDomainEdgeCertColumns(ctx context.Context, cert *model.AdtyEdgeCert
 		"edge_cert_error":     lastError,
 		"edge_cert_not_after": notAfter,
 	}).Error
+}
+
+// ProjectAdtyDomainEdgeCertificates replaces the legacy environmentless cache
+// with a batch lookup of the currently selected certificate environment.
+// A different binding or missing target record is never ready.
+func ProjectAdtyDomainEdgeCertificates(ctx context.Context, domains []model.AdtySiteDomain) error {
+	cfg := resellerSetting()
+	names := make([]string, 0, len(domains))
+	nameFor := func(domain model.AdtySiteDomain) string {
+		if adtyNormalizeDomainRole(domain.Role) != model.AdtySiteDomainRoleSite {
+			return ""
+		}
+		name := strings.ToLower(strings.TrimSpace(domain.Hostname))
+		if domain.ManagedBy == "platform" {
+			root := strings.ToLower(strings.TrimSpace(domain.DNSRoot))
+			if root == "" {
+				_, root, _ = strings.Cut(name, ".")
+			}
+			if root == "" {
+				return ""
+			}
+			return "*." + root
+		}
+		return name
+	}
+	for _, domain := range domains {
+		if name := nameFor(domain); name != "" {
+			names = append(names, name)
+		}
+	}
+	byName := make(map[string]model.AdtyEdgeCert, len(names))
+	if cfg.EdgeMainlandEnabled && len(names) > 0 {
+		var certs []model.AdtyEdgeCert
+		if err := model.DB.WithContext(ctx).Where("cert_name IN ? AND environment = ?", names, adtyEdgeACMEEnvironment(cfg)).Find(&certs).Error; err != nil {
+			return err
+		}
+		for _, cert := range certs {
+			byName[cert.CertName] = cert
+		}
+	}
+	for i := range domains {
+		domain := &domains[i]
+		domain.EdgeCertStatus, domain.EdgeCertError, domain.EdgeCertNotAfter = "", "", 0
+		name := nameFor(*domain)
+		if !cfg.EdgeMainlandEnabled || name == "" {
+			continue
+		}
+		domain.EdgeCertStatus = model.AdtyEdgeCertStatusWaitingDNS
+		cert, exists := byName[name]
+		if !exists {
+			continue
+		}
+		if domain.ManagedBy == "platform" {
+			if cert.Kind != model.AdtyEdgeCertKindWildcard {
+				continue
+			}
+		} else if cert.Kind != model.AdtyEdgeCertKindCustom || cert.DomainId != domain.Id ||
+			adtyEdgeAliasFirstLabel(cert.AliasFQDN) != strings.ToLower(strings.TrimSpace(domain.EdgeACMEAlias)) {
+			continue
+		}
+		domain.EdgeCertStatus, domain.EdgeCertError, domain.EdgeCertNotAfter = cert.Status, cert.LastError, cert.NotAfter
+	}
+	return nil
 }
 
 // RunAdtyEdgeCertOnce reconciles wildcard and custom website edge certificates.
@@ -639,9 +693,10 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 	var candidates []model.AdtyEdgeCert
 	if err := model.DB.WithContext(ctx).
 		Where("cert_name IN ?", activeCertNames).
+		Where("environment = ?", env).
 		Where("next_run_at <= ? AND lease_until <= ?", nowUnix, nowUnix).
-		Where("status <> ? OR cert_pem = ? OR key_encrypted = ? OR environment <> ? OR not_after <= ?",
-			model.AdtyEdgeCertStatusReady, "", "", env, renewCutoff).
+		Where("status <> ? OR cert_pem = ? OR key_encrypted = ? OR not_after <= ?",
+			model.AdtyEdgeCertStatusReady, "", "", renewCutoff).
 		Order("next_run_at ASC, id ASC").Limit(adtyEdgeCertBatchLimit).Find(&candidates).Error; err != nil {
 		return err
 	}
@@ -759,7 +814,6 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 			var syncNotAfter int64
 			if issueErr == nil {
 				updates["status"] = model.AdtyEdgeCertStatusReady
-				updates["environment"] = issued.Environment
 				updates["cert_pem"] = issued.CertPEM
 				updates["key_encrypted"] = issued.KeyEncrypted
 				updates["not_before"] = issued.NotBefore
@@ -959,7 +1013,7 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	}
 	leaseToken := hex.EncodeToString(nonce)
 	claim := model.DB.WithContext(ctx).Model(&model.AdtyEdgeCert{}).
-		Where("cert_name = ? AND lease_until <= ?", certName, now.Unix()).
+		Where("cert_name = ? AND environment = ? AND lease_until <= ?", certName, env, now.Unix()).
 		Updates(map[string]any{
 			"lease_token": leaseToken,
 			"lease_until": now.Add(adtyEdgeCertLeaseTTL).Unix(),
@@ -981,11 +1035,11 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 		relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer relCancel()
 		_ = model.DB.WithContext(relCtx).Model(&model.AdtyEdgeCert{}).
-			Where("cert_name = ? AND lease_token = ?", certName, leaseToken).
+			Where("cert_name = ? AND environment = ? AND lease_token = ?", certName, env, leaseToken).
 			Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error
 	}()
 	var fresh model.AdtyEdgeCert
-	if err := model.DB.WithContext(ctx).Where("cert_name = ? AND lease_token = ?", certName, leaseToken).First(&fresh).Error; err != nil {
+	if err := model.DB.WithContext(ctx).Where("cert_name = ? AND environment = ? AND lease_token = ?", certName, env, leaseToken).First(&fresh).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			leaseHeld = false
 			return nil
@@ -1026,7 +1080,6 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	var syncNotAfter int64
 	if issueErr == nil {
 		updates["status"] = model.AdtyEdgeCertStatusReady
-		updates["environment"] = issued.Environment
 		updates["cert_pem"] = issued.CertPEM
 		updates["key_encrypted"] = issued.KeyEncrypted
 		updates["not_before"] = issued.NotBefore
@@ -1101,7 +1154,8 @@ func RetryAdtyEdgeCert(certName string) error {
 		target = "*." + roots[0]
 	}
 	var existing model.AdtyEdgeCert
-	res := model.DB.Where("cert_name = ?", target).Limit(1).Find(&existing)
+	env := adtyEdgeACMEEnvironment(cfg)
+	res := model.DB.Where("cert_name = ? AND environment = ?", target, env).Limit(1).Find(&existing)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -1109,7 +1163,7 @@ func RetryAdtyEdgeCert(certName string) error {
 		if _, err := adtyEnsureEdgeCertRows(context.Background(), cfg, adtyEdgeACMEEnvironment(cfg), time.Now()); err != nil {
 			return err
 		}
-		res = model.DB.Where("cert_name = ?", target).Limit(1).Find(&existing)
+		res = model.DB.Where("cert_name = ? AND environment = ?", target, env).Limit(1).Find(&existing)
 		if res.Error != nil {
 			return res.Error
 		}
@@ -1123,7 +1177,7 @@ func RetryAdtyEdgeCert(certName string) error {
 	}).Error; err != nil {
 		return err
 	}
-	if existing.DomainId > 0 {
+	if existing.DomainId > 0 && env == adtyEdgeACMEEnvironment(resellerSetting()) {
 		q := model.DB.Model(&model.AdtySiteDomain{}).Where("id = ? AND status <> ?", existing.DomainId, model.AdtySiteDomainRemoved)
 		if existing.Kind == model.AdtyEdgeCertKindCustom {
 			aliasLabel := adtyEdgeAliasFirstLabel(existing.AliasFQDN)
@@ -1144,7 +1198,7 @@ func GetAdtyEdgeMainSiteCert(cfg *adty_setting.ResellerSetting) (*model.AdtyEdge
 		return nil, nil
 	}
 	var row model.AdtyEdgeCert
-	res := model.DB.Where("cert_name = ?", mainHost).Limit(1).Find(&row)
+	res := model.DB.Where("cert_name = ? AND environment = ?", mainHost, adtyEdgeACMEEnvironment(cfg)).Limit(1).Find(&row)
 	if res.Error != nil {
 		return nil, res.Error
 	}

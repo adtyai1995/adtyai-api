@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -15,6 +16,90 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestPG18OwnerEarningsFilterBeforePagination(t *testing.T) {
+	db := setupTopUpAdminTestDB(t, true)
+	require.NoError(t, db.AutoMigrate(&model.AdtySiteEarningDaily{}))
+	owner := model.User{Username: "earnings-owner", Status: common.UserStatusEnabled}
+	targetUser := model.User{Id: 700001, Username: "search_target", Status: common.UserStatusEnabled}
+	otherUser := model.User{Username: "ordinary", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&targetUser).Error)
+	require.NoError(t, db.Create(&otherUser).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "earnings-search", Status: model.AdtySiteStatusActive}
+	require.NoError(t, db.Create(&site).Error)
+	service.InvalidateAdtySiteCache()
+	add := func(siteID, userID int, request, group, modelName string) {
+		t.Helper()
+		require.NoError(t, db.Create(&model.AdtySiteEarningDaily{SiteId: siteID, SiteOwnerUserId: owner.Id, UserId: userID,
+			Day: request, Kind: model.AdtySiteEarningKindLine,
+			LineMeta: model.AdtyJSONObject[model.AdtySiteEarningLineMeta]{Data: &model.AdtySiteEarningLineMeta{
+				RequestId: request, Group: group, ModelName: modelName,
+			}}}).Error)
+	}
+	add(site.Id, targetUser.Id, "target-request", "last-page", "target-model")
+	for i := range 50 {
+		add(site.Id, otherUser.Id, fmt.Sprintf("recent-%d", i), "standard", "ordinary-model")
+	}
+	add(site.Id+1, targetUser.Id, "foreign-request", "foreign-group", "target-model")
+	request := func(query string) struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			RequestID string `json:"request_id"`
+		} `json:"data"`
+		Total  int64    `json:"total"`
+		Groups []string `json:"groups"`
+	} {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", owner.Id)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/adty/site/earnings/lines?page_size=50&"+query, nil)
+		GetAdtyOwnerEarningLines(c)
+		var result struct {
+			Success bool `json:"success"`
+			Data    []struct {
+				RequestID string `json:"request_id"`
+			} `json:"data"`
+			Total  int64    `json:"total"`
+			Groups []string `json:"groups"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		return result
+	}
+	for _, query := range []string{"search=target-request", "search=target-model", "search=search_target", fmt.Sprintf("search=%d", targetUser.Id), "group=last-page"} {
+		result := request(query)
+		assert.Equal(t, int64(1), result.Total, query)
+		if assert.Len(t, result.Data, 1, query) {
+			assert.Equal(t, "target-request", result.Data[0].RequestID)
+		}
+		assert.ElementsMatch(t, []string{"standard", "last-page"}, result.Groups)
+	}
+	assert.Empty(t, request("search=target%25").Data, "LIKE wildcards are literal search text")
+	assert.Equal(t, int64(51), request("p=2").Total)
+	assert.Len(t, request("p=2").Data, 1)
+	require.NoError(t, db.Model(&targetUser).Update("username", "del700001").Error)
+	require.NoError(t, db.Delete(&targetUser).Error)
+	deleted := request("search=del700001")
+	assert.Equal(t, int64(1), deleted.Total, "historical username search must match the displayed identity after soft deletion")
+	if assert.Len(t, deleted.Data, 1) {
+		assert.Equal(t, "target-request", deleted.Data[0].RequestID)
+	}
+	archived := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "earnings-archive", Status: model.AdtySiteStatusClosed}
+	require.NoError(t, db.Create(&archived).Error)
+	archive := request(fmt.Sprintf("archived_site_id=%d&search=foreign-request", archived.Id))
+	assert.Equal(t, int64(1), archive.Total)
+	if assert.Len(t, archive.Data, 1) {
+		assert.Equal(t, "foreign-request", archive.Data[0].RequestID)
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Set("id", otherUser.Id)
+	c.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/adty/site/earnings/lines?archived_site_id=%d", archived.Id), nil)
+	GetAdtyOwnerEarningLines(c)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
 
 func TestModeF_R8_P2_01_OwnerCustomersCSVExcludesSkippedEarning(t *testing.T) {
 	gin.SetMode(gin.TestMode)

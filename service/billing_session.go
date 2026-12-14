@@ -38,6 +38,8 @@ type BillingSession struct {
 	operationKey      string
 	requestContext    *gin.Context
 	realtimeShortfall int
+	inviteCeiling     int64
+	inviteSiteID      int
 	heartbeatStop     func() bool
 	heartbeatTimer    *time.Timer
 	heartbeatDetached bool
@@ -159,7 +161,7 @@ func (s *BillingSession) needsRefundLocked() bool {
 		// fundingSettled 时资金来源已提交结算，不能再退预扣费
 		return false
 	}
-	return s.preConsumedQuota > 0 || s.tokenConsumed > 0
+	return s.preConsumedQuota > 0 || s.tokenConsumed > 0 || s.inviteCeiling > 0
 }
 
 // GetPreConsumedQuota 返回实际预扣的额度。
@@ -223,9 +225,18 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	}
 	// GAP-P1-11 #2: Enforce positive-balance admission inside the row-locked
 	// DB transaction even when quota == 0 (free models / 0-preconsume).
-	row, err := model.ReserveBillingOperationChecked(s.durableSpec(), quota, true)
+	spec := s.durableSpec()
+	// An evaluation failure can retain the reservation. A larger precharge
+	// invalidates the proof and must never become the guarantee itself.
+	if int64(quota) > spec.SiteInviteQuotaCeiling {
+		spec.SiteInviteQuotaCeiling = 0
+	}
+	row, err := model.ReserveBillingOperationChecked(spec, quota, true)
 	if err != nil {
 		return wrapDurableReserveError(err)
+	}
+	if decision := row.SiteInviteFunding.Data; decision != nil && decision.Version == model.SiteInviteFundingV1 && decision.Reason == "" {
+		s.inviteCeiling, s.inviteSiteID = decision.QuotaCeiling, row.SiteId
 	}
 	s.balanceVerified = true
 	s.preConsumedQuota, s.tokenConsumed = row.ReservedQuota, row.TokenReservedQuota
@@ -375,10 +386,21 @@ func (s *BillingSession) durableSpec() model.BillingOperation {
 	if s.relayInfo.IsPlayground {
 		row.TokenId = 0
 	}
-	if snap := AdtyFrozenPriceSnapshot(s.requestContext); snap != nil {
+	snap := AdtyFrozenPriceSnapshot(s.requestContext)
+	if snap != nil {
 		applySnapshotToBillingOperation(&row, snap)
 	} else if k, d, ok := AdtySiteMarkupFromContext(s.requestContext); ok {
 		row.SiteId, row.SiteMarkup, row.SiteCostFactor = s.requestContext.GetInt(AdtySiteIdContextKey), k, d
 	}
+	if row.SiteId > 0 {
+		row.SiteInviteQuotaCeiling = siteInviteQuotaCeiling(s.requestContext, s.relayInfo, snap)
+	}
 	return row
+}
+
+// A retry may change the plugin, expression or effective price. Do not send a
+// more expensive or unbounded attempt against a smaller accepted promise.
+// Unfunded decisions remain unfunded, even if a later attempt becomes provable.
+func (s *BillingSession) invitePromiseCovers(spec model.BillingOperation) bool {
+	return s.inviteCeiling == 0 || spec.FitsSiteInvitePromise(s.inviteSiteID, s.inviteCeiling)
 }

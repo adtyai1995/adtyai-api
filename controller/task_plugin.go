@@ -23,7 +23,24 @@ import (
 	"gorm.io/gorm"
 )
 
-const maxTaskPluginSourceBytes = 8 << 20
+const (
+	maxTaskPluginSourceBytes = 8 << 20
+	// Each source byte can use six JSON bytes (\uXXXX). Keep the existing
+	// 2 MiB allowance for the sidecar icon and other upload fields.
+	maxTaskPluginUploadBytes = 6*maxTaskPluginSourceBytes + (2 << 20)
+)
+
+// A runtime refresh cannot roll back a committed plugin mutation. Keep the
+// durable outcome explicit so clients refresh rather than retrying the write.
+func taskPluginMutationResponse(c *gin.Context, data any, warnings ...string) {
+	invalidateTaskPluginOptionsCache()
+	response := gin.H{"success": true, "message": "", "data": data, "committed": true}
+	if len(warnings) > 0 {
+		response["recovery_required"] = true
+		response["post_commit_warnings"] = warnings
+	}
+	c.JSON(http.StatusOK, response)
+}
 
 func taskPluginCompileError(c *gin.Context, err error) {
 	var unknownField *jsplugin.UnknownMetaFieldError
@@ -48,12 +65,12 @@ type taskPluginUploadRequest struct {
 func UploadTaskPlugin(c *gin.Context) {
 	// R9-09: Enforce a hard upper bound on the exempted plugin upload body before
 	// JSON decoding so oversized payloads cannot exhaust server memory.
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxTaskPluginSourceBytes+2<<20)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxTaskPluginUploadBytes)
 	var request taskPluginUploadRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			common.ApiErrorT(c, "Plugin source exceeds the 8 MiB limit.")
+			common.ApiErrorT(c, "Plugin upload request exceeds the 50 MiB limit.")
 			return
 		}
 		common.ApiErrorT(c, "Invalid request parameters: {{error}}", map[string]any{"error": err.Error()})
@@ -110,19 +127,24 @@ func UploadTaskPlugin(c *gin.Context) {
 		Icon: model.LongText(icon), Enabled: enabled, Remark: request.Remark,
 	}
 	if err = model.SaveTaskPlugin(&plugin); err != nil {
+		var inUse *model.TaskPluginInUseError
+		if errors.As(err, &inUse) {
+			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Plugin is still in use"), gin.H{"data": gin.H{"channels": inUse.Channels, "in_flight_count": inUse.InFlightCount}})
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
-	if err = syncTaskPluginsOnceContext(c.Request.Context()); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	invalidateTaskPluginOptionsCache()
+	syncErr := syncTaskPluginsOnceContext(c.Request.Context())
 	detail := taskPluginDetail{Plugin: &plugin, Meta: loaded.Meta, Source: string(plugin.Source), Layer: "override", HasIcon: plugin.HasIcon()}
+	if syncErr != nil {
+		taskPluginMutationResponse(c, detail, "runtime_sync_failed")
+		return
+	}
 	if plugin.Active && plugin.Enabled {
 		detail.PricingIssues = taskPluginPricingIssues(plugin.Key)
 	}
-	common.ApiSuccess(c, detail)
+	taskPluginMutationResponse(c, detail)
 }
 
 func GetTaskPluginVersions(c *gin.Context) {

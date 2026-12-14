@@ -24,10 +24,16 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
+import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
+import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createI18nOptions } from '@/i18n/init-options'
+import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -35,6 +41,7 @@ import {
   MarketplaceInstallDialog,
   type MarketplaceInstallTarget,
 } from '../components/marketplace-install-dialog'
+import { MarketplacePanel } from '../components/marketplace-panel'
 import { MarketplaceSourcesDialog } from '../components/marketplace-sources-dialog'
 import { PluginDetailSheet } from '../components/plugin-detail-sheet'
 import { UploadDialog } from '../components/upload-dialog'
@@ -139,24 +146,30 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }))
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: Record<string, unknown>) => {
-      if (!params) return key
-      return Object.entries(params).reduce(
-        (acc, [k, v]) => acc.replaceAll(`{{${k}}}`, String(v)),
-        key
-      )
+const i18n = createInstance()
+await i18n.init(
+  createI18nOptions('en', {
+    en: {
+      translation: {
+        'Acme: Plugins': 'Translated colon label',
+        'Acme.Plugins': 'Translated dotted label',
+        'Acme $t(Example)': 'Translated $t(Example)',
+        'Acme {{x}}': 'Translated {{x}}',
+        Example: 'example',
+      },
     },
-    i18n: { language: 'en', resolvedLanguage: 'en' },
-  }),
-}))
+  })
+)
 
 function renderWithQuery(ui: ReactNode) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+    </I18nextProvider>
+  )
 }
 
 const sampleDetail: TaskPluginDetail = {
@@ -188,6 +201,12 @@ const sampleDetail: TaskPluginDetail = {
 const SAMPLE_SOURCE_SHA256 =
   '9aeb8d59b4d483ca6298e9a450fbf37dfd2b4c63990135ab1d040d76314087ec'
 
+const pendingRuntimeSync = {
+  committed: true,
+  recovery_required: true,
+  post_commit_warnings: ['runtime_sync_failed'],
+}
+
 describe('Task plugin step-up verification (task_plugin.write)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -206,6 +225,91 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('renders configured marketplace source names verbatim', async () => {
+    const names = [
+      'Acme: Plugins',
+      'Acme.Plugins',
+      'Acme $t(Example)',
+      'Acme {{x}}',
+    ]
+    listMarketplaceSourcesMock.mockResolvedValueOnce(
+      names.map((name, index) => ({
+        name,
+        index_url: `https://plugins.example.com/${index}/index.json`,
+      }))
+    )
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: [] },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ indexVersion: 1, name: 'Test index', plugins: [] })
+      )
+    )
+    renderWithQuery(<MarketplacePanel />)
+
+    const sourcePicker = await screen.findByLabelText('Marketplace sources')
+    const sourceNames = within(sourcePicker)
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+    expect(sourceNames).toEqual(names)
+  })
+
+  it('preserves committed runtime warnings alongside plugin metadata and rejects preflight errors', async () => {
+    const { uploadTaskPlugin, deleteTaskPluginVersion } =
+      await vi.importActual<typeof import('../api')>('../api')
+    vi.spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: { success: true, data: sampleDetail, ...pendingRuntimeSync },
+      })
+      .mockResolvedValueOnce({
+        data: { success: false, message: 'Plugin routing conflict' },
+      })
+    vi.spyOn(api, 'delete').mockResolvedValueOnce({
+      data: { success: true, data: null, ...pendingRuntimeSync },
+    })
+
+    await expect(
+      uploadTaskPlugin(sampleDetail.source, '', undefined, 'proof-upload')
+    ).resolves.toMatchObject({ ...sampleDetail, ...pendingRuntimeSync })
+    await expect(
+      uploadTaskPlugin(sampleDetail.source, '', undefined, 'proof-rejected')
+    ).rejects.toThrow('Plugin routing conflict')
+    await expect(
+      deleteTaskPluginVersion('demo-plugin', '1.2.0', false, 'proof-delete')
+    ).resolves.toMatchObject(pendingRuntimeSync)
+  })
+
+  it('keeps a committed upload visible and refreshes plugin data when runtime sync is pending', async () => {
+    const { uploadTaskPlugin } =
+      await vi.importActual<typeof import('../api')>('../api')
+    uploadTaskPluginMock.mockImplementationOnce(uploadTaskPlugin)
+    const post = vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { success: true, data: sampleDetail, ...pendingRuntimeSync },
+    })
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-upload',
+    })
+    renderWithQuery(<UploadDialog open onOpenChange={vi.fn()} />)
+
+    fireEvent.change(screen.getByLabelText('Plugin source'), {
+      target: { value: sampleDetail.source },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+
+    await screen.findByText('Demo Plugin (demo-plugin) · v1.2.0')
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['task-plugins'] })
+    expect(toast.warning).toHaveBeenCalledWith(
+      'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+    )
+    expect(screen.queryByText('The gateway rejected this plugin')).toBeNull()
   })
 
   it('computes identical SHA-256 hex with or without crypto.subtle', async () => {
@@ -218,6 +322,47 @@ describe('Task plugin step-up verification (task_plugin.write)', () => {
       vi.stubGlobal('crypto', origCrypto)
     }
   })
+
+  it.each([
+    ['pasted ASCII', 'a'.repeat(8 * 1024 * 1024 + 1)],
+    ['edited multibyte', '中'.repeat(Math.floor((8 * 1024 * 1024) / 3) + 1)],
+  ])(
+    'blocks %s source above 8 MiB before verification and allows a corrected upload',
+    async (_name, oversizedSource) => {
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'proof-corrected-source',
+      })
+      uploadTaskPluginMock.mockResolvedValueOnce(sampleDetail)
+      renderWithQuery(<UploadDialog open onOpenChange={vi.fn()} />)
+
+      const sourceInput = screen.getByLabelText('Plugin source')
+      fireEvent.change(sourceInput, { target: { value: oversizedSource } })
+      const uploadButton = screen.getByRole('button', { name: 'Upload' })
+
+      expect((uploadButton as HTMLButtonElement).disabled).toBe(true)
+      expect(
+        Boolean(screen.queryByText('Plugin source exceeds the 8 MiB limit.'))
+      ).toBe(true)
+      fireEvent.click(uploadButton)
+      expect(requestVerificationMock).not.toHaveBeenCalled()
+      expect(uploadTaskPluginMock).not.toHaveBeenCalled()
+
+      fireEvent.change(sourceInput, { target: { value: sampleDetail.source } })
+      expect((uploadButton as HTMLButtonElement).disabled).toBe(false)
+      expect(
+        screen.queryByText('Plugin source exceeds the 8 MiB limit.')
+      ).toBeNull()
+      fireEvent.click(uploadButton)
+
+      await screen.findByText('Demo Plugin (demo-plugin) · v1.2.0')
+      expect(uploadTaskPluginMock).toHaveBeenCalledWith(
+        sampleDetail.source,
+        '',
+        '',
+        'proof-corrected-source'
+      )
+    }
+  )
 
   it('requires task_plugin.write for upload and activate in UploadDialog and preserves state on cancel', async () => {
     requestVerificationMock.mockResolvedValueOnce(null)

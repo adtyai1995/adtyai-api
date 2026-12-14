@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -358,8 +357,6 @@ func resolveUptimeGroupRatios(c *gin.Context, siteID int, items []UptimeGroupRes
 	if len(items) == 0 {
 		return nil
 	}
-	userID := c.GetInt("id")
-
 	baseRatios := ratio_setting.GetGroupRatioCopy()
 	groupRatio := make(map[string]float64, len(items))
 	for _, item := range items {
@@ -382,13 +379,8 @@ func resolveUptimeGroupRatios(c *gin.Context, siteID int, items []UptimeGroupRes
 		return nil
 	}
 
-	rawGroupRatio := maps.Clone(groupRatio)
-	if _, err := service.AdtySitePriceList(c, groupRatio, "", nil); err != nil {
-		common.SysError(common.LogText("uptime status site pricing failed: %s", err.Error()))
-		return nil
-	}
-	if _, err := applyPricingTeamMultiplier(c, userID, siteID, rawGroupRatio, groupRatio, nil); err != nil {
-		common.SysError(common.LogText("uptime status team pricing failed: %s", err.Error()))
+	if _, err := service.AdtyDisplayPricing(c, siteID, groupRatio, nil); err != nil {
+		common.SysError(common.LogText("uptime status pricing failed: %s", err.Error()))
 		return nil
 	}
 	return groupRatio

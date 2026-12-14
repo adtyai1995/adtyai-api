@@ -25,12 +25,13 @@ import { subsiteDocument } from '@/lib/subsite-document'
 /** Fixed ADTY financial scale: 1 USD = 500,000 quota units. */
 export const FIXED_QUOTA_PER_UNIT = 500000
 
+/** CNY is accepted only for compatibility with old status responses and caches. */
 export type CurrencyDisplayType = 'USD' | 'CNY'
 
 export interface CurrencyConfig {
   /** Whether to render quota values as currency */
   displayInCurrency: boolean
-  /** Currency presentation strategy configured by the admin (USD or CNY) */
+  /** Currency presentation is normalized to USD, including legacy preferences. */
   quotaDisplayType: CurrencyDisplayType
   /** Fixed quota scale: 500,000 units per USD */
   quotaPerUnit: number
@@ -55,6 +56,18 @@ export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
   quotaDisplayType: 'USD',
   quotaPerUnit: FIXED_QUOTA_PER_UNIT,
   usdExchangeRate: 1,
+}
+
+function normalizeCurrencyConfig(
+  currency: Partial<CurrencyConfig>
+): CurrencyConfig {
+  return {
+    ...DEFAULT_CURRENCY_CONFIG,
+    ...currency,
+    displayInCurrency: true,
+    quotaDisplayType: 'USD',
+    quotaPerUnit: FIXED_QUOTA_PER_UNIT,
+  }
 }
 
 function sameSystemConfig(current: SystemConfig, next: SystemConfig): boolean {
@@ -101,11 +114,10 @@ export const useSystemConfigStore = create<SystemConfigState>()(
       loadedLogoUrl: DEFAULT_LOGO,
       setConfig: (newConfig) =>
         set((state) => {
-          const currency = {
+          const currency = normalizeCurrencyConfig({
             ...state.config.currency,
             ...newConfig.currency,
-            quotaPerUnit: FIXED_QUOTA_PER_UNIT,
-          }
+          })
           const next = {
             ...state.config,
             ...newConfig,
@@ -124,6 +136,24 @@ export const useSystemConfigStore = create<SystemConfigState>()(
         config: state.config,
         loadedLogoUrl: state.loadedLogoUrl,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as
+          | Partial<SystemConfigState>
+          | undefined
+        const cachedConfig = persisted?.config
+        return {
+          ...currentState,
+          ...persisted,
+          config: {
+            ...currentState.config,
+            ...cachedConfig,
+            currency: normalizeCurrencyConfig({
+              ...currentState.config.currency,
+              ...cachedConfig?.currency,
+            }),
+          },
+        }
+      },
     }
   )
 )

@@ -33,11 +33,14 @@ export function pricingDisplayGroupParam(group?: string): string | undefined {
 // ----------------------------------------------------------------------------
 
 // Get model pricing data
-export async function getPricing(group?: string): Promise<PricingData> {
+export async function getPricing(
+  group?: string,
+  signal?: AbortSignal
+): Promise<PricingData> {
   const displayGroup = pricingDisplayGroupParam(group)
-  const res = await api.get(
-    '/api/pricing',
-    displayGroup ? { params: { group: displayGroup } } : undefined
-  )
+  const res = await api.get('/api/pricing', {
+    params: displayGroup ? { group: displayGroup } : undefined,
+    signal,
+  })
   return res.data
 }

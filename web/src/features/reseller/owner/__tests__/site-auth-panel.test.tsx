@@ -28,18 +28,18 @@ import {
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getOwnerSiteAuthConfig, saveOwnerSiteAuthConfig } from '../api'
+import { api } from '@/lib/api'
+
 import { SiteAuthPanel } from '../components/site-auth-panel'
-import type { OwnerSite } from '../types'
+import type { OwnerSite, SiteAuthConfigView } from '../types'
 
 const verifyMock = vi.fn()
 
-vi.mock('../api', async () => {
-  const actual = await vi.importActual<typeof import('../api')>('../api')
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
   return {
     ...actual,
-    getOwnerSiteAuthConfig: vi.fn(),
-    saveOwnerSiteAuthConfig: vi.fn(),
+    api: { ...actual.api, get: vi.fn(), put: vi.fn() },
   }
 })
 
@@ -102,26 +102,45 @@ function makeOwnerSite(): OwnerSite {
   }
 }
 
+function makeAuthConfig(
+  overrides: Partial<SiteAuthConfigView> = {}
+): SiteAuthConfigView {
+  return {
+    password_login_enabled: true,
+    register_enabled: true,
+    password_register_enabled: true,
+    email_verification_enabled: false,
+    email_domain_restriction_enabled: false,
+    email_alias_restriction_enabled: false,
+    email_domain_whitelist: ['original.example'],
+    mail_configured: true,
+    auth_config_revision: 5,
+    ...overrides,
+  }
+}
+
 describe('SiteAuthPanel', () => {
   beforeEach(() => {
     verifyMock.mockResolvedValue('proof-token-123')
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: makeAuthConfig() },
+    })
+    vi.mocked(api.put).mockResolvedValue({
+      data: {
+        success: true,
+        data: makeAuthConfig({ auth_config_revision: 6 }),
+      },
+    })
   })
 
   afterEach(() => {
     cleanup()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('disables enabling email verification and links to mail config when site email is unconfigured', async () => {
-    vi.mocked(getOwnerSiteAuthConfig).mockResolvedValue({
-      password_login_enabled: true,
-      register_enabled: true,
-      password_register_enabled: true,
-      email_verification_enabled: false,
-      email_domain_restriction_enabled: false,
-      email_alias_restriction_enabled: false,
-      email_domain_whitelist: [],
-      mail_configured: false,
+    vi.mocked(api.get).mockResolvedValue({
+      data: { success: true, data: makeAuthConfig({ mail_configured: false }) },
     })
 
     renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
@@ -144,25 +163,23 @@ describe('SiteAuthPanel', () => {
   })
 
   it('validates domain whitelist and saves with step-up proof when mail is configured', async () => {
-    vi.mocked(getOwnerSiteAuthConfig).mockResolvedValue({
-      password_login_enabled: true,
-      register_enabled: true,
-      password_register_enabled: true,
-      email_verification_enabled: false,
-      email_domain_restriction_enabled: false,
-      email_alias_restriction_enabled: false,
-      email_domain_whitelist: [],
-      mail_configured: true,
+    vi.mocked(api.get).mockResolvedValue({
+      data: {
+        success: true,
+        data: makeAuthConfig({ email_domain_whitelist: [] }),
+      },
     })
-    vi.mocked(saveOwnerSiteAuthConfig).mockResolvedValue({
-      password_login_enabled: true,
-      register_enabled: true,
-      password_register_enabled: true,
-      email_verification_enabled: true,
-      email_domain_restriction_enabled: true,
-      email_alias_restriction_enabled: true,
-      email_domain_whitelist: ['example.com', 'company.com'],
-      mail_configured: true,
+    vi.mocked(api.put).mockResolvedValue({
+      data: {
+        success: true,
+        data: makeAuthConfig({
+          email_verification_enabled: true,
+          email_domain_restriction_enabled: true,
+          email_alias_restriction_enabled: true,
+          email_domain_whitelist: ['example.com', 'company.com'],
+          auth_config_revision: 6,
+        }),
+      },
     })
 
     renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
@@ -186,7 +203,7 @@ describe('SiteAuthPanel', () => {
         'Cannot enable the email domain restriction. Enter the allowed email domains first.'
       )
     ).toBeTruthy()
-    expect(saveOwnerSiteAuthConfig).not.toHaveBeenCalled()
+    expect(api.put).not.toHaveBeenCalled()
 
     // Enter domains and submit.
     fireEvent.change(screen.getByLabelText('Email Domain Whitelist'), {
@@ -196,17 +213,220 @@ describe('SiteAuthPanel', () => {
 
     await waitFor(() => {
       expect(verifyMock).toHaveBeenCalledWith('auth.config', 1)
-      expect(saveOwnerSiteAuthConfig).toHaveBeenCalledWith(
+      expect(api.put).toHaveBeenCalledWith(
+        '/api/adty/site/auth-config',
         {
-          password_login_enabled: true,
-          register_enabled: true,
-          password_register_enabled: true,
+          expected_revision: 5,
           email_verification_enabled: true,
           email_domain_restriction_enabled: true,
           email_alias_restriction_enabled: true,
           email_domain_whitelist: ['example.com', 'company.com'],
         },
-        'proof-token-123'
+        {
+          headers: { 'X-Security-Proof': 'proof-token-123' },
+          singleUseAuthorization: true,
+        }
+      )
+    })
+  })
+
+  it('sends only the edited field and baseline revision when saving one setting', async () => {
+    renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
+
+    const aliasSwitch = await screen.findByRole('switch', {
+      name: 'Email Alias Restriction',
+    })
+    fireEvent.click(aliasSwitch)
+    fireEvent.change(screen.getByLabelText('Email Domain Whitelist'), {
+      target: { value: ' Original.Example, original.example\n' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        '/api/adty/site/auth-config',
+        { expected_revision: 5, email_alias_restriction_enabled: true },
+        {
+          headers: { 'X-Security-Proof': 'proof-token-123' },
+          singleUseAuthorization: true,
+        }
+      )
+    })
+  })
+
+  it('uses the complete successful response as the next draft and revision baseline', async () => {
+    vi.mocked(api.put).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: makeAuthConfig({
+          register_enabled: false,
+          password_register_enabled: false,
+          email_alias_restriction_enabled: true,
+          email_domain_whitelist: ['saved.example'],
+          auth_config_revision: 6,
+        }),
+      },
+    })
+    renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
+
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Email Alias Restriction' })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole('switch', { name: 'Registration Enabled' })
+          .getAttribute('aria-checked')
+      ).toBe('false')
+      expect(
+        screen
+          .getByRole('switch', { name: 'Password Registration' })
+          .getAttribute('aria-checked')
+      ).toBe('false')
+      expect(
+        screen.getByLabelText<HTMLTextAreaElement>('Email Domain Whitelist')
+          .value
+      ).toBe('saved.example')
+      expect(
+        screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')
+      ).toBe(true)
+    })
+
+    fireEvent.click(
+      screen.getByRole('switch', { name: 'Email Alias Restriction' })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenNthCalledWith(
+        2,
+        '/api/adty/site/auth-config',
+        { expected_revision: 6, email_alias_restriction_enabled: false },
+        {
+          headers: { 'X-Security-Proof': 'proof-token-123' },
+          singleUseAuthorization: true,
+        }
+      )
+    })
+  })
+
+  it('keeps local edits on conflict, adopts untouched current fields, and saves only actual differences after explicit confirmation', async () => {
+    vi.mocked(api.put).mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          success: false,
+          code: 'AUTH_CONFIG_CONFLICT',
+          data: {
+            current: makeAuthConfig({
+              register_enabled: false,
+              password_register_enabled: false,
+              email_verification_enabled: true,
+              email_domain_restriction_enabled: true,
+              email_domain_whitelist: ['remote.example'],
+              auth_config_revision: 6,
+            }),
+          },
+        },
+      },
+    })
+    renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
+
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Email Alias Restriction' })
+    )
+    fireEvent.change(screen.getByLabelText('Email Domain Whitelist'), {
+      target: { value: 'Local.Example, local.example' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await screen.findByText('These settings have changed')
+    expect(api.put).toHaveBeenCalledTimes(1)
+    expect(verifyMock).toHaveBeenCalledTimes(1)
+    expect(
+      screen
+        .getByRole('switch', { name: 'Email Alias Restriction' })
+        .getAttribute('aria-checked')
+    ).toBe('true')
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>('Email Domain Whitelist').value
+    ).toBe('Local.Example, local.example')
+    expect(
+      screen
+        .getByRole('switch', { name: 'Registration Enabled' })
+        .getAttribute('aria-checked')
+    ).toBe('false')
+    expect(
+      screen
+        .getByRole('switch', { name: 'Password Registration' })
+        .getAttribute('aria-checked')
+    ).toBe('false')
+    expect(
+      screen
+        .getByRole('switch', { name: 'Email Verification' })
+        .getAttribute('aria-checked')
+    ).toBe('true')
+    expect(
+      screen
+        .getByRole('switch', { name: 'Email Domain Restriction' })
+        .getAttribute('aria-checked')
+    ).toBe('true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(verifyMock).toHaveBeenNthCalledWith(2, 'auth.config', 1)
+      expect(api.put).toHaveBeenNthCalledWith(
+        2,
+        '/api/adty/site/auth-config',
+        {
+          expected_revision: 6,
+          email_alias_restriction_enabled: true,
+          email_domain_whitelist: ['local.example'],
+        },
+        {
+          headers: { 'X-Security-Proof': 'proof-token-123' },
+          singleUseAuthorization: true,
+        }
+      )
+    })
+  })
+
+  it('keeps the unsaved draft when step-up verification is cancelled', async () => {
+    verifyMock.mockResolvedValueOnce(null)
+    renderWithQuery(<SiteAuthPanel site={makeOwnerSite()} />)
+
+    fireEvent.click(
+      await screen.findByRole('switch', { name: 'Registration Enabled' })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(verifyMock).toHaveBeenCalledWith('auth.config', 1)
+      expect(
+        screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')
+      ).toBe(false)
+    })
+    expect(api.put).not.toHaveBeenCalled()
+    expect(
+      screen
+        .getByRole('switch', { name: 'Registration Enabled' })
+        .getAttribute('aria-checked')
+    ).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        '/api/adty/site/auth-config',
+        { expected_revision: 5, register_enabled: false },
+        {
+          headers: { 'X-Security-Proof': 'proof-token-123' },
+          singleUseAuthorization: true,
+        }
       )
     })
   })

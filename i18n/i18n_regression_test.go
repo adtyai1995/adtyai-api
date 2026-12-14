@@ -77,7 +77,6 @@ func TestCatalogParityAndMessageKeys(t *testing.T) {
 		MsgChannelUpstreamUpdateFailedChannels, MsgChannelUpstreamUpdateMoreOmitted,
 		MsgAdtyAPIKeySiteMismatch, MsgAdtyRelayHostDisallowed,
 		MsgAdtyEpayMaintenanceSubject, MsgAdtyEpayMaintenanceBody,
-		MsgAdtyLimitRPM, MsgAdtyLimitTPM, MsgAdtyLimitConcurrency, MsgAdtyLimitUnavailable,
 	}
 	assert.Len(t, allKeys, len(enPack), "every key in locales/*.json should have a constant in keys.go")
 	for _, key := range allKeys {
@@ -113,14 +112,14 @@ func TestTranslateTemplatesAndFallbacks(t *testing.T) {
 		{
 			name: "chinese variant coerces to zh-CN",
 			lang: "zh-TW",
-			key:  MsgAdtyLimitRPM,
-			want: "这个账号本分钟的请求数已达上限，请稍后再试。",
+			key:  MsgAdtyRelayHostDisallowed,
+			want: "网站域名不允许调用模型 API，请改用 API 域名",
 		},
 		{
 			name: "unsupported language coerces to en",
 			lang: "fr-FR",
-			key:  MsgAdtyLimitRPM,
-			want: "Too many requests this minute for this account. Try again shortly.",
+			key:  MsgAdtyRelayHostDisallowed,
+			want: "Model API requests are not allowed on the website domain; use the API domain instead",
 		},
 		{
 			name: "single placeholder en",

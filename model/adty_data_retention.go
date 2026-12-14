@@ -232,11 +232,15 @@ func isAdtyUndefinedTableError(err error) bool {
 const adtyStoreDataRetentionPoliciesKey = AdtyStoreOptionPrefix + "data_retention_policies"
 
 func GetAdtyDataRetentionPolicies() (map[string]AdtyDataRetentionPolicy, error) {
-	if DB == nil {
+	return GetAdtyDataRetentionPoliciesWithDB(DB)
+}
+
+func GetAdtyDataRetentionPoliciesWithDB(db *gorm.DB) (map[string]AdtyDataRetentionPolicy, error) {
+	if db == nil {
 		return nil, errors.New("database unavailable")
 	}
 	out := map[string]AdtyDataRetentionPolicy{}
-	_, err := ReadOptionStoreJSON(DB, adtyStoreDataRetentionPoliciesKey, &out)
+	_, err := ReadOptionStoreJSON(db, adtyStoreDataRetentionPoliciesKey, &out)
 	if err != nil {
 		if isAdtyUndefinedTableError(err) {
 			return map[string]AdtyDataRetentionPolicy{}, nil

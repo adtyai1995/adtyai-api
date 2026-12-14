@@ -7,27 +7,68 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 )
 
 func (channel *Channel) Save() error {
+	if err := channel.ValidateParamOverride(); err != nil {
+		return err
+	}
 	return DB.Save(channel).Error
+}
+
+// multiKeyManagementBase is the key list and key states an administrator action was prepared from.
+type multiKeyManagementBase struct {
+	key  string
+	info ChannelInfo
+}
+
+func newMultiKeyManagementBase(key string, info ChannelInfo) *multiKeyManagementBase {
+	info.MultiKeyStatusList = maps.Clone(info.MultiKeyStatusList)
+	info.MultiKeyDisabledReason = maps.Clone(info.MultiKeyDisabledReason)
+	info.MultiKeyDisabledTime = maps.Clone(info.MultiKeyDisabledTime)
+	return &multiKeyManagementBase{key: key, info: info}
+}
+
+// matches reports whether the stored key list and key states are still the ones the action started
+// from. The rotation cursor is deliberately left out: it moves with traffic and decides nothing here.
+func (b *multiKeyManagementBase) matches(key string, info ChannelInfo) bool {
+	return b.key == key &&
+		b.info.IsMultiKey == info.IsMultiKey &&
+		b.info.MultiKeySize == info.MultiKeySize &&
+		b.info.MultiKeyMode == info.MultiKeyMode &&
+		maps.Equal(b.info.MultiKeyStatusList, info.MultiKeyStatusList) &&
+		maps.Equal(b.info.MultiKeyDisabledReason, info.MultiKeyDisabledReason) &&
+		maps.Equal(b.info.MultiKeyDisabledTime, info.MultiKeyDisabledTime)
 }
 
 // SaveMultiKeyManagement persists a multi-key administrator action. It writes
 // the key list, key-status JSON, and channel status only. used_quota and
 // balance are left alone so a settlement that committed after this request
 // read the row is not replaced by that old snapshot.
+//
+// The action was prepared from the channel as it was loaded by GetChannelById. Under the row lock the
+// stored key list and key states are compared with that snapshot, and the save is refused with
+// ErrChannelChangedConcurrently when another request (possibly on another replica, which the
+// in-process polling lock does not order) changed them in between. Writing the old snapshot back
+// would restore a deleted key or re-enable a disabled one.
 func (channel *Channel) SaveMultiKeyManagement() error {
 	if channel.Id == 0 {
 		return errors.New("channel ID is 0")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	if channel.multiKeyBase == nil {
+		return errors.New("multi-key management needs a channel loaded with its keys")
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		var locked Channel
 		if err := lockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
 			return err
+		}
+		if !channel.multiKeyBase.matches(locked.Key, locked.ChannelInfo) {
+			return ErrChannelChangedConcurrently
 		}
 		// R7-20: Derive effective status from the locked authoritative row so a
 		// stale pre-transaction snapshot can never revive a manually disabled channel.
@@ -75,11 +116,26 @@ func (channel *Channel) SaveMultiKeyManagement() error {
 		}
 		return locked.UpdateAbilities(tx)
 	})
+	if err != nil {
+		return err
+	}
+	// What was just written is the new starting point if this object is saved again.
+	savedKey := channel.multiKeyBase.key
+	if channel.Key != "" {
+		savedKey = channel.Key
+	}
+	channel.multiKeyBase = newMultiKeyManagementBase(savedKey, channel.ChannelInfo)
+	return nil
 }
 
 func BatchInsertChannels(channels []Channel) error {
 	if len(channels) == 0 {
 		return nil
+	}
+	for i := range channels {
+		if err := channels[i].ValidateParamOverride(); err != nil {
+			return err
+		}
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		var allGroups []string
@@ -158,6 +214,9 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 }
 
 func (channel *Channel) Insert() error {
+	if err := channel.ValidateParamOverride(); err != nil {
+		return err
+	}
 	channel.NormalizeGroup()
 	groups := channel.GetGroups()
 	if len(groups) == 0 && (channel.Status == 0 || channel.Status == common.ChannelStatusEnabled) {
@@ -179,6 +238,9 @@ func (channel *Channel) Update() error {
 }
 
 func (channel *Channel) UpdateWithClearFlags(clearModels, clearOther, clearSupplyCost bool) error {
+	if err := channel.ValidateParamOverride(); err != nil {
+		return err
+	}
 	// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
 	if channel.ChannelInfo.IsMultiKey {
 		var keyStr string
@@ -421,6 +483,10 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 
 // ErrChannelNoGroup is returned when attempting to enable a channel that has no assigned groups.
 var ErrChannelNoGroup = common.NewMessage("Cannot enable a channel without any group")
+
+// ErrChannelChangedConcurrently is returned when a multi-key action was prepared from a snapshot of the
+// channel that another request (possibly on another replica) has since changed. Nothing is written.
+var ErrChannelChangedConcurrently = common.NewMessage("The channel was changed by another request. Refresh and try again.")
 
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
 	changed, _ := UpdateChannelStatusWithError(channelId, usingKey, status, reason)
@@ -734,7 +800,10 @@ func DisableChannelByTag(tag string) error {
 	})
 }
 
-func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
+func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, paramOverride *string, headerOverride *string) error {
+	if err := (&Channel{ParamOverride: paramOverride}).ValidateParamOverride(); err != nil {
+		return err
+	}
 	updateData := Channel{}
 	shouldReCreateAbilities := false
 	// 如果 newTag 不为空且不等于 tag，则更新 tag
@@ -760,12 +829,6 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 			shouldReCreateAbilities = true
 			updateData.Group = tmp.Group
 		}
-	}
-	if priority != nil {
-		updateData.Priority = priority
-	}
-	if weight != nil {
-		updateData.Weight = weight
 	}
 	if paramOverride != nil {
 		updateData.ParamOverride = paramOverride
@@ -795,7 +858,7 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 			return err
 		}
 		if !shouldReCreateAbilities {
-			return updateAbilityByChannelIDs(tx, channelIDs, newTag, priority, weight)
+			return updateAbilityByChannelIDs(tx, channelIDs, newTag)
 		}
 		var channels []*Channel
 		if err := tx.Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {

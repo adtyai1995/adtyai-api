@@ -303,6 +303,13 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 	if !needed.IsPositive() {
 		return nil
 	}
+	if held, err := adtySiteNewFundingHeldTx(tx, ext.SiteId); err != nil {
+		return err
+	} else if held {
+		// Preserve the verified principal payment and leave the unfunded gift
+		// pending; a hold must not turn this into a failed payment callback.
+		return errGiftGuaranteeShort
+	}
 	owner, ownerErr := model.ResolveAdtySiteFinancialOwnerTx(tx, ext.SiteId, ext.SiteOwnerUserId)
 	if ownerErr != nil {
 		return ownerErr

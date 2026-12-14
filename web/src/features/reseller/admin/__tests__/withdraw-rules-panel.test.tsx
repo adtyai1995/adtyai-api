@@ -71,7 +71,11 @@ vi.mock('sonner', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, string>) =>
+      key.replaceAll(
+        /\{\{(\w+)\}\}/g,
+        (_, name: string) => params?.[name] ?? ''
+      ),
     i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
 }))
@@ -90,6 +94,7 @@ function renderPanel() {
 describe('WithdrawRulesPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    saveAdminWithdrawRulesMock.mockReset()
     useAuthStore.setState((prev) => ({
       ...prev,
       auth: {
@@ -135,6 +140,101 @@ describe('WithdrawRulesPanel', () => {
           min_usd: '20',
           networks: ['TRC20', 'BEP20'],
           usdt_network_fees: { TRC20: '0' },
+        },
+        'proof-1'
+      )
+    )
+  })
+
+  it('allows six-decimal fees while keeping the USD minimum at wallet precision', async () => {
+    getAdminWithdrawRulesMock.mockResolvedValue({
+      revision: 14,
+      min_usd: '20.00000001',
+      networks: ['TRC20'],
+      usdt_network_fees: { TRC20: '0.12345678' },
+    })
+    renderPanel()
+    const min = await screen.findByLabelText<HTMLInputElement>(
+      'Minimum withdrawal (USD)'
+    )
+    await waitFor(() => expect(min.value).toBe('20.00000001'))
+    const fee = screen.getAllByRole<HTMLInputElement>('spinbutton')[0]
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    expect(fee.value).toBe('0.12345678')
+    expect(save.disabled).toBe(true)
+
+    fireEvent.change(fee, { target: { value: '0.123456' } })
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(saveAdminWithdrawRulesMock).toHaveBeenCalledWith(
+        {
+          expected_revision: 14,
+          min_usd: '20.00000001',
+          networks: ['TRC20'],
+          usdt_network_fees: { TRC20: '0.123456' },
+        },
+        'proof-1'
+      )
+    )
+  })
+
+  it.each([
+    ['keeps edits across different chains', '2', true],
+    ['requires explicit confirmation for a same-chain conflict', '4', false],
+  ])('%s after a revision conflict', async (_name, updatedBep, canRetry) => {
+    const original = {
+      revision: 14,
+      min_usd: '20',
+      networks: ['TRC20', 'BEP20'],
+      usdt_network_fees: { TRC20: '1', BEP20: '2' },
+    }
+    getAdminWithdrawRulesMock.mockResolvedValue(original)
+    saveAdminWithdrawRulesMock
+      .mockRejectedValueOnce({ response: { status: 409 } })
+      .mockResolvedValueOnce(undefined)
+    renderPanel()
+    const bep = await screen.findByLabelText<HTMLInputElement>(
+      'BEP20 withdrawal fee (USDT)'
+    )
+    const trc = screen.getByLabelText<HTMLInputElement>(
+      'TRC20 withdrawal fee (USDT)'
+    )
+    await waitFor(() => expect(bep.value).toBe('2'))
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    fireEvent.change(bep, { target: { value: '3' } })
+    getAdminWithdrawRulesMock.mockResolvedValue({
+      ...original,
+      revision: 15,
+      min_usd: '25',
+      usdt_network_fees: { TRC20: '5', BEP20: updatedBep },
+    })
+    fireEvent.click(save)
+    await waitFor(() => expect(trc.value).toBe('5'))
+
+    if (canRetry) {
+      expect(screen.queryByRole('button', { name: 'Use my fee' })).toBeNull()
+      expect(bep.value).toBe('3')
+    } else {
+      expect(
+        screen.getByText(
+          'The saved BEP20 fee changed to 4 USDT. Your draft is 3 USDT.'
+        )
+      ).toBeTruthy()
+      expect(save.disabled).toBe(true)
+      fireEvent.click(save)
+      expect(saveAdminWithdrawRulesMock).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Use my fee' }))
+    }
+
+    await waitFor(() => expect(save.disabled).toBe(false))
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(saveAdminWithdrawRulesMock).toHaveBeenLastCalledWith(
+        {
+          expected_revision: 15,
+          min_usd: '25',
+          networks: ['TRC20', 'BEP20'],
+          usdt_network_fees: { TRC20: '5', BEP20: '3' },
         },
         'proof-1'
       )

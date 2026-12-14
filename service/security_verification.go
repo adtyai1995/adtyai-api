@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -191,8 +190,6 @@ func IsSecurityBoundaryOptionKey(key string) bool {
 		"SelfUseModeEnabled",
 		"HomePageContent",
 		"GroupRatio",
-		"GroupGroupRatio",
-		"TopupGroupRatio",
 		"adty_group_model_allow",
 		"QuotaForNewUser",
 		"PreConsumedQuota",
@@ -742,7 +739,7 @@ func CompleteSecurityVerificationForSite(identity AuthIdentity, binding Verifica
 	return &SecurityProof{ProofToken: token, ExpiresAt: expiresAt, Method: method, Scope: binding.Scope}, nil
 }
 
-func completeSecurityVerificationWithBackupForSite(identity AuthIdentity, binding VerificationBinding, method, backupCode string, siteID int) (*SecurityProof, error) {
+func completeSecurityVerificationWithTwoFAForSite(identity AuthIdentity, binding VerificationBinding, method, backupCode string, totpStep int64, siteID int) (*SecurityProof, error) {
 	if err := ValidateStepUpIdentity(identity); err != nil {
 		return nil, err
 	}
@@ -750,6 +747,9 @@ func completeSecurityVerificationWithBackupForSite(identity AuthIdentity, bindin
 		return nil, err
 	}
 	token, expiresAt, err := issueSecurityProof(identity, method, binding, func(tx *gorm.DB) error {
+		if totpStep > 0 {
+			return model.ClaimTOTPStepWithTx(tx, identity.UserID, totpStep)
+		}
 		id, err := model.ConsumeUnusedBackupCodeWithTx(tx, identity.UserID, backupCode)
 		if err != nil {
 			return err
@@ -760,45 +760,15 @@ func completeSecurityVerificationWithBackupForSite(identity AuthIdentity, bindin
 		return model.ResetTwoFAUsageWithTx(tx, identity.UserID)
 	})
 	if err != nil {
+		if errors.Is(err, model.ErrTOTPReplay) {
+			return nil, ErrVerificationFailed
+		}
+		if errors.Is(err, model.ErrTwoFALocked) {
+			return nil, ErrVerificationLocked
+		}
 		return nil, err
 	}
 	return &SecurityProof{ProofToken: token, ExpiresAt: expiresAt, Method: method, Scope: binding.Scope}, nil
-}
-
-func acceptSecurityBackupCode(twoFA *model.TwoFA, code string) (string, error) {
-	if twoFA == nil || !twoFA.IsEnabled {
-		return "", model.ErrTwoFANotEnabled
-	}
-	if twoFA.IsLocked() {
-		return "", ErrVerificationLocked
-	}
-	code = strings.TrimSpace(code)
-	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
-		return "", VerifyTwoFactorCode(twoFA, code)
-	}
-	if !common.ValidateBackupCode(code) {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", err
-		}
-		if twoFA.IsLocked() {
-			return "", ErrVerificationLocked
-		}
-		return "", ErrVerificationFailed
-	}
-	matched, err := model.MatchUnusedBackupCode(twoFA.UserId, code)
-	if err != nil {
-		return "", err
-	}
-	if !matched {
-		if err := twoFA.IncrementFailedAttempts(); err != nil {
-			return "", err
-		}
-		if twoFA.IsLocked() {
-			return "", ErrVerificationLocked
-		}
-		return "", ErrVerificationFailed
-	}
-	return common.NormalizeBackupCode(code), nil
 }
 
 // ConsumeOperationProof accepts a proof at most once. The consumption commits
@@ -825,11 +795,9 @@ func ConsumeOperationProofForSite(raw string, identity AuthIdentity, operation V
 	if _, err := RequireVerificationMethodForSite(identity, binding.Scope, claims.Method, siteID); err != nil {
 		return nil, err
 	}
-	flow, err := model.ConsumeAuthFlowWithAction(claims.ID, model.AuthFlowMatch{
+	flow, err := model.ConsumeAuthFlowForSession(claims.ID, model.AuthFlowMatch{
 		Purpose: model.AuthFlowPurposeSecurityProof, UserId: identity.UserID, SessionId: identity.SessionID,
-	}, func(tx *gorm.DB, _ *model.AuthFlow) error {
-		return model.ValidateAuthSessionWithTx(tx, identity)
-	})
+	}, identity)
 	switch {
 	case errors.Is(err, model.ErrAuthFlowConsumed):
 		return nil, ErrProofConsumed
@@ -914,6 +882,14 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		if common.LoginLockedUser(user.Id) || common.LoginLocked(user.Username) || (user.Email != "" && common.LoginLockedForSite(user.Email, user.SiteId)) {
 			return nil, model.ErrPasswordVerificationLocked
 		}
+		// Checking the lock and counting a failure are separate steps. Take an
+		// in-flight slot before comparing, as the login does, so a burst of
+		// concurrent requests cannot each get a guess past the failure limit.
+		attempt, attemptOK := common.BeginLoginAttempt(user.Username, user.SiteId, user.Id)
+		if !attemptOK {
+			return nil, model.ErrPasswordVerificationLocked
+		}
+		defer attempt.Done()
 		password := input.Password
 		if common.PasswordLoginEncryptionEnabled {
 			password, err = common.DecryptPassword(input.PasswordEncrypted, input.EncryptionKeyID)
@@ -969,13 +945,11 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 				return nil, ErrVerificationFailed
 			}
 		}
-		backupCode, err := acceptSecurityBackupCode(twoFA, input.Code)
+		backupCode, totpStep, err := CheckLoginTwoFactor(twoFA, input.Code)
 		if err != nil {
 			return nil, err
 		}
-		if backupCode != "" {
-			return completeSecurityVerificationWithBackupForSite(identity, binding, input.Method, backupCode, input.SiteID)
-		}
+		return completeSecurityVerificationWithTwoFAForSite(identity, binding, input.Method, backupCode, totpStep, input.SiteID)
 	case VerificationMethodEmailCode:
 		return completeSecurityVerificationWithEmailCode(identity, binding, input)
 	default:
@@ -1030,19 +1004,15 @@ func CheckLoginTwoFactor(twoFA *model.TwoFA, code string) (string, int64, error)
 		return "", 0, ErrVerificationLocked
 	}
 	code = strings.TrimSpace(code)
-	if _, numericErr := common.ValidateNumericCode(code); numericErr == nil {
-		plainSecret, err := twoFA.OpenSecret(nil)
+	if numeric, numericErr := common.ValidateNumericCode(code); numericErr == nil {
+		step, err := twoFA.CheckTOTPStep(numeric)
+		if errors.Is(err, model.ErrTwoFALocked) {
+			return "", 0, ErrVerificationLocked
+		}
 		if err != nil {
 			return "", 0, err
 		}
-		step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
-		if !ok {
-			if incErr := twoFA.IncrementFailedAttempts(); incErr != nil {
-				return "", 0, incErr
-			}
-			if twoFA.IsLocked() {
-				return "", 0, ErrVerificationLocked
-			}
+		if step == 0 {
 			return "", 0, ErrVerificationFailed
 		}
 		return "", step, nil
@@ -1084,6 +1054,7 @@ func isRootHighRiskVerificationScope(scope string) bool {
 		VerificationScopeAdtyAdminPricingPolicy,
 		VerificationScopeAdtyAdminVoucherIssue,
 		VerificationScopeAdtyAdminSiteLifecycle,
+		VerificationScopeAdtyAdminSiteRemove,
 		VerificationScopeAdtyAdminResellerSettings,
 		VerificationScopeAdtyAdminWithdrawSettings,
 		VerificationScopeAdtyAdminBonusMethodWrite,

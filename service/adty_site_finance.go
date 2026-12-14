@@ -41,6 +41,8 @@ type AdtySiteWalletChange struct {
 	CycleTier               decimal.Decimal
 	ReleaseCycleUsed        decimal.Decimal
 	HoldDelta               decimal.Decimal
+	GiftOperationID         string
+	GiftQuotaDelta          int64
 	transferredSpreadDebits []model.AdtySpreadMaturity
 	OnAudit                 func(model.AuditLog)
 	AfterWalletUpdateTx     func(*gorm.DB) error
@@ -554,7 +556,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		if err != nil {
 			return nil, err
 		}
-		if change.hourlySpread != nil && delta.IsZero() && len(moves) == 0 {
+		if change.hourlySpread != nil && change.hourlySpread.exactSale == nil && delta.IsZero() && len(moves) == 0 {
 			return nil, nil
 		}
 		if len(wallet.SpreadMaturities) > 0 || len(schedule) > 0 {
@@ -716,6 +718,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		OperatorId: change.OperatorID, AllowOverdraft: change.AllowOverdraft, IdempotencyKey: change.IdempotencyKey,
 		MarginCycleBefore: cycleBefore, MarginCycleAfter: cycleAfter,
 		SpreadMaturities: spreadChanges, CreatedAt: posted.Unix(),
+		GiftOperationID: change.GiftOperationID, GiftQuotaDelta: change.GiftQuotaDelta,
 	}
 	if err := tx.Create(result).Error; err != nil {
 		return nil, err
@@ -770,7 +773,7 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 			if site.OwnerUserId != operator || site.Status != model.AdtySiteStatusActive {
 				return common.NewMessage("Site is not active")
 			}
-			if strings.TrimSpace(site.SettleHoldReason) != "" {
+			if site.HasAdtySettlementHold() {
 				return ErrAdtySiteSettlementHeld
 			}
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: siteID, AccountID: operator}); err != nil {

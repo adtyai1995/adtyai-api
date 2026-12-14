@@ -84,3 +84,46 @@ describe('createEmailSchema SMTPFrom validation', () => {
     }
   })
 })
+
+describe('createEmailSchema SMTPPort validation', () => {
+  it.each(['', '   ', '0', '65536', '1.5', '-1', 'smtp'])(
+    'rejects an SMTP port outside the integer range 1–65535: %j',
+    (smtpPort) => {
+      const result = schema.safeParse({
+        ...makeSmtpValues('noreply@example.com'),
+        SMTPPort: smtpPort,
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(
+          result.error.issues.some((issue) => issue.path[0] === 'SMTPPort')
+        ).toBe(true)
+      }
+    }
+  )
+
+  it.each(['1', '587', '65535', ' 587 '])(
+    'accepts a valid SMTP port: %j',
+    (smtpPort) => {
+      const result = schema.safeParse({
+        ...makeSmtpValues('noreply@example.com'),
+        SMTPPort: smtpPort,
+      })
+
+      expect(result.success).toBe(true)
+    }
+  )
+
+  it('accepts Resend settings when the hidden SMTP port is blank', () => {
+    const result = schema.safeParse({
+      ...makeSmtpValues(''),
+      EmailProvider: 'resend',
+      ResendKeyConfigured: true,
+      ResendFrom: 'noreply@example.com',
+      SMTPPort: '   ',
+    })
+
+    expect(result.success).toBe(true)
+  })
+})

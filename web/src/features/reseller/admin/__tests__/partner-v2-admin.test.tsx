@@ -822,6 +822,67 @@ describe('SiteTiersPanel', () => {
     })
   })
 
+  it.each([
+    [
+      'Minimum customer net top-up principal (USD)',
+      '1000000000000',
+      '999999999999.99999999',
+      'min_principal_usd',
+    ],
+    [
+      'Owner margin requirement (USD)',
+      '1.000000001',
+      '0.00000001',
+      'deposit_usd',
+    ],
+    [
+      'Supply discount (required, greater than 0)',
+      '10000',
+      '9999.999999',
+      'cost_factor',
+    ],
+    [
+      'Supply discount (required, greater than 0)',
+      '0.1234567',
+      '0.000001',
+      'cost_factor',
+    ],
+  ])(
+    'rejects %s = %s before verification and saves the valid boundary',
+    async (label, invalid, valid, key) => {
+      renderWithQuery(<SiteTiersPanel />)
+      const row = await screen.findByRole('row', { name: /Pro/ })
+      fireEvent.click(within(row).getByRole('button', { name: 'Edit' }))
+
+      const dialog = within(await screen.findByRole('dialog'))
+      const input = dialog.getByLabelText(label)
+      const save = dialog.getByRole('button', {
+        name: 'Save',
+      }) as HTMLButtonElement
+      fireEvent.change(input, { target: { value: invalid } })
+      expect(save.disabled).toBe(true)
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      fireEvent.click(save)
+      expect(requestVerificationMock).not.toHaveBeenCalled()
+      expect(saveSiteTierMock).not.toHaveBeenCalled()
+
+      fireEvent.change(input, { target: { value: valid } })
+      expect(save.disabled).toBe(false)
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'proof-boundary',
+      })
+      saveSiteTierMock.mockResolvedValueOnce([starterTier, proTier])
+      fireEvent.click(save)
+      await waitFor(() => {
+        expect(saveSiteTierMock).toHaveBeenCalledWith(
+          expect.objectContaining({ [key]: valid }),
+          false,
+          'proof-boundary'
+        )
+      })
+    }
+  )
+
   it('loads and updates partner_referral_rate when editing an existing level', async () => {
     renderWithQuery(<SiteTiersPanel />)
 
@@ -890,6 +951,42 @@ describe('SitePartnerReferralCard', () => {
 
     expect(screen.getByText('7.5%')).toBeTruthy()
     expect(screen.getByText('Site override')).toBeTruthy()
+  })
+
+  it('shows the retained level and lets Root resume the current referral policy after verification', async () => {
+    const site = {
+      ...baseSite,
+      referrer_inheritance_basis: {
+        source: 'tier',
+        tier_code: 'legacy-gold',
+        reason: 'tier_disabled',
+      } as const,
+    }
+    renderWithQuery(<SitePartnerReferralCard site={site} isRoot />)
+
+    expect(screen.getByText('Retained level: legacy-gold')).toBeTruthy()
+    expect(screen.queryByText('Site override')).toBeNull()
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-resume-policy',
+    })
+    updateSitePartnerReferralMock.mockResolvedValueOnce(baseSite)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Follow current policy' })
+    )
+
+    await waitFor(() => {
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.site_partner_referral.update',
+          context: { site_id: 42, clear_rate: true },
+        })
+      )
+      expect(updateSitePartnerReferralMock).toHaveBeenCalledWith(
+        42,
+        { clear_rate: true },
+        'proof-resume-policy'
+      )
+    })
   })
 
   it('loads partner commission records and voids a pending row after reason and step-up verification', async () => {

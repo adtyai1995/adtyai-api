@@ -254,6 +254,12 @@ func UpstreamAddresses(c *gin.Context) []string {
 	if GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeAdvancedCustom || (baseURL != "" && !isPresetUpstreamHost(baseURL)) {
 		candidates = append(candidates, GetContextKeyString(c, constant.ContextKeyUpstreamRequestOrigin))
 	}
+	return PrivateUpstreamAddresses(candidates...)
+}
+
+// PrivateUpstreamAddresses selects configured addresses that need masking;
+// preset provider endpoints are public and remain readable in diagnostics.
+func PrivateUpstreamAddresses(candidates ...string) []string {
 	addresses := make([]string, 0, len(candidates))
 	for _, address := range candidates {
 		if strings.TrimSpace(address) != "" && !isPresetUpstreamHost(address) {

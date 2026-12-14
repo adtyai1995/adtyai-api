@@ -83,7 +83,7 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
-	continueStream, apiErr := handleStreamResponseData(c, info, claudeInfo, data)
+	continueStream, _, apiErr := handleStreamResponseData(c, info, claudeInfo, data)
 	if apiErr != nil {
 		return apiErr
 	}
@@ -103,15 +103,38 @@ func claudeClientCancelError(c *gin.Context, info *relaycommon.RelayInfo) error 
 	return errors.New("client closed request")
 }
 
-func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) (bool, *types.NewAPIError) {
+func claudeStreamContent(response *dto.ClaudeResponse) bool {
+	var block *dto.ClaudeMediaMessage
+	switch response.Type {
+	case "content_block_start":
+		block = response.ContentBlock
+	case "content_block_delta":
+		block = response.Delta
+	default:
+		return false
+	}
+	if block == nil {
+		return false
+	}
+	return block.GetText() != "" ||
+		(block.Thinking != nil && *block.Thinking != "") ||
+		(block.PartialJson != nil && *block.PartialJson != "") ||
+		((block.Type == "tool_use" || block.Type == "server_tool_use") && block.Name != "") ||
+		block.Source != nil || block.Data != "" || block.Content != nil
+}
+
+// The second result confirms content delivery separately from metadata writes,
+// which must still prevent retries after the response protocol has started.
+func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) (bool, bool, *types.NewAPIError) {
+	previousWrites := info.SendResponseCount
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
-		return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+		return false, false, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return false, types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		return false, false, types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
@@ -141,7 +164,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 			}
-			return false, nil
+			return false, false, nil
 		}
 		if claudeResponse.Type != "ping" && info != nil {
 			info.SendResponseCount++
@@ -149,21 +172,21 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		state, err := claudeToChatStreamState(info)
 		if err != nil {
-			return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+			return false, false, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		response, err := state.ConvertChunk(&claudeResponse)
 		if err != nil {
-			return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+			return false, false, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 
 		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
-			return true, nil
+			return true, false, nil
 		}
 
 		countClaudeStreamBillableTools(info, &claudeResponse)
 
 		if response == nil {
-			return true, nil
+			return true, false, nil
 		}
 		err = helper.ObjectData(c, response)
 		if err != nil {
@@ -171,7 +194,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
 			}
-			return false, nil
+			return false, false, nil
 		}
 		if info != nil {
 			info.SendResponseCount++
@@ -179,23 +202,23 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	} else if info.RelayFormat == types.RelayFormatGemini {
 		state, err := claudeToGeminiStreamState(info)
 		if err != nil {
-			return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+			return false, false, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &claudeResponse)
 		if err != nil {
-			return false, types.NewError(err, types.ErrorCodeBadResponseBody)
+			return false, false, types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 		if !FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo) {
-			return true, nil
+			return true, false, nil
 		}
 		countClaudeStreamBillableTools(info, &claudeResponse)
 		if ok, sendErr := sendGeminiStreamResults(c, info, results); sendErr != nil {
-			return false, sendErr
+			return false, false, sendErr
 		} else if !ok {
-			return false, nil
+			return false, false, nil
 		}
 	}
-	return true, nil
+	return true, info.SendResponseCount > previousWrites && claudeStreamContent(&claudeResponse), nil
 }
 
 func claudeToChatStreamState(info *relaycommon.RelayInfo) (*relayconvert.ClaudeToChatStreamState, error) {
@@ -406,34 +429,35 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
-	receivedEvent := false
+	deliveredContent := false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		receivedEvent = true
 		var continueStream bool
-		continueStream, err = handleStreamResponseData(c, info, claudeInfo, data)
+		var delivered bool
+		continueStream, delivered, err = handleStreamResponseData(c, info, claudeInfo, data)
+		deliveredContent = deliveredContent || delivered
 		if err != nil {
 			sr.Stop(err)
 			return
 		}
 		if !continueStream {
-			sr.Stop(nil)
+			err = types.NewError(claudeClientCancelError(c, info), types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry())
+			sr.Stop(err)
 		}
 	})
 	info.StreamStatus.RequireTerminal()
-	wroteToClient := helper.HasWrittenStreamPayload(c) || (info != nil && info.SendResponseCount > 0)
 	if err != nil {
-		if wroteToClient {
+		if deliveredContent {
 			common.SysLog(common.LogText("Claude stream error after output written, billing delivered usage: %v", err))
 			HandleStreamFinalResponse(c, info, claudeInfo)
 			return claudeInfo.Usage, nil
 		}
 		return nil, err
 	}
-	if !wroteToClient {
+	if !deliveredContent {
 		if helper.ClientRequestCanceled(c) || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone) {
 			return nil, types.NewError(claudeClientCancelError(c, info), types.ErrorCodeRequestCancelled, types.ErrOptionWithStatusCode(499), types.ErrOptionWithSkipRetry())
 		}
-		if !receivedEvent || (claudeInfo.ResponseText.Len() == 0 && !claudeInfo.Done && claudeInfo.ToolUseCount == 0) {
+		if info.StreamStatus.ResponseOutcome() != string(relaycommon.ResponseOutcomeCompleted) {
 			return nil, types.NewError(errors.New("empty upstream stream response"), types.ErrorCodeBadResponseBody)
 		}
 	}

@@ -101,7 +101,16 @@ func setTestReferralFreezeDays(t *testing.T, days int) {
 
 // B2-P0-02：GetAdtySitesOverview 仅查询 payment_orders 真实列并精确计算正常/部分退款/全额退款留存充值额。
 func TestB2P002SitesOverviewRetainedTopupColumns(t *testing.T) {
-	db := setupB2ServiceTestDB(t,
+	for _, backend := range []string{"offline", "postgres18"} {
+		t.Run(backend, func(t *testing.T) {
+			testSitesOverviewRetainedTopup(t, backend == "postgres18")
+		})
+	}
+}
+
+func testSitesOverviewRetainedTopup(t *testing.T, usePG18 bool) {
+	t.Helper()
+	tables := []any{
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
@@ -110,7 +119,20 @@ func TestB2P002SitesOverviewRetainedTopupColumns(t *testing.T) {
 		&model.AdtyTicket{},
 		&model.AdtySiteCustomer{},
 		&model.AdtySiteDomain{},
-	)
+		&model.AdtyFinancialAdjustment{},
+	}
+	var db *gorm.DB
+	if usePG18 {
+		db = openIsolatedServicePG18DB(t)
+		require.NoError(t, db.AutoMigrate(tables...))
+		var version int
+		require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+		require.GreaterOrEqual(t, version, 180000)
+		require.Less(t, version, 190000)
+		t.Logf("PostgreSQL server_version_num=%d", version)
+	} else {
+		db = setupB2ServiceTestDB(t, tables...)
+	}
 	loc, _, err := loadAdtyBusinessLocation()
 	require.NoError(t, err)
 	now := time.Now().In(loc)
@@ -140,16 +162,50 @@ func TestB2P002SitesOverviewRetainedTopupColumns(t *testing.T) {
 		Status: model.TopUpStatusRefunded, CompleteTime: now.Unix(),
 		FaceUSD: decimal.RequireFromString("30"), CreditQuota: 15000000, RefundQuota: 15000000,
 	}).Error)
+	// A prior customer refund already accounts for $5. A later cumulative
+	// provider reversal target of $6 must add only the $1 beyond that baseline.
+	partialEvidence := "site-part-evidence"
+	require.NoError(t, db.Create(&model.AdtyFinancialAdjustment{
+		UserId: 2002, SiteId: 11, Mode: "subtract", Direction: model.AdtyAdjustDirectionDecrease,
+		OrderRef: "T-SITE-PART", FundingSource: model.AdtyAdjustSourceExternalReversal,
+		IdempotencyKey: "site-part-cumulative-reversal", ExternalEvidenceKey: &partialEvidence,
+		ReversalDetails: model.AdtyJSONObject[model.AdtyExternalReversalDetails]{Data: &model.AdtyExternalReversalDetails{
+			Request: model.AdtyExternalReversalInput{TradeNo: "T-SITE-PART"},
+			Version: 1, OriginalOrder: model.AdtyExternalReversalOrder{TradeNo: "T-SITE-PART", FaceQuota: 10000000},
+			PriorPrincipalQuota: 2500000, CumulativePrincipalQuota: 3000000,
+		}},
+	}).Error)
+	require.NoError(t, db.Create(&model.PaymentOrder{
+		TradeNo: "T-SITE-EXTERNAL", UserId: 2004, SiteId: 11, Provider: model.PaymentProviderAdtyEpay,
+		Status: common.TopUpStatusSuccess, CompleteTime: now.Unix(), FaceUSD: decimal.RequireFromString("10"),
+		CreditQuota: 5000000, PaidAmount: decimal.RequireFromString("10"), PaidCurrency: "USD",
+	}).Error)
+	externalEvidence := "site-external-evidence"
+	require.NoError(t, db.Create(&model.AdtyFinancialAdjustment{
+		UserId: 2004, SiteId: 11, Mode: "subtract", Direction: model.AdtyAdjustDirectionDecrease,
+		OrderRef: "T-SITE-EXTERNAL", FundingSource: model.AdtyAdjustSourceExternalReversal,
+		IdempotencyKey: "site-external-cumulative-reversal", ExternalEvidenceKey: &externalEvidence,
+		ReversalDetails: model.AdtyJSONObject[model.AdtyExternalReversalDetails]{Data: &model.AdtyExternalReversalDetails{
+			Request: model.AdtyExternalReversalInput{TradeNo: "T-SITE-EXTERNAL"},
+			Version: 1, OriginalOrder: model.AdtyExternalReversalOrder{TradeNo: "T-SITE-EXTERNAL", FaceQuota: 5000000},
+			CumulativePrincipalQuota: 2000000,
+		}},
+	}).Error)
 
 	ov, err := GetAdtySitesOverview(day, day)
 	require.NoError(t, err)
 	assert.True(t, ov.MainTopUpUSD.Equal(decimal.RequireFromString("10")), "got=%s", ov.MainTopUpUSD)
-	assert.True(t, ov.SiteTopUpUSD.Equal(decimal.RequireFromString("15")), "got=%s", ov.SiteTopUpUSD)
+	assert.True(t, ov.SiteTopUpUSD.Equal(decimal.RequireFromString("20")), "got=%s", ov.SiteTopUpUSD)
+	tierStats, err := ComputeAdtySiteTierStats(11)
+	require.NoError(t, err)
+	assert.True(t, tierStats.OnlinePrincipalUSD.Equal(decimal.RequireFromString("6")), "got=%s", tierStats.OnlinePrincipalUSD)
+	assert.True(t, tierStats.PrincipalUSD.Equal(decimal.RequireFromString("6")), "got=%s", tierStats.PrincipalUSD)
 }
 
 // B2-P0-03：R-49 Step 4 分站小时消费佣金带 batchHash 幂等键，同小时槽第二批迟到事件不被静默吞单。
 func TestB2P003HourlySiteConsumeBatchHashIdempotency(t *testing.T) {
 	db := setupB2ServiceTestDB(t,
+		&model.BillingOperation{},
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},
@@ -796,9 +852,9 @@ func TestAdtySiteWithdrawRulesOnlyRequireMinimumAndFee(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, view.Configured)
 		assert.Equal(t, "1", view.USDTUSDRate)
-		payout, err := QuoteSiteWithdrawal(decimal.RequireFromString("21.12345678"), "usdt", "TRC20")
+		payout, err := QuoteSiteWithdrawal(decimal.RequireFromString("21.123456"), "usdt", "TRC20")
 		require.NoError(t, err)
-		assert.Equal(t, "20.118457", payout.PayoutAmount.String())
+		assert.Equal(t, "20.118456", payout.PayoutAmount.String())
 	}
 }
 

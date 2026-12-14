@@ -111,6 +111,9 @@ func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID 
 		} else if !errors.Is(cfgErr, ErrAdtySiteWithdrawUnset) {
 			return cfgErr
 		}
+		if err := fees.ValidateChanges(prev.USDTNetworkFees); err != nil {
+			return common.NewMessage("Invalid parameters")
+		}
 		if !prev.Min.Equal(cfg.Min) || !slices.Equal(prev.Networks, cfg.Networks) || !maps.Equal(prev.USDTNetworkFees, cfg.USDTNetworkFees) {
 			if rules.ExpectedRevision != prev.Revision {
 				return ErrAdtyWithdrawPolicyChanged
@@ -368,30 +371,121 @@ func siteWithdrawalPayout(net decimal.Decimal) (decimal.Decimal, error) {
 	return payout, nil
 }
 
-func confirmedSiteWithdrawalPayout(amount, fee decimal.Decimal, input AdtySiteWithdrawInput) (decimal.Decimal, error) {
+// siteWithdrawalFinalPayout is the payout of a final full clearance: the exact net balance is rounded
+// UP to whole six-decimal USDT and the platform funds the difference as a separate supplement, so the
+// owner is never short-paid and the debited balance is never altered.
+func siteWithdrawalFinalPayout(net decimal.Decimal) (payout, supplement decimal.Decimal, err error) {
+	if !net.IsPositive() {
+		return decimal.Zero, decimal.Zero, common.NewMessage("The payout amount is too small")
+	}
+	million := decimal.NewFromInt(1_000_000)
+	payout = net.Mul(million).Ceil().Div(million)
+	return payout, payout.Sub(net), nil
+}
+
+// confirmedSiteWithdrawalPayout checks the owner's confirmed quote against the server's own figures and
+// returns the payout and the platform supplement (always zero unless final).
+func confirmedSiteWithdrawalPayout(amount, fee decimal.Decimal, input AdtySiteWithdrawInput, final bool) (decimal.Decimal, decimal.Decimal, error) {
 	if !input.ExpectedRate.IsZero() && !input.ExpectedRate.Equal(decimal.NewFromInt(1)) {
-		return decimal.Zero, &RateChangedError{Change: ReferralRateChange{Rate: adtySiteWithdrawParity, UpdatedAt: time.Now().Unix()}}
+		return decimal.Zero, decimal.Zero, &RateChangedError{Change: ReferralRateChange{Rate: adtySiteWithdrawParity, UpdatedAt: time.Now().Unix()}}
 	}
 	if input.ExpectedFee == nil || !input.ExpectedFee.Equal(fee) {
-		return decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
+		return decimal.Zero, decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
 	}
-	payout, err := siteWithdrawalPayout(amount.Sub(fee))
+	var payout, supplement decimal.Decimal
+	var err error
+	if final {
+		payout, supplement, err = siteWithdrawalFinalPayout(amount.Sub(fee))
+	} else {
+		payout, err = siteWithdrawalPayout(amount.Sub(fee))
+	}
 	if err != nil {
-		return decimal.Zero, err
+		return decimal.Zero, decimal.Zero, err
 	}
 	if input.ExpectedPayout == nil || !input.ExpectedPayout.Equal(payout) {
-		return decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
+		return decimal.Zero, decimal.Zero, ErrAdtySiteWithdrawQuoteChanged
 	}
-	return payout, nil
+	return payout, supplement, nil
+}
+
+// adtySiteFinalEarningsClearanceTx reports whether amount is the owner's whole remaining earnings of a
+// formally closed site with nothing left to settle: no freeze, no unmatured spread, no negative balance,
+// no unprojected earnings or open blockers. Only then may a withdrawal skip the ordinary minimum and
+// carry sub-micro decimals. The server decides this; a client flag never does. When lock is true the
+// caller already holds the site lock and locks the earnings wallet and offsets here.
+func adtySiteFinalEarningsClearanceTx(tx *gorm.DB, site *model.AdtySite, ownerID int, amount decimal.Decimal, lock bool) (bool, error) {
+	if site == nil || site.Status != model.AdtySiteStatusClosed || !amount.IsPositive() || !amount.Equal(amount.Round(8)) {
+		return false, nil
+	}
+	query := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletEarnings).Limit(1)
+	if lock {
+		query = model.AdtyLockForUpdate(query)
+	}
+	var wallet model.AdtySiteWallet
+	res := query.Find(&wallet)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected == 0 || !wallet.Balance.Equal(amount) || wallet.FrozenUSD.IsPositive() || wallet.ExcessFrozenUSD.IsPositive() {
+		return false, nil
+	}
+	available, _, err := ownerEarningsWalletWithLockTx(tx, site.Id, ownerID, &wallet, lock)
+	if err != nil {
+		return false, err
+	}
+	if !available.Equal(amount) {
+		return false, nil
+	}
+	if maturing, _ := siteSpreadMaturity(&wallet, available, tx.NowFunc().Unix()); maturing.IsPositive() {
+		return false, nil
+	}
+	if err := checkAdtySiteCloseBlockersTx(tx, site.Id, adtyAnomalyKindPartnerPayoutOverlap); err != nil {
+		return false, ignoreAdtySiteCloseBlocked(err)
+	}
+	if err := checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id); err != nil {
+		return false, ignoreAdtySiteCloseBlocked(err)
+	}
+	return true, nil
+}
+
+// ignoreAdtySiteCloseBlocked turns "something still blocks the final clearance" into plain
+// ineligibility (the ordinary rules then apply) while real failures still surface.
+func ignoreAdtySiteCloseBlocked(err error) error {
+	if errors.Is(err, ErrAdtySiteCloseBlocked) {
+		return nil
+	}
+	return err
 }
 
 type AdtySiteWithdrawalQuote struct {
 	Network      string          `json:"network"`
 	FeeUSD       decimal.Decimal `json:"fee_usd"`
 	PayoutAmount decimal.Decimal `json:"payout_amount"`
+	// Final marks a server-confirmed final full clearance of a closed site; the platform supplement
+	// is then the top-up that rounds the payout up to whole six-decimal USDT.
+	Final                 bool            `json:"final"`
+	PlatformSupplementUSD decimal.Decimal `json:"platform_supplement_usd"`
 }
 
 func QuoteSiteWithdrawal(amount decimal.Decimal, method, network string) (AdtySiteWithdrawalQuote, error) {
+	return quoteSiteWithdrawal(amount, method, network, false)
+}
+
+// QuoteSiteWithdrawalForOwner quotes with the server's own judgement of whether amount is a final full
+// clearance of this closed site, so the quote and the later acceptance agree.
+func QuoteSiteWithdrawalForOwner(siteID, ownerID int, amount decimal.Decimal, method, network string) (AdtySiteWithdrawalQuote, error) {
+	var site model.AdtySite
+	if err := model.DB.First(&site, siteID).Error; err != nil {
+		return AdtySiteWithdrawalQuote{}, err
+	}
+	final, err := adtySiteFinalEarningsClearanceTx(model.DB, &site, ownerID, amount, false)
+	if err != nil {
+		return AdtySiteWithdrawalQuote{}, err
+	}
+	return quoteSiteWithdrawal(amount, method, network, final)
+}
+
+func quoteSiteWithdrawal(amount decimal.Decimal, method, network string, final bool) (AdtySiteWithdrawalQuote, error) {
 	var quote AdtySiteWithdrawalQuote
 	if method != "" && !strings.EqualFold(strings.TrimSpace(method), "usdt") {
 		return quote, common.NewMessage("Only USDT withdrawal is supported")
@@ -405,8 +499,19 @@ func QuoteSiteWithdrawal(amount decimal.Decimal, method, network string) (AdtySi
 		return quote, common.NewMessage("Unsupported USDT network")
 	}
 	quote.FeeUSD = cfg.USDTNetworkFees.Fee(quote.Network)
-	if !amount.Equal(amount.Round(8)) || amount.LessThan(cfg.Min) || !amount.GreaterThan(quote.FeeUSD) {
+	if !amount.IsPositive() || !amount.Equal(amount.Round(8)) || !amount.GreaterThan(quote.FeeUSD) || !quote.FeeUSD.Equal(quote.FeeUSD.Round(6)) {
 		return quote, common.NewMessage("Invalid parameters")
+	}
+	// B02: a new ordinary order is six-decimal and meets the minimum; only a server-confirmed final
+	// full clearance may carry sub-micro decimals or fall below the minimum. An eight-decimal legacy fee
+	// is not quotable until an admin re-saves it.
+	if !final && (!amount.Equal(amount.Round(6)) || amount.LessThan(cfg.Min)) {
+		return quote, common.NewMessage("Invalid parameters")
+	}
+	if final {
+		quote.Final = true
+		quote.PayoutAmount, quote.PlatformSupplementUSD, err = siteWithdrawalFinalPayout(amount.Sub(quote.FeeUSD))
+		return quote, err
 	}
 	quote.PayoutAmount, err = siteWithdrawalPayout(amount.Sub(quote.FeeUSD))
 	return quote, err
@@ -532,21 +637,43 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			return ErrAdtySiteWithdrawQuoteChanged
 		}
 		fee := cfg.USDTNetworkFees.Fee(network)
+		// B02: precision is checked only after the historical-replay branch above, so an
+		// old eight-decimal order still replays; a new order must be six-decimal.
+		if !fee.Equal(fee.Round(6)) {
+			return common.NewMessage("Unsupported USDT network")
+		}
 		currentOwner := site.OwnerUserId == input.OwnerID
 		if currentOwner && site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing && site.Status != model.AdtySiteStatusClosed {
 			return common.NewMessage("No permission to perform this action")
 		}
-		if strings.TrimSpace(site.SettleHoldReason) != "" {
+		if site.HasAdtySettlementHold() {
 			return ErrAdtySiteSettlementHeld
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
 			return err
 		}
-		if amount.LessThan(cfg.Min) {
-			return common.NewMessage("The amount is below the configured withdrawal minimum")
+		// Only the server decides that this is a final full clearance of a closed site; it alone may
+		// fall below the ordinary minimum, carry sub-micro decimals and be topped up to six decimals.
+		final := false
+		if site.Status == model.AdtySiteStatusClosed {
+			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings); err != nil {
+				return err
+			}
+			var finalErr error
+			if final, finalErr = adtySiteFinalEarningsClearanceTx(tx, &site, input.OwnerID, amount, true); finalErr != nil {
+				return finalErr
+			}
+		}
+		if !final {
+			if !amount.Equal(amount.Round(6)) {
+				return common.NewMessage("Amount can have at most 6 decimal places")
+			}
+			if amount.LessThan(cfg.Min) {
+				return common.NewMessage("The amount is below the configured withdrawal minimum")
+			}
 		}
 		net := amount.Sub(fee)
-		payout, err := confirmedSiteWithdrawalPayout(amount, fee, input)
+		payout, supplement, err := confirmedSiteWithdrawalPayout(amount, fee, input, final)
 		if err != nil {
 			return err
 		}
@@ -588,7 +715,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: fee, NetUSD: net,
 			Method: method, Network: input.Network, AccountNo: accountNo, AccountName: accountName,
 			QRImageURL: normalizedQR, Rate: adtySiteWithdrawParity, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
-			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key,
+			Status: model.AdtySiteWithdrawPending, IdempotencyKey: key, PlatformSupplementUSD: supplement,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
 		rawRow.OverlapCheckPending = true
@@ -846,8 +973,11 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			return ErrAdtySiteWithdrawQuoteChanged
 		}
 		fee := cfg.USDTNetworkFees.Fee(network)
+		if !fee.Equal(fee.Round(6)) {
+			return common.NewMessage("Unsupported USDT network")
+		}
 
-		if strings.TrimSpace(site.SettleHoldReason) != "" {
+		if site.HasAdtySettlementHold() {
 			return ErrAdtySiteSettlementHeld
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: input.OwnerID}); err != nil {
@@ -860,7 +990,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 		if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, site.Id, model.AdtySiteWalletMargin).First(&margin).Error; err != nil {
 			return err
 		}
-		if input.AmountUSD.IsPositive() && !input.AmountUSD.Equal(margin.Balance) {
+		if !input.AmountUSD.IsPositive() || !input.AmountUSD.Equal(margin.Balance) {
 			return ErrAdtySiteWithdrawQuoteChanged
 		}
 		if !margin.Balance.IsPositive() {
@@ -942,10 +1072,11 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			return err
 		}
 
-		// One-shot full refund of the entire remaining margin balance.
+		// One-shot full refund of the entire remaining margin balance: always a final full clearance,
+		// paid up to whole six-decimal USDT with the difference funded by the platform.
 		amount := margin.Balance
 		net := amount.Sub(fee)
-		payout, err := confirmedSiteWithdrawalPayout(amount, fee, input)
+		payout, supplement, err := confirmedSiteWithdrawalPayout(amount, fee, input, true)
 		if err != nil {
 			return err
 		}
@@ -961,7 +1092,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 			SiteId: site.Id, OwnerUserId: input.OwnerID, AmountUSD: amount, FeeUSD: fee, NetUSD: net,
 			Method: method, Network: network, AccountNo: accountNo,
 			Rate: adtySiteWithdrawParity, PayoutAmount: payout.String(), PayoutCurrency: "USDT",
-			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey,
+			Status: model.AdtySiteWithdrawPending, IdempotencyKey: scopedKey, PlatformSupplementUSD: supplement,
 		}
 		rawRow := model.FromAdtySiteWithdrawal(row)
 		rawRow.OverlapCheckPending = true
@@ -1077,7 +1208,7 @@ func verifyAdtySiteMarginRefundPayoutTx(tx *gorm.DB, site *model.AdtySite) error
 	if tx == nil || site == nil || site.Id <= 0 {
 		return nil
 	}
-	if strings.TrimSpace(site.SettleHoldReason) != "" {
+	if site.HasAdtySettlementHold() {
 		return ErrAdtySiteSettlementHeld
 	}
 	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
@@ -1112,7 +1243,7 @@ func verifyAdtySiteOwnerWithdrawalPayoutTx(tx *gorm.DB, site *model.AdtySite) er
 	if tx == nil || site == nil || site.Id <= 0 {
 		return nil
 	}
-	if strings.TrimSpace(site.SettleHoldReason) != "" {
+	if site.HasAdtySettlementHold() {
 		return ErrAdtySiteSettlementHeld
 	}
 	if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings); err != nil {
@@ -1209,7 +1340,12 @@ func MarkAdtySiteWithdrawalPayingWithAuditIP(id int64, reviewerID int, clientIP 
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
 		now := time.Now().Unix()
-		attempt := model.AdtySitePayoutAttempt{Id: int64(len(row.PayoutAttempts) + 1), WithdrawalId: row.Id, Number: previous + 1, AmountUSD: row.AmountUSD, Status: "unknown", StartedBy: reviewerID, CreatedAt: now}
+		attempt := model.AdtySitePayoutAttempt{
+			Id: int64(len(row.PayoutAttempts) + 1), WithdrawalId: row.Id, Number: previous + 1,
+			AmountUSD: row.AmountUSD, FeeUSD: &row.FeeUSD, PayoutAmount: row.PayoutAmount,
+			PlatformSupplementUSD: &row.PlatformSupplementUSD,
+			Status:                "unknown", StartedBy: reviewerID, CreatedAt: now,
+		}
 		attempts := append(model.AdtyJSONSlice[model.AdtySitePayoutAttempt](nil), row.PayoutAttempts...)
 		attempts = append(attempts, attempt)
 		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{"status": model.AdtySiteWithdrawPaying, "attempt_number": attempt.Number, "attempt_open": true, "payout_attempts": attempts, "reviewed_by": reviewerID, "reviewed_at": now}).Error; err != nil {
@@ -1441,7 +1577,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 			}
 		}
 		rk := adtyWithdrawalReceiptKey(row.Method, row.Network, reference)
-		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, rk, row.Id); err != nil {
+		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, row.Method, row.Network, reference, row.Id); err != nil {
 			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
@@ -1454,6 +1590,9 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 			IdempotencyKey: adtySiteWithdrawLedgerKey(paidPrefix, row.SiteId, row.IdempotencyKey),
 			OperatorID:     reviewerID, Reason: proof, RefType: refType, RefID: row.IdempotencyKey,
 		}); err != nil {
+			return err
+		}
+		if err := appendAdtySitePlatformSupplementTx(tx, &row, walletKind, refType, reviewerID); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
@@ -1477,6 +1616,37 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
 	return eventID, replayed, err
+}
+
+// appendAdtySitePlatformSupplementTx records, once per withdrawal, the platform-funded top-up paid on
+// a final full clearance. The owner's wallet does not move: it is a zero-delta ledger line that carries
+// the supplement, keyed by the withdrawal so a replayed payment can never record it twice.
+func appendAdtySitePlatformSupplementTx(tx *gorm.DB, row *model.AdtySiteWithdrawal, walletKind, refType string, operatorID int) error {
+	if !row.PlatformSupplementUSD.IsPositive() {
+		return nil
+	}
+	key := adtySiteWithdrawLedgerKey("site-withdraw-supplement:", row.SiteId, row.IdempotencyKey)
+	var existing model.AdtySiteWalletLedger
+	lookup := tx.Where("idempotency_key = ?", key).Limit(1).Find(&existing)
+	if lookup.Error != nil {
+		return lookup.Error
+	}
+	if lookup.RowsAffected > 0 {
+		if existing.WithdrawalId != row.Id || !existing.PlatformSupplementUSD.Equal(row.PlatformSupplementUSD) {
+			return ErrAdtySiteWalletIdempotencyConflict
+		}
+		return nil
+	}
+	var wallet model.AdtySiteWallet
+	if err := tx.Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, row.SiteId, walletKind).First(&wallet).Error; err != nil {
+		return err
+	}
+	return tx.Create(&model.AdtySiteWalletLedger{
+		Domain: model.AdtyAccountDomainSiteOwner, SiteId: row.SiteId, WalletId: wallet.Id, WalletKind: walletKind,
+		BalanceBefore: wallet.Balance, BalanceAfter: wallet.Balance, Type: "withdraw_platform_supplement",
+		RefType: refType, RefId: row.IdempotencyKey, WithdrawalId: row.Id, OperatorId: operatorID,
+		PlatformSupplementUSD: row.PlatformSupplementUSD, IdempotencyKey: key,
+	}).Error
 }
 
 func CancelAdtySiteWithdrawal(siteID, ownerID int, id int64, clientIP ...string) error {

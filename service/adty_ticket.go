@@ -742,8 +742,12 @@ func GetAdtyTicket(userId int, ticketId int64, workspace ...string) (*AdtyTicket
 		return nil, err
 	}
 	ticket = enriched[0]
+	canReopen, err := canReopenAdtySupportTicket(model.DB, ticket, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	canControl := actor.isHandling() || isAdtyTicketCustomerController(actor, ticket)
-	return &AdtyTicketDetail{Actions: allowedTicketActions(actor, ticket), Assignees: assignees, Ticket: ticket, Messages: messages, Images: images, Events: events, CanNote: actor.isHandling(), CanManage: actor.isHandling(), CanControl: canControl}, nil
+	return &AdtyTicketDetail{Actions: allowedTicketActions(actor, ticket, canReopen), Assignees: assignees, Ticket: ticket, Messages: messages, Images: images, Events: events, CanNote: actor.isHandling(), CanManage: actor.isHandling(), CanControl: canControl}, nil
 }
 
 func isAdtyTicketCustomerController(actor adtyTicketActor, ticket model.AdtyTicket) bool {
@@ -756,7 +760,7 @@ func isAdtyTicketCustomerController(actor adtyTicketActor, ticket model.AdtyTick
 	return ticket.TeamShared && actor.TeamId > 0 && actor.TeamId == ticket.TeamId && actor.TeamRole == model.AdtyTeamRoleLeader
 }
 
-func allowedTicketActions(actor adtyTicketActor, ticket model.AdtyTicket) []string {
+func allowedTicketActions(actor adtyTicketActor, ticket model.AdtyTicket, canReopen bool) []string {
 	var actions []string
 	status := model.NormalizeAdtyTicketStatus(ticket.Status, ticket.AssigneeId)
 	active := canAssignAdtyTicket(status)
@@ -786,7 +790,7 @@ func allowedTicketActions(actor adtyTicketActor, ticket model.AdtyTicket) []stri
 	if handler || isAdtyTicketCustomerController(actor, ticket) {
 		if active {
 			actions = append(actions, "resolve")
-		} else {
+		} else if canReopen {
 			actions = append(actions, "reopen")
 		}
 	}

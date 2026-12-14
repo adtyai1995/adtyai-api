@@ -253,7 +253,7 @@ export const meta = {
     en: "Alibaba Bailian image and video generation (Wan, HappyHorse, Qwen, Z-Image)",
     zh: "阿里云百炼图片与视频生成（万相、HappyHorse、千问图像、Z-Image）",
   },
-  version: "1.5.0",
+  version: "1.5.1",
   author: { name: "QuantumNous" },
   channelTypes: [17],
   // Literal metadata also supports the dashboard's static script preview.
@@ -734,7 +734,7 @@ function imageUsage(ctx, body) {
   let count;
   if (reported !== undefined) {
     // Do not let fractional, negative or oversized upstream counts change billing.
-    if (!Number.isInteger(reported) || reported < 0 || reported > MAX_IMAGE_OUTPUTS || (images.length && reported === 0))
+    if (!Number.isInteger(reported) || reported < 0 || reported > MAX_IMAGE_OUTPUTS || reported !== images.length)
       throw new Error("invalid upstream image count");
     count = reported;
   } else if (content.length) count = images.length;
@@ -1482,8 +1482,15 @@ export const native = {
     return { request_id: data.request_id || "", output: { task_id: task.task_id, task_status: "PENDING" } };
   },
   taskStatus: function (ctx, task) {
-    const data = task.data || {},
-      output = Object.assign({}, data.output || {}, { task_id: task.task_id });
+    const data = task.data || {};
+    if (task.status === "FAILURE") {
+      return {
+        request_id: data.request_id || "",
+        output: { task_id: task.task_id, task_status: "FAILED", code: "TaskFailed", message: task.fail_reason || "Task failed" },
+      };
+    }
+    const output = Object.assign({}, data.output || {}, { task_id: task.task_id });
+    if (task.status === "SUCCESS") output.task_status = "SUCCEEDED";
     return Object.assign({}, data, { output: output });
   },
   error: function (ctx, error) {

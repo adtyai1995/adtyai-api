@@ -447,6 +447,10 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 	if err != nil {
 		return nil, err
 	}
+	hasTeamPriceRules, err := model.AdtyTableExists(tx, &model.AdtyTeamPriceRule{})
+	if err != nil {
+		return nil, err
+	}
 	for _, team := range teams {
 		if err := tx.Model(&model.AdtyTeamInvite{}).Where("team_id = ? AND kind <> ? AND used_at = 0 AND revoked_at = 0", team.Id, model.AdtyTeamInviteKindRegistration).Update("revoked_at", now).Error; err != nil {
 			return nil, err
@@ -456,8 +460,9 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 		// Reset to main-site default pay ratio (1.0x) on migration so migrated teams
 		// are not overcharged by 1/d after moving to main-site pricing.
 		updates := map[string]any{
-			"site_id":  0,
-			"discount": adtyTeamDefaultPayRatio,
+			"site_id":         0,
+			"discount":        adtyTeamDefaultPayRatio,
+			"pricing_version": team.PricingVersion + 1,
 		}
 		sourceSiteID := team.SourceSiteId
 		// 只在来源尚未记录、且迁移前 site_id 就是正在关闭的分站时写入；已在主站（0）的不猜测来源。
@@ -467,6 +472,15 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 		}
 		if err := tx.Model(&model.AdtyTeam{}).Where("id = ?", team.Id).Updates(updates).Error; err != nil {
 			return nil, err
+		}
+		var oldRules []model.AdtyTeamPriceRule
+		if hasTeamPriceRules {
+			if err := model.AdtyLockForUpdate(tx).Where("team_id = ?", team.Id).Order("id").Find(&oldRules).Error; err != nil {
+				return nil, err
+			}
+			if err := tx.Where("team_id = ?", team.Id).Delete(&model.AdtyTeamPriceRule{}).Error; err != nil {
+				return nil, err
+			}
 		}
 		if hasNoticeTable && team.LeaderUserId > 0 {
 			// NEW-P2-09: Inform migrated team leader that pricing is now reset to main-site 1.0x standard rate.
@@ -497,8 +511,8 @@ func inheritAdtyTeamsBeforeUsersOnCloseTx(tx *gorm.DB, siteId int) ([]int64, err
 			UserId: 0, Username: "system", ActorRole: common.RoleRootUser, SiteID: &zeroSite,
 			ObjectType: "team", ObjectID: strconv.FormatInt(team.Id, 10), Action: "adty.team.site_close.inherit",
 			Content: "adty.team.site_close.inherit", Category: model.AuditCategoryOperation,
-			Before: map[string]any{"site_id": team.SiteId, "discount": team.Discount.String()},
-			After:  map[string]any{"site_id": 0, "source_site_id": sourceSiteID, "discount": adtyTeamDefaultPayRatio.String()},
+			Before: map[string]any{"site_id": team.SiteId, "discount": team.Discount.String(), "pricing_version": team.PricingVersion, "group_rules": oldRules},
+			After:  map[string]any{"site_id": 0, "source_site_id": sourceSiteID, "discount": adtyTeamDefaultPayRatio.String(), "pricing_version": team.PricingVersion + 1, "group_rules": []model.AdtyTeamPriceRule{}},
 			Result: model.AuditResultSuccess, Success: true,
 		})
 		if err != nil {

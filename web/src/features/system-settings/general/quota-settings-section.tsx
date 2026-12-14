@@ -58,7 +58,7 @@ const quotaSchema = z.object({
     enable_free_model_pre_consume: z.boolean(),
     pre_consume_multiplier: z.coerce
       .number({ error: () => i18next.t('Please enter a valid number') })
-      .positive({ error: () => i18next.t('Must be greater than 0') }),
+      .min(1, { error: () => i18next.t('Value must be at least 1') }),
   }),
 })
 
@@ -89,15 +89,13 @@ export function QuotaSettingsSection({
     () => ({
       QuotaForNewUser: defaultValues.QuotaForNewUser,
       quota_setting: {
-        enable_free_model_pre_consume:
-          defaultValues.quota_setting.enable_free_model_pre_consume,
+        enable_free_model_pre_consume: true,
         pre_consume_multiplier:
           defaultValues.quota_setting.pre_consume_multiplier,
       },
     }),
     [
       defaultValues.QuotaForNewUser,
-      defaultValues.quota_setting.enable_free_model_pre_consume,
       defaultValues.quota_setting.pre_consume_multiplier,
     ]
   )
@@ -170,7 +168,7 @@ export function QuotaSettingsSection({
                   <FormControl>
                     <Input
                       type='number'
-                      min={0}
+                      min={1}
                       step='any'
                       value={field.value ?? ''}
                       onChange={field.onChange}
@@ -181,7 +179,7 @@ export function QuotaSettingsSection({
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'Reserve the estimated input cost multiplied by this value, without estimating output tokens. Defaults to 1; positive decimals such as 0.5 and 1.5 are supported. Final charges use actual usage. Per-request and task prices are unaffected.'
+                      'Reserve the estimated input cost multiplied by this value, without estimating output tokens. Defaults to 1. Values of 1 or greater are supported, including decimals. Final charges use actual usage. Per-request and task prices are unaffected.'
                     )}
                   </FormDescription>
                   <FormMessage />
@@ -193,22 +191,18 @@ export function QuotaSettingsSection({
               <FormField
                 control={form.control}
                 name='quota_setting.enable_free_model_pre_consume'
-                render={({ field }) => (
+                render={() => (
                   <SettingsSwitchItem>
                     <SettingsSwitchContent>
                       <FormLabel>{t('Pre-Consume for Free Models')}</FormLabel>
                       <FormDescription>
                         {t(
-                          'When enabled, zero-cost models also pre-consume quota before final settlement.'
+                          'Free models require a positive quota balance before requests can run.'
                         )}
                       </FormDescription>
                     </SettingsSwitchContent>
                     <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={isPending}
-                      />
+                      <Switch checked disabled />
                     </FormControl>
                   </SettingsSwitchItem>
                 )}

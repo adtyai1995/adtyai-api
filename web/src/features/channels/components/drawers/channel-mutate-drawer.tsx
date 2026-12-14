@@ -392,7 +392,7 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
                   'Sensitive channel settings are read-only for your account.'
                 )}{' '}
                 {t(
-                  'You can still edit non-sensitive operations fields such as models, groups, priority, and weight.'
+                  'You can still edit operations fields such as models, groups, channel source, and supply cost multiplier.'
                 )}
               </AlertDescription>
             </Alert>

@@ -59,6 +59,7 @@ vi.mock('@/components/confirm-dialog', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,
+    i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
 }))
 

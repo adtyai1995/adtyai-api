@@ -177,17 +177,10 @@ func clearAdtyEarningReviewHold(siteId int) (bool, error) {
 			return err
 		}
 		if unresolved == 0 {
-			if site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
-				if err := tx.Model(&site).Update("settle_hold_reason", "").Error; err != nil {
-					return err
-				}
-				cleared = true
-			} else if strings.TrimSpace(site.SettleHoldReason) == "" {
-				// Even if ResumeAdtySiteSettlement previously cleared another hold reason
-				// (e.g. operating_shortfall) while needs_review items remained, resolving
-				// the final review item unblocks deferred partner payouts and must reconcile.
-				cleared = true
+			if err := model.SetAdtySettlementHoldTx(tx, &site, model.AdtyHoldEarningReview, ""); err != nil {
+				return err
 			}
+			cleared = !site.HasAdtySettlementHold()
 		}
 		return nil
 	})

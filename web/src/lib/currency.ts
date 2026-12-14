@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /**
- * Currency Formatting Library (ADTY USD / CNY with fixed 1 USD = 500,000 quota scale).
+ * Currency Formatting Library (ADTY USD with fixed 1 USD = 500,000 quota scale).
  */
 import {
   DEFAULT_CURRENCY_CONFIG,
@@ -54,7 +54,7 @@ type ResolvedCurrencyFormatOptions = Omit<
 type DisplayMeta = {
   kind: 'currency'
   symbol: string
-  currencyCode: 'USD' | 'CNY'
+  currencyCode: 'USD'
   exchangeRate: number
 }
 
@@ -68,15 +68,12 @@ const DEFAULT_FORMAT_OPTIONS: ResolvedCurrencyFormatOptions = {
   locale: undefined,
 }
 
-function isCurrencyDisplayType(value: unknown): value is CurrencyDisplayType {
-  return value === 'USD' || value === 'CNY'
-}
-
+/** Accept legacy preferences without restoring an alternate display currency. */
 export function parseCurrencyDisplayType(
-  value: unknown,
-  fallback: CurrencyDisplayType = 'USD'
+  _value: unknown,
+  _fallback: CurrencyDisplayType = 'USD'
 ): CurrencyDisplayType {
-  return isCurrencyDisplayType(value) ? value : fallback
+  return 'USD'
 }
 
 function getConfig(): CurrencyConfig {
@@ -85,6 +82,7 @@ function getConfig(): CurrencyConfig {
   return {
     ...DEFAULT_CURRENCY_CONFIG,
     ...currency,
+    displayInCurrency: true,
     quotaDisplayType: parseCurrencyDisplayType(currency?.quotaDisplayType),
     quotaPerUnit: FIXED_QUOTA_PER_UNIT,
     usdExchangeRate:
@@ -94,15 +92,7 @@ function getConfig(): CurrencyConfig {
   }
 }
 
-function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
-  if (config.quotaDisplayType === 'CNY') {
-    return {
-      kind: 'currency',
-      symbol: '¥',
-      currencyCode: 'CNY',
-      exchangeRate: config.usdExchangeRate,
-    }
-  }
+function getDisplayMeta(): DisplayMeta {
   return {
     kind: 'currency',
     symbol: '$',
@@ -195,7 +185,7 @@ function formatCurrencyValue(
 
 export function getCurrencyDisplay() {
   const config = getConfig()
-  const meta = getDisplayMeta(config)
+  const meta = getDisplayMeta()
   return { config, meta }
 }
 
@@ -225,8 +215,7 @@ export function formatQuotaWithCurrency(
 }
 
 export function getCurrencyLabel(): string {
-  const { config } = getCurrencyDisplay()
-  return config.quotaDisplayType === 'CNY' ? 'CNY' : 'USD'
+  return 'USD'
 }
 
 export function isCurrencyDisplayEnabled(): boolean {

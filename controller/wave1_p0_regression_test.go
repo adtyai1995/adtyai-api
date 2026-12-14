@@ -71,6 +71,40 @@ func TestSanitizeAndRestoreRedactedChannelSecrets(t *testing.T) {
 	assert.Equal(t, "public-value", restoredHeaders["X-Custom-Header"])
 }
 
+func TestChannelProxyCredentialsRedactedForEveryKeySpelling(t *testing.T) {
+	// The runtime decoder matches the "proxy" tag case-insensitively, so a
+	// stored {"Proxy": ...} is a live proxy and must never reach a ChannelRead
+	// response in clear text, and must survive an unchanged echo on update.
+	const proxyURL = "http://alice:proxySecret@proxy.company.tld:3128"
+	for _, key := range []string{"proxy", "Proxy", "PROXY", "pRoXy"} {
+		t.Run(key, func(t *testing.T) {
+			stored := `{"` + key + `":"` + proxyURL + `"}`
+			require.NoError(t, (&model.Channel{Setting: &stored}).ValidateSettings())
+
+			originSetting := stored
+			origin := &model.Channel{Id: 7, Setting: &originSetting}
+			viewSetting := stored
+			view := &model.Channel{Id: 7, Setting: &viewSetting}
+			sanitizeChannelForRead(view)
+			require.NotNil(t, view.Setting)
+			assert.NotContains(t, *view.Setting, "proxySecret")
+			assert.Contains(t, *view.Setting, "proxy.company.tld:3128")
+
+			editedSetting := *view.Setting
+			patch := &PatchChannel{Channel: model.Channel{Id: 7, Setting: &editedSetting}}
+			restoreRedactedChannelSecrets(patch, origin, map[string]any{"setting": editedSetting})
+			var restored map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(*patch.Setting, &restored))
+			assert.Equal(t, proxyURL, restored[key])
+		})
+	}
+
+	both := `{"proxy":"` + proxyURL + `","Proxy":"` + proxyURL + `"}`
+	view := &model.Channel{Id: 7, Setting: &both}
+	sanitizeChannelForRead(view)
+	assert.NotContains(t, *view.Setting, "proxySecret")
+}
+
 func TestSingleTrackRatioSyncTranslatesExternalSourcesToBillingExpr(t *testing.T) {
 	// D2-06: OpenRouter, models.dev, and New API sync sources all translate to
 	// canonical billingexpr strings and diff against built-in models.

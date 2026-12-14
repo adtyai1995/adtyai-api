@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 func normalizeAdtyEarningDay(day string) string {
@@ -25,18 +26,18 @@ func adtyEarningEventKind(event model.AdtySiteEarningEvent) (string, bool) {
 	if event.Quota < 0 {
 		kind = model.AdtySiteEarningRefund
 	}
-	if event.ReviewStatus == model.AdtyEarningOriginalSkipped {
+	if model.AdtyEarningIsSkipped(event.ReviewStatus) {
 		kind = model.AdtySiteEarningSkipped
 	}
 	return kind, true
 }
 
-func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
+func detectEarningSupplyMismatches(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
 	var items []adtyFundAnomalyItem
 	seen := map[string]struct{}{}
 
 	var dailies []model.AdtySiteEarningDaily
-	if err := model.DB.Where("site_id = ? AND kind IN ?", siteID,
+	if err := db.Where("site_id = ? AND kind IN ?", siteID,
 		[]string{model.AdtySiteEarningUsage, model.AdtySiteEarningRefund, model.AdtySiteEarningSkipped}).
 		Find(&dailies).Error; err != nil {
 		return nil, err
@@ -58,7 +59,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	lastOpKey := ""
 	for {
 		var events []model.AdtySiteEarningEvent
-		if err := model.DB.Where("site_id = ? AND projected = ? AND operation_key > ?", siteID, true, lastOpKey).
+		if err := db.Where("site_id = ? AND projected = ? AND operation_key > ?", siteID, true, lastOpKey).
 			Order("operation_key ASC").
 			Limit(batchSize).
 			Find(&events).Error; err != nil {
@@ -68,7 +69,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 			break
 		}
 		lastOpKey = events[len(events)-1].OperationKey
-		opsByKey, err := adtyBatchLoadBillingOpsTx(model.DB, events)
+		opsByKey, err := adtyBatchLoadBillingOpsTx(db, events)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +87,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 			if baseDay == "" {
 				continue
 			}
-			_, officialPlatform, officialEarning := OfficialAdtySupplySplit(int64(event.Quota), k)
+			_, officialPlatform, officialEarning := OfficialAdtySupplySplit(event.AccountedQuota(), k)
 			if op, found := opsByKey[event.OperationKey]; found && op.UserId == event.UserId && op.SiteId == event.SiteId {
 				if snapshot := op.RequestPriceSnapshot(); snapshot != nil {
 					group, gOK := model.ParseSnapshotDecimal(snapshot.GroupRatio)
@@ -95,8 +96,8 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 					if !gOK || !cOK || !bOK || !group.IsPositive() || !cost.IsPositive() || !billed.IsPositive() {
 						return nil, model.ErrBillingOperationConflict
 					}
-					revenue := decimal.NewFromInt(int64(event.Quota)).Div(common.QuotaPerUnitDecimal()).Round(8)
-					officialPlatform = decimal.NewFromInt(int64(event.Quota)).Mul(group).Mul(cost).DivRound(billed.Mul(common.QuotaPerUnitDecimal()), 8)
+					revenue := decimal.NewFromInt(event.AccountedQuota()).Div(common.QuotaPerUnitDecimal()).Round(8)
+					officialPlatform = decimal.NewFromInt(event.AccountedQuota()).Mul(group).Mul(cost).DivRound(billed.Mul(common.QuotaPerUnitDecimal()), 8)
 					officialEarning = revenue.Sub(officialPlatform)
 				}
 			}
@@ -106,7 +107,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 				row = eventSum{UserId: event.UserId, BaseDay: baseDay, Kind: kind}
 				kindOrder = append(kindOrder, kindKey)
 			}
-			row.Quota += int64(event.Quota)
+			row.Quota += event.AccountedQuota()
 			if event.Projected {
 				row.ProjectedCount++
 			}
@@ -134,7 +135,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	dailyGroups := map[string]*dailyAggregate{}
 	dailyKeys := make([]string, 0, len(dailies))
 	for _, daily := range dailies {
-		if daily.Quota == 0 && daily.Platform.IsZero() && daily.Earning.IsZero() {
+		if daily.Kind != model.AdtySiteEarningSkipped && daily.Quota == 0 && daily.Platform.IsZero() && daily.Earning.IsZero() {
 			continue
 		}
 		baseDay := normalizeAdtyEarningDay(daily.Day)
@@ -281,7 +282,7 @@ func detectEarningSupplyMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
+func detectRefundAmountMismatches(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
 	const batchSize = 1000
 	var items []adtyFundAnomalyItem
 	processedTrades := map[string]struct{}{}
@@ -295,7 +296,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 			Id      int64
 			TradeNo string
 		}
-		if err := model.DB.Model(&model.AdtyManualRefund{}).
+		if err := db.Model(&model.AdtyManualRefund{}).
 			Select("id", "trade_no").
 			Where("site_id = ? AND id > ?", siteID, lastRefundID).
 			Order("id ASC").
@@ -325,7 +326,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 				end := min(start+batchSize, len(batchTrades))
 				chunk := batchTrades[start:end]
 				var fullRefunds []model.AdtyManualRefund
-				if err := model.DB.Where("site_id = ? AND trade_no IN ?", siteID, chunk).
+				if err := db.Where("site_id = ? AND trade_no IN ?", siteID, chunk).
 					Order("id ASC").
 					Find(&fullRefunds).Error; err != nil {
 					return nil, err
@@ -334,7 +335,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 					refundsByTrade[r.TradeNo] = append(refundsByTrade[r.TradeNo], r)
 				}
 				var matchedOrders []model.PaymentOrder
-				if err := model.DB.Omit("payment_events").
+				if err := db.Omit("payment_events").
 					Where("site_id = ? AND trade_no IN ?", siteID, chunk).
 					Find(&matchedOrders).Error; err != nil {
 					return nil, err
@@ -349,7 +350,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 					continue
 				}
 				rows := refundsByTrade[trade]
-				item, mismatch, err := refundOccupancyMismatch(siteID, &ext, rows)
+				item, mismatch, err := refundOccupancyMismatch(db, siteID, &ext, rows)
 				if err != nil {
 					return nil, err
 				}
@@ -371,7 +372,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	var lastOrderID int64
 	for {
 		var orders []model.PaymentOrder
-		if err := model.DB.Omit("payment_events").
+		if err := db.Omit("payment_events").
 			Where("site_id = ? AND refund_quota > 0 AND id > ?", siteID, lastOrderID).
 			Order("id ASC").
 			Limit(batchSize).
@@ -388,7 +389,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 				continue
 			}
 			processedTrades[ext.TradeNo] = struct{}{}
-			item, mismatch, err := refundOccupancyMismatch(siteID, ext, nil)
+			item, mismatch, err := refundOccupancyMismatch(db, siteID, ext, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -403,7 +404,7 @@ func detectRefundAmountMismatches(siteID int) ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func refundOccupancyMismatch(siteID int, ext *model.PaymentOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool, error) {
+func refundOccupancyMismatch(db *gorm.DB, siteID int, ext *model.PaymentOrder, rows []model.AdtyManualRefund) (adtyFundAnomalyItem, bool, error) {
 	completed := ext.RefundQuota
 	if completed < 0 {
 		completed = 0
@@ -421,7 +422,7 @@ func refundOccupancyMismatch(siteID int, ext *model.PaymentOrder, rows []model.A
 			}
 		}
 	}
-	extOffset, err := model.AdtyExternalRefundOffsetForRowsTx(model.DB, ext, rows)
+	extOffset, err := model.AdtyExternalRefundOffsetForRowsTx(db, ext, rows)
 	if err != nil {
 		return adtyFundAnomalyItem{}, false, err
 	}

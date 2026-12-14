@@ -4,10 +4,31 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOpenRouterSyncRejectsUnboundedPriceFields(t *testing.T) {
+	for _, field := range []string{"prompt", "completion", "input_cache_read", "input_cache_write"} {
+		for _, value := range []string{"1e1000", "1e-1000", "1e1000000000", "1e-1000000000", strings.Repeat("9", 140)} {
+			t.Run(field+"/"+value[:min(len(value), 16)], func(t *testing.T) {
+				pricing := map[string]string{"prompt": "0.000003", "completion": "0.000015"}
+				pricing[field] = value
+				body, err := common.Marshal(map[string]any{"data": []any{
+					map[string]any{"id": "bad-model", "pricing": pricing},
+					map[string]any{"id": "valid-model", "pricing": map[string]string{"prompt": "3e-6", "completion": "1.5e-5", "input_cache_read": "3e-7", "input_cache_write": "3.75e-6"}},
+				}})
+				require.NoError(t, err)
+				entries, err := convertOpenRouterToBillingExprs(strings.NewReader(string(body)))
+				require.NoError(t, err)
+				assert.NotContains(t, entries, "bad-model", "unsafe fields must reject the entry before decimal rescaling, including optional cache prices")
+				assert.Equal(t, `tier("standard", p * 3 + cr * 0.3 + cc * 3.75 + c * 15)`, entries["valid-model"].Expr)
+			})
+		}
+	}
+}
 
 func TestRatioSyncValidationNoCachePollutionAndCacheWriteMapping(t *testing.T) {
 	t.Run("NewAPI ratio_config and pricing formats reject negative/task/invalid exprs without polluting cache", func(t *testing.T) {

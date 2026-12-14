@@ -70,7 +70,8 @@ const EMPTY_DRAFT: Draft = {
   enabled: true,
 }
 
-const DECIMAL = /^\d+(\.\d+)?$/
+// BoundedDecimal accepts up to 18 whole and 12 fractional digits on the wire.
+const TIER_DECIMAL = /^(\d{1,18})(?:\.(\d{1,12}))?$/
 const RATE_DECIMAL = /^\d+(\.\d{1,6})?$/
 const INTEGER = /^\d+$/
 
@@ -80,6 +81,23 @@ function isPartnerReferralRateValid(raw: string): boolean {
   if (!RATE_DECIMAL.test(trimmed)) return false
   const parsed = Number(trimmed)
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 50
+}
+
+type TierDecimalField = 'min_principal_usd' | 'deposit_usd' | 'cost_factor'
+
+function validTierDecimal(draft: Draft, field: TierDecimalField): boolean {
+  const match = TIER_DECIMAL.exec(draft[field].trim())
+  if (!match) return false
+  const whole = match[1].replace(/^0+/, '')
+  const fraction = (match[2] ?? '').replace(/0+$/, '')
+  if (field === 'cost_factor') {
+    return (
+      whole.length <= 4 &&
+      fraction.length <= 6 &&
+      (whole !== '' || fraction !== '')
+    )
+  }
+  return whole.length <= 12 && fraction.length <= 8
 }
 
 function draftOf(tier: SiteTier): Draft {
@@ -97,17 +115,14 @@ function draftOf(tier: SiteTier): Draft {
 
 function draftReady(draft: Draft) {
   const code = draft.code.trim()
-  const discount = draft.cost_factor.trim()
   return (
     code !== '' &&
     [...code].length <= 32 &&
     draft.name.trim() !== '' &&
     INTEGER.test(draft.sort_order.trim()) &&
-    [draft.min_principal_usd, draft.deposit_usd].every((value) =>
-      DECIMAL.test(value.trim())
-    ) &&
-    DECIMAL.test(discount) &&
-    Number(discount) > 0 &&
+    validTierDecimal(draft, 'min_principal_usd') &&
+    validTierDecimal(draft, 'deposit_usd') &&
+    validTierDecimal(draft, 'cost_factor') &&
     isPartnerReferralRateValid(draft.partner_referral_rate)
   )
 }
@@ -230,6 +245,12 @@ export function SiteTiersPanel() {
     draft && !isPartnerReferralRateValid(draft.partner_referral_rate)
       ? t('Partner referral rate must be between 0% and 50%')
       : ''
+  const decimalError = (key: TierDecimalField) => {
+    if (!draft?.[key].trim() || validTierDecimal(draft, key)) return undefined
+    return key === 'cost_factor'
+      ? t('Enter a positive discount below 10000 with up to 6 decimal places.')
+      : t('Enter up to 12 whole digits and 8 decimal places.')
+  }
 
   return (
     <ContentSection
@@ -413,6 +434,7 @@ export function SiteTiersPanel() {
             t('Minimum customer net top-up principal (USD)'),
             {
               decimal: true,
+              error: decimalError('min_principal_usd'),
               hint: t(
                 'Net customer top-up principal. Enter 0 for no threshold.'
               ),
@@ -426,12 +448,14 @@ export function SiteTiersPanel() {
         </div>
         {field('cost_factor', t('Supply discount (required, greater than 0)'), {
           decimal: true,
+          error: decimalError('cost_factor'),
           hint: t(
             'Supply cost = main site standard price × supply discount (e.g. 0.8 = 80%).'
           ),
         })}
         {field('deposit_usd', t('Owner margin requirement (USD)'), {
           decimal: true,
+          error: decimalError('deposit_usd'),
           hint: t(
             'Deposit target required in the owner margin wallet; enter 0 if none.'
           ),

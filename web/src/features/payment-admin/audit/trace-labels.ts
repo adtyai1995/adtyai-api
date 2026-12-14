@@ -172,7 +172,9 @@ export function orphanStatusLabel(
     case 'credited':
       return t('Credited')
     case 'refunded':
-      return t('Reconciled')
+      return t('Historical reversal')
+    case 'reversal_reconciled':
+      return t('External reversal reconciled')
     case 'dismissed':
       return t('Dismissed')
     case 'never_credited':
@@ -189,6 +191,7 @@ export function orphanStatusVariant(
     case 'pending_review':
       return 'warning'
     case 'credited':
+    case 'reversal_reconciled':
       return 'success'
     case 'refunded':
       return 'info'

@@ -1,10 +1,11 @@
 package controller
 
 import (
+	"errors"
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"net/http"
 )
 
 // GetAdtySiteMailConfig returns the site owner's outbound email configuration
@@ -85,7 +86,7 @@ func PutAdtySiteAuthConfig(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var body model.AdtySiteAuthConfig
+	var body service.AdtySiteAuthConfigPatch
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -93,8 +94,13 @@ func PutAdtySiteAuthConfig(c *gin.Context) {
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionAuthConfig, site.Id) {
 		return
 	}
-	cfg, err := service.SaveAdtySiteAuthConfig(c.GetInt("id"), body, c.ClientIP())
+	cfg, err := service.SaveAdtySiteAuthConfigPatch(c.GetInt("id"), body, c.ClientIP())
 	if err != nil {
+		var conflict *service.AdtySiteAuthConfigConflict
+		if errors.As(err, &conflict) {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "code": "AUTH_CONFIG_CONFLICT", "message": conflict.Error(), "message_key": conflict.Error(), "data": gin.H{"current": conflict.Current}})
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}

@@ -579,11 +579,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	finalQuota := info.PriceData.Quota
 	if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusFailure {
 		finalQuota = 0
+	} else if parsed.Immediate != nil && strings.TrimSpace(parsed.Immediate.UsageExtractError) != "" {
+		// Delivery succeeded, but its measured charge is unresolved. Keep the
+		// reservation and let the durable task's review flag block earnings.
 	} else if snap := info.TieredBillingSnapshot; snap != nil {
 		if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 {
 			settlement, facts, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts)
 			if err != nil {
 				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
+				parsed.Immediate.UsageExtractError = "completion usage billing evaluation failed"
 			} else {
 				finalQuota = settlement.ActualQuotaAfterGroup
 				snap.UsageFacts = facts
@@ -928,11 +932,7 @@ func PublicTaskModel2Dto(task *model.Task) *dto.TaskDto {
 	props.UpstreamModelName = ""
 	view.Properties = props
 	view.Data = nil
-	if task.Status == model.TaskStatusSuccess {
-		view.FailReason = ""
-	} else {
-		view.FailReason = common.MaskSensitiveInfo(view.FailReason)
-	}
+	view.FailReason = task.PublicFailReason()
 	view.ResultURL = publicTaskResultURL(task)
 	return view
 }

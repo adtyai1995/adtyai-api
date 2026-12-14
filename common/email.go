@@ -533,7 +533,7 @@ func SendSMTPEmailWithConfig(cfg SMTPTransportConfig, fromHeader, subject, recei
 		"Date: %s\r\n"+
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
-		strings.Join(to, ", "), formattedFrom, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
+		strings.Join(to, ", "), formattedFrom, encodedSubject, time.Now().In(BusinessLocation).Format(time.RFC1123Z), id, content))
 	auth := autoSMTPAuthWithConfig(snap)
 	addr := net.JoinHostPort(snap.server, strconv.Itoa(snap.port))
 	client, err := newSMTPClient(addr, snap)

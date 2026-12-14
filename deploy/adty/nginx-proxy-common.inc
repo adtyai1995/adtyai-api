@@ -4,6 +4,7 @@
 http2 on;
 access_log /var/log/nginx/access.log adty_safe;
 ssl_protocols TLSv1.2 TLSv1.3;
+include /etc/nginx/adty-origin-client-tls.conf;
 
 # 默认 1m，长上下文和图片请求会被拒（413）。Cloudflare 免费版和专业版单个请求上限 100 MB。
 client_max_body_size 100m;

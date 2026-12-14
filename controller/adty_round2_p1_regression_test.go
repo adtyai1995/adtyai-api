@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestRound2P1_05_AdminUserWriteRoutesRequireSessionAndStepUpUnconditionally(t *testing.T) {
@@ -240,6 +242,67 @@ func TestRound2P1_OnlyRootResetsSiteOwnerPassword(t *testing.T) {
 	assert.Equal(t, true, resp["success"])
 	assert.NotEqual(t, before, passwordOf(archivedOwner.Id))
 	assert.Len(t, noticesOf(archivedOwner.Id), 2)
+}
+
+func TestPG18AdminPasswordResetReportsCommittedRecovery(t *testing.T) {
+	for _, failRevocation := range []bool{false, true} {
+		t.Run(strconv.FormatBool(failRevocation), func(t *testing.T) {
+			db := setupTopUpAdminTestDB(t, true)
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.UserAccessToken{}, &model.AuthzPolicy{}, &model.AdtyTeamMember{}))
+			auth := seedEpayAdminRootAuth(t, db)
+			oldPassword, err := common.HashAccountPassword("OldCustomerPassword123!")
+			require.NoError(t, err)
+			user := model.User{Id: 100, Username: "password-recovery-target", Password: oldPassword, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, db.Create(&user).Error)
+			payload, err := common.Marshal(service.AdminUserContext{UserID: user.Id, Action: service.AdminUserPasswordResetAction})
+			require.NoError(t, err)
+			proof := auth.issueProof(t, service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: payload})
+			faults := 0
+			if failRevocation {
+				const callback = "test:password_reset_session_recovery"
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if _, ok := tx.Statement.Dest.(*[]model.UserSession); ok {
+						faults++
+						_ = tx.AddError(errors.New("synthetic session revocation unavailable"))
+					}
+				}))
+				t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/user/100/reset-password", strings.NewReader(`{"password":"NewCustomerPassword456!"}`))
+			c.Params = gin.Params{{Key: "id", Value: "100"}}
+			auth.apply(c, proof)
+			AdminResetUserPassword(c)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var response struct {
+				Success            bool     `json:"success"`
+				Committed          bool     `json:"committed"`
+				RecoveryRequired   bool     `json:"recovery_required"`
+				PostCommitWarnings []string `json:"post_commit_warnings"`
+				Data               struct {
+					UserID            int    `json:"user_id"`
+					GeneratedPassword string `json:"generated_password"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+			require.True(t, response.Success, rec.Body.String())
+			assert.True(t, response.Committed)
+			assert.Equal(t, failRevocation, response.RecoveryRequired)
+			assert.Equal(t, user.Id, response.Data.UserID)
+			assert.Empty(t, response.Data.GeneratedPassword)
+			if failRevocation {
+				assert.Positive(t, faults)
+				assert.Contains(t, response.PostCommitWarnings, "session_revoke_failed")
+			} else {
+				assert.Empty(t, response.PostCommitWarnings)
+			}
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.NotEqual(t, oldPassword, user.Password, "the password was committed despite recovery failure")
+			assert.EqualValues(t, 2, user.AuthVersion)
+			assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+		})
+	}
 }
 
 func TestRound2P1_07_08_MidjourneyTerminalStatusIrreversible(t *testing.T) {

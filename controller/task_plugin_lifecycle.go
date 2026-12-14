@@ -91,19 +91,19 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 		return
 	}
 	if err = syncTaskPluginsOnceContext(c.Request.Context()); err != nil {
-		common.ApiError(c, err)
+		taskPluginMutationResponse(c, nil, "runtime_sync_failed")
 		return
 	}
 	taskPluginSyncState.Lock()
 	compileError := taskPluginSyncState.errors[key]
 	taskPluginSyncState.Unlock()
 	if compileError != "" {
-		common.ApiErrorT(c, "Plugin compilation failed: {{error}}", map[string]any{"error": compileError})
+		taskPluginMutationResponse(c, nil, "runtime_compile_failed")
 		return
 	}
 	if c.Query("force") != "true" {
 		if routingErr := jsplugin.DefaultRegistry.RoutingErrors()[key]; routingErr != "" {
-			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": routingErr})
+			taskPluginMutationResponse(c, nil, "runtime_routing_conflict")
 			return
 		}
 	}
@@ -112,7 +112,7 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 		// Deleting the active version changes which plugin, if any, serves key.
 		data = gin.H{"pricing_issues": taskPluginPricingIssues(key)}
 	}
-	common.ApiSuccess(c, data)
+	taskPluginMutationResponse(c, data)
 }
 
 type taskPluginActivateRequest struct {
@@ -154,7 +154,7 @@ func ActivateTaskPlugin(c *gin.Context) {
 		taskPluginCompileError(c, err)
 		return
 	}
-	if target.Enabled && c.Query("force") != "true" {
+	if c.Query("force") != "true" {
 		if err = jsplugin.DefaultRegistry.PreflightCandidate(compiled); err != nil {
 			common.ApiErrorT(c, "Plugin routing conflict: {{error}}", map[string]any{"error": err.Error()})
 			return
@@ -169,10 +169,10 @@ func ActivateTaskPlugin(c *gin.Context) {
 		return
 	}
 	if err = syncTaskPluginsOnceContext(c.Request.Context()); err != nil {
-		common.ApiError(c, err)
+		taskPluginMutationResponse(c, nil, "runtime_sync_failed")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"pricing_issues": taskPluginPricingIssues(target.Key)})
+	taskPluginMutationResponse(c, gin.H{"pricing_issues": taskPluginPricingIssues(target.Key)})
 }
 
 type taskPluginStatusRequest struct {

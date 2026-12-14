@@ -34,6 +34,7 @@ import {
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
+import { PriceScopeSelector } from './components/price-scope-selector'
 import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import {
@@ -57,6 +58,7 @@ export function Pricing() {
   const {
     models,
     vendors,
+    priceScope,
     groupRatio,
     usableGroup,
     endpointMap,
@@ -211,15 +213,18 @@ export function Pricing() {
     <PublicLayout showMainContainer={false}>
       <div className='relative'>
         <PageTransition className='relative mx-auto w-full max-w-[1180px] px-5 pt-[104px] pb-16 sm:px-10'>
-          <header className='mb-8 max-w-2xl'>
-            <h1 className='text-[40px] leading-[1.08] font-extrabold tracking-[-0.03em] sm:text-[48px]'>
-              {t('Model Square')}
-            </h1>
-            <p className='text-muted-foreground mt-3 text-[15px] leading-relaxed'>
-              {t('This site currently has {{count}} models enabled', {
-                count: models?.length || 0,
-              })}
-            </p>
+          <header className='mb-8 flex flex-wrap items-end justify-between gap-4'>
+            <div className='max-w-2xl'>
+              <h1 className='text-[40px] leading-[1.08] font-extrabold tracking-[-0.03em] sm:text-[48px]'>
+                {t('Model Square')}
+              </h1>
+              <p className='text-muted-foreground mt-3 text-[15px] leading-relaxed'>
+                {t('This site currently has {{count}} models enabled', {
+                  count: models?.length || 0,
+                })}
+              </p>
+            </div>
+            <PriceScopeSelector {...priceScope} />
           </header>
 
           <main className='min-w-0 space-y-5'>
@@ -271,6 +276,7 @@ export function Pricing() {
                 if (!open) setSelectedModelName(null)
               }}
               model={selectedModel}
+              priceScope={priceScope}
               groupRatio={groupRatio || {}}
               usableGroup={usableGroup || {}}
               endpointMap={

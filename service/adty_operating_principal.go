@@ -520,7 +520,14 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 	agg := make(map[aggKey]int64)
 	refunds := make(map[aggKey]map[string]int64)
 	for _, d := range deltas {
-		if d.Quota == 0 {
+		quota := d.Quota
+		if d.ExternalOverlapQuota != 0 {
+			if quota >= 0 || d.ExternalOverlapQuota < 0 || d.ExternalOverlapQuota > -quota {
+				return model.ErrBillingOperationConflict
+			}
+			quota += d.ExternalOverlapQuota
+		}
+		if quota == 0 {
 			continue
 		}
 		src := strings.TrimSpace(d.Source)
@@ -541,16 +548,16 @@ func adtyRecordPrincipalConsumeEventsTx(tx *gorm.DB, userID int, operationKey st
 			}
 		}
 		dir := "spend"
-		if d.Quota < 0 {
+		if quota < 0 {
 			dir = "refund"
 		}
 		key := aggKey{siteID: siteID, direction: dir}
-		agg[key] += d.Quota
-		if d.Quota < 0 && d.OriginalOperation != "" {
+		agg[key] += quota
+		if quota < 0 && d.OriginalOperation != "" {
 			if refunds[key] == nil {
 				refunds[key] = make(map[string]int64)
 			}
-			refunds[key][d.OriginalOperation] -= d.Quota
+			refunds[key][d.OriginalOperation] -= quota
 		}
 	}
 	if len(agg) == 0 {

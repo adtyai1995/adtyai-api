@@ -162,7 +162,7 @@ func validateAdtyVoucherIssuerPermissionTx(issuer *model.User, lockedSite *model
 		if lockedSite.Status != model.AdtySiteStatusActive {
 			return ErrAdtyVoucherForbidden
 		}
-		if strings.TrimSpace(lockedSite.SettleHoldReason) != "" {
+		if lockedSite.HasAdtySettlementHold() {
 			return ErrAdtySiteSettlementHeld
 		}
 		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != lockedSite.OwnerUserId {
@@ -246,7 +246,7 @@ func fundAndPersistAdtyVoucherRowsTx(
 		if site.Status != model.AdtySiteStatusActive {
 			return "", decimal.Zero, decimal.Zero, ErrAdtyVoucherForbidden
 		}
-		if strings.TrimSpace(site.SettleHoldReason) != "" {
+		if site.HasAdtySettlementHold() {
 			return "", decimal.Zero, decimal.Zero, ErrAdtySiteSettlementHeld
 		}
 		if input.DesignatedOwnerId != 0 && input.DesignatedOwnerId != site.OwnerUserId {

@@ -107,7 +107,13 @@ export type TaskPluginUsage = {
   in_flight_count: number
 }
 
-export type TaskPluginDetail = {
+export type TaskPluginMutationRecovery = {
+  committed?: boolean
+  recovery_required?: boolean
+  post_commit_warnings?: string[]
+}
+
+export type TaskPluginDetail = TaskPluginMutationRecovery & {
   plugin?: TaskPluginRecord
   meta: TaskPluginMeta
   source: string
@@ -121,9 +127,9 @@ export type TaskPluginDetail = {
  * Answer of an activation, a switch-on or the deletion of the active version:
  * the prices the plugin now serving the key cannot charge.
  */
-export type TaskPluginPricingNotice = {
+export type TaskPluginPricingNotice = TaskPluginMutationRecovery & {
   pricing_issues?: ModelPricingIssue[] | null
-} | null
+}
 
 export type ApiResponse<T> = {
   success: boolean

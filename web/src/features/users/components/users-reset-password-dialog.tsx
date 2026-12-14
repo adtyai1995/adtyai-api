@@ -37,6 +37,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ERROR_MESSAGES } from '../constants'
+import { notifyUserMutation } from '../lib/mutation-feedback'
 import type { ApiResponse, User } from '../types'
 import { useUsers } from './users-context'
 
@@ -87,12 +88,14 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(
     null
   )
+  const [recoveryRequired, setRecoveryRequired] = useState(false)
 
   const targetUserId = targetUser?.id
   useEffect(() => {
     if (!isOpen) {
       setLength(DEFAULT_PASSWORD_LENGTH)
       setGeneratedPassword(null)
+      setRecoveryRequired(false)
       setIsSubmitting(false)
     }
   }, [isOpen, targetUserId])
@@ -158,7 +161,9 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
       }
 
       setGeneratedPassword(nextPassword)
-      toast.success(t('Random password generated'))
+      setRecoveryRequired(
+        notifyUserMutation(result, t('Random password generated'), t)
+      )
       triggerRefresh()
     } catch (error) {
       handleServerError(
@@ -257,18 +262,26 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
           <Alert className='border-warning/40 bg-warning/5'>
             <AlertTriangle className='text-warning size-4' aria-hidden />
             <AlertDescription className='text-xs'>
-              {t(
-                'This password is shown only once and cannot be viewed again after closing this dialog. All existing sessions and personal access tokens for this user have been revoked.'
-              )}
+              {recoveryRequired
+                ? t(
+                    'This password is shown only once and cannot be viewed again after closing this dialog.'
+                  )
+                : t(
+                    'This password is shown only once and cannot be viewed again after closing this dialog. All existing sessions and personal access tokens for this user have been revoked.'
+                  )}
             </AlertDescription>
           </Alert>
 
-          <div className='text-success flex items-center gap-1.5 text-xs'>
-            <CheckCircle2 className='size-3.5 shrink-0' aria-hidden />
-            <span>
-              {t('All existing sessions and access tokens have been revoked.')}
-            </span>
-          </div>
+          {!recoveryRequired && (
+            <div className='text-success flex items-center gap-1.5 text-xs'>
+              <CheckCircle2 className='size-3.5 shrink-0' aria-hidden />
+              <span>
+                {t(
+                  'All existing sessions and access tokens have been revoked.'
+                )}
+              </span>
+            </div>
+          )}
         </div>
       ) : (
         <div className='flex flex-col gap-4'>

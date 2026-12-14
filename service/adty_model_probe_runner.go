@@ -15,8 +15,46 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 )
+
+func applyAdtyProbeChannelHeaders(req *http.Request, channel *model.Channel, key string) error {
+	if channel != nil {
+		info := &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{ApiKey: key, HeadersOverride: channel.GetHeaderOverride()}}
+		if err := relaycommon.ApplyHeaderOverride(info, nil, req); err != nil {
+			return err
+		}
+	}
+	// This host-owned marker must survive administrator authentication overrides.
+	req.Header.Set(AdtyGroupProbeHeader, AdtyGroupProbeIdentity)
+	return nil
+}
+
+func adtyProbeChannelHTTPClient(timeout time.Duration, channel *model.Channel) (*http.Client, func(), error) {
+	client := adtyTranslationHTTPClient(timeout)
+	if channel == nil || strings.TrimSpace(channel.GetSetting().Proxy) == "" {
+		return client, func() {}, nil
+	}
+	proxyURL, _, err := common.ParseProxyURLRuntime(channel.GetSetting().Proxy)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid channel proxy configuration")
+	}
+	base, ok := client.Transport.(*ssrfProtectedRoundTripper)
+	if !ok {
+		return nil, nil, fmt.Errorf("probe protection unavailable")
+	}
+	// Use a separate transport per configured probe. Its idle connections are
+	// closed after reading the response, so removed proxies retain no pooled
+	// credentials. Target resolution/pinning and verified TLS stay mandatory.
+	transport := &ssrfProtectedRoundTripper{
+		resolver: base.resolver, dialContext: base.dialContext,
+		getProtection: adtyAlwaysOnSSRFProtection, forceVerifiedTLS: true,
+		proxy: http.ProxyURL(proxyURL), transports: make(map[string]*http.Transport),
+	}
+	client.Transport = transport
+	return client, transport.CloseIdleConnections, nil
+}
 
 func deriveAdtyGeminiEndpoint(endpoint, upstreamModel, action string) (string, bool) {
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
@@ -241,8 +279,16 @@ func dispatchAdtyModelProbeCtx(ctx context.Context, channel *model.Channel, upst
 		}
 	}
 
+	if err := applyAdtyProbeChannelHeaders(req, channel, key); err != nil {
+		return model.AdtyModelProbeStatusDown, 0, "invalid channel authentication configuration"
+	}
+	client, closeClient, err := adtyProbeChannelHTTPClient(timeout, channel)
+	if err != nil {
+		return model.AdtyModelProbeStatusDown, 0, "invalid channel proxy configuration"
+	}
+	defer closeClient()
 	start := time.Now()
-	resp, err := adtyTranslationHTTPClient(timeout).Do(req)
+	resp, err := client.Do(req)
 	elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		var netErr net.Error
@@ -567,7 +613,7 @@ func verifyAdtyImageResponsePayload(kind string, raw []byte) bool {
 	}
 }
 
-func doAdtyImageProbeHTTP(reqCtx context.Context, authKind, targetURL, key string, payload map[string]any, clientTimeout time.Duration) (statusCode int, raw []byte, elapsedMs float64, errMsg string) {
+func doAdtyImageProbeHTTP(reqCtx context.Context, channel *model.Channel, authKind, targetURL, key string, payload map[string]any, clientTimeout time.Duration) (statusCode int, raw []byte, elapsedMs float64, errMsg string) {
 	body, err := common.Marshal(payload)
 	if err != nil {
 		return 0, nil, 0, "failed to encode probe payload"
@@ -587,8 +633,16 @@ func doAdtyImageProbeHTTP(reqCtx context.Context, authKind, targetURL, key strin
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
+	if err := applyAdtyProbeChannelHeaders(req, channel, key); err != nil {
+		return 0, nil, 0, "invalid channel authentication configuration"
+	}
+	client, closeClient, err := adtyProbeChannelHTTPClient(clientTimeout, channel)
+	if err != nil {
+		return 0, nil, 0, "invalid channel proxy configuration"
+	}
+	defer closeClient()
 	start := time.Now()
-	resp, err := adtyTranslationHTTPClient(clientTimeout).Do(req)
+	resp, err := client.Do(req)
 	elapsedMs = float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		var netErr net.Error
@@ -628,7 +682,7 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 				"sampleCount": 1,
 			},
 		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
+		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
 		if errMsg != "" {
 			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
 		}
@@ -658,7 +712,7 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 				"responseModalities": []string{"IMAGE", "TEXT"},
 			},
 		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
+		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, adtyProbeProtocolGemini, targetURL, key, payload, imgTimeout)
 		if errMsg != "" {
 			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
 		}
@@ -679,7 +733,7 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 			"prompt": "a single white dot",
 			"n":      1,
 		}
-		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, "openai", targetURL, key, payload, imgTimeout)
+		statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", targetURL, key, payload, imgTimeout)
 		if errMsg != "" {
 			return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
 		}
@@ -695,7 +749,7 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 	// 4. OpenAI-compatible Image API (+ chat-completions fallback for chat-style image models)
 	imagesURL := deriveAdtyOpenAIImageEndpoint(endpoint)
 	payload := buildAdtyOpenAIImagePayload(upstreamModel)
-	statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, "openai", imagesURL, key, payload, imgTimeout)
+	statusCode, raw, elapsedMs, errMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", imagesURL, key, payload, imgTimeout)
 	if errMsg != "" {
 		return model.AdtyModelProbeStatusDown, elapsedMs, errMsg
 	}
@@ -719,7 +773,7 @@ func dispatchAdtyImageProbeCtx(ctx context.Context, channel *model.Channel, upst
 		"stream":   false,
 		"messages": []map[string]string{{"role": "user", "content": "Generate a tiny white square image."}},
 	}
-	fbStatusCode, fbRaw, fbElapsedMs, fbErrMsg := doAdtyImageProbeHTTP(reqCtx, "openai", chatURL, key, chatPayload, imgTimeout)
+	fbStatusCode, fbRaw, fbElapsedMs, fbErrMsg := doAdtyImageProbeHTTP(reqCtx, channel, "openai", chatURL, key, chatPayload, imgTimeout)
 	if fbErrMsg != "" {
 		return model.AdtyModelProbeStatusDown, fbElapsedMs, fbErrMsg
 	}

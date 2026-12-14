@@ -242,7 +242,7 @@ export function ReviewsPanel() {
         }}
         title={t('Review this customer')}
         desc={t(
-          'Confirm marking {{user}} as reviewed. Future earnings from this customer will be settled normally.',
+          'Confirm marking {{user}} as reviewed. This will release previously withheld earnings from this customer for normal settlement. Future earnings will also be settled normally.',
           { user: confirmReview?.userLabel ?? '' }
         )}
         confirmText={t('Confirm')}

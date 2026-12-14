@@ -24,6 +24,56 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import type { HourlySettlementRunResult } from '../types'
 import { BASE, listOrEmpty, type ApiResponse } from './shared'
 
+type SiteDebtAllocation = { offset_id: number; amount_usd: string }
+export type SiteDebtRepaymentRequest = {
+  proof: string
+  reason: string
+  idempotency_key: string
+  allocations: SiteDebtAllocation[]
+}
+export type ClosedSiteDebtState = {
+  offsets: {
+    id: number
+    scope: string
+    owner_key: string
+    pending_negative_usd: string
+  }[]
+  repayments: {
+    id: number
+    amount_usd: string
+    proof: string
+    reason: string
+    created_at: number
+  }[]
+  requested_repayment?: { id: number } | null
+}
+
+export async function getAdminSiteDebt(
+  siteId: number,
+  key?: string
+): Promise<ClosedSiteDebtState> {
+  const res = await api.get<ApiResponse<ClosedSiteDebtState>>(
+    `${BASE}/sites/${siteId}/debt-repayments`,
+    key
+      ? { headers: { 'Idempotency-Key': key }, disableDuplicate: true }
+      : undefined
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function recordAdminSiteDebtRepayment(
+  siteId: number,
+  body: SiteDebtRepaymentRequest,
+  proofToken: string
+): Promise<void> {
+  const res = await api.post<ApiResponse<unknown>>(
+    `${BASE}/sites/${siteId}/debt-repayments`,
+    body,
+    securityProofConfig(proofToken)
+  )
+  requireServerSuccess(res.data)
+}
+
 export async function getAdminWithdrawRules() {
   const res = await api.get<
     ApiResponse<{
@@ -239,6 +289,7 @@ export type AdminSiteWithdrawal = {
   amount_usd: string
   fee_usd: string
   net_usd: string
+  platform_supplement_usd?: string
   method: string
   network: string
   account_no: string

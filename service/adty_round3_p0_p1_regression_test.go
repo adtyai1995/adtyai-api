@@ -270,7 +270,7 @@ func TestRound3P1_08_TierDowngradeAndActiveMarginRefundDoNotTriggerFalseMarginAn
 		Domain: model.AdtyWithdrawalDomainSiteOwnerMarginRefund, SiteId: 96, UserId: 9501,
 		AmountUSD: decimal.NewFromInt(1000), Status: model.AdtyWithdrawalStatusPending,
 	}).Error)
-	anomalies, err := detectExistingAdtyFundAnomalies(96)
+	anomalies, err := detectExistingAdtyFundAnomalies(model.DB, 96)
 	require.NoError(t, err)
 	for _, a := range anomalies {
 		assert.NotEqual(t, "margin_anomaly", a.Kind, "active full margin refund must not trigger margin_anomaly")

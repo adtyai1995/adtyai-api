@@ -150,7 +150,7 @@ Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头
 面板 PAT（个人访问令牌）通过 `Authorization: Bearer <pat>` 发送，也兼容单值 `Authorization: <pat>`；不接受 URL 参数。`New-Api-User` 不参与鉴权。
 
 - 令牌格式为 `nap_` 加 43 位 base62 随机串（约 256 bit）。明文只在创建时返回一次，数据库只保存 SHA-256 摘要，该摘要同时作为审计记录中的 `token_ref`。
-- 每个用户最多 20 个令牌，存放在 `user_access_tokens` 表。创建时必须选择 scope 和过期时间：界面表单默认 30 天，最短 1 小时；API 传 `expires_at=0` 表示永不过期（界面会提示风险）。过期令牌立即失效，超过保留期后由 master 节点清理。
+- 每个用户最多 20 个令牌，存放在 `user_access_tokens` 表。创建时必须选择 scope 和过期时间：界面表单默认 30 天，最短 1 小时。普通客户的 API 请求可用 `expires_at=0` 表示永不过期；管理员、Root 及独立站长（包括归档站长）的 PAT 必须设置有效期，最长 90 天。存量令牌升为高权限后也按原签发时间计算 90 天上限，不能重新起算。过期令牌立即失效，超过保留期后由 master 节点清理。
 - scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受内置无锁权限引擎（`service/authz`，持久化于 `authz_policies`）保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
 - 每条面板路由都必须声明所需 scope。未声明的路由一律拒绝（403 `ACCESS_TOKEN_ROUTE_UNDECLARED`），scope 不足返回 403 `ACCESS_TOKEN_SCOPE_DENIED`，令牌过期返回 401 `ACCESS_TOKEN_EXPIRED`。
 - PAT 不能创建、改名或撤销 PAT，也不能管理登录会话；这些接口只接受浏览器登录会话。

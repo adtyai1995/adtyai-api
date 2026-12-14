@@ -152,6 +152,8 @@ export function FetchModelsDialog({
     try {
       const modelsString = selectedModels.join(',')
       const response = await updateChannel(activeChannel.id, {
+        channel_source: activeChannel.channel_source,
+        supply_cost_multiplier: activeChannel.supply_cost_multiplier,
         models: modelsString,
       })
       if (response.success) {

@@ -102,7 +102,7 @@ export function getTaskEnumCombinations(
   return combinations
 }
 
-export function createDefaultTaskVisualConfig(
+function createDefaultTaskVisualConfig(
   schema: BillingUsageSchema
 ): TaskVisualConfig {
   return {

@@ -168,6 +168,8 @@ func TestRouterAuthGuardMatrix(t *testing.T) {
 		{http.MethodPost, "POST /api/adty/admin/vouchers", "/api/adty/admin/vouchers"},
 		{http.MethodPost, "POST /api/adty/admin/sites", "/api/adty/admin/sites"},
 		{http.MethodDelete, "DELETE /api/adty/admin/sites/:id", "/api/adty/admin/sites/1"},
+		{http.MethodDelete, "DELETE /api/adty/admin/sites/domains/:id", "/api/adty/admin/sites/domains/1"},
+		{http.MethodDelete, "DELETE /api/adty/admin/sites/:id/notice", "/api/adty/admin/sites/1/notice"},
 	}
 	for _, rt := range sessionOnlyRoutes {
 		rule, ok := middleware.AccessTokenRouteRule(rt.rule)

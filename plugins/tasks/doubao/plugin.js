@@ -340,7 +340,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video, Seedream image and 3D generation",
     zh: "火山引擎豆包 Seedance 视频、Seedream 图片与 3D 生成",
   },
-  version: "1.5.0",
+  version: "1.5.1",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: Object.keys(VIDEO_MODELS).concat(Object.keys(IMAGE_MODELS), Object.keys(THREE_D_MODELS)),
@@ -1006,7 +1006,12 @@ export const native = {
     return Object.assign({}, data, { id: task.task_id });
   },
   taskStatus: function (ctx, task) {
-    if (task.data && typeof task.data === "object" && !Array.isArray(task.data)) return Object.assign({}, task.data, { id: task.task_id });
+    if (task.status === "FAILURE") return { id: task.task_id, status: "failed", error: { code: "TaskFailed", message: task.fail_reason || "Task failed" } };
+    if (task.data && typeof task.data === "object" && !Array.isArray(task.data)) {
+      const output = Object.assign({}, task.data, { id: task.task_id });
+      if (task.status === "SUCCESS") output.status = "succeeded";
+      return output;
+    }
     const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "running", SUCCESS: "succeeded", FAILURE: "failed" };
     const output = { id: task.task_id, status: statusMap[task.status] || "queued" };
     if (task.fail_reason) output.error = { message: task.fail_reason };

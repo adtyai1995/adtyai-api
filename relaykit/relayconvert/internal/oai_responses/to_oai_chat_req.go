@@ -520,11 +520,14 @@ func RequestTextToChatResponseFormat(raw json.RawMessage) (*dto.ResponseFormat, 
 
 func responsesImagePartToChatImageURL(part map[string]any) any {
 	if imageURL, ok := part["image_url"]; ok {
-		// Chat Completions takes the URL inside an object. detail is left out:
-		// Chat upstreams that validate it with older OpenAI SDKs reject newer
-		// values such as "original".
+		// Both protocols carry image detail; keep the client's quality and
+		// cost setting when wrapping the URL in the Chat image object.
 		if url, ok := imageURL.(string); ok {
-			return map[string]any{"url": url}
+			image := map[string]any{"url": url}
+			if detail, exists := part["detail"]; exists {
+				image["detail"] = detail
+			}
+			return image
 		}
 		return imageURL
 	}

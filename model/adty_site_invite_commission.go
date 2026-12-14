@@ -297,20 +297,39 @@ func siteInviteCommissionUncoveredUSD(row AdtySiteInviteCommission, withdrawnLiv
 // SiteInviteCommissionRefundParts splits this refund's claw the same way
 // adtySiteInviteCommissionAfterRefundTx does. It does not move money.
 func SiteInviteCommissionRefundParts(row AdtySiteInviteCommission, withdrawnLive decimal.Decimal, refundQuota, faceQuota int64) (release, convertedClaw, withdrawnRecovery, pendingCancel, thisClaw decimal.Decimal) {
-	if row.Status == ReferralCommissionStatusVoid || row.Status == AdtySiteCommissionClawedBack {
+	thisClaw = SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, refundQuota, faceQuota)
+	return SiteInviteCommissionReversalParts(row, withdrawnLive, thisClaw, ReferralReversalSettledConsumeRefund)
+}
+
+// SiteInviteCommissionReversalParts applies the verified-provider ordering to
+// an explicit already-authorized USD amount. Ordinary refunds keep the ratio
+// splitter above; callers must not turn an external reversal into a payment
+// order ratio.
+func SiteInviteCommissionReversalParts(row AdtySiteInviteCommission, withdrawnLive, wanted decimal.Decimal, cause ReferralReversalCause) (release, convertedClaw, withdrawnRecovery, pendingCancel, thisClaw decimal.Decimal) {
+	if row.Status == ReferralCommissionStatusVoid || row.Status == AdtySiteCommissionClawedBack || wanted.IsNegative() {
 		return decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 	}
-	thisClaw = SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, refundQuota, faceQuota)
-	if withdrawnLive.IsNegative() {
-		withdrawnLive = decimal.Zero
+	remaining := decimal.Max(row.AmountUSD.Sub(row.ClawedUSD), decimal.Zero)
+	thisClaw = decimal.Min(wanted, remaining)
+	withdrawnLive = decimal.Max(withdrawnLive, decimal.Zero)
+	hold := siteInviteCommissionHoldUSD(row)
+	uncovered := siteInviteCommissionUncoveredUSD(row, withdrawnLive)
+	if cause != ReferralReversalVerifiedProvider {
+		parts := SplitDecimalByWeights(thisClaw, []decimal.Decimal{hold, siteInviteCommissionConvertedLive(row), withdrawnLive, uncovered})
+		return parts[0], parts[1], parts[2], parts[3], thisClaw
 	}
-	parts := SplitDecimalByWeights(thisClaw, []decimal.Decimal{
-		siteInviteCommissionHoldUSD(row),
-		siteInviteCommissionConvertedLive(row),
-		withdrawnLive,
-		siteInviteCommissionUncoveredUSD(row, withdrawnLive),
-	})
-	return parts[0], parts[1], parts[2], parts[3], thisClaw
+	undelivered := hold.Add(uncovered)
+	undeliveredTake := decimal.Min(thisClaw, undelivered)
+	release = decimal.Min(undeliveredTake, hold)
+	pendingCancel = decimal.Min(undeliveredTake.Sub(release), uncovered)
+	tail := thisClaw.Sub(release).Sub(pendingCancel)
+	if tail.IsPositive() {
+		tailParts := SplitDecimalByWeights(tail, []decimal.Decimal{
+			siteInviteCommissionConvertedLive(row), withdrawnLive,
+		})
+		convertedClaw, withdrawnRecovery = tailParts[0], tailParts[1]
+	}
+	return
 }
 
 // SiteInviteCommissionOfficialStates lists live amounts under official DEC-025
@@ -374,7 +393,14 @@ func SiteInviteCommissionWithdrawnLive(db *gorm.DB, commissionID int64, withdraw
 // BuildSiteInviteCommissionRefundPreview fills official states and the four
 // expected refund amounts. It does not move money.
 func BuildSiteInviteCommissionRefundPreview(row AdtySiteInviteCommission, withdrawnLive decimal.Decimal, refundQuota, faceQuota int64) *AdtySiteCommissionRefundPreview {
-	release, convertedClaw, withdrawnRecovery, pendingCancel, thisClaw := SiteInviteCommissionRefundParts(row, withdrawnLive, refundQuota, faceQuota)
+	wanted := SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, refundQuota, faceQuota)
+	return BuildSiteInviteCommissionReversalPreview(row, withdrawnLive, wanted, ReferralReversalSettledConsumeRefund)
+}
+
+// The caller supplies an amount already limited by the original source and
+// relationship allowances. Previewing never consumes either allowance.
+func BuildSiteInviteCommissionReversalPreview(row AdtySiteInviteCommission, withdrawnLive, wanted decimal.Decimal, cause ReferralReversalCause) *AdtySiteCommissionRefundPreview {
+	release, convertedClaw, withdrawnRecovery, pendingCancel, thisClaw := SiteInviteCommissionReversalParts(row, withdrawnLive, wanted, cause)
 	view := &AdtySiteCommissionRefundPreview{
 		IssuedUSD:                        row.AmountUSD.String(),
 		States:                           SiteInviteCommissionOfficialStates(row, withdrawnLive),
@@ -622,7 +648,7 @@ func loadMainSiteReferralCommissionRefundPreview(db *gorm.DB, tradeNo string, re
 		case ReferralCommissionStatusAvailable, ReferralCommissionStatusFrozen:
 			free := decimal.Max(remaining.Sub(frozenAlloc).Sub(convertedLive).Sub(externalLive), decimal.Zero)
 			onHold = free
-			parts := SplitDecimalByWeights(thisClaw, []decimal.Decimal{convertedLive, externalLive, frozenAlloc, free})
+			parts := MainReferralCommissionReversalParts(thisClaw, convertedLive, externalLive, frozenAlloc, free, ReferralReversalSettledConsumeRefund)
 			expectedConverted = parts[0]
 			expectedWithdrawn = parts[1]
 			expectedRelease = parts[2].Add(parts[3])

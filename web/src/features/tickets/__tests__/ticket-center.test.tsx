@@ -30,6 +30,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { TicketActivityLog } from '../ticket-activity-log'
 import { TicketCenter } from '../ticket-center'
 
 vi.mock('@/lib/api', () => ({
@@ -145,6 +146,88 @@ describe('TicketCenter redesign', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create ticket' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
   })
+
+  it('labels known creation references and keeps unknown creation events visible without internal codes', () => {
+    render(
+      <TicketActivityLog
+        detail={{
+          ticket: {
+            id: 1,
+            type: 'billing',
+            user_id: 7,
+            site_id: 0,
+            team_id: 0,
+            title: 'Billing question',
+            status: 'new',
+          },
+          actions: [],
+          messages: [],
+          can_note: false,
+          can_manage: false,
+          events: [
+            { id: 1, action: 'create', detail: 'team_key' },
+            { id: 2, action: 'create', detail: 'retired_internal_kind' },
+            { id: 3, action: 'priority', detail: 'urgent' },
+          ],
+        }}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Activity history/ }))
+    expect(screen.getByText('New ticket · Team key ID')).toBeTruthy()
+    expect(screen.getByText('New ticket')).toBeTruthy()
+    expect(screen.queryByText(/retired_internal_kind|team_key/)).toBeNull()
+    expect(screen.getByText('Priority · Urgent')).toBeTruthy()
+  })
+
+  it.each([
+    ['Description', '🙂'.repeat(10_000)],
+    ['Business reference', '🙂'.repeat(16)],
+  ])(
+    'protects the %s limit while preserving the draft',
+    async (label, limit) => {
+      vi.mocked(api.get).mockResolvedValue({
+        data: { success: true, data: { total: 0, tickets: [] } },
+      })
+      render(
+        <QueryClientProvider client={createClient()}>
+          <TicketCenter scope='personal' />
+        </QueryClientProvider>
+      )
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Create ticket' })
+      )
+      const dialog = within(await screen.findByRole('dialog'))
+      fireEvent.change(dialog.getByLabelText('Title'), {
+        target: { value: 'Billing' },
+      })
+      fireEvent.change(dialog.getByLabelText('Description'), {
+        target: { value: 'Need help' },
+      })
+      if (label === 'Business reference') {
+        fireEvent.click(
+          dialog.getByRole('button', { name: /Related business reference/ })
+        )
+        fireEvent.change(dialog.getByLabelText('Related business'), {
+          target: { value: 'topup' },
+        })
+      }
+      const field = dialog.getByLabelText(label) as HTMLInputElement
+      const submit = dialog.getByRole('button', {
+        name: 'Create ticket',
+      }) as HTMLButtonElement
+      fireEvent.change(field, { target: { value: ` ${limit} ` } })
+      expect(submit.disabled).toBe(false)
+      const overLimit = `${limit}x`
+      fireEvent.change(field, { target: { value: overLimit } })
+      expect(submit.disabled).toBe(true)
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+      expect(field.value).toBe(overLimit)
+      fireEvent.click(submit)
+      expect(api.post).not.toHaveBeenCalled()
+      fireEvent.change(field, { target: { value: limit } })
+      expect(submit.disabled).toBe(false)
+    }
+  )
 
   it('renders admin filter bar, passes filter query params, and shows submitter username', async () => {
     const getSpy = vi.spyOn(api, 'get').mockResolvedValue({

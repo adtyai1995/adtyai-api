@@ -15,7 +15,7 @@ const adtyGroupSpecialUsableKey = "group_ratio_setting.group_special_usable_grou
 // IsAdtyGroupOption 说明这个配置项的键或值里写的是分组 ID，保存前要校验。
 func IsAdtyGroupOption(key string) bool {
 	switch key {
-	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups", "GroupGroupRatio",
+	case "GroupRatio", "UserUsableGroups",
 		adtyGroupSpecialUsableKey:
 		return true
 	}
@@ -160,24 +160,13 @@ func groupIDsInOption(key, value string) ([]adtyGroupRef, error) {
 		return nil, nil
 	}
 	switch key {
-	case "GroupRatio", "TopupGroupRatio", "UserUsableGroups":
+	case "GroupRatio", "UserUsableGroups":
 		object := map[string]any{}
 		if err := common.UnmarshalJsonStr(value, &object); err != nil {
 			return nil, err
 		}
 		for id := range object {
 			add(id, false)
-		}
-	case "GroupGroupRatio":
-		nested := map[string]map[string]any{}
-		if err := common.UnmarshalJsonStr(value, &nested); err != nil {
-			return nil, err
-		}
-		for outer, inner := range nested {
-			add(outer, false)
-			for id := range inner {
-				add(id, false)
-			}
 		}
 	case adtyGroupSpecialUsableKey:
 		nested := map[string]map[string]any{}

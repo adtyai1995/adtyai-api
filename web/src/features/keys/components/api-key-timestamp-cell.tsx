@@ -23,7 +23,7 @@ import {
   TimestampCell,
 } from '@/components/activity-time-cell'
 import { StatusBadge } from '@/components/status-badge'
-import dayjs from '@/lib/dayjs'
+import dayjs, { SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 
 import { useKeysClock } from '../hooks/use-keys-clock'
 import type { ApiKey } from '../types'
@@ -73,7 +73,11 @@ export function ApiKeyActivityCell(props: {
   const accessedTime = props.apiKey.accessed_time
   const isStale =
     accessedTime > 0 &&
-    accessedTime * 1000 < dayjs(now).subtract(3, 'month').valueOf()
+    accessedTime * 1000 <
+      dayjs(now)
+        .utcOffset(SHANGHAI_UTC_OFFSET_MINUTES)
+        .subtract(3, 'month')
+        .valueOf()
 
   return (
     <ActivityTimeCell

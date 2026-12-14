@@ -453,7 +453,7 @@ export function PaymentChannels(props: { embedded?: boolean } = {}) {
               <div className='flex items-center justify-end gap-1 whitespace-nowrap'>
                 {canOperate &&
                   row.status !== 'revoked' &&
-                  row.order_mode === 'api' && (
+                  (row.order_mode === 'api' || row.order_mode === 'submit') && (
                     <Button
                       size='sm'
                       variant='outline'

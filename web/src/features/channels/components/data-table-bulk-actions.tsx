@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
 import type { Table } from '@tanstack/react-table'
-import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
+import { Network, Power, PowerOff, Tag, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -49,34 +49,50 @@ import {
   handleBatchSetTag,
 } from '../lib'
 import type { Channel } from '../types'
+import { BatchSourceDialog } from './dialogs/batch-source-dialog'
 
-interface DataTableBulkActionsProps<TData> {
-  table: Table<TData>
-}
-
-export function DataTableBulkActions<TData>({
-  table,
-}: DataTableBulkActionsProps<TData>) {
+export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const [sourceIds, setSourceIds] = useState<number[]>([])
   const [showTagDialog, setShowTagDialog] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [tagValue, setTagValue] = useState('')
   const { canWrite, canOperate, canDelete } = useChannelPermissions()
 
-  const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedIds = selectedRows.reduce<number[]>((ids, row) => {
-    const id = (row.original as Channel).id
-
-    if (typeof id === 'number') {
-      ids.push(id)
-    }
-
-    return ids
-  }, [])
+  // Tag parents cannot be selected. Present selected children as rows to
+  // the shared toolbar, which counts only the top level of the row model.
+  const selection = table.getFilteredSelectedRowModel()
+  const toolbarTable =
+    selection.rows.length === selection.flatRows.length
+      ? table
+      : {
+          ...table,
+          getFilteredSelectedRowModel: () => ({
+            ...selection,
+            rows: selection.flatRows,
+          }),
+        }
+  const selected = selection.flatRows
+    .map((row) => row.original)
+    .filter((channel) => typeof channel.id === 'number')
+  const selectedIds = selected.map((channel) => channel.id)
+  const missingSourceIds = selected
+    .filter((channel) => !channel.channel_source)
+    .map((channel) => channel.id)
+  let sourceAction = t('Fill missing channel sources')
+  if (!canWrite) {
+    sourceAction = t('No permission to perform this action')
+  } else if (!missingSourceIds.length) {
+    sourceAction = t('All selected channels already have a source.')
+  } else if (missingSourceIds.length > 500) {
+    sourceAction = t('Select up to 500 channels at a time.')
+  }
+  const canFillSources =
+    canWrite && missingSourceIds.length > 0 && missingSourceIds.length <= 500
 
   const handleClearSelection = () => {
-    table.resetRowSelection()
+    table.resetRowSelection(true)
   }
 
   const handleEnableAll = () => {
@@ -115,7 +131,7 @@ export function DataTableBulkActions<TData>({
 
   return (
     <>
-      <BulkActionsToolbar table={table} entityName='channel'>
+      <BulkActionsToolbar table={toolbarTable} entityName='channel'>
         <Tooltip>
           <TooltipTrigger
             render={
@@ -180,6 +196,30 @@ export function DataTableBulkActions<TData>({
                 : t('No permission to perform this action')}
             </p>
           </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='outline'
+                size='icon'
+                onClick={() => {
+                  if (canFillSources) setSourceIds(missingSourceIds)
+                }}
+                aria-disabled={!canFillSources}
+                className={cn(
+                  'size-8',
+                  !canFillSources && 'cursor-not-allowed opacity-50'
+                )}
+                aria-label={t('Fill missing channel sources')}
+                title={sourceAction}
+              />
+            }
+          >
+            <Network aria-hidden />
+          </TooltipTrigger>
+          <TooltipContent>{sourceAction}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
@@ -256,6 +296,14 @@ export function DataTableBulkActions<TData>({
           </TooltipContent>
         </Tooltip>
       </BulkActionsToolbar>
+
+      {sourceIds.length > 0 && canWrite && (
+        <BatchSourceDialog
+          ids={sourceIds}
+          onClose={() => setSourceIds([])}
+          onSaved={handleClearSelection}
+        />
+      )}
 
       {/* Set Tag Dialog */}
       <Dialog

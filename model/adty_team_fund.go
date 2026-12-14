@@ -1,10 +1,21 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"strings"
 )
+
+type adtyTeamRefundSourcesKey struct{}
+
+// A pointer in the transaction context preserves the exact reversed shares
+// through team hooks without changing their public settlement interface.
+func withAdtyTeamRefundSources(tx *gorm.DB) (*gorm.DB, *[]AdtyReversedFundShare) {
+	sources := new([]AdtyReversedFundShare)
+	return tx.WithContext(context.WithValue(tx.Statement.Context, adtyTeamRefundSourcesKey{}, sources)), sources
+}
 
 // AdtyTeamFundLot is a projection of a team lot stored in unified adty_fund_batches
 // with owner_type='team', owner_id=team_id (Remaining == Available).
@@ -94,15 +105,31 @@ func ApplyAdtyTeamFundMovementTx(tx *gorm.DB, team *AdtyTeam, kind, ref string, 
 				break
 			}
 			amount := min(left, share.Held-share.Settled)
+			var externalOverlap int64
+			if !share.Reserved {
+				var err error
+				externalOverlap, err = consumeExternalRefundOverlapTx(tx, share, amount)
+				if err != nil {
+					return err
+				}
+			}
 			if share.BatchId > 0 {
-				if err := tx.Model(&AdtyFundBatch{}).
-					Where("owner_type = ? AND owner_id = ? AND id = ?", AdtyBalanceOwnerTeam, team.Id, share.BatchId).
-					Update("remaining", gorm.Expr("remaining + ?", amount)).Error; err != nil {
+				var lot AdtyFundBatch
+				if err := tx.Where("owner_type = ? AND owner_id = ? AND id = ?", AdtyBalanceOwnerTeam, team.Id, share.BatchId).
+					First(&lot).Error; err != nil {
+					return err
+				}
+				share.Kind, share.Source = lot.Kind, lot.Source
+				if err := tx.Model(&lot).Update("remaining", gorm.Expr("remaining + ?", amount)).Error; err != nil {
 					return err
 				}
 			}
 			if err := tx.Model(&AdtyFundAllocation{}).Where("id = ?", share.Id).Update("settled", share.Settled+amount).Error; err != nil {
 				return err
+			}
+			if sources, ok := tx.Statement.Context.Value(adtyTeamRefundSourcesKey{}).(*[]AdtyReversedFundShare); ok && !share.Reserved {
+				*sources = append(*sources, AdtyReversedFundShare{AllocationID: share.Id, OriginalOperation: share.OperationId,
+					BatchId: share.BatchId, Kind: share.Kind, Source: share.Source, Quota: amount, ExternalOverlapQuota: externalOverlap})
 			}
 			left -= amount
 		}
@@ -208,6 +235,85 @@ func reclaimAdtyTeamLotTx(tx *gorm.DB, team *AdtyTeam, tradeNo string, requested
 		}
 	}
 	return available, nil
+}
+
+// ReclaimAdtyExternalReversalTeamLotTx reduces only free balance from the
+// original team top-up lot. The caller holds the team row lock and must append
+// the shared-balance update and ledger in the same transaction. The returned
+// balance is the locked pre-deduction value needed to make that ledger
+// immutable and verifiable.
+func ReclaimAdtyExternalReversalTeamLotTx(tx *gorm.DB, team *AdtyTeam, tradeNo string, requested int64) (int64, []AdtyExternalReversalBatchShare, error) {
+	if tx == nil || team == nil || team.Id <= 0 || strings.TrimSpace(tradeNo) == "" || requested < 0 || team.SharedQuota < 0 || team.SharedQuota > int64(common.MaxWalletQuota) {
+		return 0, nil, ErrAdtyExternalReversalInvalid
+	}
+	before := team.SharedQuota
+	if err := adtyRequireFundBatchTable(tx); err != nil {
+		return 0, nil, err
+	}
+	hasAllocations, err := AdtyTableExists(tx, &AdtyFundAllocation{})
+	if err != nil {
+		return 0, nil, err
+	}
+	if !hasAllocations {
+		return 0, nil, ErrAdtyFundAllocationMissing
+	}
+	var tracked int64
+	if err := tx.Model(&AdtyFundBatch{}).
+		Where("owner_type = ? AND owner_id = ?", AdtyBalanceOwnerTeam, team.Id).
+		Select("COALESCE(SUM(remaining), 0)").Scan(&tracked).Error; err != nil {
+		return 0, nil, err
+	}
+	if tracked < 0 || tracked > team.SharedQuota {
+		return 0, nil, ErrBillingOperationConflict
+	}
+	var rows []AdtyFundBatch
+	if err := AdtyLockForUpdate(tx).
+		Where("owner_type = ? AND owner_id = ? AND user_id = 0 AND kind = ? AND source = ?",
+			AdtyBalanceOwnerTeam, team.Id, "topup", tradeNo).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return 0, nil, err
+	}
+	shares := make([]AdtyExternalReversalBatchShare, 0, len(rows))
+	left := requested
+	for i := range rows {
+		batch := &rows[i]
+		if batch.Remaining < 0 || batch.Reclaimed < 0 {
+			return 0, nil, ErrBillingOperationConflict
+		}
+		held, err := adtyTeamLotReserved(tx, batch.Id)
+		if err != nil {
+			return 0, nil, err
+		}
+		if held < 0 {
+			return 0, nil, ErrBillingOperationConflict
+		}
+		take := min(left, batch.Remaining)
+		if take > 0 {
+			result := tx.Model(&AdtyFundBatch{}).
+				Where("id = ? AND owner_type = ? AND owner_id = ? AND source = ? AND remaining >= ?",
+					batch.Id, AdtyBalanceOwnerTeam, team.Id, tradeNo, take).
+				Updates(map[string]any{"remaining": gorm.Expr("remaining - ?", take), "reclaimed": gorm.Expr("reclaimed + ?", take)})
+			if result.Error != nil {
+				return 0, nil, result.Error
+			}
+			if result.RowsAffected != 1 {
+				return 0, nil, ErrBillingOperationConflict
+			}
+		}
+		if take > 0 || held > 0 {
+			siteID, err := adtyResolveFundBatchSiteIDTx(tx, batch)
+			if err != nil {
+				return 0, nil, err
+			}
+			shares = append(shares, AdtyExternalReversalBatchShare{BatchID: batch.Id, Kind: batch.Kind, SiteID: siteID,
+				Taken: take, Held: held, Expired: batch.ExpiredQuota})
+		}
+		left -= take
+		if left == 0 {
+			break
+		}
+	}
+	return before, shares, nil
 }
 
 // The caller holds the original order and refund locks. Release exactly the

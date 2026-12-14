@@ -252,15 +252,30 @@ func AdminDisable2FA(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	if targetUser.Role == common.RoleRootUser && c.GetInt("id") != userId {
+		enabled, factorErr := model.IsTwoFAEnabled(c.GetInt("id"))
+		if factorErr != nil {
+			writeSecurityOperationError(c, factorErr)
+			return
+		}
+		if !enabled {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(model.ErrRootTwoFARequired.Error()), gin.H{"code": "ROOT_TWOFA_REQUIRED"})
+			return
+		}
+	}
 	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserTwoFADisable, service.AdminUserContext{UserID: userId})
 	if authorization == nil {
 		return
 	}
 
 	// 禁用2FA
-	err = model.DisableTwoFAWithAuthVersionForActor(userId, myRole, isAccessTokenRequest(c))
+	err = model.DisableTwoFAWithAuthVersionForActor(userId, myRole, isAccessTokenRequest(c), c.GetInt("id"))
 	cacheSyncFailed := errors.Is(err, model.ErrTwoFACommittedCacheSync)
 	if err != nil && !cacheSyncFailed {
+		if errors.Is(err, model.ErrRootTwoFARequired) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(model.ErrRootTwoFARequired.Error()), gin.H{"code": "ROOT_TWOFA_REQUIRED"})
+			return
+		}
 		if errors.Is(err, model.ErrAdminTargetSessionRequired) {
 			denyAdtyAdminAction(c)
 			return

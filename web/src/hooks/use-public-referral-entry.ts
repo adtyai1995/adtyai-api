@@ -24,7 +24,12 @@ import {
   watchReferralEligibility,
 } from '@/features/referral/lib/eligibility'
 import { resolveAuthentication } from '@/lib/auth-session'
-import { excludesPersonalReferrals, useAuthStore } from '@/stores/auth-store'
+import { ROLE } from '@/lib/roles'
+import {
+  type AuthUser,
+  excludesPersonalReferrals,
+  useAuthStore,
+} from '@/stores/auth-store'
 
 export const ReferralEntryConfirmed = createContext(false)
 
@@ -85,6 +90,19 @@ export function usePublicReferralEntry(enabled: boolean): boolean {
     enabled &&
     !needsSession &&
     (!user || entryConfirmed) &&
-    !excludesPersonalReferrals(user)
+    !excludesPersonalReferrals(user) &&
+    !hasNoPersonalReferralPage(user)
+  )
+}
+
+// Administrators, active site owners and archived site owners have no personal
+// referral page: the server refuses it for them, and the top bar and sidebar
+// already hide the entry. Every public entry has to follow the same rule.
+function hasNoPersonalReferralPage(user?: AuthUser | null) {
+  return Boolean(
+    user &&
+    (user.role >= ROLE.ADMIN ||
+      user.adty_site_owner === true ||
+      user.adty_archived_site_owner === true)
   )
 }

@@ -149,29 +149,44 @@ export function pendingIncreases(
     })
 }
 
-/** The site-wide default markup and legacy overrides as editable strings. */
-export function siteMarkups(prices: SitePrice[] | null | undefined): {
-  defaultMarkup: string
-  groups: Record<string, string>
-  models: Record<string, string>
-} {
-  let defaultMarkup = ''
-  const groups: Record<string, string> = Object.create(null)
-  const models: Record<string, string> = Object.create(null)
-  for (const price of prices ?? []) {
-    if (price.user_id !== 0) continue
-    const model = (price.model ?? '').trim()
-    if (model) {
-      if (price.group === '') models[model] = price.markup
-      continue
-    }
-    if (price.group === '') defaultMarkup = price.markup
-    else groups[price.group] = price.markup
-  }
-  return { defaultMarkup, groups, models }
+/** The empty ID represents the site default. Blank group values inherit it. */
+export type RetailDraft = {
+  version: number
+  saved: Map<string, string>
+  edits: Map<string, string>
 }
 
-/** Validates the single site-wide retail multiplier: [1, 10] with up to 4 decimal places. */
+export function retailDraft(
+  prices: SitePrice[] | null,
+  version: number
+): RetailDraft {
+  const saved = new Map([['', '1']])
+  for (const price of prices ?? []) {
+    if (price.user_id === 0 && !price.model?.trim()) {
+      saved.set(price.group, price.markup)
+    }
+  }
+  return { version, saved, edits: new Map() }
+}
+
+/** Accept exactly the submitted edits, keeping changes made during verification or the PUT. */
+export function acceptRetailSave(
+  current: RetailDraft,
+  submitted: RetailDraft,
+  version: number
+): RetailDraft {
+  const saved = new Map(submitted.saved)
+  const edits = new Map(current.edits)
+  for (const [id, value] of submitted.edits) {
+    const latest = edits.get(id) ?? current.saved.get(id) ?? ''
+    saved.set(id, value)
+    if (latest === value) edits.delete(id)
+    else edits.set(id, latest)
+  }
+  return { version, saved, edits }
+}
+
+/** Both the default and group retail multipliers allow up to four decimals. */
 export function validRetailMarkup(value: string): boolean {
   const trimmed = value.trim()
   if (!/^(?:\d{1,2}(?:\.\d{0,4})?)$/.test(trimmed)) return false

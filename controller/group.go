@@ -77,15 +77,8 @@ func GetUserGroups(c *gin.Context) {
 		}
 		groupRatios[groupName] = service.GetUserGroupRatio(userGroup, groupName)
 	}
-	rawGroupRatios := make(map[string]float64, len(groupRatios))
-	for k, v := range groupRatios {
-		rawGroupRatios[k] = v
-	}
-	if err := service.AdtyApplySitePricing(c, groupRatios); err != nil {
-		common.ApiErrorStatus(c, http.StatusServiceUnavailable, err)
-		return
-	}
-	if _, err := applyPricingTeamMultiplier(c, userId, siteID, rawGroupRatios, groupRatios, nil); err != nil {
+	quotes, err := service.AdtyDisplayPricing(c, siteID, groupRatios, nil)
+	if err != nil {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, err)
 		return
 	}
@@ -95,9 +88,12 @@ func GetUserGroups(c *gin.Context) {
 			"desc":  setting.GetUsableGroupDescription(groupName),
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    usableGroups,
-	})
+	response := gin.H{"success": true, "message": "", "data": usableGroups, "price_scope": quotes.PriceScope}
+	if quotes.TeamPriceUnavailable {
+		response["team_price_unavailable"] = true
+	}
+	if quotes.TeamGroupRatio != nil {
+		response["team_group_ratio"] = quotes.TeamGroupRatio
+	}
+	c.JSON(http.StatusOK, response)
 }

@@ -68,20 +68,107 @@ function parseTradeTypes(raw: string): string[] {
   }
 }
 
-function isValidBEpusdtBaseUrl(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol === 'https:') return Boolean(parsed.hostname)
-    if (parsed.protocol === 'http:') {
-      const host = parsed.hostname.toLowerCase()
-      return host === 'localhost' || host === '127.0.0.1' || host === '::1'
-    }
-    return false
-  } catch {
-    return false
+const INVALID_GATEWAY_URL =
+  'BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment'
+const PRIVATE_GATEWAY_URL =
+  'BEpusdt gateway URL cannot target a local, private, or metadata network address'
+
+function isPrivateGatewayIPv4(octets: number[]): boolean {
+  const [first, second, third] = octets
+  return (
+    first === 0 ||
+    first === 10 ||
+    first === 127 ||
+    (first === 100 && second >= 64 && second <= 127) ||
+    (first === 169 && second === 254) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 &&
+      ((second === 0 && (third === 0 || third === 2)) || second === 168)) ||
+    (first === 198 &&
+      (second === 18 || second === 19 || (second === 51 && third === 100))) ||
+    (first === 203 && second === 0 && third === 113) ||
+    first >= 224
+  )
+}
+
+function isPrivateGatewayIPv6(host: string): boolean {
+  // URL.hostname has already validated and canonicalized this address.
+  const [head, tail] = host.slice(1, -1).split('::')
+  const leading = head
+    ? head.split(':').map((part) => Number.parseInt(part, 16))
+    : []
+  const trailing = tail
+    ? tail.split(':').map((part) => Number.parseInt(part, 16))
+    : []
+  const groups = [
+    ...leading,
+    ...Array<number>(8 - leading.length - trailing.length).fill(0),
+    ...trailing,
+  ]
+  const [first, second, third, fourth, fifth, sixth, seventh, eighth] = groups
+  const zeroPrefix = groups.slice(0, 5).every((group) => group === 0)
+  if (zeroPrefix && sixth === 0xffff) {
+    return isPrivateGatewayIPv4([
+      seventh >> 8,
+      seventh & 0xff,
+      eighth >> 8,
+      eighth & 0xff,
+    ])
   }
+  return (
+    (zeroPrefix && sixth === 0) ||
+    (groups.slice(0, 4).every((group) => group === 0) &&
+      fifth === 0xffff &&
+      sixth === 0) ||
+    (first === 0x64 &&
+      second === 0xff9b &&
+      (third === 1 ||
+        (third === 0 && fourth === 0 && fifth === 0 && sixth === 0))) ||
+    (first === 0x100 && second === 0 && third === 0 && fourth === 0) ||
+    (first === 0x2001 && (second < 0x200 || second === 0xdb8)) ||
+    first === 0x2002 ||
+    (first >= 0xfc00 && (first <= 0xfdff || first >= 0xfe80))
+  )
+}
+
+function validateBEpusdtBaseUrl(value: string) {
+  // Check raw delimiters before URL normalizes empty query/fragment or userinfo.
+  const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1]
+  if (!authority || /[ \t\r\n?#]/.test(value) || /[@\\]/.test(authority)) {
+    return INVALID_GATEWAY_URL
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return INVALID_GATEWAY_URL
+  }
+  if (!parsed.hostname || parsed.port === '0') {
+    return INVALID_GATEWAY_URL
+  }
+
+  const host = parsed.hostname.replace(/\.+$/, '')
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.metadata.google.internal') ||
+    host === 'metadata.goog' ||
+    host === 'instance-data'
+  ) {
+    return PRIVATE_GATEWAY_URL
+  }
+  if (host.startsWith('[')) {
+    return isPrivateGatewayIPv6(host) ? PRIVATE_GATEWAY_URL : undefined
+  }
+  if (/^\d+(?:\.\d+){3}$/.test(host)) {
+    const rawHost = authority.split(':', 1)[0]
+    if (rawHost !== host || isPrivateGatewayIPv4(host.split('.').map(Number))) {
+      return PRIVATE_GATEWAY_URL
+    }
+  }
+  return undefined
 }
 
 export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
@@ -156,12 +243,18 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
   const minutesValue = /^\d+$/.test(trimmedMinutes)
     ? Number(trimmedMinutes)
     : Number.NaN
-  const baseUrlError =
-    enabled && !isValidBEpusdtBaseUrl(baseUrl)
-      ? t(
-          'Enter a valid https:// gateway address before enabling USDT payments'
-        )
-      : ''
+  const trimmedBaseUrl = baseUrl.trim()
+  const invalidBaseUrl = trimmedBaseUrl
+    ? validateBEpusdtBaseUrl(trimmedBaseUrl)
+    : undefined
+  let baseUrlError = ''
+  if (invalidBaseUrl) {
+    baseUrlError = t(invalidBaseUrl)
+  } else if (enabled && !trimmedBaseUrl) {
+    baseUrlError = t(
+      'Enter a valid https:// gateway address before enabling USDT payments'
+    )
+  }
   const secretError =
     enabled && secret.trim() === '' && !secretConfigured
       ? t('Enter an API token before enabling USDT payments')
@@ -187,8 +280,8 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
     if (enabled !== saved.enabled) {
       updates.push({ key: 'adty_bepusdt.enabled', value: enabled })
     }
-    if (baseUrl.trim() !== saved.baseUrl) {
-      updates.push({ key: 'adty_bepusdt.base_url', value: baseUrl.trim() })
+    if (trimmedBaseUrl !== saved.baseUrl) {
+      updates.push({ key: 'adty_bepusdt.base_url', value: trimmedBaseUrl })
     }
     // The secret is write-only: an empty field keeps the stored one.
     if (secret.trim() !== '') {

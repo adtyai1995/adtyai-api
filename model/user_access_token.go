@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -12,19 +13,21 @@ import (
 )
 
 const (
-	AccessTokenPrefix                = "nap_"
-	AccessTokenSessionPrefix         = "pat:"
-	AccessTokenSessionVersion        = 1
-	AccessTokenScopeVersion          = 2
-	AccessTokenRefDisplayLen         = 12
-	userAccessTokenCleanupBatchSize  = 500
-	userAccessTokenTouchIntervalSecs = 60
+	AccessTokenPrefix                    = "nap_"
+	AccessTokenSessionPrefix             = "pat:"
+	AccessTokenSessionVersion            = 1
+	AccessTokenScopeVersion              = 2
+	AccessTokenRefDisplayLen             = 12
+	userAccessTokenCleanupBatchSize      = 500
+	userAccessTokenTouchIntervalSecs     = 60
+	PrivilegedAccessTokenMaxLifetimeSecs = 90 * 24 * 60 * 60
 )
 
 var (
-	ErrAccessTokenNotFound = errors.New("access token not found")
-	ErrAccessTokenLimit    = errors.New("access token limit reached")
-	ErrAccessTokenExpired  = errors.New("access token has expired")
+	ErrAccessTokenNotFound     = errors.New("access token not found")
+	ErrAccessTokenLimit        = errors.New("access token limit reached")
+	ErrAccessTokenExpired      = errors.New("access token has expired")
+	ErrAccessTokenExpiryPolicy = errors.New("Privileged access tokens must expire within 90 days.")
 )
 
 // UserAccessToken is a scoped dashboard personal access token. Only the
@@ -105,6 +108,46 @@ func (token *UserAccessToken) Expired(now int64) bool {
 	return token.ExpiresAt > 0 && token.ExpiresAt <= now
 }
 
+// Archived owners retain financial/security capabilities, so the bound applies
+// to every dedicated owner identity, including after its site closes.
+func PrivilegedAccessTokenOwner(tx *gorm.DB, userID, role int) (bool, error) {
+	if role >= common.RoleAdminUser {
+		return true, nil
+	}
+	var count int64
+	err := tx.Model(&AdtySite{}).Where("owner_user_id = ?", userID).Count(&count).Error
+	return count > 0, err
+}
+
+// Existing long-lived tokens keep their original issuance time; a privilege
+// change cannot restart their maximum lifetime.
+func (token *UserAccessToken) ExpiredForPrivilege(now int64, privileged bool) bool {
+	expiry := token.EffectiveExpiresAt(privileged)
+	return expiry > 0 && expiry <= now
+}
+
+func (token *UserAccessToken) EffectiveExpiresAt(privileged bool) int64 {
+	if !privileged {
+		return token.ExpiresAt
+	}
+	if token.CreatedAt <= 0 || token.CreatedAt > math.MaxInt64-PrivilegedAccessTokenMaxLifetimeSecs {
+		return 1
+	}
+	limit := token.CreatedAt + PrivilegedAccessTokenMaxLifetimeSecs
+	if token.ExpiresAt <= 0 || token.ExpiresAt > limit {
+		return limit
+	}
+	return token.ExpiresAt
+}
+
+func accessTokenDisplayPrivilege(userID int) (bool, error) {
+	var owner User
+	if err := DB.Select("id", "role").First(&owner, userID).Error; err != nil {
+		return false, err
+	}
+	return PrivilegedAccessTokenOwner(DB, userID, owner.Role)
+}
+
 func FindUserAccessTokenByHash(hash string) (*UserAccessToken, error) {
 	if hash == "" {
 		return nil, nil
@@ -129,18 +172,46 @@ func GetUserAccessToken(userID, id int) (*UserAccessToken, error) {
 	if err != nil {
 		return nil, err
 	}
+	privileged, err := accessTokenDisplayPrivilege(userID)
+	if err != nil {
+		return nil, err
+	}
+	token.ExpiresAt = token.EffectiveExpiresAt(privileged)
 	return &token, nil
 }
 
 func ListUserAccessTokens(userID int) ([]UserAccessToken, error) {
 	tokens := make([]UserAccessToken, 0)
 	err := DB.Where("user_id = ?", userID).Order("created_at DESC").Order("id DESC").Find(&tokens).Error
-	return tokens, err
+	if err != nil || len(tokens) == 0 {
+		return tokens, err
+	}
+	privileged, err := accessTokenDisplayPrivilege(userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range tokens {
+		tokens[i].ExpiresAt = tokens[i].EffectiveExpiresAt(privileged)
+	}
+	return tokens, nil
 }
 
 // CreateUserAccessToken inserts a token while holding the owner's users row, so
 // concurrent creates cannot exceed limit. Expired rows awaiting cleanup count.
 func CreateUserAccessToken(identity AuthSessionIdentity, token *UserAccessToken, limit int) error {
+	return createUserAccessToken(identity, token, limit, nil)
+}
+
+// CreateUserAccessTokenWithAudit persists the prepared security event in the
+// credential transaction, independently of log-store delivery availability.
+func CreateUserAccessTokenWithAudit(identity AuthSessionIdentity, token *UserAccessToken, limit int, event AuditLog) error {
+	if event.UserId != identity.UserID || event.Action != "access_token.generate" || event.EventId == "" || event.Other.Op == nil || event.Other.Op.Params == nil {
+		return ErrOfficialAuditIncomplete
+	}
+	return createUserAccessToken(identity, token, limit, &event)
+}
+
+func createUserAccessToken(identity AuthSessionIdentity, token *UserAccessToken, limit int, event *AuditLog) error {
 	userID := identity.UserID
 	if userID <= 0 || token == nil || token.TokenHash == "" {
 		return ErrAccessTokenNotFound
@@ -152,6 +223,18 @@ func CreateUserAccessToken(identity AuthSessionIdentity, token *UserAccessToken,
 		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 			return err
 		}
+		var owner User
+		if err := tx.Select("id", "role").First(&owner, userID).Error; err != nil {
+			return err
+		}
+		privileged, err := PrivilegedAccessTokenOwner(tx, userID, owner.Role)
+		if err != nil {
+			return err
+		}
+		now := common.GetTimestamp()
+		if privileged && (token.ExpiresAt <= now || token.ExpiresAt-now > PrivilegedAccessTokenMaxLifetimeSecs) {
+			return ErrAccessTokenExpiryPolicy
+		}
 		var count int64
 		if err := tx.Model(&UserAccessToken{}).Where("user_id = ?", userID).Count(&count).Error; err != nil {
 			return err
@@ -162,10 +245,15 @@ func CreateUserAccessToken(identity AuthSessionIdentity, token *UserAccessToken,
 		token.Id = 0
 		token.UserId = userID
 		token.ScopeVersion = AccessTokenScopeVersion
-		if token.CreatedAt == 0 {
-			token.CreatedAt = common.GetTimestamp()
+		token.CreatedAt = now
+		if err := tx.Create(token).Error; err != nil {
+			return err
 		}
-		return tx.Create(token).Error
+		if event != nil {
+			event.Other.Op.Params["token_id"] = token.Id
+			return AppendAuditIntentTx(tx, *event)
+		}
+		return nil
 	})
 }
 
@@ -301,7 +389,7 @@ func checkAccessTokenIdentity(tx *gorm.DB, tokenID int, identity AuthSessionIden
 		query = lockForUpdate(tx)
 	}
 	var user User
-	if err := query.Select("id", "status", "auth_version").First(&user, identity.UserID).Error; err != nil {
+	if err := query.Select("id", "role", "status", "auth_version").First(&user, identity.UserID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrUserSessionInactive
 		}
@@ -321,7 +409,11 @@ func checkAccessTokenIdentity(tx *gorm.DB, tokenID int, identity AuthSessionIden
 		}
 		return err
 	}
-	if token.Expired(time.Now().Unix()) {
+	privileged, err := PrivilegedAccessTokenOwner(tx, user.Id, user.Role)
+	if err != nil {
+		return err
+	}
+	if token.ExpiredForPrivilege(time.Now().Unix(), privileged) {
 		return ErrUserSessionInactive
 	}
 	return nil

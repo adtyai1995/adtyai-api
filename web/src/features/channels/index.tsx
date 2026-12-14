@@ -51,7 +51,9 @@ export function Channels() {
   })
   const retryTimes = channelOpsQuery.data?.data?.retry_times
   const retryLabel =
-    typeof retryTimes === 'number' ? `${t('Max Retries')}: ${retryTimes}` : null
+    typeof retryTimes === 'number'
+      ? t('Async retry limit: {{limit}}', { limit: retryTimes })
+      : null
   let retryBadge = null
   if (retryLabel) {
     retryBadge = isRoot ? (
@@ -61,7 +63,7 @@ export function Channels() {
             <Badge
               variant='outline'
               className='shrink-0 cursor-pointer'
-              aria-label={t('Retry Settings')}
+              aria-label={`${retryLabel}, ${t('Retry Settings')}`}
               render={
                 <Link
                   to='/system-settings/request-policies/$section'
@@ -87,16 +89,16 @@ export function Channels() {
 
   return (
     <ChannelsProvider>
-      <SectionPageLayout fixedContent>
+      <SectionPageLayout fixedContent stackActionsOnMobile>
         <SectionPageLayout.Title>
-          <span className='flex min-w-0 items-center gap-2'>
+          <span className='flex min-w-0 flex-wrap items-center gap-2'>
             <span className='truncate'>{t('Channels')}</span>
             {retryBadge}
           </span>
         </SectionPageLayout.Title>
         <SectionPageLayout.Description>
           {t(
-            'Configure endpoint routing, authentication and protocol conversion for different upstream services'
+            'Synchronous requests retry for up to 3 rounds. Each round tries eligible channels in source and cost order.'
           )}
         </SectionPageLayout.Description>
         <SectionPageLayout.Actions>

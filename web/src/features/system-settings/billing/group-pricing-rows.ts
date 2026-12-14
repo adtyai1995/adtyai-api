@@ -16,21 +16,30 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import * as z from 'zod'
+
 import { safeJsonParse } from '../utils/json-parser'
 
-// One row per group ID. The ID is fixed; names and descriptions live in the
-// group table (adty-groups) and are edited in a dialog. The top-up ratio is no
-// longer edited here: an absent key means 1 (common/topup-ratio.go).
-export type GroupPricingRow = {
-  id: string
-  ratio: string
-  description: string
+export function validGroupRatio(value: string): boolean {
+  if (!value.trim()) return false
+  const ratio = Number(value)
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1e18) return false
+  // A nonzero coefficient must not underflow to a free price.
+  return ratio !== 0 || /^0*\.?0+(?:e[+-]?\d+)?$/i.test(value)
 }
 
-function normalizeRatio(value: unknown): number {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : 1
-}
+export const groupPricingSchema = z.object({
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      ratio: z.string().refine(validGroupRatio),
+      description: z.string(),
+    })
+  ),
+})
+
+export type GroupFormValues = z.infer<typeof groupPricingSchema>
+export type GroupPricingRow = GroupFormValues['rows'][number]
 
 function parseRatioMap(value: string): Record<string, number> {
   return safeJsonParse<Record<string, number>>(value, {
@@ -51,50 +60,16 @@ const LEGACY_AUTO_GROUP_KEY = 'auto'
 
 export function buildGroupPricingRows(
   groupRatio: string,
-  userUsableGroups: string,
-  extraIds: string[]
+  userUsableGroups: string
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
-  const ids = new Set([
-    ...extraIds,
-    ...Object.keys(ratioMap),
-    ...Object.keys(usableMap),
-  ])
+  const ids = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
   ids.delete(LEGACY_AUTO_GROUP_KEY)
 
   return [...ids].map((id) => ({
     id,
-    ratio: String(normalizeRatio(ratioMap[id])),
+    ratio: String(ratioMap[id] ?? 1),
     description: String(usableMap[id] ?? ''),
   }))
-}
-
-export function serializeGroupPricingRows(
-  rows: GroupPricingRow[],
-  _sourceUsableGroups?: string
-) {
-  const groupRatio: Record<string, number> = {}
-  const userUsableGroups: Record<string, string> = {}
-
-  for (const row of rows) {
-    groupRatio[row.id] = normalizeRatio(row.ratio)
-    userUsableGroups[row.id] = row.description
-  }
-
-  return {
-    GroupRatio: JSON.stringify(groupRatio, null, 2),
-    UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
-  }
-}
-
-export function groupPricingSignature(
-  rows: GroupPricingRow[],
-  _sourceUsableGroups?: string
-): string {
-  const serialized = serializeGroupPricingRows(rows)
-  return JSON.stringify({
-    groupRatio: parseRatioMap(serialized.GroupRatio),
-    userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
-  })
 }

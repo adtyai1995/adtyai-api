@@ -80,7 +80,13 @@ export async function getSiteWithdrawalQuote(
   siteId?: number
 ) {
   const res = await api.get<
-    ApiResponse<{ network: string; fee_usd: string; payout_amount: string }>
+    ApiResponse<{
+      network: string
+      fee_usd: string
+      payout_amount: string
+      final?: boolean
+      platform_supplement_usd?: string
+    }>
   >(`${BASE}/withdrawals/rules`, {
     params: { ...archivedQuery(siteId), amount_usd: amount, method, network },
   })
@@ -296,15 +302,34 @@ export type OwnerEarningLine = {
   created_at: number
 }
 
+export type OwnerEarningLinesPage = {
+  items: OwnerEarningLine[]
+  total: number
+  groups: string[]
+}
+
 export async function getOwnerEarningLines(
   page = 1,
-  pageSize = OWNER_PAGE_SIZE
-): Promise<OwnerEarningLine[]> {
-  const res = await api.get<ApiResponse<OwnerEarningLine[]>>(
-    `${BASE}/earnings/lines`,
-    { params: { p: page, page_size: pageSize } }
-  )
-  return requireServerSuccess(res.data).data ?? []
+  pageSize = OWNER_PAGE_SIZE,
+  filters: { search?: string; group?: string; siteId?: number } = {}
+): Promise<OwnerEarningLinesPage> {
+  const res = await api.get<
+    ApiResponse<OwnerEarningLine[]> & { total: number; groups: string[] }
+  >(`${BASE}/earnings/lines`, {
+    params: {
+      ...archivedQuery(filters.siteId),
+      p: page,
+      page_size: pageSize,
+      search: filters.search?.trim() || undefined,
+      group: filters.group || undefined,
+    },
+  })
+  const response = requireServerSuccess(res.data)
+  return {
+    items: response.data ?? [],
+    total: response.total,
+    groups: response.groups,
+  }
 }
 
 export type RedeemedOwnerVoucher = {

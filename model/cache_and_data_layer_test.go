@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,57 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSidebarInitializationKeepsConcurrentAccountChange(t *testing.T) {
+	db := setupDataLayerTestDB(t, &User{}, &UserAccessToken{}, &UserSession{})
+	user := User{Username: "sidebar-init-race", Password: "old-hash", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&user).Error)
+	var changed atomic.Bool
+	const callback = "test:sidebar_security_change"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Error != nil || tx.Statement.Schema == nil || tx.Statement.Schema.Table != "users" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*User); !ok || !changed.CompareAndSwap(false, true) {
+			return
+		}
+		tx.AddError(db.Model(&User{}).Where("id = ?", user.Id).Updates(map[string]any{
+			"password": "new-hash", "status": common.UserStatusDisabled, "auth_version": 2,
+			"setting": `{"language":"en","record_ip_log":true}`,
+		}).Error)
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+	user.finishInsert()
+	require.True(t, changed.Load())
+	var stored User
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	assert.Equal(t, "new-hash", stored.Password)
+	assert.Equal(t, common.UserStatusDisabled, stored.Status)
+	assert.EqualValues(t, 2, stored.AuthVersion)
+	setting := stored.GetSetting()
+	assert.Equal(t, "en", setting.Language)
+	assert.True(t, setting.RecordIpLog)
+	assert.NotEmpty(t, setting.SidebarModules)
+	// Replaying post-insert initialization must keep an explicit sidebar choice.
+	require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("setting", `{"sidebar_modules":"custom-sidebar","language":"en"}`).Error)
+	user.finishInsert()
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	assert.Equal(t, "custom-sidebar", stored.GetSetting().SidebarModules)
+}
+
+func TestUserUpdateWithoutPasswordPreservesCurrentHash(t *testing.T) {
+	db := setupDataLayerTestDB(t, &User{}, &UserAccessToken{}, &UserSession{})
+	user := User{Username: "stale-profile", Password: "old-hash", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&user).Error)
+	stale := user
+	require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("password", "new-hash").Error)
+	stale.DisplayName = "Updated display name"
+	require.NoError(t, stale.Update(false))
+	var stored User
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	assert.Equal(t, "new-hash", stored.Password)
+	assert.Equal(t, "Updated display name", stored.DisplayName)
+}
 
 func setupDataLayerTestDB(t *testing.T, models ...any) *gorm.DB {
 	t.Helper()
@@ -79,7 +131,7 @@ func TestSaveQuotaDataCacheBatchUpsert(t *testing.T) {
 	assert.Equal(t, 200, rows[1].Quota)
 }
 
-func TestGetRandomSatisfiedChannelLinearTierSelection(t *testing.T) {
+func TestGetRandomSatisfiedChannelUsesCostOrder(t *testing.T) {
 	oldMem := common.MemoryCacheEnabled
 	oldSnap := channelCacheSnap.Load()
 	t.Cleanup(func() {
@@ -88,12 +140,11 @@ func TestGetRandomSatisfiedChannelLinearTierSelection(t *testing.T) {
 	})
 	common.MemoryCacheEnabled = true
 
-	pHigh, pMid, pLow := int64(20), int64(10), int64(1)
-	w10, w5 := uint(10), uint(5)
-	c1 := &Channel{Id: 1, Status: common.ChannelStatusEnabled, Priority: &pHigh, Weight: &w10}
-	c2 := &Channel{Id: 2, Status: common.ChannelStatusEnabled, Priority: &pHigh, Weight: &w5}
-	c3 := &Channel{Id: 3, Status: common.ChannelStatusEnabled, Priority: &pMid, Weight: &w10}
-	c4 := &Channel{Id: 4, Status: common.ChannelStatusEnabled, Priority: &pLow, Weight: &w10}
+	cost01, cost02, cost05 := 0.1, 0.2, 0.5
+	c1 := &Channel{Id: 1, Status: common.ChannelStatusEnabled, ChannelSource: ChannelSourceOfficialPool, SupplyCostMultiplier: &cost02}
+	c2 := &Channel{Id: 2, Status: common.ChannelStatusEnabled, ChannelSource: ChannelSourceOfficialPool, SupplyCostMultiplier: &cost02}
+	c3 := &Channel{Id: 3, Status: common.ChannelStatusEnabled, ChannelSource: ChannelSourceOfficialPool, SupplyCostMultiplier: &cost05}
+	c4 := &Channel{Id: 4, Status: common.ChannelStatusEnabled, ChannelSource: ChannelSourceUpstreamRelay, SupplyCostMultiplier: &cost01}
 
 	channelCacheSnap.Store(&channelCacheSnapshot{
 		group2model2channels: map[string]map[string][]int{
@@ -110,12 +161,12 @@ func TestGetRandomSatisfiedChannelLinearTierSelection(t *testing.T) {
 	ch1, err := GetRandomSatisfiedChannel("default", "gpt-4o", 1, nil)
 	require.NoError(t, err)
 	require.NotNil(t, ch1)
-	assert.Equal(t, 3, ch1.Id)
+	assert.Contains(t, []int{1, 2}, ch1.Id, "retry index no longer selects a priority tier")
 
 	chClamped, err := GetRandomSatisfiedChannel("default", "gpt-4o", 9, nil)
 	require.NoError(t, err)
 	require.NotNil(t, chClamped)
-	assert.Equal(t, 4, chClamped.Id)
+	assert.Contains(t, []int{1, 2}, chClamped.Id, "the same-cost tie is randomized per lookup")
 }
 
 func TestAdtyOptionSecretCipherCachingAndKeyRotation(t *testing.T) {

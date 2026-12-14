@@ -3,12 +3,18 @@ package common
 import (
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+func init() {
+	log.SetFlags(0)
+	log.SetOutput(ShanghaiLogWriter{Writer: os.Stderr})
+}
 
 // LogWriterMu protects concurrent access to gin.DefaultWriter/gin.DefaultErrorWriter
 // during log file rotation. Acquire RLock when reading/writing through the writers,
@@ -55,7 +61,7 @@ func sysLogWrite(level, message string) {
 		sink(level, message)
 		return
 	}
-	t := time.Now()
+	t := time.Now().In(BusinessLocation)
 	LogWriterMu.RLock()
 	writer := gin.DefaultWriter
 	if level == "ERROR" {
@@ -94,7 +100,7 @@ func SysLog(s string)   { sysLogWrite("LOG", s) }
 func SysError(s string) { sysLogWrite("ERROR", s) }
 
 func FatalLog(v ...any) {
-	t := time.Now()
+	t := time.Now().In(BusinessLocation)
 	LogWriterMu.RLock()
 	_, _ = fmt.Fprintf(gin.DefaultErrorWriter, "[FATAL] %v | %v \n", t.Format("2006/01/02 - 15:04:05"), v)
 	LogWriterMu.RUnlock()

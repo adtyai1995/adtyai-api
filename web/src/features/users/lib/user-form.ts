@@ -35,13 +35,23 @@ import type { UserFormData, User } from '../types'
 
 export const userFormSchema = z.object({
   username: usernameSchema('Username is required'),
-  display_name: z.string().optional(),
+  display_name: z
+    .string()
+    .refine((value) => [...value].length <= 20, {
+      message: 'Display name must contain at most 20 characters.',
+    })
+    .optional(),
   password: z.string().optional(),
   role: z.number().optional(),
   // Read-only live balance; excluded from create and update payloads.
   quota_dollars: z.number().optional(),
   group: z.string().optional(),
-  remark: z.string().optional(),
+  remark: z
+    .string()
+    .refine((value) => [...value].length <= 255, {
+      message: 'Remark must contain at most 255 characters.',
+    })
+    .optional(),
   admin_permissions: z
     .record(z.string(), z.record(z.string(), z.boolean()))
     .optional(),

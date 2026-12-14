@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"strconv"
@@ -13,6 +15,56 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestApprovedAuditRetentionAndUnconfiguredLoginHistory(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AdtyDataRetentionPolicy{},
+		&model.AuditIntent{}, &model.AuditLog{}, &model.UserSession{}, &model.UserAccessToken{},
+		&model.AuthFlow{}, &model.AdtyOutboxDelivery{}))
+	oldLogDB := model.LOG_DB
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = oldLogDB })
+	for _, days := range []int{179, 180} {
+		_, err := SaveDataRetentionPolicies(nil, 1, "root", []DataRetentionPolicyInput{{
+			Category: model.DataRetentionCategoryOperationAudit, RetentionDays: &days, Action: model.DataRetentionActionDelete,
+		}})
+		if days < 180 {
+			assert.Error(t, err, "operation audit must retain at least 180 days")
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	now := time.Now().In(model.AdtyBusinessLocation(db))
+	for _, days := range []int{100, 200} {
+		require.NoError(t, db.Create(&model.AuditLog{EventId: fmt.Sprintf("audit-age-%d", days),
+			Category: model.AuditCategoryOperation, CreatedAt: now.AddDate(0, 0, -days).Unix()}).Error)
+	}
+	spec, ok := dataRetentionSpec(model.DataRetentionCategoryOperationAudit)
+	require.True(t, ok)
+	legacyDays := 1
+	item, err := applyDataRetentionCategory(context.Background(), func() error { return nil }, spec,
+		model.AdtyDataRetentionPolicy{Category: spec.Category, RetentionDays: &legacyDays, Action: model.DataRetentionActionDelete}, now)
+	require.NoError(t, err)
+	require.Zero(t, item.FailureCount)
+	var audits []model.AuditLog
+	require.NoError(t, db.Where("event_id LIKE ?", "audit-age-%").Order("event_id").Find(&audits).Error)
+	if assert.Len(t, audits, 1, "legacy short configuration must still honor the floor") {
+		assert.Equal(t, "audit-age-100", audits[0].EventId)
+	}
+	old := now.AddDate(0, 0, -200)
+	require.NoError(t, db.Create(&model.UserSession{SID: "retained-session", UserID: 1,
+		Status: model.UserSessionStatusRevoked, CreatedAt: old.Unix(), ExpiresAt: old.Unix(), RevokedAt: old.Unix()}).Error)
+	require.NoError(t, db.Create(&model.UserAccessToken{UserId: 1, TokenHash: "retained-pat", CreatedAt: old.Unix(), ExpiresAt: old.Unix()}).Error)
+	require.NoError(t, db.Create(&model.AuthFlow{TokenHash: "expired-one-time-flow", Purpose: "login", CreatedAt: old, ExpiresAt: old}).Error)
+	cleanupAuthArtifacts()
+	var sessions, tokens, flows int64
+	require.NoError(t, db.Model(&model.UserSession{}).Count(&sessions).Error)
+	require.NoError(t, db.Model(&model.UserAccessToken{}).Count(&tokens).Error)
+	require.NoError(t, db.Model(&model.AuthFlow{}).Count(&flows).Error)
+	assert.EqualValues(t, 1, sessions, "unconfigured login history must remain")
+	assert.EqualValues(t, 1, tokens, "unconfigured expired PAT history must remain")
+	assert.Zero(t, flows, "one-time operational flow cleanup must continue")
+}
 
 func TestWave3A_P2_TelegramGateBadgesRetentionAndBrand(t *testing.T) {
 	db := setupAdtyServiceTestDB(t,
@@ -198,7 +250,7 @@ func TestWave3A_P2_TelegramGateBadgesRetentionAndBrand(t *testing.T) {
 }
 
 func TestInheritedTeamDiscountAuditWithSeparateLogDB(t *testing.T) {
-	db := setupAdtyServiceTestDB(t, &model.AdtyTeam{}, &model.AdtyTeamInvite{})
+	db := setupAdtyServiceTestDB(t, &model.AdtyTeam{}, &model.AdtyTeamInvite{}, &model.AdtyTeamPriceRule{})
 	logDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	conn, err := logDB.DB()
@@ -208,6 +260,8 @@ func TestInheritedTeamDiscountAuditWithSeparateLogDB(t *testing.T) {
 	model.LOG_DB = logDB
 	team := model.AdtyTeam{SiteId: 9, Name: "Migrated team", Status: model.AdtyTeamStatusActive, Discount: decimal.New(15, -1)}
 	require.NoError(t, db.Create(&team).Error)
+	rule := model.AdtyTeamPriceRule{TeamId: team.Id, Group: "vip", PayRatio: decimal.New(18, -1), Version: 3, UpdatedAt: 100}
+	require.NoError(t, db.Create(&rule).Error)
 	closeTeam := func(tx *gorm.DB) error {
 		_, err := inheritAdtyTeamsBeforeUsersOnCloseTx(tx, 9)
 		return err
@@ -217,6 +271,7 @@ func TestInheritedTeamDiscountAuditWithSeparateLogDB(t *testing.T) {
 	require.NoError(t, db.First(&before, team.Id).Error)
 	require.Equal(t, 9, before.SiteId)
 	require.True(t, team.Discount.Equal(before.Discount))
+	require.NoError(t, db.First(&model.AdtyTeamPriceRule{}, rule.Id).Error)
 	require.NoError(t, db.AutoMigrate(&model.AuditIntent{}))
 	require.NoError(t, db.Transaction(closeTeam))
 	var intent model.AuditIntent
@@ -224,6 +279,9 @@ func TestInheritedTeamDiscountAuditWithSeparateLogDB(t *testing.T) {
 	require.NoError(t, model.DeliverAuditIntent(t.Context(), intent.EventID))
 	var entry model.AuditLog
 	require.NoError(t, logDB.Where("event_id = ?", intent.EventID).First(&entry).Error)
-	require.JSONEq(t, `{"site_id":9,"discount":"1.5"}`, entry.BeforeValue)
-	require.JSONEq(t, `{"site_id":0,"source_site_id":9,"discount":"1"}`, entry.AfterValue)
+	require.JSONEq(t, `{"site_id":9,"discount":"1.5","pricing_version":0,"group_rules":[{"id":1,"team_id":1,"group":"vip","pay_ratio":"1.8","version":3,"updated_at":100}]}`, entry.BeforeValue)
+	var remaining int64
+	require.NoError(t, db.Model(&model.AdtyTeamPriceRule{}).Count(&remaining).Error)
+	require.Zero(t, remaining)
+	require.JSONEq(t, `{"site_id":0,"source_site_id":9,"discount":"1","pricing_version":1,"group_rules":[]}`, entry.AfterValue)
 }

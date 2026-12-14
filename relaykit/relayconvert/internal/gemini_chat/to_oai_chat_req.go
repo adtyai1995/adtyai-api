@@ -16,6 +16,17 @@ import (
 )
 
 func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest *dto.GeminiChatRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
+	if geminiRequest.CachedContent != "" {
+		diagnostic := types.ConversionDiagnostic{
+			Code: "cached_context_omitted", Path: "cachedContent",
+			Message:  "Chat Completions cannot resolve Gemini cachedContent; its referenced input context was omitted",
+			Severity: types.ConversionDiagnosticError,
+		}
+		convdiag.Add(ctx, diagnostic)
+		if err := types.RejectConversionLoss(convmeta.OptionsOf(info).EffectiveToolLossPolicy(), []types.ConversionDiagnostic{diagnostic}); err != nil {
+			return nil, err
+		}
+	}
 	modelName := ""
 	isStream := false
 	if info != nil {

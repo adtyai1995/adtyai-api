@@ -51,6 +51,19 @@ export type TieredPricingEditorProps = {
   requestRuleExpr: string
   onBillingExprChange: (next: string) => void
   onRequestRuleExprChange: (next: string) => void
+  onRequestRuleDraftInvalidChange: (invalid: boolean) => void
+}
+
+type RequestRuleDraft = RequestRuleGroup & { id: number }
+
+function createRuleDrafts(groups: RequestRuleGroup[]): RequestRuleDraft[] {
+  return groups.map((group, id) => ({ ...group, id }))
+}
+
+function readRuleDrafts(expression: string): RequestRuleDraft[] {
+  const groups = tryParseRequestRuleExpr(expression)
+  if (!groups || buildRequestRuleExpr(groups) === null) return []
+  return createRuleDrafts(groups)
 }
 
 export const TieredPricingEditor = memo(function TieredPricingEditor({
@@ -60,6 +73,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   requestRuleExpr: currentRequestRuleExpr,
   onBillingExprChange,
   onRequestRuleExprChange,
+  onRequestRuleDraftInvalidChange,
 }: TieredPricingEditorProps) {
   const { t } = useTranslation()
   const [baseExpr, setBaseExpr] = useState(currentExpr)
@@ -67,9 +81,10 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   const [rawExpr, setRawExpr] = useState(() =>
     combineBillingExpr(currentExpr, currentRequestRuleExpr)
   )
-  const [requestRuleGroups, setRequestRuleGroups] = useState<
-    RequestRuleGroup[]
-  >(() => tryParseRequestRuleExpr(currentRequestRuleExpr) || [])
+  const [requestRuleGroups, setRequestRuleGroups] = useState(() =>
+    readRuleDrafts(currentRequestRuleExpr)
+  )
+  const [invalidRequestRuleDraft, setInvalidRequestRuleDraft] = useState(false)
   const loadedModel = useRef(modelName)
 
   useEffect(() => {
@@ -78,23 +93,23 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
     setBaseExpr(currentExpr)
     setRuleExpr(currentRequestRuleExpr)
     setRawExpr(combineBillingExpr(currentExpr, currentRequestRuleExpr))
-    setRequestRuleGroups(tryParseRequestRuleExpr(currentRequestRuleExpr) || [])
+    setRequestRuleGroups(readRuleDrafts(currentRequestRuleExpr))
+    setInvalidRequestRuleDraft(false)
   }, [modelName, currentExpr, currentRequestRuleExpr])
+
+  useEffect(() => {
+    onRequestRuleDraftInvalidChange(invalidRequestRuleDraft)
+  }, [invalidRequestRuleDraft, onRequestRuleDraftInvalidChange])
 
   const compileError = useMemo(() => {
     const trimmed = rawExpr.trim()
     if (!trimmed) return null
-    try {
-      compileBillingExpression(trimmed)
-      return null
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error)
-    }
+    const result = compileBillingExpression(trimmed)
+    return result.status === 'ready' ? null : result.diagnostic
   }, [rawExpr])
 
-  const invalidDraft = Boolean(compileError)
-  const canUseVisualRules =
-    !ruleExpr || tryParseRequestRuleExpr(ruleExpr) !== null
+  const invalidDraft = Boolean(compileError) || invalidRequestRuleDraft
+  const canUseVisualRules = !ruleExpr || requestRuleGroups.length > 0
 
   const handleRawChange = useCallback(
     (value: string) => {
@@ -102,7 +117,8 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       const split = splitBillingExprAndRequestRules(value)
       setBaseExpr(split.billingExpr)
       setRuleExpr(split.requestRuleExpr)
-      setRequestRuleGroups(tryParseRequestRuleExpr(split.requestRuleExpr) || [])
+      setRequestRuleGroups(readRuleDrafts(split.requestRuleExpr))
+      setInvalidRequestRuleDraft(false)
       onBillingExprChange(split.billingExpr)
       onRequestRuleExprChange(split.requestRuleExpr)
     },
@@ -113,11 +129,13 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
     (preset: TieredPricingPreset) => {
       const groups = preset.requestRules || []
       const rules = buildRequestRuleExpr(groups)
+      setRequestRuleGroups(createRuleDrafts(groups))
+      setInvalidRequestRuleDraft(rules === null)
+      if (rules === null) return
       const combined = combineBillingExpr(preset.expr, rules)
       setRawExpr(combined)
       setBaseExpr(preset.expr)
       setRuleExpr(rules)
-      setRequestRuleGroups(groups)
       onBillingExprChange(preset.expr)
       onRequestRuleExprChange(rules)
     },
@@ -125,9 +143,11 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
   )
 
   const handleRuleGroupsChange = useCallback(
-    (next: RequestRuleGroup[]) => {
+    (next: RequestRuleDraft[]) => {
       setRequestRuleGroups(next)
       const rules = buildRequestRuleExpr(next)
+      setInvalidRequestRuleDraft(rules === null)
+      if (rules === null) return
       setRuleExpr(rules)
       setRawExpr(combineBillingExpr(baseExpr, rules))
       onRequestRuleExprChange(rules)
@@ -152,7 +172,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
         <RawExprEditor exprString={rawExpr} onChange={handleRawChange} />
         {compileError && (
           <p role='alert' className='text-destructive text-xs'>
-            {compileError}
+            {compileError.detail || t('Invalid expression syntax')}
           </p>
         )}
 
@@ -166,7 +186,15 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
             </p>
           </div>
 
-          {ruleExpr && !canUseVisualRules ? (
+          {invalidRequestRuleDraft && (
+            <p role='alert' className='text-destructive text-xs'>
+              {t(
+                'Complete or remove invalid request rule conditions and enter a non-negative multiplier before saving.'
+              )}
+            </p>
+          )}
+
+          {!canUseVisualRules ? (
             <Alert>
               <AlertDescription className='text-xs'>
                 {t(
@@ -176,32 +204,23 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
             </Alert>
           ) : (
             <>
-              {(() => {
-                const seen = new Map<string, number>()
-                return requestRuleGroups.map((group, groupIndex) => {
-                  const base = `${group.multiplier}|${group.conditionText ?? ''}|${JSON.stringify(group.conditions)}`
-                  const occurrence = seen.get(base) ?? 0
-                  seen.set(base, occurrence + 1)
-                  const groupKey = `${base}#${occurrence}`
-                  return (
-                    <RuleGroupCard
-                      key={groupKey}
-                      group={group}
-                      index={groupIndex}
-                      onChange={(next) => {
-                        const updated = [...requestRuleGroups]
-                        updated[groupIndex] = next
-                        handleRuleGroupsChange(updated)
-                      }}
-                      onRemove={() =>
-                        handleRuleGroupsChange(
-                          requestRuleGroups.filter((_, i) => i !== groupIndex)
-                        )
-                      }
-                    />
-                  )
-                })
-              })()}
+              {requestRuleGroups.map((group, groupIndex) => (
+                <RuleGroupCard
+                  key={group.id}
+                  group={group}
+                  index={groupIndex}
+                  onChange={(next) => {
+                    const updated = [...requestRuleGroups]
+                    updated[groupIndex] = { ...next, id: group.id }
+                    handleRuleGroupsChange(updated)
+                  }}
+                  onRemove={() =>
+                    handleRuleGroupsChange(
+                      requestRuleGroups.filter(({ id }) => id !== group.id)
+                    )
+                  }
+                />
+              ))}
               <Button
                 type='button'
                 variant='outline'
@@ -210,7 +229,10 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
                 onClick={() =>
                   handleRuleGroupsChange([
                     ...requestRuleGroups,
-                    createEmptyRuleGroup(),
+                    {
+                      ...createEmptyRuleGroup(),
+                      id: (requestRuleGroups.at(-1)?.id ?? -1) + 1,
+                    },
                   ])
                 }
               >

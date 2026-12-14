@@ -354,6 +354,18 @@ func adtyPaymentReplayDiffers(order *PaymentOrder, facts AdtyPaymentFacts) bool 
 	return false
 }
 
+// AdtyPaymentFactsMatchCreditedOrder requires a known voucher and exact booked
+// payment facts before an operator can close a previously rejected callback.
+func AdtyPaymentFactsMatchCreditedOrder(order *PaymentOrder, facts AdtyPaymentFacts) bool {
+	if order == nil || order.Status != common.TopUpStatusSuccess || facts.Source == AdtyPaymentSourceManual ||
+		facts.Provider != order.Provider || strings.TrimSpace(order.PaidTxHash) == "" || strings.TrimSpace(facts.TxHash) == "" ||
+		!strings.EqualFold(strings.TrimSpace(facts.Method), strings.TrimSpace(order.Method)) ||
+		!strings.EqualFold(strings.TrimSpace(facts.PaidCurrency), strings.TrimSpace(order.PaidCurrency)) {
+		return false
+	}
+	return !adtyPaymentReplayDiffers(order, facts)
+}
+
 func recordDuplicatePaymentReview(tradeNo string, facts AdtyPaymentFacts, cause error) error {
 	if DB == nil {
 		return nil

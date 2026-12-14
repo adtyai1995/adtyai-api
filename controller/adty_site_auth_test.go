@@ -322,7 +322,113 @@ func TestSubsiteBasicAuthIsolationAndMailGuards(t *testing.T) {
 	})
 }
 
-func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
+func TestPG18SiteAuthConfigRejectsStaleUpdates(t *testing.T) {
+	db := setupTopUpAdminTestDB(t, true)
+	auth := seedEpayAdminRootAuth(t, db)
+	initial := model.AdtySiteAuthConfig{PasswordLoginEnabled: true, RegisterEnabled: true, PasswordRegisterEnabled: true,
+		EmailDomainRestrictionEnabled: true, EmailDomainWhitelist: []string{"example.com"}}
+	raw, err := common.Marshal(initial)
+	require.NoError(t, err)
+	site := model.AdtySite{OwnerUserId: auth.user.Id, Subdomain: "auth-cas", Status: model.AdtySiteStatusActive, AuthConfig: string(raw)}
+	require.NoError(t, db.Create(&site).Error)
+	// Historical sites have their existing JSON policy but no revision column.
+	require.NoError(t, db.Migrator().DropColumn(&model.AdtySite{}, "AuthConfigRevision"))
+	for range 2 {
+		require.NoError(t, db.AutoMigrate(&model.AdtySite{}))
+	}
+	require.NoError(t, db.First(&site, site.Id).Error)
+	assert.Equal(t, string(raw), site.AuthConfig)
+	service.InvalidateAdtySiteCache()
+	request := func(body string, proof bool) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/site/auth-config", strings.NewReader(body))
+		token := ""
+		if proof {
+			token = auth.issueProof(t, service.AdtySiteOwnerOperation(service.AdtySiteOwnerActionAuthConfig, site.Id))
+		}
+		auth.apply(c, token)
+		PutAdtySiteAuthConfig(c)
+		return rec
+	}
+	first := request(`{"expected_revision":1,"password_login_enabled":true,"register_enabled":false,"password_register_enabled":true,"email_domain_restriction_enabled":true,"email_domain_whitelist":["example.com"]}`, true)
+	assert.Contains(t, first.Body.String(), `"success":true`)
+	stale := request(`{"expected_revision":1,"password_login_enabled":true,"register_enabled":true,"password_register_enabled":true,"email_alias_restriction_enabled":true,"email_domain_restriction_enabled":true,"email_domain_whitelist":["example.com"]}`, true)
+	assert.Equal(t, http.StatusConflict, stale.Code)
+	var conflict struct {
+		Code string `json:"code"`
+		Data struct {
+			Current struct {
+				RegisterEnabled bool  `json:"register_enabled"`
+				Revision        int64 `json:"auth_config_revision"`
+			} `json:"current"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(stale.Body.Bytes(), &conflict))
+	assert.Equal(t, "AUTH_CONFIG_CONFLICT", conflict.Code)
+	assert.False(t, conflict.Data.Current.RegisterEnabled)
+	assert.Equal(t, int64(2), conflict.Data.Current.Revision)
+	require.NoError(t, db.First(&site, site.Id).Error)
+	assert.False(t, service.AdtySiteAuthConfigFor(&site).RegisterEnabled, "stale tab must not reopen registration")
+	partial := request(`{"expected_revision":2,"email_alias_restriction_enabled":true}`, true)
+	assert.Contains(t, partial.Body.String(), `"success":true`)
+	assert.Contains(t, partial.Body.String(), `"auth_config_revision":3`)
+	require.NoError(t, db.First(&site, site.Id).Error)
+	saved := service.AdtySiteAuthConfigFor(&site)
+	assert.False(t, saved.RegisterEnabled)
+	assert.True(t, saved.EmailAliasRestrictionEnabled)
+	assert.True(t, saved.PasswordLoginEnabled)
+	assert.True(t, saved.PasswordRegisterEnabled)
+	assert.True(t, saved.EmailDomainRestrictionEnabled)
+	assert.Equal(t, []string{"example.com"}, saved.EmailDomainWhitelist)
+	assert.NotContains(t, request(`{"expected_revision":3,"register_enabled":true}`, false).Body.String(), `"success":true`)
+	assert.NotContains(t, request(`{"register_enabled":true}`, true).Body.String(), `"success":true`)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:auth_audit_rollback", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.AuditIntent); ok {
+			tx.AddError(fmt.Errorf("injected audit intent failure"))
+		}
+	}))
+	failed := request(`{"expected_revision":3,"register_enabled":true}`, true)
+	require.NoError(t, db.Callback().Create().Remove("test:auth_audit_rollback"))
+	assert.NotContains(t, failed.Body.String(), `"success":true`)
+	require.NoError(t, db.First(&site, site.Id).Error)
+	assert.False(t, service.AdtySiteAuthConfigFor(&site).RegisterEnabled)
+	assert.Equal(t, int64(3), site.AuthConfigRevision, "failed audit intent must roll back the policy and its revision")
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(8)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, patch := range []service.AdtySiteAuthConfigPatch{
+		{ExpectedRevision: 3, RegisterEnabled: new(true)},
+		{ExpectedRevision: 3, PasswordRegisterEnabled: new(false)},
+	} {
+		go func() {
+			<-start
+			_, saveErr := service.SaveAdtySiteAuthConfigPatch(auth.user.Id, patch)
+			results <- saveErr
+		}()
+	}
+	close(start)
+	accepted, conflicts := 0, 0
+	for range 2 {
+		if saveErr := <-results; saveErr == nil {
+			accepted++
+		} else {
+			var conflict *service.AdtySiteAuthConfigConflict
+			require.ErrorAs(t, saveErr, &conflict)
+			conflicts++
+		}
+	}
+	assert.Equal(t, 1, accepted)
+	assert.Equal(t, 1, conflicts)
+	require.NoError(t, db.First(&site, site.Id).Error)
+	assert.Equal(t, int64(4), site.AuthConfigRevision)
+}
+
+func openIsolatedControllerPG18DB(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("ADTY_TEST_PG_DSN"))
 	if dsn == "" {
 		t.Skip("ADTY_TEST_PG_DSN not set")
@@ -333,7 +439,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.NoError(t, err)
 	sqlBase, err := baseDB.DB()
 	require.NoError(t, err)
-	defer func() { _ = sqlBase.Close() }()
+	t.Cleanup(func() { _ = sqlBase.Close() })
 
 	var versionNum int
 	require.NoError(t, baseDB.Raw("SHOW server_version_num").Scan(&versionNum).Error)
@@ -341,11 +447,11 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.GreaterOrEqual(t, versionNum, 180000, "PostgreSQL 18 required for acceptance")
 	require.Less(t, versionNum, 190000, "PostgreSQL 18 required for acceptance")
 
-	schema := fmt.Sprintf("adty_test_epay_auth_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("adty_test_controller_%d", time.Now().UnixNano())
 	require.NoError(t, baseDB.Exec("CREATE SCHEMA "+schema).Error)
-	defer func() {
+	t.Cleanup(func() {
 		_ = baseDB.Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
-	}()
+	})
 
 	sep := "?"
 	if strings.Contains(dsn, "?") {
@@ -356,7 +462,7 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 	require.NoError(t, err)
 	sqlPG, err := pgDB.DB()
 	require.NoError(t, err)
-	defer func() { _ = sqlPG.Close() }()
+	t.Cleanup(func() { _ = sqlPG.Close() })
 
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
@@ -369,7 +475,11 @@ func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
 		common.SetDatabaseTypes(oldMainType, oldLogType)
 		service.InvalidateAdtySiteCache()
 	})
+	return pgDB
+}
 
+func TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance(t *testing.T) {
+	pgDB := openIsolatedControllerPG18DB(t)
 	require.NoError(t, pgDB.AutoMigrate(
 		&model.Option{},
 		&model.User{},

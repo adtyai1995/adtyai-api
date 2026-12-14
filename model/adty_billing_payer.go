@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
@@ -214,6 +216,14 @@ func captureBillingPayerTx(tx *gorm.DB, row *BillingOperation) error {
 	}
 	if token.TeamId > 0 {
 		row.PayerKind, row.PayerTeamId = BillingPayerTeam, token.TeamId
+	}
+	// Only new admissions reach this point. A binding can commit after the
+	// quote but before the first token read in this transaction. Never charge
+	// that quote to a different wallet or group. Older snapshots lack payer_kind.
+	if quote := row.RequestPriceSnapshot(); quote != nil && quote.PayerKind != "" {
+		if quote.PayerKind != row.PayerKind || quote.PayerTeamID != row.PayerTeamId || quote.BillingGroup != strings.TrimSpace(token.Group) {
+			return ErrBillingOperationConflict
+		}
 	}
 	return nil
 }

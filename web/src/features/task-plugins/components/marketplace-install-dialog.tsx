@@ -207,6 +207,9 @@ function MarketplaceInstallContent(
         },
         createProof.proof_token
       )
+      if (!('meta' in detail) || detail.recovery_required) {
+        return { status: 'installed' as const, detail }
+      }
       if (detail.plugin && !detail.plugin.active) {
         const activateProof = await verification.requestVerification({
           scope: 'task_plugin.write',
@@ -230,7 +233,11 @@ function MarketplaceInstallContent(
         )
         return {
           status: 'installed' as const,
-          detail: { ...detail, pricing_issues: notice?.pricing_issues ?? [] },
+          detail: {
+            ...detail,
+            ...notice,
+            pricing_issues: notice.pricing_issues ?? [],
+          },
         }
       }
       return { status: 'installed' as const, detail }
@@ -242,13 +249,25 @@ function MarketplaceInstallContent(
         toast.success(t('Plugin saved, activation required'))
         return
       }
-      toastPluginChange(
-        t('Installed {{name}} v{{version}}', {
-          name: outcome.detail.meta.name,
-          version: outcome.detail.meta.version,
-        }),
-        outcome.detail.pricing_issues
-      )
+      const detail = outcome.detail
+      if (detail.recovery_required) {
+        const message = t(
+          'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+        )
+        if ('meta' in detail && detail.pricing_issues?.length) {
+          toastPluginChange(message, detail.pricing_issues)
+        } else {
+          toast.warning(message)
+        }
+      } else if ('meta' in detail) {
+        toastPluginChange(
+          t('Installed {{name}} v{{version}}', {
+            name: detail.meta.name,
+            version: detail.meta.version,
+          }),
+          detail.pricing_issues
+        )
+      }
       props.onOpenChange(false)
     },
     onError: () => {

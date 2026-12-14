@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,15 +10,20 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
+	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/common_handler"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -27,6 +33,186 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRerankResponseKeepsDisjointBillingTokenBuckets(t *testing.T) {
+	for _, tc := range []struct {
+		name, body                string
+		prompt, completion, total int
+	}{
+		{"complete_usage", `{"usage":{"prompt_tokens":80,"completion_tokens":20,"total_tokens":100}}`, 80, 20, 100},
+		{"only_total", `{"usage":{"total_tokens":100}}`, 100, 0, 100},
+		{"only_prompt", `{"usage":{"prompt_tokens":80}}`, 80, 0, 80},
+		{"missing_total", `{"usage":{"prompt_tokens":80,"completion_tokens":20}}`, 80, 20, 100},
+		{"no_usage", `{"results":[]}`, 60, 0, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/rerank", nil)
+			info := &relaycommon.RelayInfo{}
+			info.SetEstimatePromptTokens(60)
+			response := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}
+			usage, apiErr := common_handler.RerankHandler(c, info, response)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			billing := rerankBillingUsage(usage, info)
+			assert.Equal(t, tc.prompt, billing.PromptTokens)
+			assert.Equal(t, tc.completion, billing.CompletionTokens)
+			assert.Equal(t, tc.total, billing.TotalTokens)
+			var delivered dto.RerankResponse
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &delivered))
+			assert.Equal(t, *usage, delivered.Usage, "client-visible usage and billing must describe the same tokens")
+		})
+	}
+}
+
+func TestTTSAdaptersPreserveCodecAndValidSpeed(t *testing.T) {
+	t.Run("MiniMax separates codec from response delivery", func(t *testing.T) {
+		for _, tc := range []struct {
+			codec, metadata, delivery string
+			invalid                   bool
+		}{
+			{"mp3", "", "url", false}, {"wav", "", "url", false}, {"pcm", "", "url", false},
+			{"mp3", `{"output_format":"hex"}`, "hex", false},
+			{"mp3", `{"output_format":"mp3"}`, "", true},
+		} {
+			t.Run(tc.codec+tc.metadata, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeAudioSpeech, OriginModelName: "speech-02-hd", ChannelMeta: &relaycommon.ChannelMeta{}}
+				body, err := (&minimax.Adaptor{}).ConvertAudioRequest(c, info, dto.AudioRequest{Input: "synthetic speech", Voice: "test-voice", ResponseFormat: tc.codec, Metadata: []byte(tc.metadata)})
+				if tc.invalid {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				var sent minimax.MiniMaxTTSRequest
+				require.NoError(t, common.DecodeJson(body, &sent))
+				require.NotNil(t, sent.AudioSetting)
+				assert.Equal(t, tc.codec, sent.AudioSetting.Format)
+				assert.Equal(t, tc.delivery, sent.OutputFormat)
+				assert.Equal(t, tc.delivery, c.GetString("response_format"), "response decoding must follow the actual upstream delivery mode")
+			})
+		}
+	})
+	t.Run("Volcengine defaults only absent speed and validates effective speed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, metadata string
+			speed          *float64
+			want           float64
+			invalid        bool
+		}{
+			{name: "omitted", want: 1},
+			{name: "explicit", speed: common.GetPointer(1.5), want: 1.5},
+			{name: "metadata", metadata: `{"audio":{"speed_ratio":2}}`, want: 2},
+			{name: "zero", speed: common.GetPointer(0.0), invalid: true},
+			{name: "too fast", speed: common.GetPointer(4.0), invalid: true},
+			{name: "invalid metadata", metadata: `{"audio":{"speed_ratio":0}}`, invalid: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeAudioSpeech, OriginModelName: "tts-model", ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "synthetic-app|synthetic-token"}}
+				body, err := (&volcengine.Adaptor{}).ConvertAudioRequest(c, info, dto.AudioRequest{Input: "synthetic speech", Voice: "alloy", ResponseFormat: "mp3", Speed: tc.speed, Metadata: []byte(tc.metadata)})
+				if tc.invalid {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				var sent volcengine.VolcengineTTSRequest
+				require.NoError(t, common.DecodeJson(body, &sent))
+				assert.Equal(t, tc.want, sent.Audio.SpeedRatio)
+			})
+		}
+	})
+}
+
+func TestClaudeMetadataAloneCannotBecomeBillableDelivery(t *testing.T) {
+	const start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"synthetic-msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n"
+	const upstreamError = "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"synthetic unavailable\"}}\n\n"
+	cases := []struct {
+		name      string
+		chunk     string
+		delivered bool
+	}{
+		{name: "metadata only"},
+		{name: "empty text block", chunk: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`},
+		{name: "usage without terminal", chunk: `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`},
+		{name: "text delta", chunk: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}`, delivered: true},
+		{name: "initial text", chunk: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Hello"}}`, delivered: true},
+		{name: "thinking", chunk: `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Consider"}}`, delivered: true},
+		{name: "tool call", chunk: `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"lookup","input":{}}}`, delivered: true},
+		{name: "media", chunk: `{"type":"content_block_start","index":0,"content_block":{"type":"image","source":{"type":"base64","media_type":"image/png","data":"synthetic"}}}`, delivered: true},
+	}
+	for _, tail := range []string{"", upstreamError} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("error=%t/%s", tail != "", tc.name), func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				body := start
+				if tc.chunk != "" {
+					body += "data: " + tc.chunk + "\n\n"
+				}
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body + tail))}
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}}
+				usage, relayErr := claude.ClaudeStreamHandler(c, resp, info)
+				if !tc.delivered {
+					require.NotNil(t, relayErr, "metadata alone cannot confirm billable delivery")
+					assert.Nil(t, usage, "a failed stream with no content must refund its reservation")
+				} else {
+					require.Nil(t, relayErr)
+					require.NotNil(t, usage)
+					assert.Equal(t, 10, usage.PromptTokens, "delivered text and tool calls keep measured input usage")
+				}
+			})
+		}
+	}
+}
+
+type claudeDeliveryRecorder struct {
+	*httptest.ResponseRecorder
+	cancelAfterFlush context.CancelFunc
+	failContent      bool
+}
+
+func (w *claudeDeliveryRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	if w.cancelAfterFlush != nil {
+		w.cancelAfterFlush()
+		w.cancelAfterFlush = nil
+	}
+}
+
+func (w *claudeDeliveryRecorder) Write(data []byte) (int, error) {
+	if w.failContent && bytes.Contains(data, []byte("Hello")) {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(data)
+}
+
+func TestClaudeFailedContentWriteDoesNotBillReceivedText(t *testing.T) {
+	const body = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"synthetic-msg\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n"
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+		for _, cancel := range []bool{false, true} {
+			t.Run(fmt.Sprintf("format=%s/cancel=%t", format, cancel), func(t *testing.T) {
+				ctx, cancelRequest := context.WithCancel(context.Background())
+				defer cancelRequest()
+				writer := &claudeDeliveryRecorder{ResponseRecorder: httptest.NewRecorder(), failContent: !cancel}
+				if cancel {
+					writer.cancelAfterFlush = cancelRequest
+				}
+				c, _ := gin.CreateTestContext(writer)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+				info := &relaycommon.RelayInfo{RelayFormat: format, IsStream: true, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}}
+				usage, relayErr := claude.ClaudeStreamHandler(c, resp, info)
+				require.NotNil(t, relayErr)
+				assert.Equal(t, 499, relayErr.StatusCode)
+				assert.Nil(t, usage, "received text that could not be written is not delivery")
+				assert.True(t, helper.HasWrittenStreamPayload(c), "metadata still blocks retries")
+				assert.NotContains(t, writer.Body.String(), "Hello")
+			})
+		}
+	}
+}
 
 func TestResolveOutboundImageCount(t *testing.T) {
 	tests := []struct {

@@ -90,9 +90,9 @@ function ChannelSortControl(props: {
 }) {
   const { t } = useTranslation()
   const options = [
-    { value: 'priority', label: t('Priority') },
     { value: 'id', label: t('ID') },
     { value: 'name', label: t('Name') },
+    { value: 'supply_cost_multiplier', label: t('Supply cost multiplier') },
     { value: 'balance', label: t('Balance') },
     { value: 'response_time', label: t('Response') },
     { value: 'test_time', label: t('Last Tested') },
@@ -163,6 +163,10 @@ export function ChannelsPrimaryButtons() {
   const handleTagModeToggle = (checked: boolean) => {
     writeChannelStorage('enable-tag-mode', String(checked))
     setEnableTagMode(checked)
+    void navigate({
+      search: (previous) => ({ ...previous, page: 1 }),
+      replace: true,
+    })
   }
 
   const handleBatchModeToggle = (checked: boolean) => {
@@ -208,7 +212,7 @@ export function ChannelsPrimaryButtons() {
         </div>
 
         <ChannelSortControl
-          field={(sorting[0]?.id ?? 'priority') as ChannelSortBy}
+          field={(sorting[0]?.id ?? 'id') as ChannelSortBy}
           desc={sorting[0]?.desc ?? true}
           onChange={(field, desc) => {
             setSorting([{ id: field, desc }])
@@ -391,7 +395,7 @@ export function ChannelsPrimaryButtons() {
         onOpenChange={setShowConsistencyDialog}
         title={t('Repair channel consistency?')}
         desc={t(
-          'This will rebuild the channel routing index from every channel configuration, including supported models, groups, priorities, and weights. Routing may be briefly incomplete while the rebuild is running. Continue?'
+          'This will rebuild the channel routing index from every channel configuration, including supported models, groups, source types, and supply cost multipliers. Routing may be briefly incomplete while the rebuild is running. Continue?'
         )}
         confirmText={t('Repair')}
         disabled={!canOperate}

@@ -30,6 +30,7 @@ import {
 } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
@@ -63,10 +64,6 @@ import { PricingCurrencySelector } from '@/features/model-pricing/pricing-curren
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
-import {
-  createDefaultTaskVisualConfig,
-  generateTaskExprFromConfig,
-} from '@/features/pricing/lib/task-expr'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { cn } from '@/lib/utils'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
@@ -74,7 +71,6 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   buildModelPricingSubmitData,
-  DEFAULT_TOKEN_BILLING_EXPR,
   EMPTY_MODEL_PRICING_FORM_VALUES,
   resolveInitialBillingExpr,
 } from './model-pricing-editor-helpers'
@@ -173,6 +169,7 @@ export const ModelPricingEditorPanel = forwardRef<
   const [requestRuleExpr, setRequestRuleExpr] = useState(
     editData?.requestRuleExpr || ''
   )
+  const [invalidRequestRuleDraft, setInvalidRequestRuleDraft] = useState(false)
   const [pluginExpressions, setPluginExpressions] = useState<
     Record<string, string>
   >(editData?.pluginBillingExpr ?? {})
@@ -221,26 +218,12 @@ export const ModelPricingEditorPanel = forwardRef<
   const usesTaskPricing =
     ordinaryPricingModel !== watchedValues.name &&
     usesTaskModelPricing(editData, taskUsageSchema, pluginVariants)
-  const defaultTaskBillingExpr = useMemo(
-    () =>
-      taskUsageSchema
-        ? generateTaskExprFromConfig(
-            createDefaultTaskVisualConfig(taskUsageSchema),
-            taskUsageSchema
-          )
-        : '',
-    [taskUsageSchema]
-  )
-  const resolvedBillingExpr =
-    usesTaskPricing &&
-    taskUsageSchema &&
-    (!billingExpr || billingExpr === DEFAULT_TOKEN_BILLING_EXPR)
-      ? defaultTaskBillingExpr
-      : billingExpr
+  const resolvedBillingExpr = billingExpr
 
   useEffect(() => {
     setPluginExpressions(editData?.pluginBillingExpr ?? {})
     setOrdinaryPricingModel(null)
+    setInvalidRequestRuleDraft(false)
     if (editData) {
       form.reset({
         ...EMPTY_MODEL_PRICING_FORM_VALUES,
@@ -250,7 +233,7 @@ export const ModelPricingEditorPanel = forwardRef<
       setRequestRuleExpr(editData.requestRuleExpr || '')
     } else {
       form.reset(EMPTY_MODEL_PRICING_FORM_VALUES)
-      setBillingExpr(DEFAULT_TOKEN_BILLING_EXPR)
+      setBillingExpr('')
       setRequestRuleExpr('')
     }
     setEditorReloadToken((token) => token + 1)
@@ -261,6 +244,7 @@ export const ModelPricingEditorPanel = forwardRef<
       form.formState.isDirty ||
         billingExpr !== initialBillingExpr ||
         requestRuleExpr !== (editData?.requestRuleExpr ?? '') ||
+        (!usesTaskPricing && invalidRequestRuleDraft) ||
         !pluginExpressionsEqual(pluginExpressions, editData?.pluginBillingExpr)
     )
   }, [
@@ -268,6 +252,8 @@ export const ModelPricingEditorPanel = forwardRef<
     form.formState.isDirty,
     billingExpr,
     requestRuleExpr,
+    usesTaskPricing,
+    invalidRequestRuleDraft,
     editData,
     initialBillingExpr,
     pluginExpressions,
@@ -313,6 +299,15 @@ export const ModelPricingEditorPanel = forwardRef<
     () => ({
       commitDraft: async () => {
         if (
+          !resolvedBillingExpr.trim() ||
+          Object.values(pluginExpressions).some(
+            (expression) => !expression.trim()
+          )
+        ) {
+          toast.error(t('Billing expression is required'))
+          return null
+        }
+        if (
           formElementRef.current?.querySelector('[data-billing-invalid="true"]')
         ) {
           return null
@@ -329,7 +324,7 @@ export const ModelPricingEditorPanel = forwardRef<
         return buildSubmitData(form.getValues())
       },
     }),
-    [form, buildSubmitData]
+    [form, buildSubmitData, resolvedBillingExpr, pluginExpressions, t]
   )
 
   const configureOrdinaryPricing = () => {
@@ -347,11 +342,7 @@ export const ModelPricingEditorPanel = forwardRef<
       return next
     })
     setOrdinaryPricingModel(watchedValues.name)
-    setBillingExpr(
-      taskUsageSchema?.image_count?.unit === 'count'
-        ? 'tier("image", fixed(0)) * image_count'
-        : DEFAULT_TOKEN_BILLING_EXPR
-    )
+    setBillingExpr('')
     setRequestRuleExpr('')
     setEditorReloadToken((token) => token + 1)
   }
@@ -377,6 +368,7 @@ export const ModelPricingEditorPanel = forwardRef<
         requestRuleExpr={requestRuleExpr}
         onBillingExprChange={setBillingExpr}
         onRequestRuleExprChange={setRequestRuleExpr}
+        onRequestRuleDraftInvalidChange={setInvalidRequestRuleDraft}
       />
     )
 

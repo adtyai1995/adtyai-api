@@ -31,7 +31,33 @@ import (
 	"gorm.io/gorm"
 )
 
+// An upstream outcome that cannot be told apart from "accepted" (a body that stops mid-way) must keep
+// the charge and leave a task row and a consume log, for the normal submit and for face swap alike.
+// Face swap used to return before inserting anything: the money was taken with nothing to reconcile.
 func TestMidjourneyAmbiguousSubmitPersistsTaskAndCharge(t *testing.T) {
+	cases := []struct {
+		name      string
+		path      string
+		body      string
+		model     string
+		mode      int
+		action    string
+		handle    func(*gin.Context, *relaycommon.RelayInfo) *appdto.MidjourneyResponse
+		wantQuota int
+	}{
+		{"imagine", "/mj/submit/imagine", `{"prompt":"cat"}`, "mj_imagine", relayconstant.RelayModeMidjourneyImagine, constant.MjActionImagine, RelayMidjourneySubmit, 50_000},
+		{"swap face", "/mj/insight-face/swap", `{"sourceBase64":"AAAA","targetBase64":"BBBB"}`, "mj_swap_face", relayconstant.RelayModeSwapFace, constant.MjActionSwapFace, RelaySwapFace, 25_000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMidjourneyAmbiguousSubmit(t, tc.path, tc.body, tc.model, tc.mode, tc.action, tc.handle, tc.wantQuota)
+		})
+	}
+}
+
+func checkMidjourneyAmbiguousSubmit(t *testing.T, path, body, modelName string, mode int, action string,
+	handle func(*gin.Context, *relaycommon.RelayInfo) *appdto.MidjourneyResponse, wantQuota int) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	var dialector gorm.Dialector = sqlite.Open("file:" + t.Name() + "?mode=memory&cache=shared")
 	if dsn := os.Getenv("ADTY_TEST_PG_DSN"); dsn != "" {
@@ -82,7 +108,7 @@ func TestMidjourneyAmbiguousSubmitPersistsTaskAndCharge(t *testing.T) {
 	))
 	user := model.User{Username: "ambiguous_mj", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 1_000_000}
 	require.NoError(t, db.Create(&user).Error)
-	token := model.Token{UserId: user.Id, Key: "mj-test-key", Status: common.TokenStatusEnabled, RemainQuota: 1_000_000}
+	token := model.Token{UserId: user.Id, Key: "mj-test-key", Group: "default", Status: common.TokenStatusEnabled, RemainQuota: 1_000_000}
 	require.NoError(t, db.Create(&token).Error)
 	channel := model.Channel{Type: constant.ChannelTypeMidjourney, Name: "mj-test", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&channel).Error)
@@ -97,21 +123,22 @@ func TestMidjourneyAmbiguousSubmitPersistsTaskAndCharge(t *testing.T) {
 	}))
 	defer upstream.Close()
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"cat"}`))
+	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("base_url", upstream.URL)
 	c.Set("channel_id", channel.Id)
 	c.Set("token_name", "mj-test")
 	c.Set("username", user.Username)
+	common.SetContextKey(c, constant.ContextKeyTokenId, token.Id)
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMidjourney)
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, appdto.ChannelSettings{})
 	info := &relaycommon.RelayInfo{
-		UserId: user.Id, TokenId: token.Id, OriginModelName: "mj_imagine", UsingGroup: "default",
-		RelayMode: relayconstant.RelayModeMidjourneyImagine, StartTime: time.Now(),
+		UserId: user.Id, TokenId: token.Id, OriginModelName: modelName, UsingGroup: "default",
+		RelayMode: mode, StartTime: time.Now(),
 	}
-	response := RelayMidjourneySubmit(c, info)
+	response := handle(c, info)
 	require.NotNil(t, response)
 	assert.Equal(t, "read_response_body_failed", response.Description)
 	assert.Equal(t, int32(1), calls.Load())
@@ -128,13 +155,14 @@ func TestMidjourneyAmbiguousSubmitPersistsTaskAndCharge(t *testing.T) {
 	require.Len(t, operations, 1)
 	assert.Equal(t, model.BillingSettled, operations[0].State)
 	assert.Equal(t, int64(tasks[0].ID), operations[0].ReferenceId)
-	assert.Equal(t, 50_000, operations[0].AppliedQuota)
+	assert.Equal(t, wantQuota, operations[0].AppliedQuota)
 	var logs []model.Log
 	require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Find(&logs).Error)
-	require.Len(t, logs, 1)
-	assert.Equal(t, 50_000, logs[0].Quota)
+	require.Len(t, logs, 1, "the charge must leave a consume log")
+	assert.Equal(t, wantQuota, logs[0].Quota)
+	assert.Equal(t, service.CovertMjpActionToModelName(action), logs[0].ModelName)
 	require.NoError(t, db.First(&user, user.Id).Error)
-	assert.Equal(t, 950_000, user.Quota)
+	assert.Equal(t, 1_000_000-wantQuota, user.Quota)
 }
 
 func TestShouldSkipMidjourneyQuota_RequiresActionOriginMode(t *testing.T) {

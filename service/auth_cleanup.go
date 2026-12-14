@@ -9,9 +9,9 @@ import (
 
 const authArtifactCleanupInterval = time.Hour
 
-// StartAuthArtifactCleanup removes expired dashboard Sessions, old one-time
-// authentication flows and access tokens that expired beyond the revoked
-// session retention. Only the master instance performs cleanup.
+// StartAuthArtifactCleanup removes expired one-time authentication flows.
+// Login history follows the separate, explicitly configured retention task.
+// Only the master instance performs cleanup.
 func StartAuthArtifactCleanup() {
 	if !common.IsMasterNode {
 		return
@@ -51,25 +51,6 @@ func cleanupAuthArtifacts() {
 	if err := model.DeleteExpiredAuthFlows(now); err != nil {
 		common.SysError(common.LogText("failed to delete expired authentication flows: %s", err.Error()))
 	}
-	// A.17.2: When Root has configured a login_security data retention period
-	// (or when the retention policy cannot be read), skip eager cleanup so the
-	// configured retention window is never cut short.
-	_, configured, retentionErr := ConfiguredDataRetentionDaysStrict(model.DataRetentionCategoryLoginSecurity)
-	if retentionErr != nil {
-		common.SysError(common.LogText("failed to read login_security data retention policy; skipping auth artifact cleanup: %s", retentionErr.Error()))
-		return
-	}
-	if configured {
-		return
-	}
-	if err := model.DeleteExpiredUserSessions(now.Unix()); err != nil {
-		common.SysError(common.LogText("failed to delete expired user sessions: %s", err.Error()))
-	}
-	if err := model.DeleteOldRevokedUserSessions(now.Unix()); err != nil {
-		common.SysError(common.LogText("failed to delete old revoked user sessions: %s", err.Error()))
-	}
-	accessTokenExpiredBefore := now.Unix() - int64(common.UserSessionRevokedRetentionDays)*24*60*60
-	if err := model.DeleteExpiredUserAccessTokens(accessTokenExpiredBefore); err != nil {
-		common.SysError(common.LogText("failed to delete expired access tokens: %s", err.Error()))
-	}
+	// Sessions and expired PATs are retained unless Root configures the
+	// login_security category. Its task alone applies that retention period.
 }

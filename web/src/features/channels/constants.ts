@@ -22,6 +22,14 @@ For commercial licensing, please contact support@quantumnous.com
 // All label/name values are i18n keys; use t(value) when displaying.
 // ============================================================================
 
+export const CHANNEL_SOURCE_OPTIONS = [
+  { value: 'official_pool', label: 'Official / self-managed pool' },
+  { value: 'upstream_relay', label: 'Upstream relay' },
+] as const
+
+export type ChannelSource = (typeof CHANNEL_SOURCE_OPTIONS)[number]['value']
+export type ChannelSourceFilter = ChannelSource | 'missing'
+
 export const CHANNEL_TYPE_SUB2API = 59
 
 export const CHANNEL_TYPE_NEW_API = 60
@@ -329,8 +337,6 @@ export const FIELD_DESCRIPTIONS = {
   GROUP: 'User groups that can access this channel. ',
   MODEL_MAPPING:
     'For this channel, map the model name in client requests to the model name sent upstream.',
-  PRIORITY: 'Higher priority channels are selected first',
-  WEIGHT: 'Used for load balancing. Higher weight = more requests',
   TEST_MODEL: 'Model to use when testing channel connectivity',
   AUTO_BAN: 'Automatically disable channel on repeated failures',
   STATUS_CODE_MAPPING: 'Map response status codes (JSON format)',

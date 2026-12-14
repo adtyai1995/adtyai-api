@@ -120,11 +120,7 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 
 	// initialize ThinkingContentInfo when thinking_to_content is enabled
 	if info.ChannelSetting.ThinkingToContent {
-		info.ThinkingContentInfo = relaycommon.ThinkingContentInfo{
-			IsFirstThinkingContent:  true,
-			SendLastThinkingContent: false,
-			HasSentThinkingContent:  false,
-		}
+		info.ThinkingContentInfo = relaycommon.ThinkingContentInfo{}
 	}
 }
 

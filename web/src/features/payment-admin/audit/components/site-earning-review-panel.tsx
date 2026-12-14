@@ -29,6 +29,7 @@ import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
@@ -206,8 +207,8 @@ function SiteEarningReviewDialog(props: {
     },
     onError: (error) => handleServerError(error),
   })
-  const ready =
-    decision !== '' && reason.trim() !== '' && reason.trim().length <= 1024
+  const reasonTooLong = new TextEncoder().encode(reason.trim()).length > 1024
+  const ready = decision !== '' && reason.trim() !== '' && !reasonTooLong
   return (
     <>
       <Dialog
@@ -289,10 +290,17 @@ function SiteEarningReviewDialog(props: {
           <Label htmlFor={`${id}-reason`}>{t('Reason (required)')}</Label>
           <Textarea
             id={`${id}-reason`}
+            aria-invalid={reasonTooLong || undefined}
+            aria-describedby={reasonTooLong ? `${id}-reason-error` : undefined}
             value={reason}
             rows={3}
             onChange={(event) => setReason(event.target.value)}
           />
+          {reasonTooLong && (
+            <FieldError id={`${id}-reason-error`}>
+              {t('Enter at most {{limit}} UTF-8 bytes', { limit: 1024 })}
+            </FieldError>
+          )}
         </div>
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />

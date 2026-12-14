@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 
 export type ConflictItem = {
@@ -28,6 +29,7 @@ export type ConflictItem = {
   model: string
   current: string
   newVal: string
+  lowConfidence?: boolean
   adjustment?: string
   siteVal?: string
 }
@@ -102,6 +104,14 @@ export function ConflictConfirmDialog(props: ConflictConfirmDialogProps) {
             header: t('Final saved price'),
             cell: (conflict) => (
               <div className='space-y-2'>
+                {conflict.lowConfidence && (
+                  <StatusBadge
+                    label={t('Verify upstream pricing')}
+                    variant='warning'
+                    size='sm'
+                    copyable={false}
+                  />
+                )}
                 {conflict.adjustment && (
                   <p className='text-dim text-[12.5px]'>
                     {conflict.adjustment}

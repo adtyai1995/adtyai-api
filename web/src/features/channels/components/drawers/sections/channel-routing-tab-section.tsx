@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowRight, Route } from 'lucide-react'
+import { Activity, ArrowRight } from 'lucide-react'
 import type { Control } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -245,65 +245,19 @@ export function ChannelRoutingTabSection(props: ChannelRoutingTabSectionProps) {
       )}
 
       <ChannelConfigurationBlockCard
-        block='routingStrategy'
+        block='channelHealth'
         control={props.control}
-        ariaLabel={t('Routing Strategy')}
+        ariaLabel={t('Channel health')}
         className='flex flex-col gap-4'
       >
         {(status) => (
           <>
             <SubHeading
-              title={t('Routing Strategy')}
+              title={t('Channel health')}
               status={status}
-              icon={<Route className='h-3.5 w-3.5' />}
+              icon={<Activity className='h-3.5 w-3.5' />}
               iconTone='info'
             />
-            <div className='grid gap-4 sm:grid-cols-2'>
-              <FormField
-                control={props.control}
-                name='priority'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Priority')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        placeholder='0'
-                        {...field}
-                        onChange={(e) => field.onChange(Number(e.target.value))}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(FIELD_DESCRIPTIONS.PRIORITY)}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <FormField
-                control={props.control}
-                name='weight'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{t('Weight')}</FormLabel>
-                    <FormControl>
-                      <Input
-                        type='number'
-                        placeholder='0'
-                        {...field}
-                        onChange={(e) => field.onChange(Number(e.target.value))}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(FIELD_DESCRIPTIONS.WEIGHT)}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-
             <FormField
               control={props.control}
               name='test_model'

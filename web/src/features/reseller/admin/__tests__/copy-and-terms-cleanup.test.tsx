@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -163,6 +169,53 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
       expect(screen.getByText('Advanced settings')).toBeTruthy()
     })
     expect(screen.queryByText(/Site customer terms version/i)).toBeNull()
+  })
+
+  it('marks a cleared or short close-notice period invalid and blocks saving', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'root',
+      role: ROLE.SUPER_ADMIN,
+      status: 1,
+    } as never)
+    getResellerSettingsMock.mockResolvedValueOnce(baseResellerSettings)
+
+    renderWithQuery(
+      <SettingsPanel section='policies' canWrite canWriteSecrets={false} />
+    )
+    await waitFor(() =>
+      expect(screen.getByText('Advanced settings')).toBeTruthy()
+    )
+    fireEvent.click(screen.getByText('Advanced settings'))
+
+    const days = screen.getByLabelText<HTMLInputElement>(
+      'Close notice days (at least 7)'
+    )
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    expect(days.getAttribute('min')).toBe('7')
+    expect(days.getAttribute('step')).toBe('1')
+
+    fireEvent.change(days, { target: { value: '' } })
+    expect(days.getAttribute('aria-invalid')).toBe('true')
+    expect(
+      screen.getByText(
+        'Close notice must be a whole number of at least 7 days.'
+      )
+    ).toBeTruthy()
+    expect(save.disabled).toBe(true)
+
+    fireEvent.change(days, { target: { value: '6' } })
+    expect(days.getAttribute('aria-invalid')).toBe('true')
+    expect(save.disabled).toBe(true)
+
+    fireEvent.change(days, { target: { value: '8' } })
+    expect(days.getAttribute('aria-invalid')).toBeNull()
+    expect(
+      screen.queryByText(
+        'Close notice must be a whole number of at least 7 days.'
+      )
+    ).toBeNull()
+    expect(save.disabled).toBe(false)
   })
 
   it('shows updated redemption code description without manual balance credit copy in SiteFundPanel', async () => {

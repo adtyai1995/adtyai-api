@@ -3,12 +3,15 @@ package controller
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -21,6 +24,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -288,16 +292,15 @@ func TestPricingAndUptimeIgnoreLegacyGroupGroupRatioAndAutoGroup(t *testing.T) {
 	db := setupGuardsTestDB(t)
 
 	oldGroupRatio := ratio_setting.GroupRatio2JSONString()
-	oldGroupGroupRatio := ratio_setting.GroupGroupRatio2JSONString()
 	oldUsableGroups := setting.UserUsableGroups2JSONString()
 	t.Cleanup(func() {
 		_ = ratio_setting.UpdateGroupRatioByJSONString(oldGroupRatio)
-		_ = ratio_setting.UpdateGroupGroupRatioByJSONString(oldGroupGroupRatio)
 		_ = setting.UpdateUserUsableGroupsByJSONString(oldUsableGroups)
 	})
 
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1.0,"vip":2.0}`))
-	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"default":0.25,"vip":0.5}}`))
+	require.NoError(t, db.Create(&model.Option{Key: "GroupGroupRatio", Value: `{"vip":{"default":0.25,"vip":0.5}}`}).Error)
+	require.NoError(t, db.Create(&model.Option{Key: "group_ratio_setting.group_group_ratio", Value: `{"vip":{"default":0.1}}`}).Error)
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto group","default":"Default","vip":"VIP"}`))
 
 	vipUser := model.User{Username: "legacy_vip", Group: "vip", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
@@ -342,6 +345,134 @@ func TestPricingAndUptimeIgnoreLegacyGroupGroupRatioAndAutoGroup(t *testing.T) {
 	})
 	assert.InDelta(t, 1.0, ratios["default"], 1e-6)
 	assert.InDelta(t, 2.0, ratios["vip"], 1e-6)
+}
+
+// A non-Root administrator with user-read permission may not see site orders (rules/03 §4). The user
+// ledger carries the order number, amount and balance of every top-up, so it must hide whatever came
+// from a site order, a site adjustment or a site gift batch, and refuse a user who still belongs to a site.
+func TestUserLedgerHidesSiteFundsFromNonRootAdmin(t *testing.T) {
+	t.Run("offline", func(t *testing.T) { checkUserLedgerSiteScope(t, setupGuardsTestDB(t)) })
+	t.Run("postgres18", func(t *testing.T) {
+		dsn := strings.TrimSpace(os.Getenv("ADTY_TEST_PG_DSN"))
+		if dsn == "" {
+			t.Skip("ADTY_TEST_PG_DSN not set")
+		}
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		require.NoError(t, err)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		var version int
+		require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+		require.GreaterOrEqual(t, version, 180000)
+		require.Less(t, version, 190000)
+		t.Logf("PostgreSQL server_version_num=%d", version)
+		schema := fmt.Sprintf("adty_ledger_scope_%d", time.Now().UnixNano())
+		require.NoError(t, db.Exec("CREATE SCHEMA "+schema).Error)
+		t.Cleanup(func() { require.NoError(t, db.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		pgDB, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{})
+		require.NoError(t, err)
+		sqlPG, err := pgDB.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sqlPG.Close() })
+		oldDB, oldLog := model.DB, model.LOG_DB
+		oldMain, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+		oldRedis, oldMemory := common.RedisEnabled, common.MemoryCacheEnabled
+		model.DB, model.LOG_DB = pgDB, pgDB
+		common.RedisEnabled, common.MemoryCacheEnabled = false, false
+		common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+		t.Cleanup(func() {
+			model.DB, model.LOG_DB = oldDB, oldLog
+			common.RedisEnabled, common.MemoryCacheEnabled = oldRedis, oldMemory
+			common.SetDatabaseTypes(oldMain, oldLogType)
+		})
+		require.NoError(t, pgDB.AutoMigrate(&model.User{}, &model.AdtyBalanceLedger{}))
+		checkUserLedgerSiteScope(t, pgDB)
+	})
+}
+
+func checkUserLedgerSiteScope(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.PaymentOrder{}, &model.AdtyFinancialAdjustment{}, &model.AdtyFundBatch{}))
+
+	root := model.User{Username: "ledger_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	admin := model.User{Username: "ledger_admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	migrated := model.User{Username: "ledger_migrated", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	siteCustomer := model.User{Username: "ledger_site_customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, SiteId: 7}
+	for _, u := range []*model.User{&root, &admin, &migrated, &siteCustomer} {
+		require.NoError(t, db.Create(u).Error)
+	}
+	require.NoError(t, db.Create(&model.PaymentOrder{TradeNo: "MAIN-1", SiteId: 0, UserId: migrated.Id}).Error)
+	require.NoError(t, db.Create(&model.PaymentOrder{TradeNo: "SITE-1", SiteId: 7, UserId: migrated.Id}).Error)
+	mainAdjust := model.AdtyFinancialAdjustment{UserId: migrated.Id, SiteId: 0, Mode: "quota", Direction: "credit", IdempotencyKey: "adj-main"}
+	siteAdjust := model.AdtyFinancialAdjustment{UserId: migrated.Id, SiteId: 7, Mode: "quota", Direction: "credit", IdempotencyKey: "adj-site"}
+	require.NoError(t, db.Create(&mainAdjust).Error)
+	require.NoError(t, db.Create(&siteAdjust).Error)
+	siteID, unknownSite := 7, (*int)(nil)
+	siteBatch := model.AdtyFundBatch{UserId: migrated.Id, SiteId: &siteID, Kind: "gift", Source: "site-gift", OwnerType: model.AdtyBalanceOwnerUser}
+	unknownBatch := model.AdtyFundBatch{UserId: migrated.Id, SiteId: unknownSite, Kind: "gift", Source: "legacy-gift", OwnerType: model.AdtyBalanceOwnerUser}
+	inheritedBatch := model.AdtyFundBatch{UserId: migrated.Id, Kind: "gift", Source: "SITE-1", OwnerType: model.AdtyBalanceOwnerUser}
+	require.NoError(t, db.Create(&siteBatch).Error)
+	require.NoError(t, db.Create(&unknownBatch).Error)
+	require.NoError(t, db.Create(&inheritedBatch).Error)
+
+	entries := []model.AdtyBalanceLedger{
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeTopUp, RefType: "topup", RefId: "MAIN-1", Reason: "main top-up"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeTopUp, RefType: "topup", RefId: "SITE-1", Reason: "site top-up"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeRefund, RefType: "topup", RefId: "SITE-1", Reason: "site refund"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeManualAdjust, RefType: "financial_adjustment", RefId: strconv.FormatInt(mainAdjust.Id, 10), Reason: "main adjustment"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeManualAdjust, RefType: "financial_adjustment", RefId: strconv.FormatInt(siteAdjust.Id, 10), Reason: "site adjustment"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeGiftExpire, RefType: "fund_batch", RefId: "batch:" + strconv.FormatInt(siteBatch.Id, 10) + "|source:site-gift", Reason: "site gift expired"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeGiftExpire, RefType: "fund_batch", RefId: "batch:" + strconv.FormatInt(unknownBatch.Id, 10) + "|source:legacy-gift", Reason: "unproven gift expired"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeGiftExpire, RefType: "fund_batch", RefId: "batch:" + strconv.FormatInt(inheritedBatch.Id, 10) + "|source:SITE-1", Reason: "inherited site gift expired"},
+		{UserId: migrated.Id, Type: model.AdtyLedgerTypeManualAdjust, Reason: "no reference at all"},
+	}
+	for i := range entries {
+		require.NoError(t, db.Create(&entries[i]).Error)
+	}
+	require.NoError(t, db.Create(&model.AdtyBalanceLedger{UserId: siteCustomer.Id, Type: model.AdtyLedgerTypeTopUp, RefType: "topup", RefId: "SITE-1", Reason: "live site customer"}).Error)
+
+	read := func(actor model.User, target model.User) (int, []string) {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/adty/admin/users/"+strconv.Itoa(target.Id)+"/ledger?p=1&page_size=50", nil)
+		ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(target.Id)}}
+		ctx.Set("id", actor.Id)
+		ctx.Set("role", actor.Role)
+		GetAdtyUserLedger(ctx)
+		var resp struct {
+			Data struct {
+				Total int `json:"total"`
+				Items []struct {
+					Reason string `json:"reason"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		reasons := make([]string, 0, len(resp.Data.Items))
+		for _, item := range resp.Data.Items {
+			reasons = append(reasons, item.Reason)
+		}
+		if len(reasons) > 0 {
+			assert.Equal(t, len(reasons), resp.Data.Total, "the total counts exactly what the actor may see")
+		}
+		return rec.Code, reasons
+	}
+
+	_, rootReasons := read(root, migrated)
+	assert.Len(t, rootReasons, len(entries), "Root sees the whole ledger")
+
+	code, adminReasons := read(admin, migrated)
+	assert.Equal(t, http.StatusOK, code)
+	assert.ElementsMatch(t, []string{"main top-up", "main adjustment", "unproven gift expired", "no reference at all"}, adminReasons,
+		"a non-Root administrator cannot read an identified site source")
+
+	_, siteReasons := read(admin, siteCustomer)
+	assert.Empty(t, siteReasons, "a user who still belongs to a site is not readable by a non-Root administrator")
 }
 
 func TestUserLedgerAndClosedSiteWithdrawalsPopulateActorUsernames(t *testing.T) {
@@ -723,4 +854,57 @@ func TestRechargeBonusHighRateRequiresExplicitConfirmation(t *testing.T) {
 	PutAdtySiteMethodBonus(ctxSiteReject)
 	assert.Equal(t, http.StatusBadRequest, recSiteReject.Code)
 	assert.Contains(t, recSiteReject.Body.String(), "Recharge bonus rate above 20% requires explicit confirmation")
+}
+
+func TestGroupPricingDefaultPayerAcrossEndpoints(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyTeamPriceRule{}))
+	old := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(old)) })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"vip":2,"other":3}`))
+	user := model.User{Username: "price-scope", Group: "other", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	team := model.AdtyTeam{Name: "main", LeaderUserId: user.Id, Discount: decimal.New(8, -1), Status: model.AdtyTeamStatusActive}
+	require.NoError(t, db.Create(&team).Error)
+	require.NoError(t, db.Create(&model.AdtyTeamPriceRule{TeamId: team.Id, Group: "vip", PayRatio: decimal.New(5, -1)}).Error)
+	member := model.AdtyTeamMember{TeamId: team.Id, UserId: user.Id, Role: model.AdtyTeamRoleLeader, Status: model.AdtyTeamMemberActive}
+	require.NoError(t, db.Create(&member).Error)
+	for _, employee := range []bool{false, true} {
+		require.NoError(t, db.Model(&member).Update("independent_employee", employee).Error)
+		want, scope := 2.0, "personal"
+		if employee {
+			want, scope = 1, "team"
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest("GET", "/api/pricing", nil)
+		GetPricing(c)
+		var response struct {
+			Scope  string             `json:"price_scope"`
+			Ratios map[string]float64 `json:"group_ratio"`
+			Team   map[string]float64 `json:"team_group_ratio"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		require.Equal(t, scope, response.Scope)
+		require.Equal(t, want, response.Ratios["vip"])
+		if employee {
+			require.Nil(t, response.Team)
+		} else {
+			require.Equal(t, map[string]float64{"vip": 1, "other": 2.4}, response.Team)
+		}
+		require.Equal(t, want, resolveUptimeGroupRatios(c, 0, []UptimeGroupResult{{GroupID: "vip"}})["vip"])
+		rec = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest("GET", "/api/user/groups", nil)
+		GetUserGroups(c)
+		var groups struct {
+			Data map[string]struct {
+				Ratio float64 `json:"ratio"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &groups))
+		require.Equal(t, want, groups.Data["vip"].Ratio)
+	}
 }

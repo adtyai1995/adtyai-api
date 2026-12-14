@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -140,6 +141,9 @@ func AdtyPayResult(c *gin.Context) {
 func DisableAdtyAdminSiteDomain(c *gin.Context) {
 	id, ok := siteIdParam(c)
 	if !ok {
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteRemoveOperation("domain_disable", int64(id), "")) == nil {
 		return
 	}
 	if err := service.RemoveAdtySiteDomainByAdminForActor(c.Request.Context(), id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c)); err != nil {

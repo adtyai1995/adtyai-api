@@ -116,59 +116,107 @@ func ResolveTaskPollingAdaptor(task *model.Task, platform constant.TaskPlatform)
 
 // sweepTimedOutTasks 在主轮询之前独立清理超时任务。
 // 每次最多处理 100 条，剩余的下个周期继续处理。
-// 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
+// 在同一计费 family 锁和任务行锁内核验截止时间、终态并退回原付款方。
 func sweepTimedOutTasks(ctx context.Context) {
 	if ctx.Err() != nil || constant.TaskTimeoutMinutes <= 0 {
 		return
 	}
 	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
-	tasks := model.GetTimedOutUnfinishedTasks(cutoff, 100)
-	if len(tasks) == 0 {
+	tasks, err := model.GetTaskTimeoutCandidates(ctx, cutoff, 100)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("failed to select timed out tasks: %s", err.Error()))
 		return
 	}
-
-	reason := "Task timed out"
-	legacyReason := "Legacy task timed out. Contact the administrator."
-	now := time.Now().Unix()
 	timedOutCount := 0
-
 	for _, task := range tasks {
 		if ctx.Err() != nil {
 			return
 		}
-		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
-
-		oldStatus := task.Status
-		task.Status = model.TaskStatusFailure
-		task.Progress = "100%"
-		task.FinishTime = now
-		if isLegacy {
-			task.FailReason = legacyReason
-			// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
-			// 避免留下可再次退款的计费状态。
-			task.Quota = 0
-		} else {
-			task.FailReason = reason
-		}
-
-		won, err := task.UpdateWithStatus(oldStatus)
+		won, err := expireUnconfirmedTask(ctx, task.ID, cutoff)
 		if err != nil {
-			logger.LogError(ctx, common.LogText("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
+			logger.LogError(ctx, common.LogText("sweepTimedOutTasks error for task %s: %v", task.TaskID, err))
 			continue
 		}
-		if !won {
-			logger.LogInfo(ctx, common.LogText("sweepTimedOutTasks: task %s already transitioned, skip", task.TaskID))
-			continue
-		}
-		timedOutCount++
-		if !isLegacy && task.Quota != 0 {
-			RefundTaskQuota(ctx, task, reason)
+		if won {
+			timedOutCount++
 		}
 	}
 
 	if timedOutCount > 0 {
 		logger.LogInfo(ctx, common.LogText("sweepTimedOutTasks: timed out %d tasks", timedOutCount))
 	}
+}
+
+func expireUnconfirmedTask(ctx context.Context, taskID, cutoff int64) (bool, error) {
+	var task *model.Task
+	var settled *model.BillingOperation
+	var collector *model.AdtyPostCommitTierRefreshCollector
+	var refundQuota int
+	won := false
+	reason := "Task timed out"
+	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		tx, collector = model.WithAdtyPostCommitTierRefresh(tx)
+		var ops []model.BillingOperation
+		var err error
+		task, ops, err = model.LockTaskBillingReviewTx(tx, model.TaskBillingTarget{TaskID: taskID})
+		if err != nil {
+			return err
+		}
+		if task == nil || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure || task.BillingResolution.Data != nil {
+			return nil
+		}
+		submitTime, finishTime := task.SubmitTime, time.Now().Unix()
+		if task.Platform == constant.TaskPlatformMidjourney {
+			submitTime /= 1000
+			finishTime *= 1000
+		}
+		accepted := task.CreatedAt
+		if accepted <= 0 {
+			accepted = submitTime
+		}
+		if accepted <= 0 || accepted >= cutoff {
+			return nil
+		}
+		fromStatus := task.Status
+		isLegacy := submitTime > 0 && submitTime < model.TaskRefundLegacyCutoff
+		if isLegacy {
+			reason = "Legacy task timed out. Contact the administrator."
+		} else if task.Quota > 0 || len(ops) > 0 {
+			refundQuota = task.Quota
+			task, settled, err = model.ApplyReviewedTaskBillingTx(tx, task, ops, model.TaskBillingResolutionRequest{Decision: "refund"})
+			if err != nil {
+				return err
+			}
+			fromStatus = model.TaskStatusFailure
+		}
+		write := model.TaskWithoutBillingResolution(tx.Model(task)).Where("status = ?", fromStatus).
+			Updates(map[string]any{"status": model.TaskStatusFailure, "progress": "100%", "finish_time": finishTime, "fail_reason": reason,
+				"quota": 0, "billing_pending": false, "billing_initial_pending": false})
+		if write.Error != nil {
+			return write.Error
+		}
+		if write.RowsAffected != 1 {
+			return model.ErrBillingOperationConflict
+		}
+		won = true
+		return nil
+	})
+	if err != nil || !won {
+		return false, err
+	}
+	model.FlushAdtyPostCommitTierRefresh(collector)
+	model.RefreshBillingSettlement(settled)
+	if settled != nil {
+		projectBillingEarnings(settled.OperationKey)
+	}
+	if refundQuota > 0 {
+		other := taskBillingOther(task)
+		other.SetAdmin("billing_operation_key", settled.OperationKey)
+		other.SetPublic("reason", reason)
+		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: task.UserId, LogType: model.LogTypeRefund, ChannelId: task.ChannelId,
+			ModelName: taskModelName(task), Quota: refundQuota, TokenId: task.PrivateData.TokenId, Group: task.Group, Other: other})
+	}
+	return true, nil
 }
 
 // FailTasksWithoutChannel 把查不到渠道或没有上游任务号的任务收成失败，并退回预扣。
@@ -224,19 +272,19 @@ type TaskPollSummary struct {
 // RunTaskPollingOnce performs one async-task (Suno/video) polling pass
 // synchronously. It honors ctx cancellation (the system-task runner cancels it
 // when the lease is lost) and, when report is non-nil, reports progress as
-// (processedPlatforms, totalPlatforms). It returns immediately if the task
-// adaptor factory has not been wired yet, to avoid a nil call during startup.
+// (processedPlatforms, totalPlatforms). Timeout refunds run even when the task
+// adaptor factory is unavailable; only upstream polling requires the factory.
 func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) TaskPollSummary {
 	summary := TaskPollSummary{}
-	if GetTaskAdaptorFunc == nil {
-		return summary
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	common.SysLog(common.LogText("task progress polling started"))
 	sweepTimedOutTasks(ctx)
+	if GetTaskAdaptorFunc == nil {
+		return summary
+	}
 	allTasks, err := model.NextUnfinishedTaskPollPage(ctx, constant.TaskQueryLimit)
 	if err != nil {
 		logger.LogError(ctx, common.LogText("failed to select async task polling page: %s", err.Error()))
@@ -676,7 +724,7 @@ func pollBatchTaskBucket(
 			task.Progress = responseItem.TaskInfo.Progress
 		}
 		if batchPollMarksFailure(task.Status) {
-			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, task.FailReason))
+			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, model.PublicTaskFailureReason(task.FailReason, task.PrivateData.Key)))
 			task.Status = model.TaskStatusFailure
 			task.Progress = "100%"
 		}
@@ -880,7 +928,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassTransport, resp.StatusCode, err.Error())
 	}
 
-	logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
+	logger.LogDebug(ctx, "%s", common.LogText("task %s poll response http=%d bytes=%d", task.TaskID, resp.StatusCode, len(responseBody)))
 
 	switch classifyPollHTTP(resp.StatusCode) {
 	case pollClassNotFound:
@@ -899,7 +947,6 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	// handle both vendor and new_api payloads in ParseTaskResult and run extractUsageOnComplete.
 	var responseItems taskdto.TaskResponse[model.Task]
 	if !isPluginTask && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() && responseItems.Data.Status != "" {
-		logger.LogDebug(ctx, "updateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult.TaskID = t.TaskID
 		taskResult.Status = string(t.Status)
@@ -949,12 +996,11 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 	}
 	snap := task.Snapshot()
 
-	logger.LogDebug(ctx, "applyPolledTaskResult taskResult: %+v", taskResult)
-
 	parsedStatus := model.TaskStatus(taskResult.Status)
 	if parsedStatus == model.TaskStatusUnknown || parsedStatus == "" || !knownPollStatus(parsedStatus) {
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, statusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
 	}
+	logger.LogDebug(ctx, "%s", common.LogText("task %s poll result status=%s", task.TaskID, parsedStatus))
 	if classifyPollHTTP(statusCode) == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus) {
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, statusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
 	}
@@ -1006,14 +1052,13 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 		}
 		shouldFinalizeBilling = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, common.LogText("Task %s failed", task.GetUpstreamTaskID()), task)
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {
 			task.FinishTime = now
 		}
 		task.FailReason = taskResult.Reason
-		logger.LogInfo(ctx, common.LogText("Task %s failed: %s", task.TaskID, task.FailReason))
+		logger.LogInfo(ctx, common.LogText("Task %s failed: %s", task.TaskID, task.PublicFailReason()))
 		taskResult.Progress = taskcommon.ProgressComplete
 		shouldFinalizeBilling = true
 	}

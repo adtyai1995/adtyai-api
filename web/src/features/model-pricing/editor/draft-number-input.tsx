@@ -35,29 +35,40 @@ function formatNumberDraft(value: number | string): string {
   return value
 }
 
-function parseNumberDraft(value: string): number {
-  if (value.trim() === '') return 0
+function parseNumberDraft(value: string): number | null {
+  if (value.trim() === '') return null
   const next = Number(value)
-  return Number.isFinite(next) ? next : 0
+  return Number.isFinite(next) ? next : null
 }
 
 function isZeroDraft(value: string): boolean {
-  return value.trim() !== '' && parseNumberDraft(value) === 0
+  return parseNumberDraft(value) === 0
 }
 
 type DraftNumberInputProps = Omit<
   InputHTMLAttributes<HTMLInputElement>,
   'type' | 'value' | 'onChange'
 > & {
-  value: number | string
-  onValueChange: (next: number) => void
   selectZeroOnFocus?: boolean
-}
+} & (
+    | {
+        value: number
+        onValueChange: (next: number) => void
+        onDraftChange?: never
+      }
+    | {
+        value: string
+        onDraftChange: (next: string) => void
+        onValueChange?: never
+      }
+  )
 
 export function DraftNumberInput({
   value,
   onValueChange,
+  onDraftChange,
   selectZeroOnFocus = true,
+  inputMode,
   onBlur,
   onFocus,
   onMouseUp,
@@ -74,8 +85,12 @@ export function DraftNumberInput({
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const nextDraft = event.target.value
+    if (onDraftChange) {
+      onDraftChange(nextDraft)
+      return
+    }
     setDraft(nextDraft)
-    onValueChange(parseNumberDraft(nextDraft))
+    onValueChange?.(parseNumberDraft(nextDraft) ?? 0)
   }
 
   const handleFocus = (event: FocusEvent<HTMLInputElement>) => {
@@ -95,18 +110,21 @@ export function DraftNumberInput({
   }
 
   const handleBlur = (event: FocusEvent<HTMLInputElement>) => {
-    const normalized = parseNumberDraft(event.currentTarget.value)
     setFocused(false)
-    setDraft(String(normalized))
-    onValueChange(normalized)
+    if (onValueChange) {
+      const normalized = parseNumberDraft(event.currentTarget.value) ?? 0
+      setDraft(String(normalized))
+      onValueChange(normalized)
+    }
     onBlur?.(event)
   }
 
   return (
     <Input
       {...props}
-      type='number'
-      value={draft}
+      type={onDraftChange ? 'text' : 'number'}
+      inputMode={inputMode ?? (onDraftChange ? 'decimal' : undefined)}
+      value={onDraftChange ? value : draft}
       onChange={handleChange}
       onFocus={handleFocus}
       onMouseUp={handleMouseUp}

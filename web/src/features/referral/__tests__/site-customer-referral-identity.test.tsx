@@ -80,6 +80,8 @@ describe('SiteCustomerReferral invitee identity display', () => {
     {
       estimate: { pending_hour_usd: '2.50' },
       display: '$2.50',
+      commissionStatus: 'risk_held',
+      commissionStatusLabel: 'Risk held',
       commission: '1.25',
       available: '0',
       commissionDisplay: '$1.25',
@@ -88,6 +90,8 @@ describe('SiteCustomerReferral invitee identity display', () => {
     {
       estimate: { pending_hour_needs_review: true },
       display: 'Needs review',
+      commissionStatus: 'risk_held',
+      commissionStatusLabel: 'Risk held',
       commission: '1.25',
       available: '0',
       commissionDisplay: '$1.25',
@@ -96,16 +100,40 @@ describe('SiteCustomerReferral invitee identity display', () => {
     {
       estimate: { pending_hour_usd: '0.00000001' },
       display: '$0.00000001',
+      commissionStatus: 'risk_held',
+      commissionStatusLabel: 'Risk held',
       commission: '0.00000002',
       available: '0.00000003',
       commissionDisplay: '$0.00000002',
       availableDisplay: '$0.00000003',
+    },
+    {
+      estimate: { pending_hour_usd: '2.50', funding_paused: true },
+      display: '$2.50',
+      commissionStatus: 'risk_held',
+      commissionStatusLabel: 'Risk held',
+      commission: '1.25',
+      available: '0.50',
+      commissionDisplay: '$1.25',
+      availableDisplay: '$0.50',
+    },
+    {
+      estimate: { pending_hour_usd: '2.50' },
+      display: '$2.50',
+      commissionStatus: 'pending_coverage',
+      commissionStatusLabel: 'Pending coverage',
+      commission: '1.25',
+      available: '0',
+      commissionDisplay: '$1.25',
+      availableDisplay: '$0.00',
     },
   ])(
     'shows $display with account details',
     async ({
       estimate,
       display,
+      commissionStatus,
+      commissionStatusLabel,
       commission,
       available,
       commissionDisplay,
@@ -131,7 +159,7 @@ describe('SiteCustomerReferral invitee identity display', () => {
                     withdrawn_usd: '0',
                     frozen_usd: '0',
                     withdrawable_usd: '0',
-                    status: 'risk_held',
+                    status: commissionStatus,
                     available_at: 0,
                     created_at: 1700000200,
                   },
@@ -188,15 +216,23 @@ describe('SiteCustomerReferral invitee identity display', () => {
 
       expect(screen.getByText('Current hour estimate')).toBeTruthy()
       expect(screen.getByText(display)).toBeTruthy()
+      expect(
+        Boolean(
+          screen.queryByText(
+            'New referral commissions are paused. Existing commissions are still available to manage.'
+          )
+        )
+      ).toBe('funding_paused' in estimate)
       expect(Boolean(screen.queryByText('Settled hourly on the hour'))).toBe(
         'pending_hour_usd' in estimate
       )
       await waitFor(() => {
-        expect(screen.getByText('Risk held')).toBeTruthy()
+        expect(screen.getByText(commissionStatusLabel)).toBeTruthy()
       })
       const balances = within(screen.getByTestId('site-referral-balances'))
       expect(balances.getByText(availableDisplay)).toBeTruthy()
       expect(balances.getByText(commissionDisplay)).toBeTruthy()
+      expect(screen.getByTestId('site-commission-panel')).toBeTruthy()
       expect(
         within(
           screen.getByRole('table', { name: 'Commission details' })

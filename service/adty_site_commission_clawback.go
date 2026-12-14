@@ -19,10 +19,17 @@ import (
 // triggers RefreshAdtySiteAutoTier outside the transaction via
 // model.AdtyAfterTopUpRefundCommitted (see service/adty_init.go).
 func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder) error {
+	return adtySiteInviteCommissionReversalTx(tx, ext, model.ReferralReversalSettledConsumeRefund, decimal.Zero)
+}
+
+// adtySiteInviteCommissionReversalTx shares the refund transaction machinery
+// while allowing a verified external reversal to supply an explicit original
+// commission amount instead of deriving a payment-order ratio.
+func adtySiteInviteCommissionReversalTx(tx *gorm.DB, ext *model.PaymentOrder, cause model.ReferralReversalCause, wanted decimal.Decimal) error {
 	if tx == nil || ext == nil || ext.SiteId <= 0 || strings.TrimSpace(ext.TradeNo) == "" {
 		return nil
 	}
-	if ext.RefundRatio().IsZero() && ext.FaceQuota() > 0 && ext.RefundQuota <= 0 {
+	if cause != model.ReferralReversalVerifiedProvider && ext.RefundRatio().IsZero() && ext.FaceQuota() > 0 && ext.RefundQuota <= 0 {
 		return nil
 	}
 	// R1-045 / R4-10 global lock order: lock inviter User BEFORE locking all
@@ -85,19 +92,47 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	}
 	var rawRow model.ReferralCommission
 	lookup := model.AdtyLockForUpdate(tx).Where("program_kind = ? AND source_trade_no = ?", model.ReferralProgramSiteInvite, ext.TradeNo).Limit(1).Find(&rawRow)
-	if lookup.Error != nil || lookup.RowsAffected == 0 || rawRow.Status == model.AdtySiteCommissionClawedBack || rawRow.Status == model.ReferralCommissionStatusVoid {
+	if lookup.Error != nil || lookup.RowsAffected == 0 {
 		return lookup.Error
+	}
+	if cause != model.ReferralReversalVerifiedProvider && (rawRow.Status == model.AdtySiteCommissionClawedBack || rawRow.Status == model.ReferralCommissionStatusVoid) {
+		return nil
 	}
 	row := rawRow.ToAdtySiteInviteCommission()
 	thisClaw := model.SiteInviteCommissionThisClaw(row.AmountUSD, row.ClawedUSD, ext.RefundQuota, ext.FaceQuota())
+	var authorized, offset decimal.Decimal
+	if cause == model.ReferralReversalVerifiedProvider {
+		var err error
+		cashRoom := decimal.Max(row.AmountUSD.Sub(row.ClawedUSD), decimal.Zero)
+		if row.Status == model.ReferralCommissionStatusVoid || row.Status == model.AdtySiteCommissionClawedBack {
+			cashRoom = decimal.Zero
+		}
+		authorized, err = consumeProviderReferralAllowanceTx(tx, &rawRow, wanted)
+		if err != nil {
+			return err
+		}
+		thisClaw = decimal.Min(authorized, cashRoom)
+		offset = authorized.Sub(thisClaw)
+	}
 	if !thisClaw.IsPositive() {
+		if authorized.IsPositive() {
+			if _, _, err := applySiteInviteCrossBucketOffsetTx(tx, row.SiteId, row.InviterId, row.InviteeId, offset.Neg()); err != nil {
+				return err
+			}
+			return recordProviderReferralReversalTx(tx, &rawRow, authorized, offset, decimal.Zero)
+		}
 		return nil
 	}
 	withdrawnLive, err := model.SiteInviteCommissionWithdrawnLive(tx, row.Id, row.WithdrawnUSD)
 	if err != nil {
 		return err
 	}
-	releaseAmt, convertedAmt, withdrawnAmt, pendingAmt, _ := model.SiteInviteCommissionRefundParts(row, withdrawnLive, ext.RefundQuota, ext.FaceQuota())
+	var releaseAmt, convertedAmt, withdrawnAmt, pendingAmt decimal.Decimal
+	if cause == model.ReferralReversalVerifiedProvider {
+		releaseAmt, convertedAmt, withdrawnAmt, pendingAmt, _ = model.SiteInviteCommissionReversalParts(row, withdrawnLive, thisClaw, cause)
+	} else {
+		releaseAmt, convertedAmt, withdrawnAmt, pendingAmt, _ = model.SiteInviteCommissionRefundParts(row, withdrawnLive, ext.RefundQuota, ext.FaceQuota())
+	}
 	parts := []decimal.Decimal{releaseAmt, convertedAmt, withdrawnAmt, pendingAmt}
 	target := row.ClawedUSD.Add(parts[0]).Add(parts[1]).Add(parts[2]).Add(parts[3])
 	deferred, err := releaseSiteInviteCommissionFreezeTx(tx, &row, releaseAmt)
@@ -173,6 +208,14 @@ func adtySiteInviteCommissionAfterRefundTx(tx *gorm.DB, ext *model.PaymentOrder)
 	}
 	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 		return err
+	}
+	if cause == model.ReferralReversalVerifiedProvider {
+		if _, _, err := applySiteInviteCrossBucketOffsetTx(tx, row.SiteId, row.InviterId, row.InviteeId, offset.Neg()); err != nil {
+			return err
+		}
+		if err := recordProviderReferralReversalTx(tx, &rawRow, authorized, offset, thisClaw); err != nil {
+			return err
+		}
 	}
 	if row.Status == model.AdtySiteCommissionClawedBack {
 		return resolveClosedSiteCommissionShortfallAnomalyTx(tx, row.SiteId, row.Id, 0, "Commission fully clawed back on refund")

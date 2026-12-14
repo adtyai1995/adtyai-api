@@ -440,6 +440,11 @@ func createAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel,
 		if err != nil {
 			var apiErr *epayRSAAPIError
 			if errors.As(err, &apiErr) {
+				// Business errors may change local method configuration. Apply
+				// the same signature/transport boundary as confirmed-unpaid facts.
+				if verifyErr := verifyEpayRSAErrorResponse(channel, apiErr); verifyErr != nil {
+					return nil, verifyErr
+				}
 				// C-P2-01 / C2-P1-01: 非幂等网关在第二次用同一 out_trade_no 调 jump 时可能报订单号重复，
 				// 安全降级为本地签名的 /api/pay/submit 跳转链接；不要提前冻结初次 web 响应的 trade_no，
 				// 避免 submit 重建新网关流水号后导致回调验单失败。
@@ -699,12 +704,12 @@ func QueryAdtyEpayOrder(ctx context.Context, channel *model.AdtyEpayChannel, out
 	return result, nil
 }
 
-// verifyEpayRSAAbsentResponse authenticates an RSA v2 code!=0 "order absent"
-// error before treating it as confirmed unpaid (R9-P1-04). If a signature is
+// verifyEpayRSAErrorResponse authenticates an RSA v2 code!=0 business
+// error before it can change local payment state. If a signature is
 // present, sign_type, platform RSA signature, timestamp, and pid are strictly
 // verified; unsigned error responses are only accepted over authenticated HTTPS
 // (never over plain http:// where a MITM could forge confirmed-unpaid responses).
-func verifyEpayRSAAbsentResponse(channel *model.AdtyEpayChannel, apiErr *epayRSAAPIError) error {
+func verifyEpayRSAErrorResponse(channel *model.AdtyEpayChannel, apiErr *epayRSAAPIError) error {
 	if channel == nil || apiErr == nil {
 		return ErrInvalidEpaySignature
 	}
@@ -752,7 +757,7 @@ func queryAdtyEpayOrderRSA(ctx context.Context, channel *model.AdtyEpayChannel, 
 		var apiErr *epayRSAAPIError
 		if errors.As(err, &apiErr) {
 			if isEpayOrderAbsentMsg(apiErr.Msg) {
-				if authErr := verifyEpayRSAAbsentResponse(channel, apiErr); authErr != nil {
+				if authErr := verifyEpayRSAErrorResponse(channel, apiErr); authErr != nil {
 					return nil, authErr
 				}
 				return nil, errEpayOrderAbsent
@@ -822,7 +827,7 @@ func ProbeAdtyEpayChannel(ctx context.Context, channel *model.AdtyEpayChannel) e
 		if err != nil {
 			var apiErr *epayRSAAPIError
 			if !isMerchantProbe && errors.As(err, &apiErr) && isEpayOrderAbsentMsg(apiErr.Msg) {
-				if authErr := verifyEpayRSAAbsentResponse(channel, apiErr); authErr != nil {
+				if authErr := verifyEpayRSAErrorResponse(channel, apiErr); authErr != nil {
 					return authErr
 				}
 				return nil

@@ -313,6 +313,18 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if _, ok := requestData["channel_source"]; !ok {
+		common.ApiErrorT(c, "Select a valid channel source.")
+		return
+	}
+	if _, ok := requestData["supply_cost_multiplier"]; !ok {
+		common.ApiErrorT(c, "Supply cost multiplier is required.")
+		return
+	}
+	if err := channel.ValidateRoutingConfiguration(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	clearChannelReadOnlyFields(&channel, requestData)
 
 	_, groupProvided := requestData["group"]
@@ -358,6 +370,7 @@ func UpdateChannel(c *gin.Context) {
 		candidate.SupplyCostMultiplier = channel.SupplyCostMultiplier
 	}
 	candidate.Type = effectiveType
+	candidate.ChannelSource = channel.ChannelSource
 	candidate.Key = channel.Key
 	if _, ok := requestData["base_url"]; ok || channel.BaseURL != nil {
 		candidate.BaseURL = channel.BaseURL
@@ -585,6 +598,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
 	changedFields := make([]string, 0)
+	if channel.ChannelSource != originChannel.ChannelSource {
+		changedFields = append(changedFields, "channel_source")
+	}
 	if supplyCostProvided && !equalChannelValue(channel.SupplyCostMultiplier, originChannel.SupplyCostMultiplier) {
 		changedFields = append(changedFields, "supply_cost_multiplier")
 	}

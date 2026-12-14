@@ -58,6 +58,10 @@ var (
 // AdtySiteNames returns display names without exposing the sites' financial or private settings.
 // A missing historical site keeps its ID and an empty name; site 0 is always the main site.
 func AdtySiteNames(siteIDs []int) (map[int]string, error) {
+	return adtySiteNamesTx(model.DB, siteIDs)
+}
+
+func adtySiteNamesTx(tx *gorm.DB, siteIDs []int) (map[int]string, error) {
 	names := map[int]string{0: common.GetSystemName()}
 	ids := make([]int, 0, len(siteIDs))
 	seen := map[int]bool{}
@@ -71,7 +75,7 @@ func AdtySiteNames(siteIDs []int) (map[int]string, error) {
 		return names, nil
 	}
 	var sites []model.AdtySite
-	if err := model.DB.Select("id", "subdomain", "root_domain", "brand").Where("id IN ?", ids).Find(&sites).Error; err != nil {
+	if err := tx.Select("id", "subdomain", "root_domain", "brand").Where("id IN ?", ids).Find(&sites).Error; err != nil {
 		return nil, err
 	}
 	for i := range sites {
@@ -959,7 +963,7 @@ func AdtyPublicReferralInfoForSite(siteID int) AdtyPublicReferralInfo {
 		info.MinWithdrawUSD = formatAdtyPublicDecimal(*site.MarketingPolicy.MinUSD)
 	}
 	if slices.Contains(info.WithdrawMethods, adty_setting.ReferralWithdrawMethodUSDT) {
- info.USDTNetworkFees = site.MarketingPolicy.InviteNetworkFees()
+		info.USDTNetworkFees = site.MarketingPolicy.InviteNetworkFees()
 	}
 	return info
 }

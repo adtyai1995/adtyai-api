@@ -1,10 +1,11 @@
 package model
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"strings"
 )
 
 type ChannelSortOptions struct {
@@ -14,12 +15,12 @@ type ChannelSortOptions struct {
 }
 
 var channelSortColumns = map[string]string{
-	"id":            "id",
-	"name":          "name",
-	"priority":      "priority",
-	"balance":       "balance",
-	"response_time": "response_time",
-	"test_time":     "test_time",
+	"id":                     "id",
+	"name":                   "name",
+	"balance":                "balance",
+	"response_time":          "response_time",
+	"test_time":              "test_time",
+	"supply_cost_multiplier": "supply_cost_multiplier",
 }
 
 func NewChannelSortOptions(sortBy string, sortOrder string, idSort bool) ChannelSortOptions {
@@ -41,26 +42,19 @@ func NewChannelSortOptions(sortBy string, sortOrder string, idSort bool) Channel
 
 func (options ChannelSortOptions) Apply(query *gorm.DB) *gorm.DB {
 	if columnName, ok := channelSortColumns[options.SortBy]; ok {
-		column := clause.Column{Name: columnName}
-		if columnName == "priority" {
-			// Routing treats a missing priority as zero on every database.
-			column = clause.Column{Name: "COALESCE(priority, 0)", Raw: true}
+		if columnName == "supply_cost_multiplier" {
+			// A missing cost is distinct from zero and always sorts last.
+			query = query.Order("supply_cost_multiplier IS NULL ASC")
 		}
-		return query.Order(clause.OrderByColumn{
-			Column: column,
+		query = query.Order(clause.OrderByColumn{
+			Column: clause.Column{Name: columnName},
 			Desc:   options.SortOrder != "asc",
-		}).Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: true})
-	}
-	if options.IDSort {
-		return query.Order(clause.OrderByColumn{
-			Column: clause.Column{Name: "id"},
-			Desc:   true,
 		})
+		if columnName == "id" {
+			return query
+		}
 	}
-	return query.Order(clause.OrderByColumn{
-		Column: clause.Column{Name: "COALESCE(priority, 0)", Raw: true},
-		Desc:   true,
-	}).Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: true})
+	return query.Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: true})
 }
 
 func resolveChannelSortOptions(idSort bool, sortOptions []ChannelSortOptions) ChannelSortOptions {
@@ -132,22 +126,32 @@ func escapeChannelLikePattern(raw string) string {
 	).Replace(raw) + "%"
 }
 
+func ApplyChannelSearch(query *gorm.DB, keyword, model string) *gorm.DB {
+	if keyword != "" {
+		pattern := escapeChannelLikePattern(keyword)
+		query = query.Where(`(id = ? OR name LIKE ? ESCAPE '!' OR base_url LIKE ? ESCAPE '!')`, common.String2Int(keyword), pattern, pattern)
+	}
+	if model != "" {
+		query = query.Where(`models LIKE ? ESCAPE '!'`, escapeChannelLikePattern(model))
+	}
+	return query
+}
+
 func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
 	var channels []*Channel
 	order := resolveChannelSortOptions(idSort, sortOptions)
+	query := ApplyChannelGroupFilter(DB.Model(&Channel{}), group)
+	query = ApplyChannelSearch(query, keyword, model)
+	err := order.Apply(query).Omit("key").Find(&channels).Error
+	return channels, err
+}
 
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-	kwPattern := escapeChannelLikePattern(keyword)
-	modelPattern := escapeChannelLikePattern(model)
-	whereClause := `(id = ? OR name LIKE ? ESCAPE '!' OR base_url LIKE ? ESCAPE '!') AND models LIKE ? ESCAPE '!'`
-	args := []any{common.String2Int(keyword), kwPattern, kwPattern, modelPattern}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	err := order.Apply(baseQuery).Find(&channels).Error
-	if err != nil {
-		return nil, err
-	}
-	return channels, nil
+// LockChannelSources reads only the fields needed to backfill missing sources.
+// Lock in ID order so overlapping batches acquire rows in the same order.
+func LockChannelSources(tx *gorm.DB, ids []int) ([]Channel, error) {
+	var channels []Channel
+	err := lockForUpdate(tx).Select("id", "channel_source").Where("id IN ?", ids).Order("id").Find(&channels).Error
+	return channels, err
 }
 
 // GetChannelById loads a channel directly from the database, bypassing the
@@ -170,47 +174,34 @@ func GetChannelById(id int, selectAll bool) (*Channel, error) {
 	if err != nil {
 		return nil, err
 	}
+	if selectAll {
+		// The starting point of a multi-key action: see SaveMultiKeyManagement.
+		channel.multiKeyBase = newMultiKeyManagementBase(channel.Key, channel.ChannelInfo)
+	}
 	return channel, nil
 }
 
-func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, error) {
+func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int, sortOptions ...ChannelSortOptions) ([]*string, error) {
+	// Page by tag, ordered by its lowest/highest matching value. Use only
+	// allowlisted column names here, never a request value as SQL.
+	order := resolveChannelSortOptions(false, sortOptions)
+	orderExpr := "MAX(id) DESC"
+	if column, ok := channelSortColumns[order.SortBy]; ok {
+		if order.SortOrder == "asc" {
+			orderExpr = "MIN(" + column + ") ASC NULLS LAST, MAX(id) DESC"
+		} else if column != "id" {
+			orderExpr = "MAX(" + column + ") DESC NULLS LAST, MAX(id) DESC"
+		}
+	}
 	var tags []*string
-	err := query.
-		Select("DISTINCT tag").
-		Where("tag is not null AND tag != ''").
-		Order(clause.OrderByColumn{Column: clause.Column{Name: "tag"}}).
-		Offset(offset).
-		Limit(limit).
-		Find(&tags).Error
+	err := query.Where("tag IS NOT NULL AND tag != ''").Group("tag").
+		Order(orderExpr).Offset(offset).Limit(limit).Pluck("tag", &tags).Error
 	return tags, err
 }
 
 func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
-	var tags []*string
-	orderExpr := "MAX(COALESCE(priority, 0)) DESC, MAX(id) DESC"
-	if idSort {
-		orderExpr = "MAX(id) DESC"
-	}
-
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-	kwPattern := escapeChannelLikePattern(keyword)
-	modelPattern := escapeChannelLikePattern(model)
-	whereClause := `(id = ? OR name LIKE ? ESCAPE '!' OR base_url LIKE ? ESCAPE '!') AND models LIKE ? ESCAPE '!'`
-	args := []any{common.String2Int(keyword), kwPattern, kwPattern, modelPattern}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	// Use GROUP BY + aggregate ORDER BY instead of DISTINCT over an ordered
-	// subquery so PostgreSQL 18 preserves the intended tag sort order.
-	err := baseQuery.
-		Select("tag").
-		Where("tag IS NOT NULL AND tag != ''").
-		Group("tag").
-		Order(orderExpr).
-		Pluck("tag", &tags).Error
-	if err != nil {
-		return nil, err
-	}
-	return tags, nil
+	query := ApplyChannelGroupFilter(DB.Model(&Channel{}), group)
+	return GetPaginatedChannelTags(ApplyChannelSearch(query, keyword, model), 0, -1)
 }
 
 func GetChannelsByIds(ids []int) ([]*Channel, error) {

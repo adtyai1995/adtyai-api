@@ -49,6 +49,7 @@ export type AdminSite = {
   effective_cost_factor?: string
   status: SiteStatus
   settle_hold_reason?: string
+  settle_holds?: Record<string, string>
   cost_factor: string | null
   tier_cost_factor: string | null
   tier_month: string
@@ -76,6 +77,11 @@ export type AdminSite = {
   referrer_site_id?: number
   referrer_site_subdomain?: string
   referrer_rate?: string | null
+  referrer_inheritance_basis?: {
+    source: 'tier' | 'global_default'
+    tier_code?: string
+    reason: 'tier_disabled'
+  } | null
   effective_referrer_rate?: string
   effective_referrer_rate_source?: 'site_override' | 'tier' | 'global_default'
   referrer_bound_at?: number
@@ -116,6 +122,7 @@ export type SitesOverview = {
     site_id: number
     subdomain: string
     settle_hold_reason: string
+    settle_holds?: Record<string, string>
   }>
 }
 

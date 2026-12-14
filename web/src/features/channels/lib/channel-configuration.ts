@@ -45,9 +45,9 @@ export type ChannelConfigurationStatus =
 
 export const CONFIGURATION_BLOCKS = {
   modelMapping: { section: 'routing', fields: ['model_mapping'] },
-  routingStrategy: {
+  channelHealth: {
     section: 'routing',
-    fields: ['priority', 'weight', 'test_model', 'auto_ban'],
+    fields: ['test_model', 'auto_ban'],
   },
   overrideRules: {
     section: 'request',
@@ -110,7 +110,7 @@ export const CONFIGURATION_BLOCK_WATCH_FIELDS: Record<
   readonly FieldPath<ChannelFormValues>[]
 > = {
   modelMapping: CONFIGURATION_BLOCKS.modelMapping.fields,
-  routingStrategy: CONFIGURATION_BLOCKS.routingStrategy.fields,
+  channelHealth: CONFIGURATION_BLOCKS.channelHealth.fields,
   overrideRules: CONFIGURATION_BLOCKS.overrideRules.fields,
   requestProcessing: ['type', ...CONFIGURATION_BLOCKS.requestProcessing.fields],
   fieldPassthrough: ['type', ...CONFIGURATION_BLOCKS.fieldPassthrough.fields],
@@ -157,13 +157,8 @@ function isBlockConfigured(
   switch (id) {
     case 'modelMapping':
       return hasConfiguredJson(values.model_mapping)
-    case 'routingStrategy':
-      return Boolean(
-        values.priority ||
-        values.weight ||
-        values.test_model?.trim() ||
-        (values.auto_ban ?? 1) !== 1
-      )
+    case 'channelHealth':
+      return Boolean(values.test_model?.trim() || (values.auto_ban ?? 1) !== 1)
     case 'overrideRules':
       return (
         hasConfiguredJson(values.status_code_mapping) ||

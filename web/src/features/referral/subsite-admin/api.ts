@@ -24,7 +24,12 @@ const BASE = SITE_OWNER_BASE
 
 export type SiteReferralView = {
   revision: number
-  pending_coverage_cap: string | null
+  available_earnings_usd?: string
+  available_margin_usd?: string
+  available_funding_usd?: string
+  reserved_funding_usd?: string
+  funding_status?: 'disabled' | 'ready' | 'paused'
+  funding_pause_reason?: '' | 'insufficient_funding' | 'settlement_hold'
   cancel_window_minutes?: number | null
   observation_days: number | null
   cookie_ttl_days?: number | null
@@ -237,14 +242,17 @@ export async function getOwnerSiteReferral(): Promise<SiteReferralView> {
   return requireServerSuccess(res.data).data
 }
 
-type SiteMarketingField = Exclude<
-  keyof SiteReferralView,
-  | 'rate_configured'
-  | 'enabled'
-  | 'withdraw_methods'
-  | 'withdraw_usdt_networks'
-  | 'usdt_network_fees'
->
+type SiteMarketingField =
+  | 'rate'
+  | 'min_usd'
+  | 'fee_usd'
+  | 'cny_rate'
+  | 'observation_days'
+  | 'cookie_ttl_days'
+  | 'cancel_window_minutes'
+  | 'self_invite_window_days'
+  | 'batch_register_threshold'
+  | 'batch_register_window_hours'
 
 export type SiteMarketingUpdate = Partial<
   Record<SiteMarketingField, string>
@@ -264,6 +272,17 @@ export async function saveOwnerSiteReferral(
     `${BASE}/referral`,
     fields,
     proofToken ? { headers: { 'X-Security-Proof': proofToken } } : undefined
+  )
+  requireServerSuccess(res.data)
+}
+
+export async function resumeOwnerSiteReferral(
+  proofToken: string
+): Promise<void> {
+  const res = await api.put<ApiResponse<{ enabled: boolean }>>(
+    `${BASE}/referral/enabled`,
+    { enabled: true },
+    { headers: { 'X-Security-Proof': proofToken } }
   )
   requireServerSuccess(res.data)
 }

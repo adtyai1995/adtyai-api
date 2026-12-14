@@ -70,6 +70,7 @@ type AdtyEdgeManifestCustomDomain struct {
 
 // AdtyEdgeManifest is the canonical state consumed by mainland edge nodes.
 type AdtyEdgeManifest struct {
+	CertificateEnvironment         string                         `json:"certificate_environment"`
 	Version                        string                         `json:"version"`
 	GeneratedAt                    int64                          `json:"generated_at"`
 	EdgeMainlandEnabled            bool                           `json:"edge_mainland_enabled"`
@@ -338,6 +339,7 @@ type adtyEdgeManifestCustomDigest struct {
 }
 
 type adtyEdgeManifestDigestPayload struct {
+	CertificateEnvironment         string                           `json:"certificate_environment"`
 	EdgeMainlandEnabled            bool                             `json:"edge_mainland_enabled"`
 	PlatformRootDomains            []string                         `json:"platform_root_domains"`
 	PlatformSubdomainsEnforced     bool                             `json:"platform_subdomains_enforced"`
@@ -416,6 +418,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 	slices.Sort(edgeNodeIPs)
 
 	manifest := &AdtyEdgeManifest{
+		CertificateEnvironment:     adtyEdgeACMEEnvironment(cfg),
 		EdgeMainlandEnabled:        cfg.EdgeMainlandEnabled,
 		PlatformRootDomains:        roots,
 		PlatformSubdomainsEnforced: len(roots) > 0,
@@ -755,27 +758,8 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 			}
 		}
 		if len(missingWildcardNames) > 0 {
-			var existingWildcards []model.AdtyEdgeCert
-			if err := model.DB.WithContext(ctx).
-				Select("cert_name").
-				Where("kind = ? AND cert_name IN ? AND environment = ? AND cert_pem <> ? AND key_encrypted <> ?",
-					model.AdtyEdgeCertKindWildcard, missingWildcardNames, env, "", "").
-				Find(&existingWildcards).Error; err != nil {
-				return nil, "", false, err
-			}
-			if len(existingWildcards) > 0 {
-				degradedRoots := make([]string, 0, len(existingWildcards))
-				for _, cert := range existingWildcards {
-					root := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cert.CertName)), "*.")
-					if root != "" && rootSet[root] && !usableWildcardRoots[root] {
-						degradedRoots = append(degradedRoots, root)
-					}
-				}
-				slices.Sort(degradedRoots)
-				degradedRoots = slices.Compact(degradedRoots)
-				if len(degradedRoots) > 0 {
-					manifest.WildcardDegradedRoots = degradedRoots
-				}
+			for _, name := range missingWildcardNames {
+				manifest.WildcardDegradedRoots = append(manifest.WildcardDegradedRoots, strings.TrimPrefix(name, "*."))
 			}
 		}
 	}
@@ -787,6 +771,7 @@ func BuildAdtyEdgeManifestIfModified(ctx context.Context, now time.Time, ifNoneM
 
 	// Build canonical digest payload without decrypting private keys.
 	digestPayload := adtyEdgeManifestDigestPayload{
+		CertificateEnvironment:         manifest.CertificateEnvironment,
 		EdgeMainlandEnabled:            manifest.EdgeMainlandEnabled,
 		PlatformRootDomains:            manifest.PlatformRootDomains,
 		PlatformSubdomainsEnforced:     manifest.PlatformSubdomainsEnforced,

@@ -546,7 +546,25 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	accepted := service.RecordMidjourneyPolicyResponse(c, mjResp, err)
 	if err != nil {
 		if priceData.Quota > 0 && isAmbiguousMidjourneySubmitError(mjResp, err) {
+			// Same as the ordinary submit: the upstream may have accepted this job, so keep the
+			// charge and leave a task row and a consume log to reconcile. Returning here without
+			// them would take the money and leave nothing to look up or refund.
 			upstreamAcceptedBillable = true
+			midjourneyTask.Code = mjResp.Response.Code
+			midjourneyTask.Description = mjResp.Response.Description
+			midjourneyTask.Status, midjourneyTask.Progress = "AMBIGUOUS", "100%"
+			midjourneyTask.FailReason = "ambiguous_upstream_submit"
+			if insertErr := midjourneyTask.Insert(); insertErr != nil {
+				return &dto.MidjourneyResponse{Code: 4, Description: "insert_midjourney_task_failed"}
+			}
+			var settleErr error
+			billingApplied, settleErr = service.SettleMidjourneyTaskBilling(info, midjourneyTask, billingPrepared)
+			if settleErr != nil {
+				common.SysLog(common.LogText("error settling Midjourney quota: %s", settleErr.Error()))
+			}
+			if billingApplied {
+				recordMidjourneyCharge(c, info, midjourneyTask, priceData)
+			}
 		}
 		return &mjResp.Response
 	}

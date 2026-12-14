@@ -34,7 +34,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api } from '@/lib/api'
-import dayjs from '@/lib/dayjs'
+import { formatShanghai } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -171,8 +171,8 @@ export function ServerLogFiles() {
                 <div>
                   <dt className='text-dim text-[12px]'>{t('Date Range')}</dt>
                   <dd className='mt-1 text-xs font-medium tabular-nums'>
-                    {dayjs(serverLogInfo.oldest_time).format('YYYY-MM-DD')} ~{' '}
-                    {dayjs(serverLogInfo.newest_time).format('YYYY-MM-DD')}
+                    {formatShanghai(serverLogInfo.oldest_time, 'YYYY-MM-DD')} ~{' '}
+                    {formatShanghai(serverLogInfo.newest_time, 'YYYY-MM-DD')}
                   </dd>
                 </div>
               )}

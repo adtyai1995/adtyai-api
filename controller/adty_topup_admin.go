@@ -186,6 +186,7 @@ func adtyFactsFromOrphan(orphan *model.PaymentOrphanEvent, method string) (model
 			return facts, err
 		}
 		facts.PaidAmount, facts.PaidCurrency = paid, "CNY"
+		facts.Method = get("type")
 		facts.GatewayTradeId = get("trade_no")
 		facts.TxHash = get("trade_no")
 		paidAt := service.AdtyEpayPaidTime(get("endtime"))
@@ -293,7 +294,7 @@ func CreditPaymentOrphan(c *gin.Context) {
 // ResolvePaymentOrphan records verified external facts and an audited disposition.
 func ResolvePaymentOrphan(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
+	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -302,26 +303,50 @@ func ResolvePaymentOrphan(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// A provider reversal reallocates already-settled money across the original
+	// customer/referral sources. Only an enabled Root may authorize that path;
+	// ordinary finance reviewers can still record a pending review below.
+	body.Status = strings.TrimSpace(body.Status)
+	if body.Status == model.PaymentOrphanStatusRefunded && c.GetInt("role") != common.RoleRootUser {
+		writeAdtyFinanceError(c, model.ErrUserQuotaPermission)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyPaymentOrphanResolveOperation(
 		id, body.Status, body.TradeNo, body.ExternalAmount, body.ExternalCurrency, body.Proof, body.Note, body.DismissalReason,
 	)) == nil {
 		return
 	}
-	review, err := model.ResolvePaymentOrphanReviewForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body)
-	if err != nil {
-		writeAdtyFinanceError(c, err)
-		return
-	}
-	recordManageAudit(c, "adty.payment_orphan.resolve", map[string]any{"id": id, "review_id": review.ID, "status": review.Status})
-	if review != nil {
-		names := loadAdtyUserDisplayMap(review.OperatorID)
-		common.ApiSuccess(c, adtyPaymentOrphanReviewView{
-			PaymentOrphanReview: review,
-			OperatorUsername:    names[review.OperatorID],
+	var review *model.PaymentOrphanReview
+	if body.Status == model.PaymentOrphanStatusRefunded {
+		actor := model.AdtyRefundActor{OperatorID: c.GetInt("id"), Role: c.GetInt("role"), DenyAdminTarget: isAccessTokenRequest(c)}
+		var audit *model.AuditLog
+		review, audit, err = service.ReconcileAdtyPaymentOrphanForActor(id, body, actor, func(link *model.PaymentOrphanReview) model.AuditLog {
+			return prepareManageAudit(c, actor.OperatorID, "adty.payment_orphan.resolve", map[string]any{
+				"id": id, "review_id": link.ID, "status": link.Status, "adjustment_id": link.AdjustmentID,
+			})
 		})
-		return
+		if err != nil {
+			writeAdtyFinanceError(c, err)
+			return
+		}
+		if audit == nil {
+			markIdempotentReplayNoAudit(c)
+		} else {
+			deliverCommittedAudits(c, []model.AuditLog{*audit})
+		}
+	} else {
+		review, err = model.ResolvePaymentOrphanReviewForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body)
+		if err != nil {
+			writeAdtyFinanceError(c, err)
+			return
+		}
+		recordManageAudit(c, "adty.payment_orphan.resolve", map[string]any{"id": id, "review_id": review.ID, "status": review.Status})
 	}
-	common.ApiSuccess(c, review)
+	names := loadAdtyUserDisplayMap(review.OperatorID)
+	common.ApiSuccess(c, adtyPaymentOrphanReviewView{
+		PaymentOrphanReview: review,
+		OperatorUsername:    names[review.OperatorID],
+	})
 }
 
 // ManualCompleteAdtyTopUp 手动补单：管理员在支付商后台核实到账后操作，必须填凭证和备注。
@@ -390,13 +415,28 @@ func ManualCompleteAdtyTopUp(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		if alreadyDone {
-			return nil
-		}
 		if order != nil && len(lockedOrphans) > 0 && (order.SiteId == 0 || c.GetInt("role") == common.RoleRootUser) {
 			orphanIDs := make([]int64, 0, len(lockedOrphans))
 			for _, row := range lockedOrphans {
-				if model.PaymentOrphanAutoClosesOnVerifiedCredit(row) {
+				canClose := model.PaymentOrphanAutoClosesOnVerifiedCredit(row)
+				if !canClose && c.GetInt("role") == common.RoleRootUser &&
+					strings.TrimSpace(row.Error) == model.ErrTopUpStatusInvalid.Error() &&
+					row.EventType == "payment_callback" && row.ReferenceID == order.TradeNo && row.Provider == order.Provider {
+					callback, parseErr := adtyFactsFromOrphan(&row, order.Method)
+					if parseErr == nil && order.Provider == model.PaymentProviderAdtyEpay && callback.Method != order.Method && order.ChannelId > 0 {
+						// The channel row is already locked before the order. Reuse its
+						// unchanged mapping without acquiring another lock out of order.
+						var channel model.AdtyEpayChannel
+						if err := tx.Select("id", "methods", "merchant_id", "gateway_url", "config_version").Where("id = ?", order.ChannelId).Limit(1).Find(&channel).Error; err != nil {
+							return err
+						}
+						if method := channel.MethodByTypeCode(callback.Method); method != nil && model.AdtyEpayOrderMatchesChannelIdentity(order, &channel) {
+							callback.Method = method.Method
+						}
+					}
+					canClose = parseErr == nil && model.AdtyPaymentFactsMatchCreditedOrder(order, callback)
+				}
+				if canClose {
 					orphanIDs = append(orphanIDs, row.ID)
 				}
 			}
@@ -454,6 +494,8 @@ func writeAdtyFinanceError(c *gin.Context, err error) {
 		common.ApiErrorT(c, "The payment provider does not match the order")
 	case errors.Is(err, model.ErrTopUpStatusInvalid):
 		common.ApiErrorT(c, "The order status does not allow this operation")
+	case errors.Is(err, model.ErrAdtyExternalReversalInvalid):
+		common.ApiErrorT(c, "Verify the original payment and record matching reversal evidence before reconciliation")
 	case errors.Is(err, model.ErrAdtyIdempotencyConflict):
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("This request was already used for another operation"))
 	default:

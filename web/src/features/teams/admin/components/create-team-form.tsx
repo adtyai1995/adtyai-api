@@ -38,6 +38,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { createIdempotencyKey } from '@/lib/idempotency'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import type { OwnerCustomer, OwnerPage } from '@/lib/site-types'
 
@@ -192,7 +193,7 @@ export function CreateTeamForm(props: CreateTeamFormProps) {
           }
       const body = JSON.stringify(params)
       if (attempt.current.body !== body) {
-        attempt.current = { body, key: crypto.randomUUID() }
+        attempt.current = { body, key: createIdempotencyKey() }
       }
       if (props.onSubmitTeam) {
         return props.onSubmitTeam(params, attempt.current.key)

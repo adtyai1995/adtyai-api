@@ -44,6 +44,7 @@ import {
 import { FlowNodeFilterControl } from './flow-node-filter'
 
 interface FlowToolbarProps {
+  maskSensitive: boolean
   metric: FlowMetric
   onMetricChange: (metric: FlowMetric) => void
   topNodeLimit: number
@@ -66,6 +67,7 @@ interface FlowToolbarProps {
 }
 
 export function FlowToolbar({
+  maskSensitive,
   metric,
   onMetricChange,
   topNodeLimit,
@@ -185,6 +187,7 @@ export function FlowToolbar({
         </div>
 
         <FlowNodeFilterControl
+          maskSensitive={maskSensitive}
           stages={nodeFilterStages}
           stageLabels={FLOW_STAGE_LABEL_KEYS}
           metricLabel={metricLabel}

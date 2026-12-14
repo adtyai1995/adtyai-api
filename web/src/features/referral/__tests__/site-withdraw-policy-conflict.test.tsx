@@ -229,7 +229,7 @@ it('validates plain fee decimals before requesting verification', async () => {
   }
 })
 
-it('reloads the new site policy on conflict before allowing another edit', async () => {
+it('preserves unrelated subsite drafts and confirms a concurrent fee edit before saving', async () => {
   const initial = {
     revision: 7,
     rate: '0.1',
@@ -237,22 +237,21 @@ it('reloads the new site policy on conflict before allowing another edit', async
     min_usd: '10',
     cny_rate: null,
     observation_days: 7,
-    pending_coverage_cap: null,
     withdraw_methods: ['usdt'],
-    withdraw_usdt_networks: ['TRC20', 'BEP20'],
-    usdt_network_fees: { TRC20: '1', BEP20: '2' },
+    withdraw_usdt_networks: ['TRC20', 'BEP20', 'POLYGON'],
+    usdt_network_fees: { TRC20: '1', BEP20: '2', POLYGON: '1' },
   }
   vi.mocked(getOwnerSiteReferral)
     .mockResolvedValueOnce(initial)
     .mockResolvedValue({
       ...initial,
       revision: 8,
-      withdraw_usdt_networks: ['BEP20'],
-      usdt_network_fees: { TRC20: '1', BEP20: '4' },
+      withdraw_usdt_networks: ['BEP20', 'POLYGON'],
+      usdt_network_fees: { TRC20: '5', BEP20: '4', POLYGON: '1' },
     })
-  vi.mocked(saveOwnerSiteReferral).mockRejectedValue({
-    response: { status: 409 },
-  })
+  vi.mocked(saveOwnerSiteReferral)
+    .mockRejectedValueOnce({ response: { status: 409 } })
+    .mockResolvedValue(undefined)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -261,12 +260,22 @@ it('reloads the new site policy on conflict before allowing another edit', async
       <SiteReferralPanel siteId={12} />
     </QueryClientProvider>
   )
-  const fees = await screen.findAllByRole('spinbutton')
-  const bepFee = fees.find((field) =>
-    (field as HTMLInputElement).id.endsWith('fee-BEP20')
-  ) as HTMLInputElement
+  const bepFee = await screen.findByLabelText<HTMLInputElement>(
+    'BEP20 withdrawal fee (USDT)'
+  )
+  const polygonFee = screen.getByLabelText<HTMLInputElement>(
+    'Polygon withdrawal fee (USDT)'
+  )
+  const commission = screen.getByLabelText<HTMLInputElement>(
+    'Default commission rate (%)'
+  )
   fireEvent.change(bepFee, { target: { value: '3' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  fireEvent.change(polygonFee, { target: { value: '6' } })
+  fireEvent.change(commission, { target: { value: '12' } })
+  const save = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Save Changes',
+  })
+  fireEvent.click(save)
   await waitFor(() =>
     expect(saveOwnerSiteReferral).toHaveBeenCalledWith(
       expect.objectContaining({ expected_revision: 7 }),
@@ -274,13 +283,20 @@ it('reloads the new site policy on conflict before allowing another edit', async
     )
   )
   await waitFor(() => expect(bepFee.value).toBe('4'))
-  fireEvent.change(bepFee, { target: { value: '5' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  expect(polygonFee.value).toBe('6')
+  expect(commission.value).toBe('12')
+  expect(save.disabled).toBe(true)
+  expect(screen.getByRole('alert').textContent).toContain('BEP20')
+  fireEvent.click(screen.getByRole('button', { name: 'Use my fee' }))
+  expect(bepFee.value).toBe('3')
+  fireEvent.click(save)
   await waitFor(() =>
     expect(saveOwnerSiteReferral).toHaveBeenLastCalledWith(
       expect.objectContaining({
         expected_revision: 8,
-        withdraw_usdt_networks: ['BEP20'],
+        rate: '0.12',
+        withdraw_usdt_networks: ['BEP20', 'POLYGON'],
+        usdt_network_fees: { TRC20: '5', BEP20: '3', POLYGON: '6', XLAYER: '' },
       }),
       'site-proof'
     )

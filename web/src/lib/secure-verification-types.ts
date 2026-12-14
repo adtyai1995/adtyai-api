@@ -54,6 +54,7 @@ export type SecurityProofScope =
   | 'adty.gift_fulfillment.review'
   | 'adty.admin.site_margin'
   | 'adty.admin.site_margin_debit'
+  | 'adty.admin.site_debt_repayment'
   | 'adty.admin.partner_lead_approve'
   | 'adty.admin.site_create'
   | 'adty.site_withdrawal.review'
@@ -68,6 +69,7 @@ export type SecurityProofScope =
   | 'adty.admin.voucher.issue'
   | 'adty.admin.site.lifecycle'
   | 'adty.admin.site.adjust'
+  | 'adty.admin.site.remove'
   | 'adty.admin.reseller.settings'
   | 'adty.admin.withdraw.settings'
   | 'adty.admin.bonus_method.write'
@@ -202,6 +204,16 @@ export type VerificationOperation =
         evidence: string
         expected_fingerprint: string
         idempotency_key: string
+      }
+    }
+  | {
+      scope: 'adty.admin.site_debt_repayment'
+      context: {
+        site_id: number
+        proof: string
+        reason: string
+        idempotency_key: string
+        allocations: { offset_id: number; amount_usd: string }[]
       }
     }
   | {
@@ -345,6 +357,11 @@ export type VerificationOperation =
       scope: 'adty.admin.pricing_policy'
       context:
         | {
+            action: 'model_pricing_delete'
+            model_ids: number[]
+            remove_from_channels: boolean
+          }
+        | {
             action:
               | 'model_pricing'
               | 'reset_model_ratio'
@@ -372,6 +389,14 @@ export type VerificationOperation =
       context: {
         site_id: number
         action: 'adjust'
+      }
+    }
+  | {
+      scope: 'adty.admin.site.remove'
+      context: {
+        action: 'domain_disable' | 'notice_clear'
+        target_id: number
+        reason: string
       }
     }
   | {
@@ -409,6 +434,8 @@ export type VerificationOperation =
           | 'hourly_settlement_run'
           | 'close_mail_resolve'
           | 'settlement_resume'
+        hold_code?: string
+        reason?: string
       }
     }
   | {
@@ -457,6 +484,7 @@ export type VerificationOperation =
         | 'adty.admin.site_margin'
         | 'adty.admin.task_billing_resolve'
         | 'adty.admin.site_margin_debit'
+        | 'adty.admin.site_debt_repayment'
         | 'adty.admin.partner_lead_approve'
         | 'adty.admin.site_create'
         | 'adty.site_withdrawal.review'
@@ -469,6 +497,7 @@ export type VerificationOperation =
         | 'adty.admin.data_retention'
         | 'adty.admin.pricing_policy'
         | 'adty.admin.site.adjust'
+        | 'adty.admin.site.remove'
         | 'adty.admin.voucher.issue'
         | 'adty.admin.site.lifecycle'
         | 'adty.admin.reseller.settings'

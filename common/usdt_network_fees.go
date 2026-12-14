@@ -52,6 +52,19 @@ func (fees USDTNetworkFees) Normalize() (USDTNetworkFees, error) {
 	return out, nil
 }
 
+// ValidateChanges preserves readable legacy eight-decimal schedules while
+// requiring newly introduced or changed fees to use the payout precision.
+// Both schedules must already have passed Normalize.
+func (fees USDTNetworkFees) ValidateChanges(current USDTNetworkFees) error {
+	for network := range fees {
+		fee := fees.Fee(network)
+		if !fee.Equal(current.Fee(network)) && !fee.Equal(fee.Truncate(6)) {
+			return errors.New("USDT network fee can have at most 6 decimal places")
+		}
+	}
+	return nil
+}
+
 // Fee reads a validated fee schedule. An omitted chain has a zero fee.
 func (fees USDTNetworkFees) Fee(network string) decimal.Decimal {
 	raw := fees[network]

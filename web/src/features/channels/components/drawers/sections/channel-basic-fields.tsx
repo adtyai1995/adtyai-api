@@ -29,9 +29,20 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 
-import { FIELD_DESCRIPTIONS, FIELD_PLACEHOLDERS } from '../../../constants'
+import {
+  CHANNEL_SOURCE_OPTIONS,
+  FIELD_DESCRIPTIONS,
+  FIELD_PLACEHOLDERS,
+} from '../../../constants'
 import type { ChannelFormValues } from '../../../lib'
 import { ChannelBasicSection } from './channel-basic-section'
 
@@ -49,6 +60,72 @@ export function ChannelBasicFields(props: ChannelBasicFieldsProps) {
     <div className='scroll-mt-4'>
       <ChannelBasicSection>
         <div className='grid gap-4'>
+          <FormField
+            control={props.control}
+            name='channel_source'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel required>{t('Channel source')}</FormLabel>
+                <Select
+                  items={CHANNEL_SOURCE_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: t(option.label),
+                  }))}
+                  value={field.value ?? null}
+                  onValueChange={field.onChange}
+                >
+                  <FormControl>
+                    <SelectTrigger>
+                      <SelectValue placeholder={t('Select channel source')} />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    {CHANNEL_SOURCE_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {t(option.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FormDescription>
+                  {t(
+                    'Official and self-managed channels are routed before upstream relays. Within each source, lower multipliers are tried first.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={props.control}
+            name='supply_cost_multiplier'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel required>{t('Supply cost multiplier')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    inputMode='decimal'
+                    min={0}
+                    step={0.001}
+                    value={field.value ?? ''}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      field.onChange(value === '' ? undefined : Number(value))
+                    }}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Enter the manually verified supply cost multiplier. This value is required for every channel and has no automatic default.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
           <FormField
             control={props.control}
             name='name'

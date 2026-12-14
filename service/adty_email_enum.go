@@ -32,6 +32,7 @@ const (
 	AdtySystemEmailStatusSending = "sending"
 	AdtySystemEmailStatusSent    = "sent"
 	AdtySystemEmailStatusFailed  = "failed"
+	AdtySystemEmailStatusReview  = "review"
 	AdtySystemEmailStatusExpired = "expired"
 	AdtySystemEmailStatusDead    = "dead"
 
@@ -420,8 +421,8 @@ func enqueueAdtySystemEmailOnDB(db *gorm.DB, req AdtySystemEmailRequest) (*AdtyS
 }
 
 // DeliverAdtySystemEmail enqueues a system email and immediately attempts one
-// delivery. Delivery errors are recorded on the outbox row as retryable (failed)
-// so callers can preserve committed business state while keeping a retry trail.
+// delivery. Confirmed delivery failures remain retryable; unknown SMTP outcomes
+// require review so an accepted message is not sent again automatically.
 func DeliverAdtySystemEmail(req AdtySystemEmailRequest) (*AdtySystemEmailDelivery, error) {
 	row, err := enqueueAdtySystemEmailOnDB(model.DB, req)
 	if err != nil {
@@ -567,7 +568,10 @@ func deliverAdtySystemEmailRow(db *gorm.DB, row *AdtySystemEmailDelivery, now ti
 	common.SysError(common.LogText("send email to %s failed: %s", row.Recipient, sendErr.Error()))
 	row.LastError = sendErr.Error()
 	row.NextRetryAt = now.Add(time.Duration(attempts) * time.Minute).Unix()
-	if attempts >= AdtySystemEmailMaxAttempts || errors.Is(sendErr, ErrAdtySiteMailNotConfigured) {
+	if errors.Is(sendErr, common.ErrSMTPDeliveryUnknown) {
+		row.Status = AdtySystemEmailStatusReview
+		row.NextRetryAt = 0
+	} else if attempts >= AdtySystemEmailMaxAttempts || errors.Is(sendErr, ErrAdtySiteMailNotConfigured) {
 		row.Status = AdtySystemEmailStatusDead
 		row.BodyCipher = ""
 	} else {

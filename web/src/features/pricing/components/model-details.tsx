@@ -46,7 +46,12 @@ import {
 } from '../hooks/use-pricing-data'
 import { getTaskPricingDisplayTiers } from '../lib/task-matrix-display'
 import { hasSimpleTaskPricing } from '../lib/task-price-display'
-import type { PricingModel, PricingUsableGroupValue, TokenUnit } from '../types'
+import type {
+  PriceScopeControl,
+  PricingModel,
+  PricingUsableGroupValue,
+  TokenUnit,
+} from '../types'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelDetailsApi } from './model-details-api'
 import { BasePriceSection } from './model-details/base-price-section'
@@ -56,6 +61,7 @@ import {
   ModelHeader,
   SectionTitle,
 } from './model-details/model-details-header'
+import { PriceScopeSelector } from './price-scope-selector'
 
 const MODEL_DETAILS_SKELETON_KEYS = ['first', 'second', 'third', 'fourth']
 
@@ -72,6 +78,7 @@ const TAB_META: Record<
 
 interface ModelDetailsContentProps {
   model: PricingModel
+  priceScope: PriceScopeControl
   groupRatio: Record<string, number>
   usableGroup: Record<string, PricingUsableGroupValue>
   endpointMap: Record<string, { path?: string; method?: string }>
@@ -127,7 +134,10 @@ function ModelDetailsContent(props: ModelDetailsContentProps) {
 
         <TabsContent value='overview' className='space-y-6 outline-none'>
           <section className='bg-card space-y-6 rounded-[14px] border p-5'>
-            <SectionTitle>{t('Pricing')}</SectionTitle>
+            <div className='flex flex-wrap items-baseline justify-between gap-x-3'>
+              <SectionTitle>{t('Pricing')}</SectionTitle>
+              <PriceScopeSelector {...props.priceScope} />
+            </div>
             {!isSubsite && showBasePrices && (
               <BasePriceSection
                 model={props.model}
@@ -214,6 +224,7 @@ export function ModelDetails() {
 
   const {
     models,
+    priceScope,
     groupRatio,
     usableGroup,
     endpointMap,
@@ -316,6 +327,7 @@ export function ModelDetails() {
 
         <ModelDetailsContent
           model={model}
+          priceScope={priceScope}
           groupRatio={groupRatio || {}}
           usableGroup={usableGroup || {}}
           priceRate={priceRate ?? 1}

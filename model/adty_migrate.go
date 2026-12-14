@@ -50,24 +50,27 @@ func MigrateAdtyTablesOn(db *gorm.DB) error {
 }
 
 func migrateAdtyTablesOn(db *gorm.DB, coreTablesMigrated bool) error {
+	if err := preparePGManagedModelColumns(db, primaryManagedIndexModels()...); err != nil {
+		return err
+	}
 	if !coreTablesMigrated {
-		if err := db.AutoMigrate(&Option{}, &AuditIntent{}, &SystemTask{}); err != nil {
+		if err := migrateManagedModels(db, &Option{}, &AuditIntent{}, &SystemTask{}); err != nil {
 			return err
 		}
 	}
 	if err := seedAdtyPaymentScenesOn(db); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyGroup{}, &PaymentOrphanEvent{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyUserFingerprint{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyAnomalyDisposition{}); err != nil {
+	if err := migrateManagedModels(db, &AdtyGroup{}, &PaymentOrphanEvent{}, &AdtyBalanceLedger{}, &AdtyFinancialAdjustment{}, &BillingOperation{}, &AdtySiteEarningEvent{}, &AdtyEpayChannel{}, &AdtyUserFingerprint{}, &AdtyFundBatch{}, &AdtyFundAllocation{}, &AdtyGiftFulfillment{}, &AdtyManualRefund{}, &AdtyAnomalyDisposition{}); err != nil {
 		return err
 	}
-	if err := db.AutoMigrate(&AdtyUserInboxState{}, &AdtyNotificationPublication{}, &AdtyVoucher{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamInvite{}, &AdtyTodoItem{}, &AdtyOutboxDelivery{}); err != nil {
+	if err := migrateManagedModels(db, &AdtyUserInboxState{}, &AdtyNotificationPublication{}, &AdtyVoucher{}, &AdtyTeam{}, &AdtyTeamMember{}, &AdtyTeamPriceRule{}, &AdtyTeamInvite{}, &AdtyTodoItem{}, &AdtyOutboxDelivery{}); err != nil {
 		return err
 	}
 	voucherIndexErr := EnsureAdtyVoucherTradeNoUniqueIndex(db)
 	teamMemberIndexErr := EnsureActiveTeamMembershipUniqueIndex(db)
 	installAdtyUniqueConstraintWriteGates(db, voucherIndexErr, teamMemberIndexErr)
-	if err := db.AutoMigrate(&AdtyTelegramBinding{}, &AdtyTicket{}, &AdtyTicketMessage{}, &AdtyTicketImage{}, &AdtyTranslationHead{}); err != nil {
+	if err := migrateManagedModels(db, &AdtyTelegramBinding{}, &AdtyTicket{}, &AdtyTicketMessage{}, &AdtyTicketImage{}, &AdtyTranslationHead{}); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
 	if err := migrateAdtyReferralTablesOn(db); err != nil {
@@ -76,8 +79,26 @@ func migrateAdtyTablesOn(db *gorm.DB, coreTablesMigrated bool) error {
 	if err := migrateAdtySiteTablesOnWithPreMigrated(db, true); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
 	}
+	if err := migrateAdtyPartnerInheritanceBasis(db); err != nil {
+		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
+	}
+	// Two-factor seeds are refused unless sealed, so seal the ones that predate
+	// sealing before anything can read them. Stops startup when the encryption
+	// key is missing and such seeds exist: those users could not sign in anyway.
+	if _, err := SealLegacyTwoFASecrets(db); err != nil {
+		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
+	}
+	// Credentials saved by an older release are still plaintext rows. Without the encryption key
+	// nothing can be sealed, but the running service already treats such rows as unreadable and
+	// does not use them, so this does not stop startup: it is logged, and the next start retries.
+	if _, err := SealLegacyOptionSecrets(db); err != nil {
+		common.SysError(common.LogText("could not seal stored credentials in the database; check CRYPTO_SECRET: %s", err.Error()))
+	}
 	if err := backfillTeamReferralCutoffs(db, time.Now().Unix()); err != nil {
 		return errors.Join(voucherIndexErr, teamMemberIndexErr, err)
+	}
+	if db.Dialector.Name() == "postgres" {
+		return errors.Join(voucherIndexErr, teamMemberIndexErr)
 	}
 	return errors.Join(voucherIndexErr, teamMemberIndexErr, EnsureAdtyHotPathIndexes(db), EnsureAdtyPartnerAndWithdrawalExprIndexes(db))
 }
@@ -86,6 +107,32 @@ const (
 	adtyUniqueConstraintCreateGateCallback = "adty:unique_constraint_write_gate_create"
 	adtyUniqueConstraintUpdateGateCallback = "adty:unique_constraint_write_gate_update"
 )
+
+func migrateAdtyPartnerInheritanceBasis(db *gorm.DB) error {
+	const key = AdtyStoreOptionPrefix + "migration.partner_inheritance_basis"
+	return db.Transaction(func(tx *gorm.DB) error {
+		_, done, err := LockOptionStoreRow(tx, key)
+		if err != nil || done {
+			return err
+		}
+		// The previously deployed resolver excluded disabled tiers. Only
+		// relationships still assigned to such a tier have a provable
+		// prior effective source. The one-time marker prevents a later,
+		// explicit return to current-tier inheritance from being overwritten.
+		basis := AdtyJSONObject[AdtyPartnerInheritanceBasis]{Data: &AdtyPartnerInheritanceBasis{
+			Source: AdtyPartnerRateSourceGlobal,
+			Reason: AdtyPartnerInheritanceTierDisabled,
+		}}
+		disabled := tx.Model(&AdtySiteTier{}).Select("code").Where("enabled = ?", false)
+		if err := tx.Model(&AdtySite{}).
+			Where("referrer_site_id > 0 AND referrer_rate IS NULL AND referrer_inheritance_basis IS NULL").
+			Where("tier_code IN (?)", disabled).
+			UpdateColumn("referrer_inheritance_basis", basis).Error; err != nil {
+			return err
+		}
+		return WriteOptionStoreJSON(tx, key, true)
+	})
+}
 
 func installAdtyUniqueConstraintWriteGates(db *gorm.DB, voucherErr, teamMemberErr error) {
 	if db == nil {
@@ -123,18 +170,30 @@ func installAdtyUniqueConstraintWriteGates(db *gorm.DB, voucherErr, teamMemberEr
 }
 
 func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
+	if err := migrateAdtyEdgeCertEnvironment(db); err != nil {
+		return err
+	}
 	// AutoMigrate creates the new owner-aware unique index before we remove
 	// the old constraint. A failed migration therefore never loses uniqueness.
-	if err := db.AutoMigrate(AdtySiteTables()...); err != nil {
+	if err := migrateManagedModels(db, AdtySiteTables()...); err != nil {
 		return err
 	}
 	if err := migrateSiteInviteNetworkFees(db); err != nil {
+		return err
+	}
+	if err := MigrateAdtySettlementHolds(db); err != nil {
 		return err
 	}
 	if err := db.Model(&AdtySiteStaff{}).Where("role = ?", "manager").Update("role", "finance").Error; err != nil {
 		return err
 	}
 	if err := EnsureAdtySitePriceUniqueIndex(db); err != nil {
+		return err
+	}
+	if err := BackfillAdtySitePriceScopes(db); err != nil {
+		return err
+	}
+	if err := retireLegacyAdtyGroupPrices(db); err != nil {
 		return err
 	}
 	if db.Migrator().HasIndex(&AdtySiteEarningDaily{}, "idx_site_earning") {
@@ -144,12 +203,15 @@ func migrateAdtySiteTablesOnWithPreMigrated(db *gorm.DB, _ bool) error {
 }
 
 func migrateAdtyReferralTablesOn(db *gorm.DB) error {
-	return db.AutoMigrate(ReferralTables()...)
+	return migrateManagedModels(db, ReferralTables()...)
 }
 
 // SeedAdtyGroups 只在表里还没有任何行（含已软删除）时插入，要在设置载入之后调用。
 // 已有名字不覆盖，设置里后加的键也不补。
 func SeedAdtyGroups() error {
+	if err := migrateRetiredAdtyGroupOptions(); err != nil {
+		return err
+	}
 	var count int64
 	if err := DB.Unscoped().Model(&AdtyGroup{}).Count(&count).Error; err != nil {
 		return err
@@ -173,34 +235,6 @@ func SeedAdtyGroups() error {
 		})
 	}
 	return DB.Create(&rows).Error
-}
-
-// ClearAdtyPlaceholderGroupRatio 去掉上游默认 GroupGroupRatio 里的 edit_this。
-// 它不是分组，留着的话分组校验上线后这个配置一保存就会被拒。
-func ClearAdtyPlaceholderGroupRatio() error {
-	nested := map[string]map[string]float64{}
-	if err := adtyUnmarshalObject(ratio_setting.GroupGroupRatio2JSONString(), &nested); err != nil {
-		return err
-	}
-	changed := false
-	for outer, inner := range nested {
-		if _, ok := inner["edit_this"]; !ok {
-			continue
-		}
-		delete(inner, "edit_this")
-		changed = true
-		if len(inner) == 0 {
-			delete(nested, outer)
-		}
-	}
-	if !changed {
-		return nil
-	}
-	raw, err := common.Marshal(nested)
-	if err != nil {
-		return err
-	}
-	return UpdateOption("GroupGroupRatio", string(raw))
 }
 
 func adtyUnmarshalObject(raw string, dest any) error {
@@ -232,23 +266,6 @@ func adtyGroupSeedSources() (map[string]string, error) {
 		desc = strings.TrimSpace(desc)
 		if desc != "" {
 			groups[id] = desc
-		}
-	}
-	topup := map[string]float64{}
-	if err := adtyUnmarshalObject(common.TopupGroupRatio2JSONString(), &topup); err != nil {
-		return nil, err
-	}
-	for id := range topup {
-		add(id)
-	}
-	nested := map[string]map[string]float64{}
-	if err := adtyUnmarshalObject(ratio_setting.GroupGroupRatio2JSONString(), &nested); err != nil {
-		return nil, err
-	}
-	for outer, inner := range nested {
-		add(outer)
-		for id := range inner {
-			add(id)
 		}
 	}
 	special := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup

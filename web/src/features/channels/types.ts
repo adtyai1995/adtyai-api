@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { ChannelSourceFilter } from './constants'
+
 // ============================================================================
 // Channel Schema & Types
 // ============================================================================
@@ -40,12 +42,12 @@ const channelSchema = z.object({
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
   name: z.string(),
-  weight: z.number().nullish(),
   created_time: z.number(),
   test_time: z.number(),
   response_time: z.number(), // in milliseconds
   base_url: z.string().nullish(),
   other: z.string().default(''),
+  channel_source: z.enum(['official_pool', 'upstream_relay', '']).nullish(),
   supply_cost_multiplier: z.number().nonnegative().nullish(),
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
@@ -54,7 +56,6 @@ const channelSchema = z.object({
   used_quota: z.number().default(0),
   model_mapping: z.string().nullish(),
   status_code_mapping: z.string().nullish(),
-  priority: z.number().nullish(),
   auto_ban: z.number().nullish(),
   other_info: z.string().default(''),
   tag: z.string().nullish(),
@@ -236,8 +237,8 @@ export interface MultiKeyStatusResponse {
 export type ChannelSortBy =
   | 'id'
   | 'name'
-  | 'priority'
   | 'balance'
+  | 'supply_cost_multiplier'
   | 'response_time'
   | 'test_time'
 
@@ -249,24 +250,15 @@ export interface GetChannelsParams {
   status?: string // 'enabled', 'disabled', or empty for all
   type?: number
   group?: string
-  id_sort?: boolean
+  channel_source?: ChannelSourceFilter
   tag_mode?: boolean
   sort_by?: ChannelSortBy
   sort_order?: ChannelSortOrder
 }
 
-export interface SearchChannelsParams {
+export interface SearchChannelsParams extends GetChannelsParams {
   keyword?: string
-  group?: string
   model?: string
-  status?: string
-  type?: number
-  id_sort?: boolean
-  tag_mode?: boolean
-  sort_by?: ChannelSortBy
-  sort_order?: ChannelSortOrder
-  p?: number
-  page_size?: number
 }
 
 export interface CopyChannelParams {
@@ -302,8 +294,6 @@ export interface BatchSetTagParams {
 export interface TagOperationParams {
   tag: string
   new_tag?: string
-  priority?: number
-  weight?: number
   model_mapping?: string
   models?: string
   groups?: string

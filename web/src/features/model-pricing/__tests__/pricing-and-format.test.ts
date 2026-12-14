@@ -104,8 +104,9 @@ describe('pricing numeric formatting and recharge math (S10-P2-07)', () => {
     expect(formatPricingNumber('')).toBe('')
   })
 
-  test('applyRechargeRate guards against zero, negative, or non-finite exchange rates', () => {
-    expect(applyRechargeRate(10, true, 4, 8)).toBe(5)
+  test('retired recharge conversion preserves standard USD prices for every legacy rate', () => {
+    // B34: the approved standard-price-only policy retires recharge conversion.
+    expect(applyRechargeRate(10, true, 4, 8)).toBe(10)
     expect(applyRechargeRate(10, false, 4, 8)).toBe(10)
     expect(applyRechargeRate(10, true, 4, 0)).toBe(10)
     expect(applyRechargeRate(10, true, 4, -7)).toBe(10)

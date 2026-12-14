@@ -63,19 +63,13 @@ function timeComparison(node: ExpressionNode): TimeComparison | null {
   ) {
     return null
   }
-  let timezone: string
-  if (node.left.args.length === 0) {
-    timezone = DEFAULT_BILLING_TIMEZONE
-  } else {
-    const arg = node.left.args[0]
-    if (arg.kind !== 'literal' || typeof arg.value !== 'string') {
-      return null
-    }
-    timezone = arg.value.trim() || DEFAULT_BILLING_TIMEZONE
+  const arg = node.left.args[0]
+  if (arg && (arg.kind !== 'literal' || typeof arg.value !== 'string')) {
+    return null
   }
   return {
     name: node.left.name as TimeFunction,
-    timezone,
+    timezone: DEFAULT_BILLING_TIMEZONE,
     operator: node.operator,
     value: node.right.value,
   }

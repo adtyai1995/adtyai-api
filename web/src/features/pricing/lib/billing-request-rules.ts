@@ -62,11 +62,25 @@ function parseBillingStringLiteral(raw: string): string | null {
   }
 }
 
-function parseExprLiteral(raw: string): string | null {
+type ParsedExprLiteral = {
+  value: string
+  literalType: 'string' | 'number' | 'boolean'
+}
+
+type TypedParamHeaderCondition = ParamHeaderCondition & {
+  literalType?: ParsedExprLiteral['literalType']
+}
+
+function parseExprLiteral(raw: string): ParsedExprLiteral | null {
   const text = raw.trim()
-  if (text === 'true' || text === 'false') return text
-  if (NUMERIC_LITERAL_REGEX.test(text)) return text
-  return parseBillingStringLiteral(text)
+  if (text === 'true' || text === 'false') {
+    return { value: text, literalType: 'boolean' }
+  }
+  if (NUMERIC_LITERAL_REGEX.test(text)) {
+    return { value: text, literalType: 'number' }
+  }
+  const value = parseBillingStringLiteral(text)
+  return value === null ? null : { value, literalType: 'string' }
 }
 
 // Time function value domains. Values outside these ranges are invalid for
@@ -205,8 +219,9 @@ function tryParseRequestCondition(expr: string): RequestCondition | null {
       source: m[1] as 'param' | 'header',
       path: m[2],
       mode: MATCH_EQ,
-      value: String(parsedValue),
-    }
+      value: parsedValue.value,
+      literalType: parsedValue.literalType,
+    } as RequestCondition
   }
 
   return null
@@ -471,21 +486,30 @@ function normalizeCondition(
   }
 
   const phCond = cond as Partial<ParamHeaderCondition> | null | undefined
+  const literalType = (cond as TypedParamHeaderCondition | null | undefined)
+    ?.literalType
   const options = getRequestRuleMatchOptions(source)
   const mode = options.some((item) => item.value === phCond?.mode)
     ? (phCond?.mode as string)
     : MATCH_EQ
-  return {
+  const normalized: TypedParamHeaderCondition = {
     source,
     path: phCond?.path || '',
     mode,
     value: phCond?.value == null ? '' : String(phCond.value),
+    ...(literalType ? { literalType } : {}),
   }
+  return normalized
 }
 
-function buildExprLiteral(mode: string, value: string): string {
+function buildExprLiteral(
+  mode: string,
+  value: string,
+  literalType?: ParsedExprLiteral['literalType']
+): string {
   const text = String(value || '').trim()
   if (mode === MATCH_CONTAINS) return JSON.stringify(text)
+  if (literalType === 'string') return JSON.stringify(text)
   if (text === 'true' || text === 'false') return text
   if (NUMERIC_LITERAL_REGEX.test(text)) return text
   return JSON.stringify(text)
@@ -527,6 +551,7 @@ function buildRequestConditionExpr(cond: RequestCondition): string {
   const normalized = normalizeCondition(cond) as ParamHeaderCondition
   const path = normalized.path.trim()
   if (!path) return ''
+  if (normalized.mode !== MATCH_EXISTS && !normalized.value.trim()) return ''
 
   const sourceExpr =
     normalized.source === 'header'
@@ -553,22 +578,36 @@ function buildRequestConditionExpr(cond: RequestCondition): string {
         [MATCH_LTE]: '<=',
       }
       const numText = String(normalized.value).trim()
-      if (!NUMERIC_LITERAL_REGEX.test(numText)) return ''
+      if (
+        !NUMERIC_LITERAL_REGEX.test(numText) ||
+        !Number.isFinite(Number(numText))
+      ) {
+        return ''
+      }
       return `${sourceExpr} != nil && ${sourceExpr} ${opMap[normalized.mode]} ${numText}`
     }
     case MATCH_EQ:
     default:
-      return `${sourceExpr} == ${buildExprLiteral(normalized.mode, normalized.value)}`
+      return `${sourceExpr} == ${buildExprLiteral(
+        normalized.mode,
+        normalized.value,
+        (normalized as TypedParamHeaderCondition).literalType
+      )}`
   }
 }
 
-function buildRuleGroupFactor(group: RequestRuleGroup): string {
+function buildRuleGroupFactor(group: RequestRuleGroup): string | null {
   const multiplier = (group.multiplier || '').trim()
-  if (!NUMERIC_LITERAL_REGEX.test(multiplier)) return ''
-  const condExprs = (group.conditions || [])
-    .map(buildRequestConditionExpr)
-    .filter(Boolean)
-  if (condExprs.length === 0) return ''
+  const value = Number(multiplier)
+  if (
+    !NUMERIC_LITERAL_REGEX.test(multiplier) ||
+    !Number.isFinite(value) ||
+    value < 0
+  ) {
+    return null
+  }
+  const condExprs = group.conditions.map(buildRequestConditionExpr)
+  if (condExprs.length === 0 || condExprs.some((expr) => !expr)) return null
 
   const combined =
     condExprs.length === 1
@@ -577,6 +616,14 @@ function buildRuleGroupFactor(group: RequestRuleGroup): string {
   return `(${combined} ? ${multiplier} : 1)`
 }
 
-export function buildRequestRuleExpr(groups: RequestRuleGroup[]): string {
-  return (groups || []).map(buildRuleGroupFactor).filter(Boolean).join(' * ')
+export function buildRequestRuleExpr(
+  groups: RequestRuleGroup[]
+): string | null {
+  const factors: string[] = []
+  for (const group of groups) {
+    const factor = buildRuleGroupFactor(group)
+    if (factor === null) return null
+    factors.push(factor)
+  }
+  return factors.join(' * ')
 }

@@ -180,7 +180,7 @@ export function MarketplacePanel() {
                 key={`${source.index_url}|${source.name}`}
                 value={source.index_url}
               >
-                {t(source.name)}
+                {source.name}
               </ToggleGroupItem>
             ))}
           </ToggleGroup>

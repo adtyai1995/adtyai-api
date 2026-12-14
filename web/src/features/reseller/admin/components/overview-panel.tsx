@@ -98,7 +98,13 @@ export function OverviewPanel() {
               header: t('Reason'),
               cell: (hold) => (
                 <span className='text-dim text-[13px]'>
-                  {hold.settle_hold_reason}
+                  {Object.values(
+                    hold.settle_holds ?? { legacy: hold.settle_hold_reason }
+                  ).map((detail) => (
+                    <span key={detail} className='block'>
+                      {detail}
+                    </span>
+                  ))}
                 </span>
               ),
             },

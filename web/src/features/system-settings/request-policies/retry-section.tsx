@@ -37,14 +37,22 @@ export function RetrySection() {
   const { t } = useTranslation()
   const form = useFormContext<RoutingPolicyFormValues>()
   return (
-    <SettingsCard title={t('Retry budget')} className='shadow-none'>
+    <SettingsCard
+      title={t('Retry Settings')}
+      description={t(
+        'Synchronous requests retry for up to 3 rounds. Each round tries eligible channels in source and cost order.'
+      )}
+      className='shadow-none'
+    >
       <div className='space-y-4'>
         <FormField
           control={form.control}
           name='RetryTimes'
           render={({ field }) => (
             <FormItem>
-              <FormLabel>{t('Maximum retries')}</FormLabel>
+              <FormLabel>
+                {t('Maximum retries for asynchronous task submissions')}
+              </FormLabel>
               <FormControl>
                 <Input
                   type='number'
@@ -56,28 +64,8 @@ export function RetrySection() {
                 />
               </FormControl>
               <FormDescription>
-                {t('Excludes the first attempt. Counted per group.')}
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-        <FormField
-          control={form.control}
-          name='AutomaticRetryStatusCodes'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Auto-retry status codes')}</FormLabel>
-              <FormControl>
-                <Input
-                  {...field}
-                  className='max-w-md'
-                  placeholder={t('e.g. 401, 403, 429, 500-599')}
-                />
-              </FormControl>
-              <FormDescription>
                 {t(
-                  '2xx is always excluded. 504 and 524 allow up to 2 channel switches per request.'
+                  'Excludes the first submission. Each channel is tried at most once. Tasks are not resubmitted if the upstream may have accepted them.'
                 )}
               </FormDescription>
               <FormMessage />

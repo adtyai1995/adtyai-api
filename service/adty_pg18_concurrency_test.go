@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,12 +18,101 @@ import (
 	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pquerna/otp/totp"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func TestAuthPG18ProofWaitingForUserKeepsFlowAvailableToDeletion(t *testing.T) {
+	for _, kind := range []string{"security_proof", "email_binding"} {
+		t.Run(kind, func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			require.NoError(t, db.AutoMigrate(&model.UserSession{}, &model.AuthFlow{}, &model.TwoFA{}))
+			var version int
+			require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+			require.GreaterOrEqual(t, version, 180000)
+			require.Less(t, version, 190000)
+			t.Logf("PostgreSQL server_version_num=%d", version)
+			oldSecret, oldPasswordLogin := common.SessionSecret, common.PasswordLoginEnabled
+			common.SessionSecret, common.PasswordLoginEnabled = "fix4-synthetic-proof-signing", true
+			t.Cleanup(func() { common.SessionSecret, common.PasswordLoginEnabled = oldSecret, oldPasswordLogin })
+			user := model.User{Username: "proof_lock_user", Password: "synthetic-hash", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, db.Create(&user).Error)
+			identity := AuthIdentity{UserID: user.Id, SessionID: "fix4-proof-lock-session", UserAuthVersion: 1, SessionVersion: 1}
+			require.NoError(t, db.Create(&model.UserSession{SID: identity.SessionID, UserID: user.Id, Version: 1, UserAuthVersion: 1, Status: model.UserSessionStatusActive, RefreshHash: "synthetic-refresh-hash", LoginMethod: "password", ExpiresAt: time.Now().Add(time.Hour).Unix()}).Error)
+			var flow model.AuthFlow
+			var consume func() error
+			var replayErr error
+			if kind == "security_proof" {
+				operation := VerificationOperation{Scope: VerificationScopeAccountDelete}
+				binding, err := BindVerificationOperation(operation)
+				require.NoError(t, err)
+				proof, _, err := IssueSecurityProof(identity, VerificationMethodPassword, binding)
+				require.NoError(t, err)
+				require.NoError(t, db.Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).First(&flow).Error)
+				consume = func() error {
+					_, err := ConsumeOperationProof(proof, identity, operation)
+					return err
+				}
+				replayErr = ErrProofConsumed
+			} else {
+				codeHash, err := common.Password2Hash("123456")
+				require.NoError(t, err)
+				token, created, err := model.CreateEmailBinding(identity, model.EmailBindingState{
+					Authorization: &model.AuthFlowAuthorization{AuthSessionIdentity: identity, ProofID: 1, Scope: "account.binding.bind", ContextHash: "synthetic-binding-context"},
+					Email:         "proof-lock@example.com", NewCodeHash: codeHash,
+				})
+				require.NoError(t, err)
+				flow = *created
+				consume = func() error {
+					_, err := model.CompleteEmailBinding(identity, token, "proof-lock@example.com", "123456", "")
+					return err
+				}
+				replayErr = model.ErrAuthFlowConsumed
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			holder := db.WithContext(ctx).Begin()
+			require.NoError(t, holder.Error)
+			defer holder.Rollback()
+			var holderPID int
+			require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error)
+			var locked model.User
+			require.NoError(t, model.AdtyLockForUpdate(holder).First(&locked, user.Id).Error)
+			result := make(chan error, 1)
+			go func() {
+				result <- consume()
+			}()
+			var observationErr error
+			waiting := assert.Eventually(t, func() bool {
+				var blocked bool
+				observationErr = db.WithContext(ctx).Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))", holderPID).Scan(&blocked).Error
+				return observationErr == nil && blocked
+			}, 5*time.Second, 10*time.Millisecond, "the real proof transaction must reach the held account row")
+			if waiting {
+				// NOWAIT is deliberate: exercise the conflicting deletion resource
+				// without creating an actual deadlock or depending on deadlock_timeout.
+				var flowID int64
+				lockErr := holder.Raw("SELECT id FROM auth_flows WHERE id = ? FOR UPDATE NOWAIT", flow.Id).Scan(&flowID).Error
+				assert.NoError(t, lockErr, "proof consumption must wait for User before locking AuthFlow; account deletion owns User first")
+			}
+			assert.NoError(t, observationErr)
+			require.NoError(t, holder.Rollback().Error)
+			select {
+			case consumeErr := <-result:
+				require.NoError(t, consumeErr)
+			case <-ctx.Done():
+				t.Fatal("proof consumption did not finish after the account lock was released")
+			}
+			assert.ErrorIs(t, consume(), replayErr, "consistent lock ordering must keep proof replay protection")
+		})
+	}
+}
 
 func isPGDeadlockErr(err error) bool {
 	if err == nil {
@@ -33,6 +123,170 @@ func isPGDeadlockErr(err error) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "deadlock detected")
+}
+
+func TestAdtyPG18UserDeleteRejectsLateSiteBeforeRelocking(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	_, site := createR37SiteWithOwner(t, db, "late_delete")
+	user := model.User{Username: "late_delete_customer", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	rollback := errors.New("rollback deletion test")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, preLockAdtyUserDeleteHook(tx, user.Id))
+		// Another committed operation introduces an old-site lot after the
+		// deletion pre-scan, before deletion acquires the customer row.
+		require.NoError(t, db.Create(&model.AdtyFundBatch{
+			UserId: user.Id, SiteId: &site.Id, Kind: model.AdtyFundBatchKindPrincipal,
+			Source: "late-delete-credit", Original: 500000, Remaining: 500000,
+		}).Error)
+		var locked model.User
+		require.NoError(t, model.AdtyLockForUpdate(tx).First(&locked, user.Id).Error)
+		var missing *model.AdtyUserDeleteRetrySiteError
+		err := forfeitUserAssetsServiceTx(tx, user.Id)
+		if assert.ErrorAs(t, err, &missing, "a late site must trigger rollback before locking Site after User") {
+			assert.Equal(t, []int{site.Id}, missing.SiteIDs)
+		}
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	var batch model.AdtyFundBatch
+	require.NoError(t, db.Where("source = ?", "late-delete-credit").First(&batch).Error)
+	require.EqualValues(t, 500000, batch.Remaining, "the failed attempt must not forfeit the late lot")
+}
+
+func TestAdtyPG18UserDeleteRetryPrelocksAdditionalSites(t *testing.T) {
+	for _, hard := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hard=%t", hard), func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			_, site := createR37SiteWithOwner(t, db, "retry_delete")
+			user := model.User{Username: "retry_delete_customer", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			var lockedSiteIDs []int
+			const callback = "test:capture_delete_site_locks"
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(query *gorm.DB) {
+				rows, ok := query.Statement.Dest.(*[]model.AdtySite)
+				if _, locking := query.Statement.Clauses["FOR"]; !ok || !locking {
+					return
+				}
+				for _, row := range *rows {
+					lockedSiteIDs = append(lockedSiteIDs, row.Id)
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+			oldHook := model.AdtyPreLockUserDeleteHook
+			t.Cleanup(func() { model.AdtyPreLockUserDeleteHook = oldHook })
+			attempts := 0
+			stop := errors.New("stop after retry prelock")
+			model.AdtyPreLockUserDeleteHook = func(tx *gorm.DB, userID int) error {
+				attempts++
+				if attempts == 1 {
+					return &model.AdtyUserDeleteRetrySiteError{SiteIDs: []int{site.Id}}
+				}
+				if err := preLockAdtyUserDeleteHook(tx, userID); err != nil {
+					return err
+				}
+				return stop
+			}
+			var err error
+			if hard {
+				_, err = model.HardDeleteUserById(user.Id)
+			} else {
+				_, err = model.DeleteUserById(user.Id)
+			}
+			require.ErrorIs(t, err, stop)
+			require.Equal(t, 2, attempts)
+			require.Contains(t, lockedSiteIDs, site.Id, "retry must lock the newly discovered site before User")
+		})
+	}
+}
+
+func TestAdtyPG18AnomalyScanKeepsConcurrentWalletCreditConsistent(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}, &model.AdtySiteEarningEvent{}, &model.AdtyManualRefund{}))
+	_, site := createR37SiteWithOwner(t, db, "consistent_anomaly_scan")
+	// This shared fixture seeds earnings for spending tests, without ledgers.
+	// Start this reconciliation case from a genuinely balanced empty wallet.
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+		Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+		UpdateColumn("balance", 0).Error)
+	var wallet model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&wallet).Error)
+	credit := func(key string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Model(&model.AdtySiteWallet{}).Where("id = ?", wallet.Id).
+				UpdateColumn("balance", gorm.Expr("balance + ?", 10)).Error; err != nil {
+				return err
+			}
+			return tx.Create(&model.AdtySiteWalletLedger{
+				SiteId: site.Id, WalletId: wallet.Id, WalletKind: model.AdtySiteWalletMargin,
+				Delta: decimal.NewFromInt(10), Type: "margin_root_credit", IdempotencyKey: key,
+			}).Error
+		})
+	}
+	require.NoError(t, credit("anomaly-snapshot-initial-credit"))
+	initialKinds, err := CollectAdtyFundAnomalies(site.Id)
+	require.NoError(t, err)
+	require.Empty(t, initialKinds, "the fixture must reconcile before the concurrent credit")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	walletRead := make(chan struct{})
+	resume := make(chan struct{})
+	var paused atomic.Bool
+	const callback = "test:pause_anomaly_after_wallet_read"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(query *gorm.DB) {
+		if _, ok := query.Statement.Dest.(*[]model.AdtySiteWallet); !ok || !paused.CompareAndSwap(false, true) {
+			return
+		}
+		close(walletRead)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			query.AddError(ctx.Err())
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+	type result struct {
+		kinds []string
+		err   error
+	}
+	done := make(chan result, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		kinds, err := CollectAdtyFundAnomalies(site.Id)
+		done <- result{kinds, err}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("anomaly scan did not stop")
+		}
+	})
+	select {
+	case <-walletRead:
+	case early := <-done:
+		require.NoError(t, early.err)
+		t.Fatal("anomaly scan returned before reading wallets")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A legitimate credit atomically moves both the balance and its ledger
+	// after the scan's first read, before it compares the corresponding sum.
+	require.NoError(t, credit("anomaly-snapshot-concurrent-credit"))
+	close(resume)
+	var scanned result
+	select {
+	case scanned = <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, scanned.err)
+	assert.Empty(t, scanned.kinds)
+	var count int64
+	require.NoError(t, db.Model(&model.AdtyAnomalyDisposition{}).Where("site_id = ?", site.Id).Count(&count).Error)
+	assert.Zero(t, count, "a consistent concurrent credit must not leave a blocking anomaly")
 }
 
 func TestAdtyPG18SiteInviteWithdrawalWaitsForAffiliateFreeze(t *testing.T) {
@@ -485,6 +739,11 @@ func openIsolatedServicePG18DB(t *testing.T) *gorm.DB {
 	))
 	require.NoError(t, pgDB.AutoMigrate(model.AdtySiteTables()...))
 	require.NoError(t, pgDB.AutoMigrate(model.ReferralTables()...))
+	// This fixture creates tables directly rather than through normal startup.
+	// Install managed indexes explicitly before exercising repeated migrations.
+	t.Setenv("SQL_DSN", pgDB.Dialector.(*postgres.Dialector).DSN)
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.MaintainManagedIndexes(context.Background()))
 	return pgDB
 }
 
@@ -856,4 +1115,580 @@ func TestAdtyPG18ConcurrencySiteInviteSettleVsConvert(t *testing.T) {
 	for e := range errCh {
 		require.NoError(t, e)
 	}
+}
+
+func TestPG18PricingDataAndVersionShareSnapshot(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtySitePrice{}))
+	var pgVersion int
+	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&pgVersion).Error)
+	t.Logf("PostgreSQL server_version_num=%d", pgVersion)
+	site := model.AdtySite{Subdomain: "pricing-snapshot", Status: model.AdtySiteStatusActive, PriceVersion: 1}
+	require.NoError(t, db.Create(&site).Error)
+	price := model.AdtySitePrice{SiteId: site.Id, Markup: decimal.NewFromInt(2), Version: 1}
+	require.NoError(t, db.Create(&price).Error)
+	var committed atomic.Bool
+	callback := "fix4:price_read_concurrent_commit"
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Error != nil || tx.Statement.Schema == nil || tx.Statement.Schema.Table != "adty_site_prices" {
+			return
+		}
+		if _, ok := tx.Statement.Dest.(*[]model.AdtySitePrice); !ok || !committed.CompareAndSwap(false, true) {
+			return
+		}
+		// This is a second real PG connection committing after the reader
+		// materialized prices and before it queries the version token.
+		err := db.Transaction(func(writer *gorm.DB) error {
+			if err := writer.Exec("SET LOCAL statement_timeout = '5s'").Error; err != nil {
+				return err
+			}
+			var locked model.AdtySite
+			if err := model.AdtyLockForUpdate(writer).First(&locked, site.Id).Error; err != nil {
+				return err
+			}
+			if err := writer.Model(&model.AdtySitePrice{}).Where("id = ?", price.Id).Updates(map[string]any{"markup": decimal.RequireFromString("1.5"), "version": int64(2)}).Error; err != nil {
+				return err
+			}
+			return model.UpsertAdtySitePriceScopeVersionTx(writer, site.Id, 0, 2, false)
+		})
+		if err != nil {
+			tx.AddError(err)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+	prices, version, err := LoadAdtySitePricing(site.Id, 0)
+	require.NoError(t, err)
+	require.True(t, committed.Load())
+	require.Len(t, prices, 1)
+	assert.True(t, prices[0].Markup.Equal(decimal.NewFromInt(2)))
+	assert.Equal(t, int64(1), version, "an old price must never receive the concurrent writer's new optimistic-lock token")
+	assert.Equal(t, prices[0].Version, version)
+}
+
+func TestAuthPG18TOTPWaitsForPendingFifthFailureBeforeComparison(t *testing.T) {
+	for _, path := range []string{"login", "deletion_factor"} {
+		t.Run(path, func(t *testing.T) {
+			db, user, _, liveCode, wrongCode := seedPG18TOTPVerification(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			t.Cleanup(cancel)
+			db = db.WithContext(ctx)
+			model.DB = db
+			challenge, err := StartLoginVerificationOnSite(&user, "password", 0)
+			require.NoError(t, err)
+			flow, err := model.GetAuthFlow(challenge.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeLoginVerification, UserId: user.Id})
+			require.NoError(t, err)
+			type attemptResult struct {
+				accepted bool
+				err      error
+			}
+			verify := func(code string) attemptResult {
+				if path == "login" {
+					bundle, verifyErr := VerifyLoginCodeOnSite(challenge.FlowToken, code, "127.0.0.1", "totp-comparison-budget", 0)
+					return attemptResult{accepted: bundle != nil, err: verifyErr}
+				}
+				// Each request owns its snapshot; sharing the object across workers
+				// would add a Go data race unrelated to the database budget.
+				factor, readErr := model.GetTwoFAByUserId(user.Id)
+				if readErr != nil {
+					return attemptResult{err: readErr}
+				}
+				if factor == nil {
+					return attemptResult{err: model.ErrTwoFANotEnabled}
+				}
+				valid, verifyErr := factor.ValidateTOTPAndUpdateUsage(code)
+				return attemptResult{accepted: valid, err: verifyErr}
+			}
+			for range 4 {
+				result := verify(wrongCode)
+				require.False(t, result.accepted)
+				if path == "login" {
+					require.ErrorIs(t, result.err, ErrVerificationFailed)
+				} else {
+					require.NoError(t, result.err)
+				}
+			}
+			var before model.TwoFA
+			require.NoError(t, db.Where("user_id = ?", user.Id).First(&before).Error)
+			require.Equal(t, 4, before.FailedAttempts)
+			require.Nil(t, before.LockedUntil)
+
+			reachedFifthUpdate := make(chan int, 1)
+			releaseFifth := make(chan struct{})
+			var releaseOnce sync.Once
+			var heldFifth atomic.Bool
+			var claimQueries atomic.Int32
+			const updateCallback = "test:hold_fifth_totp_failure_update"
+			const queryCallback = "test:observe_totp_claim_before_fifth_commits"
+			var updateRegistered, queryRegistered bool
+			var workers sync.WaitGroup
+			t.Cleanup(func() {
+				releaseOnce.Do(func() { close(releaseFifth) })
+				cancel()
+				done := make(chan struct{})
+				go func() { workers.Wait(); close(done) }()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("TOTP workers did not exit after barrier release and cancellation")
+				}
+				if updateRegistered {
+					assert.NoError(t, db.Callback().Update().Remove(updateCallback))
+				}
+				if queryRegistered {
+					assert.NoError(t, db.Callback().Query().Remove(queryCallback))
+				}
+			})
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register(updateCallback, func(tx *gorm.DB) {
+				updates, ok := tx.Statement.Dest.(map[string]any)
+				if tx.Statement.Table != "two_fas" || !ok || updates["failed_attempts"] != 5 || !heldFifth.CompareAndSwap(false, true) {
+					return
+				}
+				// Both implementations have finished the real wrong comparison and
+				// hold this row before issuing its fifth-failure UPDATE.
+				var holderPID int
+				if err := tx.Session(&gorm.Session{NewDB: true}).Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error; err != nil {
+					tx.AddError(err)
+					return
+				}
+				reachedFifthUpdate <- holderPID
+				select {
+				case <-releaseFifth:
+				case <-ctx.Done():
+					tx.AddError(ctx.Err())
+				}
+			}))
+			updateRegistered = true
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(queryCallback, func(tx *gorm.DB) {
+				locking, locked := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+				selected := strings.Join(tx.Statement.Selects, " ")
+				if tx.Statement.Table == "two_fas" && locked && locking.Strength == "UPDATE" &&
+					strings.Contains(selected, "last_totp_step") && !strings.Contains(selected, "secret") {
+					// The final claim is reached only after a successful real match.
+					// A serialized admission read includes the seed and is earlier.
+					claimQueries.Add(1)
+				}
+			}))
+			queryRegistered = true
+			fifthResult := make(chan attemptResult, 1)
+			workers.Go(func() { fifthResult <- verify(wrongCode) })
+			var holderPID int
+			select {
+			case holderPID = <-reachedFifthUpdate:
+			case <-ctx.Done():
+				t.Fatal("the fifth real wrong TOTP did not reach its locked failure UPDATE: ", ctx.Err())
+			}
+			sixthResult := make(chan attemptResult, 1)
+			workers.Go(func() { sixthResult <- verify(liveCode) })
+			var observationErr error
+			require.Eventually(t, func() bool {
+				var blocked bool
+				observationErr = db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND query LIKE '%two_fas%' AND query LIKE '%FOR UPDATE%')", holderPID).Scan(&blocked).Error
+				return observationErr == nil && blocked
+			}, 5*time.Second, 10*time.Millisecond, "the sixth request must reach the row held by the fifth real failed comparison")
+			require.NoError(t, observationErr)
+			assert.Zero(t, claimQueries.Load(), "the sixth valid TOTP must wait before matching; reaching Claim proves a sixth real comparison already ran")
+			releaseOnce.Do(func() { close(releaseFifth) })
+			for _, resultChannel := range []<-chan attemptResult{fifthResult, sixthResult} {
+				select {
+				case result := <-resultChannel:
+					assert.False(t, result.accepted)
+					assert.ErrorIs(t, result.err, model.ErrTwoFALocked)
+				case <-ctx.Done():
+					t.Fatal("TOTP request did not finish after releasing the fifth failure: ", ctx.Err())
+				}
+			}
+			var after model.TwoFA
+			require.NoError(t, db.Where("user_id = ?", user.Id).First(&after).Error)
+			assert.Equal(t, 5, after.FailedAttempts)
+			require.NotNil(t, after.LockedUntil)
+			assert.True(t, after.LockedUntil.After(time.Now()))
+			assert.Equal(t, before.LastTOTPStep, after.LastTOTPStep)
+			var persistedFlow model.AuthFlow
+			require.NoError(t, db.First(&persistedFlow, flow.Id).Error)
+			assert.Nil(t, persistedFlow.ConsumedAt)
+			assert.Equal(t, flow.Payload, persistedFlow.Payload)
+			var sessions, proofs int64
+			require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ?", user.Id).Count(&sessions).Error)
+			require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).Count(&proofs).Error)
+			assert.EqualValues(t, 1, sessions, "only the fixture's browser session may remain")
+			assert.Zero(t, proofs)
+		})
+	}
+}
+
+func TestAuthPG18TOTPProofInsertFailureRestoresUnclaimedStep(t *testing.T) {
+	db, user, identity, liveCode, wrongCode := seedPG18TOTPVerification(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	db = db.WithContext(ctx)
+	model.DB = db
+	// Preserve a real failure as well as the anti-replay watermark when the
+	// resulting proof cannot be persisted.
+	factor, err := model.GetTwoFAByUserId(user.Id)
+	require.NoError(t, err)
+	valid, err := factor.ValidateTOTPAndUpdateUsage(wrongCode)
+	require.NoError(t, err)
+	require.False(t, valid)
+	var before model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&before).Error)
+	require.Equal(t, 1, before.FailedAttempts)
+
+	insertErr := errors.New("synthetic security proof insert failure")
+	var injected atomic.Bool
+	const callback = "test:fail_totp_security_proof_insert"
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		flow, ok := tx.Statement.Dest.(*model.AuthFlow)
+		if ok && flow.UserId == user.Id && flow.Purpose == model.AuthFlowPurposeSecurityProof {
+			injected.Store(true)
+			tx.AddError(insertErr)
+		}
+	}))
+	callbackRegistered := true
+	t.Cleanup(func() {
+		if callbackRegistered {
+			assert.NoError(t, db.Callback().Create().Remove(callback))
+		}
+	})
+	input := VerificationInput{Method: VerificationMethodTwoFA, Scope: VerificationScopeAccountDelete, Code: liveCode}
+	proof, err := VerifySecurityInput(identity, input)
+	assert.Nil(t, proof)
+	require.ErrorIs(t, err, insertErr)
+	require.True(t, injected.Load(), "the real verification must reach its resulting proof insert")
+	var after model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&after).Error)
+	assert.Equal(t, before.LastTOTPStep, after.LastTOTPStep, "an unissued proof must not spend a TOTP time step")
+	assert.Equal(t, before.FailedAttempts, after.FailedAttempts, "an unissued proof must not clear the committed failure budget")
+	assert.Equal(t, before.LockedUntil, after.LockedUntil)
+	assert.Equal(t, before.LastUsedAt, after.LastUsedAt)
+	var proofCount int64
+	require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).Count(&proofCount).Error)
+	assert.Zero(t, proofCount)
+	require.NoError(t, db.Callback().Create().Remove(callback))
+	callbackRegistered = false
+	proof, err = VerifySecurityInput(identity, input)
+	require.NoError(t, err, "the same real TOTP must remain usable after the proof transaction rolled back")
+	require.NotNil(t, proof)
+	_, err = VerifySecurityInput(identity, input)
+	assert.ErrorIs(t, err, ErrVerificationFailed, "a successfully issued proof must still prevent replay")
+	require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).Count(&proofCount).Error)
+	assert.EqualValues(t, 1, proofCount)
+}
+
+func TestAuthPG18TOTPClaimRejectsMatchedCodeAfterFifthFailure(t *testing.T) {
+	for _, path := range []string{"login", "step_up"} {
+		t.Run(path, func(t *testing.T) {
+			db, user, identity, liveCode, wrongCode := seedPG18TOTPVerification(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			t.Cleanup(cancel)
+			db = db.WithContext(ctx)
+			model.DB = db
+			challenge, err := StartLoginVerificationOnSite(&user, "password", 0)
+			require.NoError(t, err)
+			flow, err := model.GetAuthFlow(challenge.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeLoginVerification, UserId: user.Id})
+			require.NoError(t, err)
+			var before model.TwoFA
+			require.NoError(t, db.Where("user_id = ?", user.Id).First(&before).Error)
+			type attemptResult struct {
+				accepted bool
+				err      error
+			}
+			verify := func(code string) attemptResult {
+				if path == "login" {
+					bundle, verifyErr := VerifyLoginCodeOnSite(challenge.FlowToken, code, "127.0.0.1", "totp-pending-claim", 0)
+					return attemptResult{accepted: bundle != nil, err: verifyErr}
+				}
+				proof, verifyErr := VerifySecurityInput(identity, VerificationInput{Method: VerificationMethodTwoFA, Scope: VerificationScopeAccountDelete, Code: code})
+				return attemptResult{accepted: proof != nil, err: verifyErr}
+			}
+
+			reachedClaim := make(chan struct{}, 1)
+			releaseClaim := make(chan struct{})
+			var releaseOnce sync.Once
+			var heldClaim atomic.Bool
+			var workers sync.WaitGroup
+			const callback = "test:hold_matched_totp_before_final_claim"
+			var callbackRegistered bool
+			t.Cleanup(func() {
+				releaseOnce.Do(func() { close(releaseClaim) })
+				cancel()
+				done := make(chan struct{})
+				go func() { workers.Wait(); close(done) }()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("matched TOTP worker did not exit after barrier release and cancellation")
+				}
+				if callbackRegistered {
+					assert.NoError(t, db.Callback().Query().Remove(callback))
+				}
+			})
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				locking, locked := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+				selected := strings.Join(tx.Statement.Selects, " ")
+				if tx.Statement.Table != "two_fas" || !locked || locking.Strength != "UPDATE" ||
+					!strings.Contains(selected, "last_totp_step") || strings.Contains(selected, "secret") ||
+					!heldClaim.CompareAndSwap(false, true) {
+					return
+				}
+				// The real code has matched and released its comparison lock. Hold
+				// only the final result transaction, before it locks the factor.
+				reachedClaim <- struct{}{}
+				select {
+				case <-releaseClaim:
+				case <-ctx.Done():
+					tx.AddError(ctx.Err())
+				}
+			}))
+			callbackRegistered = true
+			matchedResult := make(chan attemptResult, 1)
+			workers.Go(func() { matchedResult <- verify(liveCode) })
+			select {
+			case <-reachedClaim:
+			case <-ctx.Done():
+				t.Fatal("the real valid TOTP did not reach its final claim: ", ctx.Err())
+			}
+			for attempt := range 5 {
+				result := verify(wrongCode)
+				require.False(t, result.accepted)
+				if attempt < 4 {
+					require.ErrorIs(t, result.err, ErrVerificationFailed)
+				} else {
+					require.ErrorIs(t, result.err, model.ErrTwoFALocked)
+				}
+			}
+			var locked model.TwoFA
+			require.NoError(t, db.Where("user_id = ?", user.Id).First(&locked).Error)
+			require.Equal(t, 5, locked.FailedAttempts, "all five real failures must commit while the old matched request is paused")
+			require.NotNil(t, locked.LockedUntil)
+			require.True(t, locked.LockedUntil.After(time.Now()))
+			require.Equal(t, before.LastTOTPStep, locked.LastTOTPStep)
+			releaseOnce.Do(func() { close(releaseClaim) })
+			select {
+			case result := <-matchedResult:
+				assert.False(t, result.accepted)
+				assert.ErrorIs(t, result.err, model.ErrTwoFALocked)
+			case <-ctx.Done():
+				t.Fatal("the matched request did not finish after its claim was released: ", ctx.Err())
+			}
+			var after model.TwoFA
+			require.NoError(t, db.Where("user_id = ?", user.Id).First(&after).Error)
+			assert.Equal(t, 5, after.FailedAttempts)
+			assert.Equal(t, locked.LockedUntil, after.LockedUntil)
+			assert.Equal(t, before.LastTOTPStep, after.LastTOTPStep)
+			assert.Equal(t, before.LastUsedAt, after.LastUsedAt)
+			var persistedFlow model.AuthFlow
+			require.NoError(t, db.First(&persistedFlow, flow.Id).Error)
+			assert.Nil(t, persistedFlow.ConsumedAt)
+			assert.Equal(t, flow.Payload, persistedFlow.Payload)
+			var sessions, proofs int64
+			require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ?", user.Id).Count(&sessions).Error)
+			require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).Count(&proofs).Error)
+			assert.EqualValues(t, 1, sessions, "only the fixture's browser session may remain")
+			assert.Zero(t, proofs)
+		})
+	}
+}
+
+func TestAuthPG18TOTPFailureBudgetSharedAcrossEntrypointsAndExpiry(t *testing.T) {
+	db, user, identity, liveCode, wrongCode := seedPG18TOTPVerification(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	db = db.WithContext(ctx)
+	model.DB = db
+	challenge, err := StartLoginVerificationOnSite(&user, "password", 0)
+	require.NoError(t, err)
+	flow, err := model.GetAuthFlow(challenge.FlowToken, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeLoginVerification, UserId: user.Id})
+	require.NoError(t, err)
+	verify := func(path, code string) (bool, error) {
+		switch path {
+		case "login":
+			bundle, verifyErr := VerifyLoginCodeOnSite(challenge.FlowToken, code, "127.0.0.1", "totp-shared-budget", 0)
+			return bundle != nil, verifyErr
+		case "step_up", "step_up_live_totp":
+			scope := VerificationScopeAccountDelete
+			if path == "step_up_live_totp" {
+				scope = VerificationScopeTwoFABackupCodes
+			}
+			proof, verifyErr := VerifySecurityInput(identity, VerificationInput{Method: VerificationMethodTwoFA, Scope: scope, Code: code})
+			return proof != nil, verifyErr
+		default:
+			factor, readErr := model.GetTwoFAByUserId(user.Id)
+			if readErr != nil {
+				return false, readErr
+			}
+			verifyErr := VerifyTwoFactorCode(factor, code)
+			return verifyErr == nil, verifyErr
+		}
+	}
+	for attempt, input := range []struct{ path, code string }{
+		{"login", wrongCode},
+		{"step_up_live_totp", "bad"},
+		{"deletion_factor", wrongCode},
+		{"login", "12x456"},
+		{"step_up", wrongCode},
+	} {
+		accepted, err := verify(input.path, input.code)
+		require.False(t, accepted)
+		if attempt < 4 {
+			require.ErrorIs(t, err, ErrVerificationFailed)
+		} else {
+			require.ErrorIs(t, err, model.ErrTwoFALocked)
+		}
+		var factor model.TwoFA
+		require.NoError(t, db.Where("user_id = ?", user.Id).First(&factor).Error)
+		require.Equal(t, attempt+1, factor.FailedAttempts, "numeric and malformed failures from every entrypoint share one persisted budget")
+		require.Zero(t, factor.LastTOTPStep)
+	}
+	var locked model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&locked).Error)
+	require.NotNil(t, locked.LockedUntil)
+	for _, path := range []string{"login", "step_up", "deletion_factor"} {
+		accepted, err := verify(path, liveCode)
+		require.False(t, accepted)
+		require.ErrorIs(t, err, model.ErrTwoFALocked)
+	}
+	var stillLocked model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&stillLocked).Error)
+	assert.Equal(t, 5, stillLocked.FailedAttempts)
+	assert.Equal(t, locked.LockedUntil, stillLocked.LockedUntil, "locked requests must not renew the lock or spend another attempt")
+	assert.Zero(t, stillLocked.LastTOTPStep)
+
+	expired := time.Now().Add(-time.Minute)
+	require.NoError(t, db.Model(&model.TwoFA{}).Where("user_id = ?", user.Id).Update("locked_until", expired).Error)
+	accepted, err := verify("deletion_factor", wrongCode)
+	require.False(t, accepted)
+	require.ErrorIs(t, err, ErrVerificationFailed)
+	var restarted model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&restarted).Error)
+	assert.Equal(t, 1, restarted.FailedAttempts, "the first real wrong comparison after expiry starts a fresh budget")
+	assert.Nil(t, restarted.LockedUntil)
+	accepted, err = verify("step_up", liveCode)
+	require.NoError(t, err)
+	require.True(t, accepted)
+	var claimed model.TwoFA
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&claimed).Error)
+	assert.Zero(t, claimed.FailedAttempts)
+	assert.Nil(t, claimed.LockedUntil)
+	assert.Positive(t, claimed.LastTOTPStep)
+	assert.NotNil(t, claimed.LastUsedAt)
+	accepted, err = verify("login", liveCode)
+	assert.False(t, accepted)
+	assert.ErrorIs(t, err, ErrVerificationFailed, "a proof's committed TOTP step must not be replayable through login")
+	var persistedFlow model.AuthFlow
+	require.NoError(t, db.First(&persistedFlow, flow.Id).Error)
+	assert.Nil(t, persistedFlow.ConsumedAt)
+	var sessions, proofs int64
+	require.NoError(t, db.Model(&model.UserSession{}).Where("user_id = ?", user.Id).Count(&sessions).Error)
+	require.NoError(t, db.Model(&model.AuthFlow{}).Where("user_id = ? AND purpose = ?", user.Id, model.AuthFlowPurposeSecurityProof).Count(&proofs).Error)
+	assert.EqualValues(t, 1, sessions)
+	assert.EqualValues(t, 1, proofs)
+}
+
+func TestAuthPG18TOTPComparisonLockDoesNotBlockDifferentUser(t *testing.T) {
+	db, user, _, liveCode, _ := seedPG18TOTPVerification(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	db = db.WithContext(ctx)
+	model.DB = db
+	otherUser := model.User{Username: "totp_independent_user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&otherUser).Error)
+	sealed, err := model.SealTwoFASecret(otherUser.Id, "JBSWY3DPEHPK3PXP")
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.TwoFA{UserId: otherUser.Id, Secret: sealed, IsEnabled: true}).Error)
+	factor, err := model.GetTwoFAByUserId(user.Id)
+	require.NoError(t, err)
+	otherFactor, err := model.GetTwoFAByUserId(otherUser.Id)
+	require.NoError(t, err)
+	holder := db.Begin()
+	require.NoError(t, holder.Error)
+	var releaseOnce sync.Once
+	var workers sync.WaitGroup
+	release := func() { releaseOnce.Do(func() { assert.NoError(t, holder.Rollback().Error) }) }
+	t.Cleanup(func() {
+		release()
+		cancel()
+		done := make(chan struct{})
+		go func() { workers.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("TOTP workers did not exit after releasing the held user's factor")
+		}
+	})
+	var holderPID int
+	require.NoError(t, holder.Raw("SELECT pg_backend_pid()").Scan(&holderPID).Error)
+	var heldFactor model.TwoFA
+	require.NoError(t, model.AdtyLockForUpdate(holder).Where("user_id = ?", user.Id).First(&heldFactor).Error)
+	type attemptResult struct {
+		accepted bool
+		err      error
+	}
+	blockedResult := make(chan attemptResult, 1)
+	workers.Go(func() {
+		accepted, err := factor.ValidateTOTPAndUpdateUsage(liveCode)
+		blockedResult <- attemptResult{accepted: accepted, err: err}
+	})
+	var observationErr error
+	require.Eventually(t, func() bool {
+		var blocked bool
+		observationErr = db.Raw("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND query LIKE '%two_fas%' AND query LIKE '%FOR UPDATE%')", holderPID).Scan(&blocked).Error
+		return observationErr == nil && blocked
+	}, 5*time.Second, 10*time.Millisecond, "the first user's real verification must wait on its own factor row")
+	require.NoError(t, observationErr)
+	otherResult := make(chan attemptResult, 1)
+	workers.Go(func() {
+		accepted, err := otherFactor.ValidateTOTPAndUpdateUsage(liveCode)
+		otherResult <- attemptResult{accepted: accepted, err: err}
+	})
+	select {
+	case result := <-otherResult:
+		require.NoError(t, result.err)
+		require.True(t, result.accepted, "another user must complete a real comparison and claim while the first user's row remains locked")
+	case <-ctx.Done():
+		t.Fatal("another user's TOTP was blocked by an unrelated factor lock: ", ctx.Err())
+	}
+	release()
+	select {
+	case result := <-blockedResult:
+		require.NoError(t, result.err)
+		require.True(t, result.accepted)
+	case <-ctx.Done():
+		t.Fatal("the first user's TOTP did not finish after its row was released: ", ctx.Err())
+	}
+}
+
+func seedPG18TOTPVerification(t *testing.T) (*gorm.DB, model.User, AuthIdentity, string, string) {
+	t.Helper()
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.UserSession{}, &model.AuthFlow{}, &model.TwoFA{}))
+	var version int
+	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+	require.GreaterOrEqual(t, version, 180000)
+	require.Less(t, version, 190000)
+	t.Logf("PostgreSQL server_version_num=%d", version)
+	oldSecret := common.SessionSecret
+	common.SessionSecret = "synthetic-totp-comparison-budget"
+	t.Cleanup(func() { common.SessionSecret = oldSecret })
+	user := model.User{Username: "totp_comparison_budget", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(&user).Error)
+	const seed = "JBSWY3DPEHPK3PXP"
+	sealed, err := model.SealTwoFASecret(user.Id, seed)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.TwoFA{UserId: user.Id, Secret: sealed, IsEnabled: true}).Error)
+	identity := AuthIdentity{UserID: user.Id, SessionID: "totp-comparison-browser-session", UserAuthVersion: 1, SessionVersion: 1}
+	require.NoError(t, db.Create(&model.UserSession{SID: identity.SessionID, UserID: user.Id, Version: 1, UserAuthVersion: 1, Status: model.UserSessionStatusActive, RefreshHash: "synthetic-refresh", LoginMethod: "password", ExpiresAt: time.Now().Add(time.Hour).Unix()}).Error)
+	now := time.Now()
+	liveCode, err := totp.GenerateCode(seed, now)
+	require.NoError(t, err)
+	var wrongCode string
+	for candidate := 0; ; candidate++ {
+		code := fmt.Sprintf("%06d", candidate)
+		_, matchesNow := common.MatchTOTPStep(seed, code, now)
+		_, matchesNext := common.MatchTOTPStep(seed, code, now.Add(30*time.Second))
+		if !matchesNow && !matchesNext {
+			wrongCode = code
+			break
+		}
+	}
+	return db, user, identity, liveCode, wrongCode
 }

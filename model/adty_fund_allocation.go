@@ -67,8 +67,12 @@ type AdtyFundAllocation struct {
 	Held        int64  `json:"held" gorm:"not null;default:0"`    // pre-charged, not yet settled (or team quota)
 	Settled     int64  `json:"settled" gorm:"not null;default:0"` // turned into real consumption (or team returned)
 	Reserved    bool   `json:"-" gorm:"not null;default:false"`
-	CreatedAt   int64  `json:"created_at" gorm:"autoCreateTime;index"`
-	UpdatedAt   int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	// External attribution changes only revenue accounting. A later actual
+	// refund still restores the full wallet amount, matching this same share.
+	ExternalAttributedQuota    int64 `json:"-" gorm:"not null;default:0"`
+	ExternalRefundOverlapQuota int64 `json:"-" gorm:"not null;default:0"`
+	CreatedAt                  int64 `json:"created_at" gorm:"autoCreateTime;index"`
+	UpdatedAt                  int64 `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (AdtyFundAllocation) TableName() string { return "adty_fund_allocations" }
@@ -515,7 +519,7 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 	}
 	if left <= 0 {
 		// Lock order (R2-022 / R3-004): earnings/margin gift_spend before operating principal.
-		if err := adtyNotifyBonusSpentTx(tx, userID, bonusBySource); err != nil {
+		if err := adtyNotifyBonusSpentTx(tx, userID, operationID, bonusBySource); err != nil {
 			return 0, err
 		}
 		if err := adtyNotifyPrincipalSpentTx(tx, userID, operationID, principalSpent); err != nil {
@@ -604,7 +608,7 @@ func SettleAdtyFundAllocationsTx(tx *gorm.DB, userID int, operationID string, ap
 		return 0, adtyFundBatchShortfallError(total.Held - backed)
 	}
 	// Lock order (R2-022 / R3-004): earnings/margin gift_spend before operating principal.
-	if err := adtyNotifyBonusSpentTx(tx, userID, bonusBySource); err != nil {
+	if err := adtyNotifyBonusSpentTx(tx, userID, operationID, bonusBySource); err != nil {
 		return 0, err
 	}
 	if err := adtyNotifyPrincipalSpentTx(tx, userID, operationID, principalSpent); err != nil {
@@ -719,10 +723,205 @@ func adtyResolveFundBatchSiteIDTx(tx *gorm.DB, batch *AdtyFundBatch) (int, error
 // refund or downward adjustment so downstream partner accounting can exclude
 // platform-free credits symmetrically on refunds (P0-02).
 type AdtyReversedFundShare struct {
-	BatchId int64
-	Kind    string
-	Source  string
-	Quota   int64
+	AllocationID         int64
+	OriginalOperation    string
+	BatchId              int64
+	Kind                 string
+	Source               string
+	Quota                int64
+	ExternalOverlapQuota int64
+}
+
+type AdtyExternalAttributedShare struct {
+	AllocationID    int64
+	BatchID         int64
+	OperationID     string
+	OwnerType       string
+	OwnerID         int64
+	Kind            string
+	Source          string
+	Quota           int64
+	ConsumedQuota   int64
+	InFlightQuota   int64
+	AttributedQuota int64
+}
+
+// AttributeAdtyExternalReversalSourcesTx attributes only consumed allocations
+// backed by the original top-up lots. It leaves Held/Settled untouched, so this
+// accounting fact cannot fabricate a customer usage refund. The caller must
+// commit the corresponding original revenue reversals in the same transaction;
+// only completed accounting may exclude a later genuine refund's overlap.
+func AttributeAdtyExternalReversalSourcesTx(tx *gorm.DB, ownerType string, ownerID int64, userID int, tradeNo string, requested int64) ([]AdtyExternalAttributedShare, int64, int64, error) {
+	return adtyExternalReversalSourcesTx(tx, ownerType, ownerID, userID, tradeNo, "", requested, true)
+}
+
+func AttributeAdtyExternalReversalSourcesByKindTx(tx *gorm.DB, ownerType string, ownerID int64, userID int, tradeNo, kind string, requested int64) ([]AdtyExternalAttributedShare, int64, int64, error) {
+	if kind == "" {
+		return nil, 0, 0, ErrAdtyExternalReversalInvalid
+	}
+	return adtyExternalReversalSourcesTx(tx, ownerType, ownerID, userID, tradeNo, kind, requested, true)
+}
+
+// RecordAdtyExternalReversalAttributionTx records a source match on one
+// allocation after the corresponding revenue responsibility has been applied.
+// It deliberately addresses a stable allocation identity so processing several
+// source shares cannot repeatedly consume the first FIFO row.
+func RecordAdtyExternalReversalAttributionTx(tx *gorm.DB, allocationID, requested int64) error {
+	if tx == nil || allocationID <= 0 || requested <= 0 {
+		return ErrAdtyExternalReversalInvalid
+	}
+	var row AdtyFundAllocation
+	if err := AdtyLockForUpdate(tx).First(&row, allocationID).Error; err != nil {
+		return err
+	}
+	consumed := row.Settled
+	if row.OwnerType == AdtyBalanceOwnerTeam {
+		consumed = row.Held - row.Settled
+		if row.Reserved {
+			consumed = 0
+		}
+	}
+	room := consumed - (row.ExternalAttributedQuota - row.ExternalRefundOverlapQuota)
+	if consumed < 0 || row.ExternalAttributedQuota < 0 || row.ExternalRefundOverlapQuota < 0 ||
+		row.ExternalRefundOverlapQuota > row.ExternalAttributedQuota || room < requested {
+		return ErrBillingOperationConflict
+	}
+	result := tx.Model(&AdtyFundAllocation{}).
+		Where("id = ? AND external_attributed_quota = ? AND external_refund_overlap_quota = ?", row.Id, row.ExternalAttributedQuota, row.ExternalRefundOverlapQuota).
+		Update("external_attributed_quota", row.ExternalAttributedQuota+requested)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrBillingOperationConflict
+	}
+	return nil
+}
+
+// PlanAdtyExternalReversalSourcesTx locates the original consumed and reserved
+// shares without changing refund-overlap accounting. Incomplete revenue
+// evidence can be retained for review without suppressing later refunds.
+func PlanAdtyExternalReversalSourcesTx(tx *gorm.DB, ownerType string, ownerID int64, userID int, tradeNo string, requested int64) ([]AdtyExternalAttributedShare, int64, int64, error) {
+	return adtyExternalReversalSourcesTx(tx, ownerType, ownerID, userID, tradeNo, "", requested, false)
+}
+
+func PlanAdtyExternalReversalSourcesByKindTx(tx *gorm.DB, ownerType string, ownerID int64, userID int, tradeNo, kind string, requested int64) ([]AdtyExternalAttributedShare, int64, int64, error) {
+	if kind == "" {
+		return nil, 0, 0, ErrAdtyExternalReversalInvalid
+	}
+	return adtyExternalReversalSourcesTx(tx, ownerType, ownerID, userID, tradeNo, kind, requested, false)
+}
+
+func adtyExternalReversalSourcesTx(tx *gorm.DB, ownerType string, ownerID int64, userID int, tradeNo, kind string, requested int64, apply bool) ([]AdtyExternalAttributedShare, int64, int64, error) {
+	if tx == nil || ownerID <= 0 || (ownerType != AdtyBalanceOwnerUser && ownerType != AdtyBalanceOwnerTeam) || tradeNo == "" || requested < 0 {
+		return nil, 0, 0, ErrAdtyExternalReversalInvalid
+	}
+	var batches []AdtyFundBatch
+	batchQuery := tx.Where("owner_type = ? AND owner_id = ? AND user_id = ? AND source = ?",
+		ownerType, ownerID, userID, tradeNo)
+	if kind != "" {
+		batchQuery = batchQuery.Where("kind = ?", kind)
+	}
+	if err := batchQuery.Order("id ASC").Find(&batches).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	batchIDs := make([]int64, 0, len(batches))
+	byID := make(map[int64]AdtyFundBatch, len(batches))
+	for _, batch := range batches {
+		batchIDs = append(batchIDs, batch.Id)
+		byID[batch.Id] = batch
+	}
+	if len(batchIDs) == 0 || requested == 0 {
+		return nil, 0, 0, nil
+	}
+	var rows []AdtyFundAllocation
+	if err := AdtyLockForUpdate(tx).Where("owner_type = ? AND owner_id = ? AND user_id = ? AND batch_id IN ?",
+		ownerType, ownerID, userID, batchIDs).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	left := requested
+	var consumedTotal, inFlightTotal int64
+	shares := make([]AdtyExternalAttributedShare, 0)
+	for i := range rows {
+		row := &rows[i]
+		consumed := row.Settled
+		inFlight := row.Held - row.Settled
+		if ownerType == AdtyBalanceOwnerTeam {
+			consumed = row.Held - row.Settled
+			if row.Reserved {
+				consumed, inFlight = 0, row.Held-row.Settled
+			} else {
+				inFlight = 0
+			}
+		}
+		if consumed < 0 || inFlight < 0 || row.ExternalAttributedQuota < 0 || row.ExternalRefundOverlapQuota < 0 ||
+			row.ExternalRefundOverlapQuota > row.ExternalAttributedQuota || row.ExternalAttributedQuota-row.ExternalRefundOverlapQuota > consumed {
+			return nil, 0, 0, ErrBillingOperationConflict
+		}
+		consumedTotal += consumed
+		inFlightTotal += inFlight
+		// A real return already shrank the consumed balance. Its matched
+		// external portion no longer occupies that remaining balance.
+		room := consumed - (row.ExternalAttributedQuota - row.ExternalRefundOverlapQuota)
+		take := min(left, room)
+		if take <= 0 {
+			continue
+		}
+		if apply {
+			result := tx.Model(&AdtyFundAllocation{}).
+				Where("id = ? AND external_attributed_quota = ? AND external_refund_overlap_quota = ?", row.Id, row.ExternalAttributedQuota, row.ExternalRefundOverlapQuota).
+				Update("external_attributed_quota", row.ExternalAttributedQuota+take)
+			if result.Error != nil {
+				return nil, 0, 0, result.Error
+			}
+			if result.RowsAffected != 1 {
+				return nil, 0, 0, ErrBillingOperationConflict
+			}
+		}
+		batch := byID[row.BatchId]
+		shares = append(shares, AdtyExternalAttributedShare{AllocationID: row.Id, BatchID: row.BatchId,
+			OperationID: row.OperationId, OwnerType: ownerType, OwnerID: ownerID, Kind: batch.Kind,
+			Source: batch.Source, Quota: row.Held, ConsumedQuota: consumed, InFlightQuota: inFlight, AttributedQuota: take})
+		left -= take
+		if left == 0 {
+			break
+		}
+	}
+	consumedAttributed := min(requested-left, consumedTotal)
+	return shares, consumedAttributed, min(max(requested-consumedAttributed, 0), inFlightTotal), nil
+}
+
+// Callers serialize the owner and this allocation with the actual refund. The
+// result is passed to every revenue projection, never consumed once per track.
+func consumeExternalRefundOverlapTx(tx *gorm.DB, share AdtyFundAllocation, actualQuota int64) (int64, error) {
+	if share.ExternalAttributedQuota == 0 && share.ExternalRefundOverlapQuota == 0 {
+		return 0, nil
+	}
+	consumed := share.Settled
+	if share.OwnerType == AdtyBalanceOwnerTeam {
+		consumed = share.Held - share.Settled
+		if share.Reserved {
+			consumed = 0
+		}
+	}
+	remaining := share.ExternalAttributedQuota - share.ExternalRefundOverlapQuota
+	if share.ExternalAttributedQuota < 0 || share.ExternalRefundOverlapQuota < 0 || remaining < 0 || remaining > consumed || actualQuota <= 0 || actualQuota > consumed {
+		return 0, ErrBillingOperationConflict
+	}
+	matched := min(actualQuota, remaining)
+	if matched == 0 {
+		return 0, nil
+	}
+	result := tx.Model(&AdtyFundAllocation{}).
+		Where("id = ? AND external_attributed_quota = ? AND external_refund_overlap_quota = ?", share.Id, share.ExternalAttributedQuota, share.ExternalRefundOverlapQuota).
+		Update("external_refund_overlap_quota", share.ExternalRefundOverlapQuota+matched)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, ErrBillingOperationConflict
+	}
+	return matched, nil
 }
 
 // ReverseSettledAdtyFundAllocationsTx reverses up to refundQuota of already-settled
@@ -760,7 +959,7 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 	left := refundQuota
 	principalBySite := map[int]int64{}
 	var principalDeltas []AdtyPrincipalBatchDelta
-	bonusBySource := map[string]int64{}
+	var bonusRefunds []AdtyBonusSpend
 	reversedShares := make([]AdtyReversedFundShare, 0, len(shares))
 	var skippedExpiredQuota int64
 	for i := range shares {
@@ -770,6 +969,10 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 		giveBack := min(shares[i].Settled, left)
 		if giveBack <= 0 {
 			continue
+		}
+		externalOverlap, err := consumeExternalRefundOverlapTx(tx, shares[i], giveBack)
+		if err != nil {
+			return nil, 0, err
 		}
 		var batches []AdtyFundBatch
 		if err := lockForUpdate(tx).Where("id = ?", shares[i].BatchId).Limit(1).Find(&batches).Error; err != nil {
@@ -803,10 +1006,13 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 			return nil, 0, err
 		}
 		reversedShares = append(reversedShares, AdtyReversedFundShare{
-			BatchId: shares[i].BatchId,
-			Kind:    shares[i].Kind,
-			Source:  shares[i].Source,
-			Quota:   giveBack,
+			AllocationID:         shares[i].Id,
+			OriginalOperation:    shares[i].OperationId,
+			BatchId:              shares[i].BatchId,
+			Kind:                 shares[i].Kind,
+			Source:               shares[i].Source,
+			Quota:                giveBack,
+			ExternalOverlapQuota: externalOverlap,
 		})
 		if !expiredExpiringGift && shares[i].Kind == "principal" && shares[i].Source != "legacy" && batch != nil {
 			siteID, err := adtyResolveFundBatchSiteIDTx(tx, batch)
@@ -817,16 +1023,17 @@ func reverseSettledAdtyFundSourcesTx(tx *gorm.DB, userID int, sources []string, 
 				principalBySite[siteID] += giveBack
 			}
 			principalDeltas = append(principalDeltas, AdtyPrincipalBatchDelta{
+				AllocationID: shares[i].Id, ExternalOverlapQuota: externalOverlap,
 				BatchId: batch.Id, SiteId: siteID, Source: batch.Source, Quota: -giveBack,
 				OriginalOperation: shares[i].OperationId,
 			})
 		} else if !expiredExpiringGift && isAdtyBonusBatchKind(shares[i].Kind) && shares[i].Source != "" && batch != nil && !batch.IsExpiringGift() {
-			bonusBySource[shares[i].Source] += giveBack
+			bonusRefunds = append(bonusRefunds, AdtyBonusSpend{Source: shares[i].Source, Quota: giveBack, OriginalOperation: shares[i].OperationId})
 		}
 		left -= giveBack
 	}
 	// Lock order (R2-022 / R3-004): restore earnings/margin gift_spend before operating principal.
-	if err := adtyNotifyBonusRefundedTx(tx, userID, reverseOperationID, bonusBySource); err != nil {
+	if err := adtyNotifyBonusRefundedTx(tx, userID, reverseOperationID, bonusRefunds); err != nil {
 		return nil, 0, err
 	}
 	if err := adtyNotifyPrincipalRefundedTx(tx, userID, reverseOperationID, principalBySite); err != nil {

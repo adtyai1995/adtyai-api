@@ -145,12 +145,19 @@ export async function getUserModels(): Promise<{
   return res.data
 }
 
-export async function getUserGroups(): Promise<{
+export type UserGroupQuotes = {
+  price_scope?: 'personal' | 'team'
+  team_group_ratio?: Record<string, number>
+  team_price_unavailable?: boolean
   success: boolean
   message?: string
   data?: Record<string, { desc: string; ratio: number | string }>
-}> {
-  const res = await api.get('/api/user/self/groups')
+}
+
+export async function getUserGroups(
+  signal?: AbortSignal
+): Promise<UserGroupQuotes> {
+  const res = await api.get('/api/user/self/groups', { signal })
   return res.data
 }
 

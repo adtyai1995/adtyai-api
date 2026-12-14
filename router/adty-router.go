@@ -281,6 +281,8 @@ func registerAdtyTopUpRoutes(apiRouter *gin.RouterGroup) {
 	apiRouter.POST("/adty/admin/team-registrations/:id/revoke", middleware.RootAuth(), controller.PostAdtyMainTeamRegistrationRevoke)
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/teams/:id/agreement-price", "session", "")
 	apiRouter.PUT("/adty/admin/teams/:id/agreement-price", middleware.RootAuth(), controller.PutAdtyMainTeamAgreementPrice)
+	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/teams/:id/pricing", "session", "")
+	apiRouter.PUT("/adty/admin/teams/:id/pricing", middleware.RootAuth(), controller.PutAdtyAdminTeamPricing)
 	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/site-referral/batch-policy", "scope", "option:read")
 	middleware.DeclareAdtyAccessTokenRoute("PUT", "/api/adty/admin/site-referral/batch-policy", "session", "")
 	apiRouter.GET("/adty/admin/site-referral/batch-policy", middleware.RootAuth(), controller.GetAdtySiteInviteBatchPolicy)
@@ -561,6 +563,7 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/team-registrations", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteTeamRegistrations}},
 		{http.MethodPost, "/team-registrations/:id/revoke", "session", []gin.HandlerFunc{controller.PostAdtyOwnerSiteTeamRegistrationRevoke}},
 		{http.MethodPut, "/teams/:id/discount", "session", []gin.HandlerFunc{controller.PutAdtyOwnerSiteTeamDiscount}},
+		{http.MethodPut, "/teams/:id/pricing", "session", []gin.HandlerFunc{controller.PutAdtyOwnerSiteTeamPricing}},
 		{http.MethodGet, "/referral", ownerSetRead, []gin.HandlerFunc{controller.GetAdtyOwnerSiteReferral}},
 		{http.MethodPut, "/referral", "session", []gin.HandlerFunc{controller.PutAdtyOwnerSiteReferral}},
 		{http.MethodPut, "/referral/enabled", "session", []gin.HandlerFunc{controller.PutAdtyOwnerSiteReferralEnabled}},
@@ -672,6 +675,10 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 	rootWallets.POST("/:id/close-mail", controller.ResolveAdtyAdminCloseMail)
 	rootWallets.GET("/:id/wallets", controller.GetAdtyAdminSiteWallets)
 	rootWallets.GET("/:id/wallet-ledgers", controller.GetAdtyAdminSiteWalletLedger)
+	middleware.DeclareAdtyAccessTokenRoute("GET", "/api/adty/admin/sites/:id/debt-repayments", "session", "")
+	rootWallets.GET("/:id/debt-repayments", controller.GetAdtyAdminSiteDebtRepayments)
+	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/debt-repayments", "session", "")
+	rootWallets.POST("/:id/debt-repayments", controller.PostAdtyAdminSiteDebtRepayment)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin", "session", "")
 	rootWallets.POST("/:id/margin", controller.PostAdtyAdminSiteMargin)
 	middleware.DeclareAdtyAccessTokenRoute("POST", "/api/adty/admin/sites/:id/margin/debit", "session", "")
@@ -749,8 +756,8 @@ func registerAdtyResellerRoutes(apiRouter *gin.RouterGroup) {
 		{http.MethodGet, "/sites/:id/customers", authz.AdtySiteRead, nil, false, controller.GetAdtyAdminSiteCustomers},
 		{http.MethodPost, "/sites/customers/:id/review", authz.AdtySiteReview, nil, false, controller.ReviewAdtySiteCustomer},
 		{http.MethodPut, "/sites/:id", authz.AdtySiteAdjust, nil, true, controller.AdjustAdtyAdminSite},
-		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, nil, false, controller.DisableAdtyAdminSiteDomain},
-		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, nil, false, controller.ClearAdtyAdminSiteNotice},
+		{http.MethodDelete, "/sites/domains/:id", authz.AdtySiteDelete, nil, true, controller.DisableAdtyAdminSiteDomain},
+		{http.MethodDelete, "/sites/:id/notice", authz.AdtySiteDelete, nil, true, controller.ClearAdtyAdminSiteNotice},
 		{http.MethodGet, "/reseller/usage", authz.AdtySiteRead, nil, false, controller.GetAdtyResellerUsage},
 		{http.MethodGet, "/reseller/settings", authz.AdtySiteSettingsRead, nil, false, controller.GetAdtyResellerSettings},
 		{http.MethodGet, "/reseller/edge/status", authz.AdtySiteSettingsRead, nil, false, controller.GetAdtyAdminEdgeStatus},

@@ -8,6 +8,17 @@ import backup_dsn  # noqa: E402
 
 
 class BackupDSNTests(unittest.TestCase):
+    def test_database_names_and_default_users_keep_significant_whitespace(self) -> None:
+        for primary, secondary in [
+            ("host=pg dbname='adty'", "host=pg dbname='adty '"),
+            ("host=pg dbname='adty'", "host=pg dbname=' adty'"),
+            ("postgres://u:p@pg/adty", "postgres://u:p@pg/adty%20"),
+            ("host=pg user='adty'", "host=pg user='adty '"),
+        ]:
+            with self.subTest(primary=primary, secondary=secondary):
+                self.assertFalse(backup_dsn.is_same_physical_dsn(primary, secondary), "distinct log database must reach authoritative identity lookup and backup")
+        self.assertTrue(backup_dsn.is_same_physical_dsn("host=pg dbname='adty '", "postgres://u:p@pg/adty%20"))
+
     def test_same_physical_dsn_matches_equivalent_url_and_keyword_forms(self) -> None:
         url_a = "postgres://adty:secret@127.0.0.1:5432/adty?sslmode=disable&TimeZone=Asia/Shanghai"
         url_b = "postgresql://adty:other@localhost/adty?sslmode=require&application_name=log"

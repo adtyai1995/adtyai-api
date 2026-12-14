@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils'
 import type { GroupRatio } from './auto-group-visuals'
 
 type ApiKeyGroupCellProps = {
+  team?: boolean
   crossGroupRetry?: boolean
   group: string
   ratio?: GroupRatio
@@ -46,20 +47,26 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
   const displayName = groupDisplay.name(group)
   const ratio = typeof props.ratio === 'number' ? props.ratio : undefined
   return (
-    <TruncatedCell
-      className={isMobile ? 'w-full' : 'max-w-50'}
-      tabIndex={0}
-      tooltipContent={displayName}
-      tooltipClassName='break-all'
-    >
-      <GroupBadge
-        group={group}
-        label={displayName}
-        ratio={ratio}
-        type='text'
-        className='px-0'
-        containerClassName={cn('gap-3', isMobile && 'w-full justify-between')}
-      />
-    </TruncatedCell>
+    <div className='flex min-w-0 flex-col items-start gap-0.5'>
+      <TruncatedCell
+        className={isMobile ? 'w-full' : 'max-w-50'}
+        tabIndex={0}
+        tooltipContent={displayName}
+        tooltipClassName='break-all'
+      >
+        <GroupBadge
+          group={group}
+          label={displayName}
+          ratio={ratio}
+          type='text'
+          className='px-0'
+          containerClassName={cn('gap-3', isMobile && 'w-full justify-between')}
+        />
+      </TruncatedCell>
+      <span className='text-muted-foreground text-xs'>
+        {props.team ? t('Team Key') : t('Personal Key')}
+        {props.team && ratio == null && ` · ${t('Unavailable')}`}
+      </span>
+    </div>
   )
 }

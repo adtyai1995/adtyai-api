@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type {
   DashboardFlowLink,
+  FlowBuildOptions,
   FlowLinkSelection,
   FlowMetric,
   FlowNodeFilter,
@@ -59,6 +60,7 @@ export type FlowNodeRank = {
 }
 
 export type FlowPathContext = {
+  translate?: FlowBuildOptions['translate']
   deletedTokenLabel?: (tokenId: number) => string
 }
 
@@ -133,6 +135,8 @@ export const SENSITIVE_FLOW_KINDS = new Set<FlowNodeKind>([
   'channel',
 ])
 
+export const FLOW_MASK_TEXT = '••••'
+
 export const OTHER_FLOW_NODE_ID_SET = new Set<string>(
   Object.values(OTHER_FLOW_NODE_IDS)
 )
@@ -173,24 +177,33 @@ export function metricValue(metrics: FlowMetrics, metric: FlowMetric): number {
 }
 
 function deletedTokenLabel(tokenID: number, ctx: FlowPathContext): string {
-  if (tokenID <= 0) return 'Unknown Token'
+  if (tokenID <= 0) return ctx.translate?.('Unknown Token') ?? 'Unknown Token'
   return ctx.deletedTokenLabel?.(tokenID) ?? `token-${tokenID}`
 }
 
-export function userNode(row: FlowQuotaDataItem): FlowPathNode {
+export function userNode(
+  row: FlowQuotaDataItem,
+  ctx: FlowPathContext = EMPTY_FLOW_PATH_CONTEXT
+): FlowPathNode {
   const userID = numberValue(row.user_id)
   return {
-    id: userID > 0 ? `user:${userID}` : `user:${row.username || 'unknown'}`,
-    label: row.username || (userID > 0 ? `user-${userID}` : 'Unknown User'),
+    id: userID > 0 ? `user:${userID}` : `user:${row.username || ''}`,
+    label:
+      row.username ||
+      (userID > 0
+        ? (ctx.translate?.('User {{id}}', { id: userID }) ?? `user-${userID}`)
+        : (ctx.translate?.('Unknown User') ?? 'Unknown User')),
     kind: 'user',
   }
 }
 
-function nodeNameNode(row: FlowQuotaDataItem): FlowPathNode {
-  const nodeName = row.node_name || 'default-node'
+function nodeNameNode(
+  row: FlowQuotaDataItem,
+  ctx: FlowPathContext
+): FlowPathNode {
   return {
-    id: `node:${nodeName}`,
-    label: nodeName,
+    id: `node:${row.node_name || ''}`,
+    label: row.node_name || (ctx.translate?.('Default node') ?? 'Default node'),
     kind: 'node',
   }
 }
@@ -198,40 +211,46 @@ function nodeNameNode(row: FlowQuotaDataItem): FlowPathNode {
 function tokenNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   const tokenID = numberValue(row.token_id)
   return {
-    id:
-      tokenID > 0 ? `token:${tokenID}` : `token:${row.token_name || 'unknown'}`,
+    id: tokenID > 0 ? `token:${tokenID}` : `token:${row.token_name || ''}`,
     label: row.token_name || deletedTokenLabel(tokenID, ctx),
     kind: 'token',
   }
 }
 
-function groupNode(row: FlowQuotaDataItem): FlowPathNode {
-  const useGroup = row.use_group || 'unknown'
+function groupNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   return {
-    id: `group:${useGroup}`,
-    label: useGroup,
+    id: `group:${row.use_group || ''}`,
+    label:
+      row.use_group || (ctx.translate?.('Unknown Group') ?? 'Unknown Group'),
     kind: 'group',
   }
 }
 
-function modelNode(row: FlowQuotaDataItem): FlowPathNode {
-  const model = row.model_name || 'unknown'
+function modelNode(row: FlowQuotaDataItem, ctx: FlowPathContext): FlowPathNode {
   return {
-    id: `model:${model}`,
-    label: row.model_name || 'Unknown Model',
+    id: `model:${row.model_name || ''}`,
+    label:
+      row.model_name || (ctx.translate?.('Unknown Model') ?? 'Unknown Model'),
     kind: 'model',
   }
 }
 
-function channelNode(row: FlowQuotaDataItem): FlowPathNode {
+function channelNode(
+  row: FlowQuotaDataItem,
+  ctx: FlowPathContext
+): FlowPathNode {
   const channelID = numberValue(row.channel_id)
   return {
     id:
       channelID > 0
         ? `channel:${channelID}`
-        : `channel:${row.channel_name || 'unknown'}`,
+        : `channel:${row.channel_name || ''}`,
     label:
-      row.channel_name || (channelID > 0 ? `channel-${channelID}` : 'Unknown'),
+      row.channel_name ||
+      (channelID > 0
+        ? (ctx.translate?.('Channel {{id}}', { id: channelID }) ??
+          `channel-${channelID}`)
+        : (ctx.translate?.('Unknown Channel') ?? 'Unknown Channel')),
     kind: 'channel',
   }
 }

@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,12 @@ type TwoFABackupCode struct {
 }
 
 var ErrTwoFACommittedCacheSync = errors.New("two-factor change committed but auth cache publication failed")
+var ErrRootTwoFARequired = errors.New("Enable two-factor authentication before resetting another Root account's two-factor authentication.")
+
+// ErrTwoFASecretNotSealed means a stored two-factor seed is not in the sealed
+// format. A seed written outside the application would let whoever can edit the
+// database choose the codes that open an account, so it is never used.
+var ErrTwoFASecretNotSealed = errors.New("two-factor secret is not sealed")
 
 func publishCommittedTwoFA(userID int) error {
 	if err := PublishUserAuthCache(userID); err != nil {
@@ -117,44 +124,44 @@ func (t *TwoFA) IncrementFailedAttempts() error {
 	if t.Id == 0 {
 		return errors.New("2FA record ID is empty")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var current TwoFA
+	var current TwoFA
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).Select("id", "failed_attempts", "locked_until").First(&current, t.Id).Error; err != nil {
 			return err
 		}
-
-		now := time.Now()
-		if current.LockedUntil != nil && now.Before(*current.LockedUntil) {
-			t.FailedAttempts = current.FailedAttempts
-			t.LockedUntil = current.LockedUntil
-			return nil
-		}
-
-		nextFailedAttempts := current.FailedAttempts + 1
-		nextLockedUntil := current.LockedUntil
-		if current.LockedUntil != nil {
-			// The previous lockout expired; start a fresh attempt window.
-			nextFailedAttempts = 1
-			nextLockedUntil = nil
-		}
-		if nextFailedAttempts >= common.MaxFailAttempts {
-			lockUntil := now.Add(time.Duration(common.LockoutDuration) * time.Second)
-			nextLockedUntil = &lockUntil
-		}
-
-		if err := tx.Model(&TwoFA{}).
-			Where("id = ?", current.Id).
-			Updates(map[string]any{
-				"failed_attempts": nextFailedAttempts,
-				"locked_until":    nextLockedUntil,
-			}).Error; err != nil {
-			return err
-		}
-
-		t.FailedAttempts = nextFailedAttempts
-		t.LockedUntil = nextLockedUntil
-		return nil
+		return current.incrementFailedAttemptsWithTx(tx, time.Now())
 	})
+	if err == nil {
+		t.FailedAttempts = current.FailedAttempts
+		t.LockedUntil = current.LockedUntil
+	}
+	return err
+}
+
+// The caller holds this factor's row lock, including during the comparison.
+func (t *TwoFA) incrementFailedAttemptsWithTx(tx *gorm.DB, now time.Time) error {
+	if t.LockedUntil != nil && now.Before(*t.LockedUntil) {
+		return nil
+	}
+	nextFailedAttempts := t.FailedAttempts + 1
+	var nextLockedUntil *time.Time
+	if t.LockedUntil != nil {
+		// The previous lockout expired; start a fresh attempt window.
+		nextFailedAttempts = 1
+	}
+	if nextFailedAttempts >= common.MaxFailAttempts {
+		lockUntil := now.Add(time.Duration(common.LockoutDuration) * time.Second)
+		nextLockedUntil = &lockUntil
+	}
+	if err := tx.Model(&TwoFA{}).Where("id = ?", t.Id).Updates(map[string]any{
+		"failed_attempts": nextFailedAttempts,
+		"locked_until":    nextLockedUntil,
+	}).Error; err != nil {
+		return err
+	}
+	t.FailedAttempts = nextFailedAttempts
+	t.LockedUntil = nextLockedUntil
+	return nil
 }
 
 // IsLocked reports whether this 2FA factor is currently under temporary lockout.
@@ -274,8 +281,11 @@ func ConsumeUnusedBackupCodeWithTx(tx *gorm.DB, userId int, code string) (int, e
 	}
 	normalizedCode := common.NormalizeBackupCode(code)
 	var rows []TwoFA
-	if err := lockForUpdate(tx).Select("id", "user_id", "backup_codes").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", "user_id", "backup_codes", "locked_until").Where("user_id = ?", userId).Limit(1).Find(&rows).Error; err != nil {
 		return 0, err
+	}
+	if len(rows) > 0 && rows[0].LockedUntil != nil && time.Now().Before(*rows[0].LockedUntil) {
+		return 0, ErrTwoFALocked
 	}
 	if len(rows) == 0 || len(rows[0].BackupCodes) == 0 {
 		return 0, nil
@@ -407,18 +417,52 @@ func DisableTwoFAWithAuthVersion(userId int) error {
 	return disableTwoFAWithAuthVersion(userId, nil, common.RoleRootUser, false)
 }
 
-func DisableTwoFAWithAuthVersionForActor(userId int, actorRole int, denyAdminTarget bool) error {
-	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget)
+func DisableTwoFAWithAuthVersionForActor(userId int, actorRole int, denyAdminTarget bool, actorID ...int) error {
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, actorID...)
 }
 
 func DisableTwoFAForSession(identity AuthSessionIdentity) error {
 	return disableTwoFAWithAuthVersion(identity.UserID, &identity, 0, false)
 }
 
-func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool) error {
+func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool, actorIDs ...int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := PreLockScopedEmployeeRowsTx(tx, userId); err != nil {
 			return err
+		}
+		var actorID int
+		if len(actorIDs) > 0 {
+			actorID = actorIDs[0]
+		}
+		if actorID > 0 {
+			ids := []int{userId, actorID}
+			slices.Sort(ids)
+			ids = slices.Compact(ids)
+			var users []User
+			if err := lockForUpdate(tx).Select("id", "role", "status").Where("id IN ?", ids).Order("id ASC").Find(&users).Error; err != nil {
+				return err
+			}
+			var actor, target User
+			for _, user := range users {
+				if user.Id == actorID {
+					actor = user
+				}
+				if user.Id == userId {
+					target = user
+				}
+			}
+			if actor.Id == 0 || actor.Status != common.UserStatusEnabled || actor.Role != actorRole {
+				return ErrUserQuotaPermission
+			}
+			if target.Role == common.RoleRootUser && actorID != userId {
+				var factor TwoFA
+				if err := tx.Where("user_id = ? AND is_enabled = ?", actorID, true).Limit(1).Find(&factor).Error; err != nil {
+					return err
+				}
+				if factor.Id == 0 {
+					return ErrRootTwoFARequired
+				}
+			}
 		}
 		var prevAuthVersion int64
 		if identity != nil {
@@ -540,6 +584,12 @@ func twoFASecretPurpose(userID int) string {
 	return fmt.Sprintf("twofa:%d:secret", userID)
 }
 
+// SealTwoFASecret seals a user's TOTP seed for storage. The seal is bound to the
+// user, so a sealed seed copied onto another account does not open there.
+func SealTwoFASecret(userID int, secret string) (string, error) {
+	return SealAdtyPurposeSecret(twoFASecretPurpose(userID), secret)
+}
+
 // OpenSecret decrypts a sealed TOTP seed without mutating the database on read.
 func (t *TwoFA) OpenSecret(_ *gorm.DB) (string, error) {
 	if t == nil || strings.TrimSpace(t.Secret) == "" {
@@ -549,40 +599,84 @@ func (t *TwoFA) OpenSecret(_ *gorm.DB) (string, error) {
 	if strings.HasPrefix(t.Secret, "adty:secret:") {
 		return OpenAdtyPurposeSecret(purpose, t.Secret)
 	}
-	return t.Secret, nil
+	return "", ErrTwoFASecretNotSealed
+}
+
+// CheckTOTPStep serializes the real comparison with its failure accounting.
+// A matched step remains unclaimed until the caller commits its session/proof.
+func (t *TwoFA) CheckTOTPStep(code string) (int64, error) {
+	return t.verifyTOTPStep(code, false)
+}
+
+// verifyTOTPStep uses only the factor lock; result transactions acquire their
+// user/session locks separately and recheck the factor when claiming the step.
+func (t *TwoFA) verifyTOTPStep(code string, claim bool) (int64, error) {
+	if t == nil || t.Id <= 0 || t.UserId <= 0 {
+		return 0, ErrTwoFANotEnabled
+	}
+	var current TwoFA
+	var step int64
+	var verificationErr error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Select("id", "user_id", "secret", "is_enabled", "failed_attempts", "locked_until", "last_totp_step").
+			Where("id = ? AND user_id = ?", t.Id, t.UserId).First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTwoFANotEnabled
+			}
+			return err
+		}
+		if !current.IsEnabled {
+			return ErrTwoFANotEnabled
+		}
+		now := time.Now()
+		if current.LockedUntil != nil && now.Before(*current.LockedUntil) {
+			verificationErr = ErrTwoFALocked
+			return nil
+		}
+		plainSecret, err := current.OpenSecret(tx)
+		if err != nil {
+			return err
+		}
+		var matched bool
+		step, matched = common.MatchTOTPStep(plainSecret, code, now)
+		if !matched {
+			step = 0
+			if err := current.incrementFailedAttemptsWithTx(tx, now); err != nil {
+				return err
+			}
+			if current.IsLocked() {
+				verificationErr = ErrTwoFALocked
+			}
+			// Commit the failed comparison even when it creates the lockout.
+			return nil
+		}
+		if claim {
+			return ClaimTOTPStepWithTx(tx, current.UserId, step)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	t.FailedAttempts = current.FailedAttempts
+	t.LockedUntil = current.LockedUntil
+	if verificationErr != nil {
+		return 0, verificationErr
+	}
+	return step, nil
 }
 
 // ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录。同一时间步只能成功一次。
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	if err := t.refreshLockState(); err != nil {
-		return false, err
-	}
-	if t.IsLocked() {
-		return false, ErrTwoFALocked
-	}
-	plainSecret, err := t.OpenSecret(nil)
-	if err != nil {
-		return false, err
-	}
-	step, ok := common.MatchTOTPStep(plainSecret, code, time.Now())
-	if !ok {
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		if t.IsLocked() {
-			return false, ErrTwoFALocked
-		}
-		return false, nil
-	}
-
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		return ClaimTOTPStepWithTx(tx, t.UserId, step)
-	})
+	step, err := t.verifyTOTPStep(code, true)
 	if errors.Is(err, ErrTOTPReplay) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if step == 0 {
+		return false, nil
 	}
 	now := time.Now()
 	t.FailedAttempts = 0

@@ -13,6 +13,8 @@ import (
 
 var paymentReversalAmountPattern = regexp.MustCompile(`^[0-9]{1,12}(\.[0-9]{1,8})?$`)
 
+const PaymentOrphanStatusReversalReconciled = "reversal_reconciled"
+
 type PaymentOrphanReviewRequest struct {
 	Status           string `json:"status"`
 	TradeNo          string `json:"trade_no"`
@@ -45,6 +47,7 @@ type PaymentOrphanReview struct {
 	Note             string          `json:"note"`
 	DismissalReason  string          `json:"dismissal_reason"`
 	RefundLedgerID   int64           `json:"refund_ledger_id"`
+	AdjustmentID     int64           `json:"adjustment_id,omitempty"`
 	DeductedQuota    int64           `json:"deducted_quota"`
 	RefundQuota      int64           `json:"refund_quota"`
 	RefundAmount     decimal.Decimal `json:"refund_amount"`
@@ -74,6 +77,7 @@ type paymentOrphanReviewStored struct {
 	Note             string          `json:"note"`
 	DismissalReason  string          `json:"dismissal_reason"`
 	RefundLedgerID   int64           `json:"refund_ledger_id"`
+	AdjustmentID     int64           `json:"adjustment_id,omitempty"`
 	DeductedQuota    int64           `json:"deducted_quota"`
 	RefundQuota      int64           `json:"refund_quota"`
 	RefundAmount     decimal.Decimal `json:"refund_amount"`
@@ -102,6 +106,7 @@ func (s paymentOrphanReviewStored) ToModel() PaymentOrphanReview {
 		Note:             s.Note,
 		DismissalReason:  s.DismissalReason,
 		RefundLedgerID:   s.RefundLedgerID,
+		AdjustmentID:     s.AdjustmentID,
 		DeductedQuota:    s.DeductedQuota,
 		RefundQuota:      s.RefundQuota,
 		RefundAmount:     s.RefundAmount,
@@ -131,6 +136,7 @@ func toPaymentOrphanReviewStored(r PaymentOrphanReview) paymentOrphanReviewStore
 		Note:             r.Note,
 		DismissalReason:  r.DismissalReason,
 		RefundLedgerID:   r.RefundLedgerID,
+		AdjustmentID:     r.AdjustmentID,
 		DeductedQuota:    r.DeductedQuota,
 		RefundQuota:      r.RefundQuota,
 		RefundAmount:     r.RefundAmount,
@@ -139,6 +145,82 @@ func toPaymentOrphanReviewStored(r PaymentOrphanReview) paymentOrphanReviewStore
 		ExposureAmount:   r.ExposureAmount,
 		Request:          r.Request,
 	}
+}
+
+// LockAdtyExternalReversalOrphanTx checks the already reviewed provider fact
+// under the original payment and customer locks. Other pending facts remain
+// separate until Root reconciles them.
+func LockAdtyExternalReversalOrphanTx(tx *gorm.DB, order *PaymentOrder, input AdtyExternalReversalInput) (*PaymentOrphanEvent, error) {
+	if input.OrphanID == 0 {
+		return nil, nil
+	}
+	orphan, err := LockPaymentOrphanTx(tx, input.OrphanID)
+	if err != nil {
+		return nil, err
+	}
+	switch orphan.Status {
+	case PaymentOrphanStatusPendingReview, PaymentOrphanStatusRefunded, PaymentOrphanStatusReversalReconciled:
+	default:
+		return nil, ErrAdtyIdempotencyConflict
+	}
+	if !strings.EqualFold(orphan.Provider, order.Provider) || orphan.ReferenceID != order.TradeNo ||
+		orphan.EventID != input.ExternalEventID || strings.TrimSpace(order.GatewayTradeId) == "" ||
+		strings.TrimSpace(orphan.SessionID) != strings.TrimSpace(order.GatewayTradeId) {
+		return nil, ErrAdtyExternalReversalInvalid
+	}
+	review := orphan.Review
+	payloadHash := sha256.Sum256([]byte(orphan.Payload))
+	if review == nil || review.ID != orphan.ReviewID || review.OrphanID != orphan.ID || review.Status != orphan.Status ||
+		review.Provider != orphan.Provider || review.EventID != orphan.EventID || review.EventType != orphan.EventType ||
+		review.SessionID != orphan.SessionID || review.TradeNo != order.TradeNo || review.PayloadHash != hex.EncodeToString(payloadHash[:]) ||
+		review.Proof != input.Proof || !review.ExternalAmount.IsPositive() || review.ExternalAmount.String() != input.CumulativeExternalAmount ||
+		!strings.EqualFold(review.ExternalCurrency, input.ExternalCurrency) ||
+		!review.PaidAmount.Equal(order.PaidAmount) || !strings.EqualFold(review.PaidCurrency, order.PaidCurrency) {
+		return nil, ErrAdtyExternalReversalInvalid
+	}
+	if orphan.Status == PaymentOrphanStatusRefunded || order.RefundQuota > 0 {
+		// Attach the validated historical baseline to the new link only. The
+		// original evidence in Reviews stays immutable.
+		if err := verifyPaymentOrphanRefundTx(tx, order, review); err != nil {
+			return nil, err
+		}
+	}
+	return orphan, nil
+}
+
+// LinkAdtyExternalReversalOrphanTx appends the reconciliation without rewriting
+// the review that established the external facts. The caller owns the event lock.
+func LinkAdtyExternalReversalOrphanTx(tx *gorm.DB, orphan *PaymentOrphanEvent, adjustment *AdtyFinancialAdjustment) error {
+	if orphan == nil {
+		return nil
+	}
+	expectedStatus := orphan.Status
+	if (expectedStatus != PaymentOrphanStatusPendingReview && expectedStatus != PaymentOrphanStatusRefunded) ||
+		orphan.Review == nil || orphan.Review.Status != expectedStatus || orphan.Review.ID != orphan.ReviewID {
+		return ErrAdtyIdempotencyConflict
+	}
+	review := *orphan.Review
+	now := common.GetTimestamp()
+	review.ID = (orphan.ID << 12) | int64(len(orphan.Reviews)+1)
+	review.Status = PaymentOrphanStatusReversalReconciled
+	review.OperatorID, review.CreatedAt = adjustment.ExecutorId, now
+	review.AdjustmentID, review.DeductedQuota = adjustment.Id, -adjustment.DeltaQuota
+	review.Request, review.Note = "", adjustment.Reason
+	reviews := append(orphan.Reviews, toPaymentOrphanReviewStored(review))
+	result := tx.Model(&PaymentOrphanEvent{}).Where("id = ? AND status = ? AND review_id = ?",
+		orphan.ID, expectedStatus, orphan.ReviewID).Updates(map[string]any{
+		"status": review.Status, "resolved_by": review.OperatorID, "resolved_at": now,
+		"resolution": review.Status, "resolution_note": review.Note, "review_id": review.ID,
+		"reviews": reviews, "update_time": now,
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrAdtyIdempotencyConflict
+	}
+	orphan.Status, orphan.ReviewID, orphan.Review, orphan.Reviews = review.Status, review.ID, &review, reviews
+	return nil
 }
 
 // ResolvePaymentOrphanReview never changes a wallet. A refunded disposition
@@ -305,105 +387,9 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 			if order == nil || order.Status != TopUpStatusRefunded || !order.PaidAmount.IsPositive() || !strings.EqualFold(order.PaidCurrency, request.ExternalCurrency) || !amount.Equal(order.PaidAmount) {
 				return common.NewMessage("A full external reversal and the original wallet refund are required")
 			}
-			var completedRefunds []AdtyManualRefund
-			if hasManualRefundTable {
-				if err := tx.Where("trade_no = ? AND status = ?", order.TradeNo, AdtyManualRefundStatusCompleted).Order("id asc").Find(&completedRefunds).Error; err != nil {
-					return err
-				}
+			if err := verifyPaymentOrphanRefundTx(tx, order, review); err != nil {
+				return err
 			}
-			var deducted int64
-			var refundLedgerID int64
-			if order.TeamId > 0 {
-				var rawTeamLedgers []AdtyBalanceLedger
-				hasTeamLedgerTable, err := AdtyTableExists(tx, &AdtyBalanceLedger{})
-				if err != nil {
-					return err
-				}
-				if hasTeamLedgerTable {
-					refIDs := make([]string, 0, len(completedRefunds)+1)
-					refIDs = append(refIDs, order.TradeNo)
-					completedRefSet := map[string]struct{}{}
-					for _, cr := range completedRefunds {
-						refIDs = append(refIDs, cr.RefundId)
-						completedRefSet[cr.RefundId] = struct{}{}
-					}
-					if err := tx.Where("owner_type = ? AND owner_id = ? AND type IN ? AND ref_id IN ?", AdtyBalanceOwnerTeam, order.TeamId, []string{"manual_refund", "refund_release"}, refIDs).Order("id asc").Find(&rawTeamLedgers).Error; err != nil {
-						return err
-					}
-					for _, raw := range rawTeamLedgers {
-						ledger := raw.ToAdtyTeamLedger()
-						if ledger.DeltaQuota < -int64(common.MaxWalletQuota) || ledger.DeltaQuota > int64(common.MaxWalletQuota) {
-							return common.NewMessage("The original wallet refund ledger is required")
-						}
-						if refundLedgerID == 0 && ledger.DeltaQuota <= 0 {
-							if len(completedRefSet) == 0 {
-								refundLedgerID = ledger.Id
-							} else if _, ok := completedRefSet[ledger.RefId]; ok {
-								refundLedgerID = ledger.Id
-							}
-						}
-						deducted += -ledger.DeltaQuota
-					}
-				}
-				if len(completedRefunds) == 0 && len(rawTeamLedgers) == 0 {
-					return common.NewMessage("The original wallet refund ledger is required")
-				}
-			} else {
-				var ledgers []AdtyBalanceLedger
-				if err := tx.Where("type = ? AND ref_type = ? AND ref_id = ? AND user_id = ?", AdtyLedgerTypeRefund, "topup", order.TradeNo, order.UserId).Order("id asc").Find(&ledgers).Error; err != nil {
-					return err
-				}
-				if len(ledgers) == 0 {
-					return common.NewMessage("The original wallet refund ledger is required")
-				}
-				completedIdemKeys := map[string]struct{}{}
-				for _, cr := range completedRefunds {
-					if cr.ReclaimIdemKey != "" {
-						completedIdemKeys[cr.ReclaimIdemKey] = struct{}{}
-					}
-					if cr.CompleteIdemKey != "" {
-						completedIdemKeys[cr.CompleteIdemKey] = struct{}{}
-					}
-				}
-				var hasRefundLedger bool
-				var fallbackLedgerID int64
-				for _, ledger := range ledgers {
-					if ledger.DeltaQuota < -int64(common.MaxWalletQuota) || ledger.DeltaQuota > int64(common.MaxWalletQuota) {
-						return common.NewMessage("The original wallet refund ledger is required")
-					}
-					if ledger.DeltaQuota <= 0 {
-						hasRefundLedger = true
-						if fallbackLedgerID == 0 {
-							fallbackLedgerID = ledger.Id
-						}
-						if refundLedgerID == 0 && ledger.IdempotencyKey != nil {
-							if _, ok := completedIdemKeys[*ledger.IdempotencyKey]; ok {
-								refundLedgerID = ledger.Id
-							}
-						}
-					}
-					deducted += -ledger.DeltaQuota
-				}
-				if refundLedgerID == 0 {
-					refundLedgerID = fallbackLedgerID
-				}
-				if !hasRefundLedger && len(completedRefunds) == 0 {
-					return common.NewMessage("The original wallet refund ledger is required")
-				}
-			}
-			refundUSD := decimal.NewFromInt(order.RefundQuota).Div(common.QuotaPerUnitDecimal())
-			amountOK := order.RefundAmount.Equal(adtyRefundAmount(order, order.RefundQuota, order.FaceQuota())) ||
-				order.RefundAmount.Equal(refundUSD) ||
-				(order.RefundQuota == order.FaceQuota() &&
-					len(completedRefunds) > 0 &&
-					!order.RefundAmount.IsNegative() &&
-					order.RefundAmount.LessThanOrEqual(order.PaidAmount))
-			if deducted < 0 || deducted > order.CreditQuota || order.RefundQuota < 0 || order.RefundQuota > order.FaceQuota() || !amountOK {
-				return common.NewMessage("The original wallet refund ledger is required")
-			}
-			review.RefundLedgerID, review.DeductedQuota = refundLedgerID, deducted
-			review.RefundQuota, review.RefundAmount = order.RefundQuota, order.RefundAmount
-			review.ExposureAmount = decimal.Max(amount.Sub(order.RefundAmount), decimal.Zero)
 		case PaymentOrphanStatusNeverCredited:
 			if order == nil || order.CompleteTime != 0 || order.PaidSource != "" || order.PaidAmount.IsPositive() || order.Status == common.TopUpStatusSuccess || order.Status == TopUpStatusRefunded {
 				return common.NewMessage("The original order must never have been credited")
@@ -444,4 +430,87 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 		return nil
 	})
 	return result, err
+}
+
+// verifyPaymentOrphanRefundTx checks the historical refund against the same
+// order and wallet. A completed manual refund can include a documented
+// shortfall, so the wallet debit need not equal its full principal.
+func verifyPaymentOrphanRefundTx(tx *gorm.DB, order *PaymentOrder, review *PaymentOrphanReview) error {
+	invalid := common.NewMessage("The original wallet refund ledger is required")
+	face := order.FaceQuota()
+	if order.RefundQuota <= 0 || order.RefundQuota > face {
+		return invalid
+	}
+	var completed []AdtyManualRefund
+	hasManual, err := AdtyTableExists(tx, &AdtyManualRefund{})
+	if err != nil {
+		return err
+	}
+	if hasManual {
+		if err := tx.Where("trade_no = ? AND status = ?", order.TradeNo, AdtyManualRefundStatusCompleted).Find(&completed).Error; err != nil {
+			return err
+		}
+	}
+	refIDs := []string{order.TradeNo}
+	keys := make(map[string]bool)
+	var completedAmount decimal.Decimal
+	for _, row := range completed {
+		refIDs = append(refIDs, row.RefundId)
+		keys[row.ReclaimIdemKey], keys[row.CompleteIdemKey] = true, true
+		completedAmount = completedAmount.Add(adtyManualRefundOrderCurrencyDelta(order, row))
+	}
+	refundUSD := decimal.NewFromInt(order.RefundQuota).Div(common.QuotaPerUnitDecimal())
+	if !order.RefundAmount.Equal(adtyRefundAmount(order, order.RefundQuota, face)) && !order.RefundAmount.Equal(refundUSD) &&
+		(len(completed) == 0 || !order.RefundAmount.Equal(completedAmount)) {
+		return invalid
+	}
+	var ledgers []AdtyBalanceLedger
+	query := tx.Order("id ASC")
+	if order.TeamId > 0 {
+		query = query.Where("owner_type = ? AND owner_id = ? AND type IN ? AND ref_id IN ?",
+			AdtyBalanceOwnerTeam, order.TeamId, []string{"manual_refund", "refund_release"}, refIDs)
+	} else {
+		query = query.Where("owner_type = ? AND owner_id = ? AND user_id = ? AND type = ? AND ref_type = ? AND ref_id = ?",
+			AdtyBalanceOwnerUser, order.UserId, order.UserId, AdtyLedgerTypeRefund, "topup", order.TradeNo)
+	}
+	if err := query.Find(&ledgers).Error; err != nil {
+		return err
+	}
+	var deducted, ledgerID, fallbackID int64
+	for _, ledger := range ledgers {
+		if ledger.DeltaQuota < -int64(common.MaxWalletQuota) || ledger.DeltaQuota > int64(common.MaxWalletQuota) {
+			return invalid
+		}
+		deducted -= ledger.DeltaQuota
+		if deducted < 0 || deducted > order.CreditQuota {
+			return invalid
+		}
+		if ledger.DeltaQuota > 0 || ledger.Type == "refund_release" {
+			continue
+		}
+		if fallbackID == 0 {
+			fallbackID = ledger.Id
+		}
+		if ledgerID == 0 && (order.TeamId > 0 && ledger.RefId != order.TradeNo ||
+			ledger.IdempotencyKey != nil && *ledger.IdempotencyKey != "" && keys[*ledger.IdempotencyKey]) {
+			ledgerID = ledger.Id
+		}
+	}
+	if ledgerID == 0 {
+		ledgerID = fallbackID
+	}
+	if ledgerID == 0 || len(completed) == 0 && deducted < order.RefundQuota {
+		return invalid
+	}
+	if review.ID > 0 && review.Status != PaymentOrphanStatusPendingReview {
+		if review.RefundLedgerID != ledgerID || review.RefundQuota != order.RefundQuota || !review.RefundAmount.Equal(order.RefundAmount) ||
+			review.Status == PaymentOrphanStatusRefunded && review.DeductedQuota != deducted {
+			return invalid
+		}
+		return nil
+	}
+	review.RefundLedgerID, review.DeductedQuota = ledgerID, deducted
+	review.RefundQuota, review.RefundAmount = order.RefundQuota, order.RefundAmount
+	review.ExposureAmount = decimal.Max(review.ExternalAmount.Sub(order.RefundAmount), decimal.Zero)
+	return nil
 }

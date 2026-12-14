@@ -123,6 +123,8 @@ func initAdtyDomainHooks() {
 	model.AdtyAfterPrincipalRefundedTx = adtyRefundOperatingPrincipalTx
 	model.AdtyAfterPrincipalReducedTx = adtyReduceOperatingPrincipalTx
 	model.AdtyAfterPrincipalDeltaTx = adtyRecordPrincipalConsumeEventsTx
+	model.AdtyReserveSiteInviteFundingTx = reserveAdtySiteInviteFundingTx
+	model.AdtyFinalizeSiteInviteFundingTx = finalizeAdtySiteInviteFundingTx
 	model.AdtyCreditOwnerMarginTopUpTx = creditAdtyOwnerMarginTopUpTx
 
 	// Site earnings & task billing
@@ -209,6 +211,7 @@ func initAdtyVerificationScopes() {
 	// High-risk financial approvals, referral admin payouts, and payment routing/channel writes require a browser session, never a PAT.
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMargin] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteMarginDebit] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteDebtRepayment] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminPartnerLeadApprove] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteCreate] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtySiteWithdrawalReview] = ""
@@ -224,6 +227,7 @@ func initAdtyVerificationScopes() {
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminVoucherIssue] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteLifecycle] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteAdjust] = ""
+	accessTokenVerificationScopes[VerificationScopeAdtyAdminSiteRemove] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminResellerSettings] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminWithdrawSettings] = ""
 	accessTokenVerificationScopes[VerificationScopeAdtyAdminBonusMethodWrite] = ""

@@ -25,6 +25,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import {
+  MIN_CLOSE_NOTICE_DAYS,
   RULE_KEYS,
   SWITCH_KEYS,
   VISIBILITY_KEYS,
@@ -272,6 +273,7 @@ export function SettingsAdvancedSection(props: {
   section: 'supply' | 'domains' | 'policies'
   drafts: ResellerDrafts
   disabled: boolean
+  ruleErrors: Partial<Record<RuleKey, string>>
   onSet: <K extends keyof ResellerDrafts>(
     key: K,
     value: ResellerDrafts[K]
@@ -318,6 +320,11 @@ export function SettingsAdvancedSection(props: {
             label={ruleLabels[key]}
             value={props.drafts[key]}
             disabled={props.disabled}
+            min={
+              key === 'close_notice_days' ? MIN_CLOSE_NOTICE_DAYS : undefined
+            }
+            step={key === 'close_notice_days' ? 1 : undefined}
+            error={props.ruleErrors[key]}
             onChange={(value) => props.onSet(key, value)}
           />
         ))}

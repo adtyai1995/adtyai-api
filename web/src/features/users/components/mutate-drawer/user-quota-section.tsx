@@ -32,8 +32,8 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { getCurrencyLabel } from '@/lib/currency'
-import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatCurrencyFromUSD, getCurrencyLabel } from '@/lib/currency'
 
 import type { UserFormValues } from '../../lib'
 
@@ -54,7 +54,8 @@ export function UserQuotaSection({
   onOpenQuotaDialog,
   onOpenLedgerDialog,
 }: UserQuotaSectionProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const currencyLabel = getCurrencyLabel()
 
   return (
@@ -100,7 +101,11 @@ export function UserQuotaSection({
               )}
             </div>
             <FormDescription>
-              {formatQuota(parseQuotaFromDollars(field.value || 0))}
+              {formatCurrencyFromUSD(field.value ?? 0, {
+                digitsLarge: 6,
+                digitsSmall: 6,
+                locale,
+              })}
             </FormDescription>
             <FormMessage />
           </FormItem>

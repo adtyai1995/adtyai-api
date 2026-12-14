@@ -16,9 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
-import { HelpCircle } from 'lucide-react'
-import { memo, useCallback, useState } from 'react'
+import { HelpCircle, Save } from 'lucide-react'
+import { memo, useState } from 'react'
 import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -38,49 +37,26 @@ import {
 } from '@/components/ui/sheet'
 
 import { SettingsPageActionsPortal } from '../components/settings-page-context'
+import { validGroupRatio, type GroupFormValues } from './group-pricing-rows'
 import { GroupRatioVisualEditor } from './group-ratio-visual-editor'
-
-type GroupFormValues = {
-  GroupRatio: string
-  UserUsableGroups: string
-}
 
 type GroupRatioFormProps = {
   form: UseFormReturn<GroupFormValues>
   onSave: (values: GroupFormValues) => Promise<void>
   isSaving: boolean
+  conflict: boolean
 }
 
 export const GroupRatioForm = memo(function GroupRatioForm({
   form,
   onSave,
   isSaving,
+  conflict,
 }: GroupRatioFormProps) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const values = useWatch({ control: form.control })
+  const rows = useWatch({ control: form.control, name: 'rows' })
+  const invalid = rows.some((row) => !validGroupRatio(row.ratio))
   const [guideOpen, setGuideOpen] = useState(false)
-
-  const handleFieldChange = useCallback(
-    (field: keyof GroupFormValues, value: string) => {
-      form.setValue(field, value, {
-        shouldValidate: true,
-        shouldDirty: true,
-      })
-    },
-    [form]
-  )
-
-  const handleSave = useCallback(
-    async (submitted: GroupFormValues) => {
-      await onSave(submitted)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['groups'] }),
-        queryClient.invalidateQueries({ queryKey: ['user-groups'] }),
-      ])
-    },
-    [onSave, queryClient]
-  )
 
   return (
     <div className='flex flex-col gap-6'>
@@ -108,17 +84,25 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             variant='brand'
             type='button'
             size='sm'
-            onClick={form.handleSubmit(handleSave)}
-            disabled={isSaving}
+            onClick={form.handleSubmit(onSave)}
+            disabled={isSaving || invalid || conflict}
           >
+            <Save data-icon='inline-start' />
             {isSaving ? t('Saving...') : t('Save group settings')}
           </Button>
         </SettingsPageActionsPortal>
+        {invalid && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t(
+              'Enter a valid multiplier for every group. Use 0 only for free pricing.'
+            )}
+          </p>
+        )}
         <GroupRatioVisualEditor
-          groupRatio={values.GroupRatio ?? ''}
-          userUsableGroups={values.UserUsableGroups ?? ''}
-          onChange={(field, value) =>
-            handleFieldChange(field as keyof GroupFormValues, value)
+          rows={rows}
+          disabled={isSaving || conflict}
+          onChange={(next) =>
+            form.setValue('rows', next, { shouldDirty: true })
           }
         />
       </Form>

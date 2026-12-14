@@ -423,5 +423,10 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 	if err := tx.Model(task).Updates(map[string]any{"status": status, "progress": "100%", "finish_time": finish, "private_data": task.PrivateData, "billing_pending": false, "billing_initial_pending": false}).Error; err != nil {
 		return nil, nil, err
 	}
+	if AdtyFinalizeSiteInviteFundingTx != nil && (result.Kind == "task" || result.SiteInviteFunding.Data != nil) {
+		if err := AdtyFinalizeSiteInviteFundingTx(tx, result); err != nil {
+			return nil, nil, err
+		}
+	}
 	return task, result, nil
 }

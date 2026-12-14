@@ -65,6 +65,8 @@ export type OwnerSiteTierProgress = {
   cost_factor: string
   deposit_required_usd: string
   partner_referral_rate: string
+  effective_referrer_rate?: string
+  effective_referrer_rate_source?: 'site_override' | 'tier' | 'global_default'
   effective_principal_usd: string
   margin_balance_usd: string
   tiers: OwnerSiteTierItem[]
@@ -169,6 +171,19 @@ export type SiteAuthConfig = {
 
 export type SiteAuthConfigView = SiteAuthConfig & {
   mail_configured: boolean
+  auth_config_revision: number
+}
+
+export type SiteAuthConfigUpdate = Partial<
+  Omit<SiteAuthConfig, 'password_login_enabled'>
+> & {
+  expected_revision: number
+}
+
+type OwnerPricingGroup = {
+  id: string
+  names: Record<string, string>
+  base_ratio: string
 }
 
 /** GET /api/adty/site/self (controller/adty_site_owner.go). */
@@ -200,6 +215,8 @@ export type OwnerSite = {
   close_execute_at: number
   close_requested_at?: number
   prices: SitePrice[] | null
+  /** Only these groups are editable. Missing data is distinct from an empty list. */
+  pricing_groups?: OwnerPricingGroup[] | null
   pricing_version: number
   domains: SiteDomain[] | null
   visibility: Record<string, string>
@@ -263,6 +280,7 @@ type SiteBalances = {
   next_unlock_at: number
   skipped_usd: string
   available_usd: string
+  operating_available_usd: string
   frozen_usd: string
   withdrawn_usd: string
 }
@@ -349,7 +367,6 @@ export type OwnerPartnerEarningItem = {
   referrer_site_id: number
   referred_site_id: number
   masked_name: string
-  supply_net_usd: string
   rate_percent: string
   gross_commission_usd: string
   offset_applied_usd: string

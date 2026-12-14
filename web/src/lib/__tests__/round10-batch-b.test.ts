@@ -45,6 +45,8 @@ function makeBaseChannelForm(type: number, baseUrl?: string) {
     key: 'sk-test-key',
     models: 'gpt-4o',
     group: ['default'],
+    channel_source: 'official_pool',
+    supply_cost_multiplier: 0.7,
   }
 }
 

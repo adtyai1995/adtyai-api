@@ -21,6 +21,15 @@ import path from 'node:path'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  test: {
+    // Keep the full suite within the per-test timeout on high-core CI hosts.
+    // Vitest otherwise starts one isolated worker per file, and cold-start
+    // contention can make otherwise deterministic UI tests time out.
+    maxWorkers: 8,
+    // A few integration-style UI tests intentionally wait through several
+    // debounced requests; allow cold WSL/CI startup without hiding hangs.
+    testTimeout: 10_000,
+  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, 'src'),

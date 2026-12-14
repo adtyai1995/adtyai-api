@@ -19,7 +19,7 @@ const adtyGlossaryTermMaxRunes = 80
 // and oversized entries so user/admin glossary rows cannot inject LLM instructions (R2-025).
 func validateAdtyGlossaryPair(source, target string) error {
 	for _, value := range []string{source, target} {
-		if value == "" || utf8.RuneCountInString(value) > adtyGlossaryTermMaxRunes {
+		if value == "" || utf8.RuneCountInString(value) > adtyGlossaryTermMaxRunes || adtyTextHasOutboundSecret(value) {
 			return ErrAdtyTranslationInvalid
 		}
 		for _, r := range value {

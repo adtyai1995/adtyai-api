@@ -6,7 +6,6 @@
     "1M token": "1M token",
     "3–20 characters, no @": "3–20 个字符，不能包含 @",
     "8–128 characters": "8–128 个字符",
-    "A failed, cancelled or interrupted request returns what was held.": "请求失败、取消或中断，预扣的额度会退回。",
     "A number": "包含数字",
     "A price snapshot is taken when your request is accepted; a later price change does not touch it.": "请求受理时生成价格快照，之后改价不影响这次请求。",
     "A request example is not available for this endpoint. Refer to the endpoint documentation.": "此端点暂未提供请求示例，请参阅端点文档。",
@@ -952,6 +951,15 @@
     "{{hours}}h {{minutes}}m": "{{hours}} 小时 {{minutes}} 分钟",
     "{{start}}–{{end}}": "{{start}}至{{end}}",
     "{{unit}} tokens": "{{unit}} token",
-    "，": "，"
+    "，": "，",
+    "Pricing by key type": "价格适用的密钥类型",
+    "Personal Key": "个人 Key",
+    "Team Key": "团队 Key",
+    "Showing personal prices. Team pricing is unavailable.": "当前显示个人价，团队报价暂不可用。",
+    "Installation token": "安装口令",
+    "Enter the installation token provided by the server administrator.": "请输入服务器管理员提供的安装口令。",
+    "The installation token is missing or invalid. Ask the server administrator.": "安装口令未填写或不正确，请联系服务器管理员。",
+    "Unused holds are returned. Billable usage still settles; cancelling a per-image stream bills the requested image count.": "未用预扣会退回；已发生的应计费用照常结算，主动断开按张计费的生图流仍按请求张数结算。",
+    "{{network}} withdrawal fee: {{fee}} USDT": "{{network}} 提现手续费为 {{fee}} USDT"
   }
 }

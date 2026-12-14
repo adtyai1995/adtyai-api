@@ -1,12 +1,10 @@
 package controller
 
 import (
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,19 +12,15 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
 const pricingAdtyGroupsCacheTTL = 15 * time.Second
 
 var (
-	pricingTeamTablesReadyDB atomic.Pointer[gorm.DB]
-
 	pricingAdtyGroupsCacheMu sync.RWMutex
 	pricingAdtyGroupsCache   struct {
 		db        *gorm.DB
@@ -108,96 +102,6 @@ func pricingPreferredLangs(c *gin.Context, userID int) []string {
 		}
 	}
 	return langs
-}
-
-func activePricingTeamForUser(userID, siteID int) (*model.AdtyTeam, error) {
-	db := model.DB
-	if userID <= 0 || db == nil {
-		return nil, nil
-	}
-	if pricingTeamTablesReadyDB.Load() != db {
-		hasTeamMemberTable, err := model.AdtyTableExists(db, &model.AdtyTeamMember{})
-		if err != nil {
-			return nil, err
-		}
-		hasTeamTable, err := model.AdtyTableExists(db, &model.AdtyTeam{})
-		if err != nil {
-			return nil, err
-		}
-		if !hasTeamMemberTable || !hasTeamTable {
-			return nil, nil
-		}
-		pricingTeamTablesReadyDB.Store(db)
-	}
-	var member model.AdtyTeamMember
-	res := db.Where("user_id = ? AND status = ?", userID, model.AdtyTeamMemberActive).Limit(1).Find(&member)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, nil
-	}
-	var team model.AdtyTeam
-	if err := db.Where("id = ? AND site_id = ? AND status = ?", member.TeamId, siteID, model.AdtyTeamStatusActive).Limit(1).Find(&team).Error; err != nil {
-		return nil, err
-	}
-	if team.Id == 0 {
-		return nil, nil
-	}
-	return &team, nil
-}
-
-func applyPricingTeamMultiplier(c *gin.Context, userID, siteID int, rawGroupRatio, groupRatio map[string]float64, pricing []model.Pricing) ([]model.Pricing, error) {
-	team, err := activePricingTeamForUser(userID, siteID)
-	if err != nil {
-		return nil, err
-	}
-	if team == nil {
-		return pricing, nil
-	}
-	if siteID == 0 {
-		maxMainDiscount := decimal.NewFromInt(1)
-		if !team.Discount.IsPositive() || team.Discount.GreaterThan(maxMainDiscount) {
-			return pricing, nil
-		}
-		for g, rawRatio := range rawGroupRatio {
-			groupRatio[g] = decimal.NewFromFloat(rawRatio).Mul(team.Discount).InexactFloat64()
-		}
-		for i := range pricing {
-			if pricing[i].GroupRatio != nil {
-				pricing[i].GroupRatio = maps.Clone(groupRatio)
-			}
-		}
-		return pricing, nil
-	}
-	maxDiscount := decimal.NewFromInt(10)
-	if !adty_setting.GetResellerSetting().Enabled {
-		return pricing, nil
-	}
-	minSubsiteMult := decimal.NewFromInt(1)
-	if team.Discount.LessThan(minSubsiteMult) || team.Discount.GreaterThan(maxDiscount) {
-		return pricing, nil
-	}
-	site := service.AdtyBillingSiteForUser(userID)
-	if site == nil || site.Id != siteID {
-		site = service.AdtySiteForRequest(c)
-	}
-	if site == nil || site.Id != siteID || !service.AdtySiteServesCustomers(site) {
-		return pricing, nil
-	}
-	d, ok := service.AdtySiteCostFactor(site)
-	if !ok {
-		return pricing, nil
-	}
-	for g, rawRatio := range rawGroupRatio {
-		supply := decimal.NewFromFloat(rawRatio).Mul(d)
-		effective := decimal.Max(supply, supply.Mul(team.Discount))
-		groupRatio[g] = effective.InexactFloat64()
-	}
-	for i := range pricing {
-		pricing[i].GroupRatio = maps.Clone(groupRatio)
-	}
-	return pricing, nil
 }
 
 func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string]string, siteID int) []model.Pricing {
@@ -364,32 +268,16 @@ func GetPricing(c *gin.Context) {
 	}
 
 	pricing = filterPricingByUsableGroups(pricing, usableGroup, siteID)
-	adjustGroup := group
-	if adjustGroup == "auto" || (adjustGroup != "" && !service.SiteGroupAllowed(siteID, adjustGroup)) {
-		adjustGroup = ""
-	}
-	if requested != "" && requested != "all" {
-		if _, ok := usableGroup[requested]; ok {
-			adjustGroup = requested
-		}
-	}
 	for g := range groupRatio {
 		if _, ok := usableGroup[g]; !ok || !service.SiteGroupAllowed(siteID, g) {
 			delete(groupRatio, g)
 		}
 	}
-	rawGroupRatio := maps.Clone(groupRatio)
-	pricing, err := service.AdtySitePriceList(c, groupRatio, adjustGroup, pricing)
+	quotes, err := service.AdtyDisplayPricing(c, siteID, groupRatio, pricing)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	pricing, err = applyPricingTeamMultiplier(c, userID, siteID, rawGroupRatio, groupRatio, pricing)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
 	adtyGroupMeta := make(map[string]adtyPricingGroupMeta)
 	for g := range usableGroup {
 		if g == "auto" {
@@ -403,16 +291,24 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
-	c.JSON(200, gin.H{
+	response := gin.H{
 		"success":            true,
-		"data":               pricing,
+		"data":               quotes.Models,
+		"price_scope":        quotes.PriceScope,
 		"vendors":            vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
 		"adty_group_meta":    adtyGroupMeta,
 		"supported_endpoint": supportedEndpoints,
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
-	})
+	}
+	if quotes.TeamPriceUnavailable {
+		response["team_price_unavailable"] = true
+	}
+	if quotes.TeamGroupRatio != nil {
+		response["team_group_ratio"] = quotes.TeamGroupRatio
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func ResetModelRatio(c *gin.Context) {

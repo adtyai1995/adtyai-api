@@ -56,31 +56,43 @@ type BotProtectionSectionProps = {
   secretConfigured?: boolean
 }
 
+function normalizeValues(
+  values: BotProtectionFormValues
+): BotProtectionFormValues {
+  return {
+    ...values,
+    TurnstileSiteKey: values.TurnstileSiteKey?.trim() ?? '',
+  }
+}
+
 export function BotProtectionSection({
   defaultValues,
   secretConfigured = false,
 }: BotProtectionSectionProps) {
   const { t } = useTranslation()
   const { updateBatch, isPending } = useBatchUpdateOptions()
+  const normalizedDefaults = normalizeValues(defaultValues)
 
   const form = useForm<BotProtectionFormValues>({
     resolver: zodResolver(botProtectionSchema),
-    defaultValues,
+    defaultValues: normalizedDefaults,
   })
 
   const baselineRef = useRef<BotProtectionFormValues>(defaultValues)
   const baselineSerializedRef = useRef<string>(JSON.stringify(defaultValues))
 
   useEffect(() => {
+    const nextDefaults = normalizeValues(defaultValues)
     const serialized = JSON.stringify(defaultValues)
     if (serialized === baselineSerializedRef.current) return
     baselineRef.current = defaultValues
     baselineSerializedRef.current = serialized
-    form.reset(defaultValues, { keepDirtyValues: true })
+    form.reset(nextDefaults, { keepDirtyValues: true })
   }, [defaultValues, form])
 
   const onSubmit = async (data: BotProtectionFormValues) => {
-    const updates = Object.entries(data)
+    const normalized = normalizeValues(data)
+    const updates = Object.entries(normalized)
       .filter(([key, value]) => {
         if (key === 'TurnstileSecretKey') {
           return typeof value === 'string' && value.trim() !== ''
@@ -118,7 +130,7 @@ export function BotProtectionSection({
       },
     })
     if (succeeded) {
-      form.reset({ ...data, TurnstileSecretKey: '' })
+      form.reset({ ...normalized, TurnstileSecretKey: '' })
     }
   }
 

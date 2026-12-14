@@ -16,15 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getPricing, pricingDisplayGroupParam } from '../api'
 import { FILTER_ALL } from '../constants'
-import type { PricingData, PricingModel } from '../types'
+import type {
+  PriceScope,
+  PriceScopeControl,
+  PricingData,
+  PricingModel,
+} from '../types'
 
 /**
  * Group used to fetch a price list adjusted for the current display group
@@ -70,12 +76,18 @@ function modelsFromPricing(data: PricingData | undefined): PricingModel[] {
 
 export function usePricingData(enabled = true, displayGroup?: string) {
   const { status } = useStatus()
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const [selection, setSelection] = useState<{
+    userId: number | undefined
+    scope: PriceScope
+  }>()
   const groupParam = pricingDisplayGroupParam(displayGroup)
 
   const { data, isLoading, isFetching, isError, error, refetch } = useAuthQuery(
     {
       queryKey: groupParam ? ['pricing', groupParam] : ['pricing'],
-      queryFn: async () => requireServerSuccess(await getPricing(groupParam)),
+      queryFn: async ({ signal }) =>
+        requireServerSuccess(await getPricing(groupParam, signal)),
       staleTime: 5 * 60 * 1000,
       enabled,
     }
@@ -92,12 +104,33 @@ export function usePricingData(enabled = true, displayGroup?: string) {
     return Number.isFinite(raw) && raw > 0 ? Math.max(raw, 0.001) : priceRate
   }, [status?.usd_exchange_rate, priceRate])
 
-  const models = useMemo(() => modelsFromPricing(data), [data])
+  // The default quote already includes model-specific ratios, even for
+  // team-only accounts. Only an alternate team quote replaces both levels.
+  const defaultScope = data?.price_scope ?? 'personal'
+  const canSwitch = defaultScope === 'personal' && !!data?.team_group_ratio
+  const priceScope: PriceScopeControl = {
+    teamUnavailable: data?.team_price_unavailable,
+    value:
+      canSwitch && selection && selection.userId === userId
+        ? selection.scope
+        : defaultScope,
+    onChange: canSwitch
+      ? (scope) => setSelection({ userId, scope })
+      : undefined,
+  }
+  const teamRatio =
+    canSwitch && priceScope.value === 'team' ? data.team_group_ratio : undefined
+  const defaultModels = useMemo(() => modelsFromPricing(data), [data])
+  const models = useMemo(() => {
+    if (!teamRatio) return defaultModels
+    return defaultModels.map((model) => ({ ...model, group_ratio: teamRatio }))
+  }, [defaultModels, teamRatio])
 
   return {
     models,
     vendors: data?.vendors ?? [],
-    groupRatio: data?.group_ratio ?? {},
+    priceScope,
+    groupRatio: teamRatio ?? data?.group_ratio ?? {},
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     hasData,

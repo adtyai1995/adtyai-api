@@ -206,8 +206,168 @@ func TestUsageLogPaginationDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestUserTopUpLogHidesOperatorIPOnListAndExport(t *testing.T) {
+	for _, kind := range []string{"sqlite", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			db := newLogQueryDatabase(t, kind)
+			useLogQueryDatabase(t, db, kind)
+			require.NoError(t, migrateLOGDB())
+			const operatorIP, ownIP = "203.0.113.9", "198.51.100.7"
+			for _, entry := range []Log{
+				{UserId: 1, Type: LogTypeTopup, Ip: operatorIP, RequestId: "credited", Other: `{"admin_info":{"caller_ip":"203.0.113.9"}}`},
+				{UserId: 1, Type: LogTypeConsume, Ip: ownIP, RequestId: "consumed"},
+			} {
+				require.NoError(t, createLog(&entry))
+			}
+			check := func(entry *Log) {
+				t.Helper()
+				if entry.Type == LogTypeTopup {
+					assert.Empty(t, entry.Ip)
+					assert.NotContains(t, entry.Other, operatorIP)
+				} else {
+					assert.Equal(t, ownIP, entry.Ip)
+				}
+			}
+			entries, total, err := GetUserLogs(1, LogFilter{}, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			for _, entry := range entries {
+				check(entry)
+			}
+			streamed := 0
+			require.NoError(t, StreamUserLogs(context.Background(), 1, LogFilter{}, 10, func(entry *Log) error {
+				check(entry)
+				streamed++
+				return nil
+			}))
+			assert.Equal(t, 2, streamed)
+			admin, _, err := GetAllLogs(LogFilter{Type: LogTypeTopup}, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, admin, 1)
+			assert.Equal(t, operatorIP, admin[0].Ip)
+			assert.Contains(t, admin[0].Other, operatorIP)
+		})
+	}
+}
+
 // TestUsageLogStatisticsTimeWindowsDatabaseMatrix keeps historical quota filters
 // separate from the current RPM/TPM window across supported log databases.
+func TestTaskUsageFactsAreProjectedOnlyWhenValidated(t *testing.T) {
+	for _, kind := range []string{"sqlite", "postgres"} {
+		t.Run(kind, func(t *testing.T) {
+			db := newLogQueryDatabase(t, kind)
+			useLogQueryDatabase(t, db, kind)
+			require.NoError(t, migrateLOGDB())
+
+			const userID, tokenID, quota = 1, 7, 12345
+			const legacyMarker, nestedMarker = "synthetic-debug-text", "synthetic-debug-object"
+			for _, fixture := range []struct {
+				requestID string
+				facts     map[string]any
+				rendered  string
+				validated bool
+			}{
+				{
+					requestID: "legacy-task-log",
+					facts: map[string]any{
+						"debug":  legacyMarker,
+						"detail": map[string]string{"trace": nestedMarker},
+					},
+					rendered: "debug: " + legacyMarker + ", detail: " + nestedMarker,
+				},
+				{
+					requestID: "validated-task-log",
+					facts:     map[string]any{"seconds": 5, "quality": "standard"},
+					rendered:  "seconds: 5, quality: standard",
+					validated: true,
+				},
+			} {
+				other := NewLogOther()
+				other.SetPublic("is_task", true)
+				other.SetPublic("task_id", "task-123")
+				other.SetPublic("usage_facts", fixture.facts)
+				if fixture.validated {
+					other.SetAdmin("usage_facts_validated", true)
+				}
+				content := other.setContent([]*common.Message{
+					common.NewMessage("Action {{action}}", map[string]any{"action": "generate"}),
+					common.NewMessage("Billing parameters: {{params}}", map[string]any{"params": fixture.rendered}),
+				})
+				require.NoError(t, createLog(&Log{
+					UserId: userID, TokenId: tokenID, Type: LogTypeConsume, Quota: quota,
+					RequestId: fixture.requestID, Content: content, Other: other.JSONString(),
+				}))
+			}
+
+			checkPublic := func(t *testing.T, entries []*Log) {
+				t.Helper()
+				require.Len(t, entries, 2)
+				for _, entry := range entries {
+					assert.Equal(t, quota, entry.Quota)
+					assert.Contains(t, entry.Content, "Action generate")
+					var projected struct {
+						IsTask       bool              `json:"is_task"`
+						TaskID       string            `json:"task_id"`
+						UsageFacts   map[string]any    `json:"usage_facts"`
+						ContentParts []*common.Message `json:"content_parts"`
+					}
+					require.NoError(t, common.UnmarshalJsonStr(entry.Other, &projected))
+					assert.True(t, projected.IsTask)
+					assert.Equal(t, "task-123", projected.TaskID)
+					assert.NotContains(t, entry.Other, "usage_facts_validated")
+					require.NotEmpty(t, projected.ContentParts)
+					require.NotNil(t, projected.ContentParts[0])
+					assert.Equal(t, "Action generate", projected.ContentParts[0].Error())
+					if entry.RequestId == "validated-task-log" {
+						assert.Equal(t, map[string]any{"seconds": float64(5), "quality": "standard"}, projected.UsageFacts)
+						continue
+					}
+
+					assert.Equal(t, "legacy-task-log", entry.RequestId)
+					assert.NotContains(t, entry.Other, "\"usage_facts\"")
+					assert.NotContains(t, entry.Content, "Billing parameters")
+					assert.NotContains(t, entry.Other, "Billing parameters")
+					for _, marker := range []string{legacyMarker, nestedMarker} {
+						assert.NotContains(t, entry.Content, marker)
+						assert.NotContains(t, entry.Other, marker)
+					}
+				}
+			}
+
+			t.Run("user list", func(t *testing.T) {
+				entries, total, err := GetUserLogs(userID, LogFilter{}, 0, 10)
+				require.NoError(t, err)
+				assert.EqualValues(t, 2, total)
+				checkPublic(t, entries)
+			})
+			t.Run("token list", func(t *testing.T) {
+				entries, err := GetLogByTokenId(tokenID)
+				require.NoError(t, err)
+				checkPublic(t, entries)
+			})
+			t.Run("user export", func(t *testing.T) {
+				var entries []*Log
+				require.NoError(t, StreamUserLogs(context.Background(), userID, LogFilter{}, 10, func(entry *Log) error {
+					entries = append(entries, entry)
+					return nil
+				}))
+				checkPublic(t, entries)
+			})
+			t.Run("administrator audit", func(t *testing.T) {
+				entries, _, err := GetAllLogs(LogFilter{RequestId: "legacy-task-log"}, 0, 10)
+				require.NoError(t, err)
+				require.Len(t, entries, 1)
+				FormatAdminLogs(entries)
+				assert.Contains(t, entries[0].Content, "Billing parameters")
+				for _, marker := range []string{legacyMarker, nestedMarker} {
+					assert.Contains(t, entries[0].Content, marker)
+					assert.Contains(t, entries[0].Other, marker)
+				}
+			})
+		})
+	}
+}
+
 func TestUsageLogStatisticsTimeWindowsDatabaseMatrix(t *testing.T) {
 	for _, kind := range []string{"sqlite", "postgres"} {
 		t.Run(kind, func(t *testing.T) {

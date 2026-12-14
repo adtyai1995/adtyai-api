@@ -308,7 +308,7 @@ export type NameRule = 0 | 1 | 2 | 3 // exact, prefix, contains, suffix
 /**
  * Sync locale
  */
-export type SyncLocale = 'zh' | 'zh-CN' | 'en' | 'ja'
+export type SyncLocale = 'zh' | 'en'
 
 /**
  * Sync upstream source

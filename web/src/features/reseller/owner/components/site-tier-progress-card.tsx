@@ -49,6 +49,12 @@ import {
 import { getOwnerSiteTierProgress, siteOwnerKeys } from '../api'
 import type { OwnerSiteTierItem } from '../types'
 
+const referralRateSourceLabels = {
+  site_override: 'Site override',
+  tier: 'Site level',
+  global_default: 'Global default',
+} as const
+
 function formatTrimmedDecimal(raw: string | undefined): string {
   if (!raw) return '—'
   const units = parseUsdUnits(raw, { overflow: 'truncate' })
@@ -106,6 +112,7 @@ export function SiteTierProgressCard(props: { closing?: boolean }) {
 
   const progress = query.data
   const isManual = progress.tier_mode === 'manual'
+  const effectiveSource = progress.effective_referrer_rate_source
   const nextTier = progress.next_tier
   const tiers = progress.tiers ?? []
 
@@ -157,9 +164,13 @@ export function SiteTierProgressCard(props: { closing?: boolean }) {
         {isClosing && (
           <Alert>
             <AlertDescription>
-              {t(
-                'Automatic site level upgrades and margin top-ups are paused while your site is closing.'
-              )}
+              {isManual
+                ? t(
+                    'Your site level remains pinned during the notice period. You can still add margin.'
+                  )
+                : t(
+                    'Automatic site level upgrades and downgrades continue during the notice period. You can still add margin.'
+                  )}
             </AlertDescription>
           </Alert>
         )}
@@ -198,12 +209,27 @@ export function SiteTierProgressCard(props: { closing?: boolean }) {
           </div>
           <div className='bg-muted/35 flex flex-col gap-1 rounded-lg border px-3.5 py-2.5'>
             <dt className='text-muted-foreground text-xs'>
-              {t('Partner referral rate')}
+              {t('Current level referral rate')}
             </dt>
             <dd className='text-base font-semibold tabular-nums'>
               {formatTrimmedDecimal(progress.partner_referral_rate)}%
             </dd>
           </div>
+          {progress.effective_referrer_rate && (
+            <div className='bg-muted/35 flex flex-col gap-1 rounded-lg border px-3.5 py-2.5'>
+              <dt className='text-muted-foreground text-xs'>
+                {t('Existing referral rate')}
+              </dt>
+              <dd className='flex flex-wrap items-center gap-1.5 text-base font-semibold tabular-nums'>
+                {formatTrimmedDecimal(progress.effective_referrer_rate)}%
+                {effectiveSource && (
+                  <Badge variant='secondary'>
+                    {t(referralRateSourceLabels[effectiveSource])}
+                  </Badge>
+                )}
+              </dd>
+            </div>
+          )}
         </dl>
 
         {nextTier && (
@@ -287,7 +313,7 @@ export function SiteTierProgressCard(props: { closing?: boolean }) {
                     {money(progress.margin_balance_usd)} /{' '}
                     {money(nextTier.deposit_usd)}
                   </span>
-                  {!depositMet && !isClosing ? (
+                  {!depositMet ? (
                     <Button
                       size='sm'
                       variant='outline'

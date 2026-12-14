@@ -53,6 +53,8 @@ func TestWave1B1AccessTokenSessionOnlyHardening(t *testing.T) {
 		"POST /api/adty/site/commission-withdrawals/:id/review",
 		"POST /api/adty/site/commission-withdrawals/:id/paid",
 		"PUT /api/adty/site/teams/:id/discount",
+		"PUT /api/adty/site/teams/:id/pricing",
+		"PUT /api/adty/admin/teams/:id/pricing",
 		"POST /api/adty/site/teams",
 		"POST /api/adty/site/team-registrations",
 		"POST /api/adty/site/team-registrations/:id/revoke",

@@ -16,12 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TOptions } from 'i18next'
 import { describe, expect, test } from 'vitest'
 
-import { MATCH_RANGE, tryParseRequestRuleExpr } from '../billing-expr'
+import en from '@/i18n/locales/en.json'
+import zh from '@/i18n/locales/zh-console.json'
+import { formatBillingCondition } from '@/lib/billing-engine/condition-display'
+
+import {
+  buildRequestRuleExpr,
+  MATCH_RANGE,
+  tryParseRequestRuleExpr,
+} from '../billing-expr'
 import {
   CACHE_MODE_GENERIC,
   CACHE_MODE_TIMED,
+  evalExprLocally,
   generateExprFromVisualConfig,
   normalizeVisualTier,
   tryParseVisualConfig,
@@ -106,7 +116,42 @@ describe('tier-expr normalization, escaping, and validation (S10-P1-05)', () => 
   })
 })
 
+describe('billing condition labels on the pricing page', () => {
+  const translate = (key: string, options?: TOptions) =>
+    key.replaceAll(/\{\{(\w+)\}\}/g, (_, name: string) =>
+      String(options?.[name] ?? '')
+    )
+
+  test.each([
+    [
+      'hour("America/New_York") >= 9 && hour("UTC") < 18',
+      '09:00–18:00 (Asia/Shanghai)',
+    ],
+    ['minute("UTC") == 30', 'Minute: 30 (Asia/Shanghai)'],
+    ['weekday("UTC") == 1', 'Mon (Asia/Shanghai)'],
+    ['month("UTC") == 12', 'Month: 12 (Asia/Shanghai)'],
+    ['day("UTC") == 1', 'Day: 1 (Asia/Shanghai)'],
+    ['p >= 1000', 'Input >= 1,000'],
+  ])('formats %s as %s', (source, label) => {
+    expect(formatBillingCondition(source, translate, 'en')).toBe(label)
+  })
+})
+
 describe('billing-expr safe string parsing and time-range validation (S10-P1-06)', () => {
+  test('provides a Chinese label for the request-rule preset group', () => {
+    expect(en.translation).toHaveProperty('Request rule', 'Request rule')
+    expect(zh.translation).toHaveProperty('Request rule', '请求规则')
+  })
+
+  test('preserves string, number, and boolean request equality literal types', () => {
+    for (const literal of ['"5"', '"true"', '5', 'true']) {
+      const expr = `(param("service_tier") == ${literal} ? 2 : 1)`
+      const groups = tryParseRequestRuleExpr(expr)
+      expect(groups).not.toBeNull()
+      expect(groups && buildRequestRuleExpr(groups)).toBe(expr)
+    }
+  })
+
   test('tryParseRequestRuleExpr safely returns null instead of throwing on malformed string escapes', () => {
     const malformedExprs = [
       '(has(header("x-tag"), "\\xZZ") ? 1.5 : 1)',
@@ -166,5 +211,44 @@ describe('billing-expr safe string parsing and time-range validation (S10-P1-06)
     for (const expr of invalidTimeRules) {
       expect(tryParseRequestRuleExpr(expr)).toBeNull()
     }
+  })
+})
+
+describe('local billing expression cost estimation', () => {
+  test('prices unpriced Claude cache writes at the input rate, applying the 1h write multiplier', () => {
+    const result = evalExprLocally('p * 3 + c * 15 + cr * 0.3', 1_000, 0, {
+      cacheReadTokens: 0,
+      cacheCreateTokens: 2_000,
+      cacheCreate1hTokens: 1_000,
+      cacheCreate12hTokens: 0,
+      imageTokens: 0,
+      imageCacheTokens: 0,
+      imageOutputTokens: 0,
+      audioInputTokens: 0,
+      audioOutputTokens: 0,
+    })
+
+    expect(result).toMatchObject({ cost: 13_800, error: null })
+  })
+
+  test('keeps explicitly priced Claude 1h cache writes separate from input tokens', () => {
+    const result = evalExprLocally(
+      'p * 3 + c * 15 + cr * 0.3 + cc1h * 6',
+      1_000,
+      0,
+      {
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        cacheCreate1hTokens: 1_000,
+        cacheCreate12hTokens: 0,
+        imageTokens: 0,
+        imageCacheTokens: 0,
+        imageOutputTokens: 0,
+        audioInputTokens: 0,
+        audioOutputTokens: 0,
+      }
+    )
+
+    expect(result).toMatchObject({ cost: 9_000, error: null })
   })
 })

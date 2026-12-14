@@ -243,7 +243,11 @@ func SyncBillingGroupSnapshotWithContext(c *gin.Context, relayInfo *relaycommon.
 		return nil
 	}
 	if session, ok := relayInfo.Billing.(*BillingSession); ok && session.operationKey != "" {
-		if err := model.UpdateBillingOperationGroupSnapshot(session.durableSpec()); err != nil {
+		spec := session.durableSpec()
+		if !session.invitePromiseCovers(spec) {
+			return wrapDurableReserveError(model.ErrBillingOperationConflict)
+		}
+		if err := model.UpdateBillingOperationGroupSnapshot(spec); err != nil {
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
 		return nil

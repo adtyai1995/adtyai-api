@@ -23,6 +23,9 @@ func adtyArchivedWebsiteDomains(db *gorm.DB, ownerID, siteID int) *gorm.DB {
 func ListAdtyArchivedWebsiteDomains(ownerID, siteID int) ([]model.AdtySiteDomain, error) {
 	var rows []model.AdtySiteDomain
 	err := adtyArchivedWebsiteDomains(model.DB, ownerID, siteID).Where("status <> ? AND desired_state <> ?", model.AdtySiteDomainRemoved, "removed").Order("id").Find(&rows).Error
+	if err == nil {
+		err = ProjectAdtyDomainEdgeCertificates(context.Background(), rows)
+	}
 	return rows, err
 }
 

@@ -283,3 +283,68 @@ func TestToolConvPreservesLargeIntegerPrecision(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), "9007199254740993", "64-bit integer must not be rounded to 9007199254740992")
 }
+
+func TestConvertGeminiCachedContextLossPolicy(t *testing.T) {
+	for _, target := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		for _, policy := range []types.ConversionLossPolicy{types.ConversionLossPolicyAllow, types.ConversionLossPolicySafe, types.ConversionLossPolicyStrict} {
+			t.Run(string(target)+"/"+string(policy), func(t *testing.T) {
+				request := &dto.GeminiChatRequest{CachedContent: "cachedContents/private-document", Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "What does the document conclude?"}}}}}
+				info := &convmeta.Values{ChannelMetaAttached: true, UpstreamModelName: "gpt-4.1", Options: &convmeta.Options{ToolLossPolicy: policy}}
+				converted, err := ConvertRequest(context.Background(), info, target, request)
+				if policy == types.ConversionLossPolicyAllow {
+					require.NoError(t, err)
+					require.NotNil(t, converted)
+					require.Len(t, converted.Diagnostics, 1)
+					assert.Equal(t, "cachedContent", converted.Diagnostics[0].Path)
+					assert.Equal(t, types.ConversionDiagnosticError, converted.Diagnostics[0].Severity)
+				} else {
+					var loss *types.ConversionLossError
+					require.ErrorAs(t, err, &loss, "cached context loss must be refused before an upstream call")
+					require.Len(t, loss.Diagnostics, 1)
+					assert.Equal(t, "cachedContent", loss.Diagnostics[0].Path)
+				}
+				assert.Equal(t, "cachedContents/private-document", request.CachedContent, "conversion must not mutate the native cached reference")
+			})
+		}
+	}
+	request := &dto.GeminiChatRequest{CachedContent: "cachedContents/private-document"}
+	converted, err := ConvertRequest(context.Background(), nil, types.RelayFormatGemini, request)
+	require.NoError(t, err)
+	assert.Same(t, request, converted.Value, "native Gemini keeps its cache context")
+	assert.Empty(t, converted.Diagnostics)
+}
+
+func TestConvertResponsesImageDetailToChat(t *testing.T) {
+	for _, detail := range []string{"", "auto", "low", "high", "original"} {
+		t.Run("detail="+detail, func(t *testing.T) {
+			image := map[string]any{"type": "input_image", "image_url": "https://example.test/image.png"}
+			if detail != "" {
+				image["detail"] = detail
+			}
+			input, err := kitutil.Marshal([]any{map[string]any{"role": "user", "content": []any{image}}})
+			require.NoError(t, err)
+			converted, err := ConvertRequest(context.Background(), nil, types.RelayFormatOpenAI, &dto.OpenAIResponsesRequest{Model: "gpt-4.1", Input: input})
+			require.NoError(t, err)
+			encoded, err := kitutil.Marshal(converted.Value)
+			require.NoError(t, err)
+			var wire struct {
+				Messages []struct {
+					Content []struct {
+						ImageURL map[string]any `json:"image_url"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			require.NoError(t, kitutil.Unmarshal(encoded, &wire))
+			require.Len(t, wire.Messages, 1)
+			require.Len(t, wire.Messages[0].Content, 1)
+			imageURL := wire.Messages[0].Content[0].ImageURL
+			assert.Equal(t, "https://example.test/image.png", imageURL["url"])
+			if detail == "" {
+				assert.NotContains(t, imageURL, "detail")
+			} else {
+				assert.Equal(t, detail, imageURL["detail"])
+			}
+			assert.Empty(t, converted.Diagnostics)
+		})
+	}
+}

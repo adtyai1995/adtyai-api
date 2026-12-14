@@ -446,11 +446,6 @@ export function SitePartnerPanel(props: { closing: boolean }) {
                   ),
                 },
                 {
-                  id: 'supply-net',
-                  header: t('Net supply cost'),
-                  cell: (row) => amountCell(row.supply_net_usd),
-                },
-                {
                   id: 'rate',
                   header: t('Rate'),
                   cell: (row) => (

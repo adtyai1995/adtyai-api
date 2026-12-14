@@ -319,8 +319,23 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 			if err != nil || len(events) == 0 {
 				return err
 			}
-			return settleReferralBatchesTx(tx, events, hourSlot, binding.InviterUserId, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
+			legacy, funded, err := splitSiteInviteFundingTx(tx, &site, inviteeID, events)
+			if err != nil {
+				return err
+			}
+			eligible, err := eligibleTeamReferralEvents(tx, legacy, hourSlot, binding.InviterUserId)
+			if err != nil {
+				return err
+			}
+			for _, event := range events {
+				if _, ok := funded[event.OperationKey]; ok && event.Direction == "spend" {
+					eligible = append(eligible, event.AdtyOperatingPrincipalEvent)
+				}
+			}
+			return settleEligibleReferralBatchesTx(tx, eligible, hourSlot, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
 				return settleSiteInviteBatchTx(inner, batch, &site, siteExists, siteID, inviteeID, binding, hourSlot, now, &result.settled, &result.marginChanged)
+			}, func(inner *gorm.DB, spends []model.AdtyOperatingPrincipalEvent, result *referralPostingEffects) ([]model.AdtyOperatingPrincipalEvent, error) {
+				return postFundedSiteInviteSpendsTx(inner, spends, funded, hourSlot, now, result)
 			})
 		})
 		if txErr == nil {
@@ -346,6 +361,13 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 		return nil
 	}
 	isNegative := batch.base.IsNegative()
+	if isNegative && site.InviteFundingStartedAtUS > 0 && batch.byTrade != nil {
+		var err error
+		batch, err = reverseFundedSiteInviteCommissionsTx(tx, siteID, inviteeID, batch, marginChanged)
+		if err != nil || len(batch.byTrade) == 0 {
+			return err
+		}
+	}
 	siteRate, rateFound, rateErr := model.GetAdtySiteReferralRate(tx, siteID)
 	if rateErr != nil {
 		return rateErr
@@ -417,6 +439,15 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 		if historyErr != nil {
 			return historyErr
 		}
+		legacy := lockedPriorComms[:0]
+		for _, commission := range lockedPriorComms {
+			if commission.SourceType != fundedSiteInviteSource {
+				legacy = append(legacy, commission)
+			} else if batch.byTrade == nil {
+				return errReferralRefundNeedsReview
+			}
+		}
+		lockedPriorComms = legacy
 		remainingCap = referralRefundCap(lockedPriorComms, siteID)
 		if !remainingCap.IsPositive() {
 			return nil
@@ -466,7 +497,7 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 	// a single combined batch with zero rounding drift.
 	var rawComm decimal.Decimal
 	if batch.byTrade != nil {
-		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms)
+		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms, remainingCap)
 		if err != nil {
 			return err
 		}
@@ -724,9 +755,21 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 			if !take.IsPositive() {
 				continue
 			}
+			releaseHold := decimal.Min(take, siteInviteCommissionFree(&inv))
+			if releaseHold.IsPositive() {
+				beforeMargin := inv.MarginHoldUSD
+				if err := preLockAdtySiteWalletsTx(tx, inv.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+					return decimal.Zero, marginChanged, err
+				}
+				if err := consumeSiteCommissionHoldTx(tx, &inv, releaseHold, true, idemBase); err != nil {
+					return decimal.Zero, marginChanged, err
+				}
+				marginChanged = marginChanged || inv.MarginHoldUSD.LessThan(beforeMargin)
+			}
 			newClawed := inv.ClawedUSD.Add(take).Round(8)
 			updates := map[string]any{
-				"clawed_usd": newClawed,
+				"clawed_usd":  newClawed,
+				"covered_usd": decimal.Max(decimal.Zero, inv.CoveredUSD.Sub(releaseHold)),
 			}
 			if !inv.AmountUSD.Sub(newClawed).IsPositive() {
 				updates["status"] = model.AdtySiteCommissionClawedBack
@@ -1028,9 +1071,6 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		updates := map[string]any{
 			"status": model.AdtySiteCommissionPendingCoverage,
 		}
-		if row.PendingCoverageCap == nil && site.MarketingPolicy.PendingCoverageCap != nil {
-			updates["pending_coverage_cap"] = site.MarketingPolicy.PendingCoverageCap
-		}
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -1136,6 +1176,8 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 			if !riskEligible {
 				return common.NewMessage("Normal commissions in freeze period cannot be voided by site owner")
 			}
+		}
+		if row.Status == model.AdtySiteCommissionCovered || row.EarningsHoldUSD.Add(row.MarginHoldUSD).IsPositive() {
 			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
 				return err
 			}
@@ -1391,14 +1433,14 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 		now := time.Now()
 		finalStatus := model.AdtySiteCommissionClawedBack
 		newClawed := row.AmountUSD
-		if row.Status == model.AdtySiteCommissionRiskHeld {
+		if row.Status == model.AdtySiteCommissionRiskHeld && !row.EarningsHoldUSD.Add(row.MarginHoldUSD).IsPositive() {
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"status":     finalStatus,
 				"clawed_usd": newClawed,
 			}).Error; err != nil {
 				return err
 			}
-		} else if row.Status == model.AdtySiteCommissionCovered {
+		} else if row.Status == model.AdtySiteCommissionCovered || row.Status == model.AdtySiteCommissionRiskHeld {
 			// R9-P1-06: Closed-site covered commissions (e.g. affiliate settlement_enabled=false)
 			// must be voidable by platform admins, releasing any held owner wallet funds back
 			// so margin refunds and archived owner deletion are never permanently deadlocked.

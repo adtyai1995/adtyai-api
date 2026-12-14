@@ -22,16 +22,45 @@ import type { Model } from '../types'
 import { parseModelTags as parseTagsFromUtils } from './model-utils'
 
 const MAX_MODEL_CONTEXT_LENGTH = 100_000_000
+const MAX_MODEL_NAME_LENGTH = 128
+const MAX_MODEL_ICON_LENGTH = 128
+const MAX_MODEL_TAGS_LENGTH = 255
+
+function formatTagsArray(tags: string[]): string {
+  return tags.filter(Boolean).join(',')
+}
 
 /**
  * Model form validation schema
  */
 export const modelFormSchema = z.object({
   id: z.number().optional(),
-  model_name: z.string().min(1, 'Model name is required'),
+  model_name: z
+    .string()
+    .min(1, 'Model name is required')
+    .refine((name) => {
+      // Match Go's strings.TrimSpace before checking the varchar length.
+      const trimmed = name.replaceAll(
+        /^\p{White_Space}+|\p{White_Space}+$/gu,
+        ''
+      )
+      return [...trimmed].length <= MAX_MODEL_NAME_LENGTH
+    }, 'Model name must not exceed 128 characters'),
   description: z.string().default(''),
-  icon: z.string().default(''),
-  tags: z.array(z.string()).default([]),
+  icon: z
+    .string()
+    .refine(
+      (icon) => [...icon].length <= MAX_MODEL_ICON_LENGTH,
+      'Model icon must not exceed 128 characters'
+    )
+    .default(''),
+  tags: z
+    .array(z.string())
+    .refine(
+      (tags) => [...formatTagsArray(tags)].length <= MAX_MODEL_TAGS_LENGTH,
+      'Model tags must not exceed 255 characters'
+    )
+    .default([]),
   vendor_id: z.number(),
   endpoints: z.string().default(''),
   context_length: z
@@ -62,10 +91,6 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   sync_official: true,
   enable_groups: [],
   quota_types: [],
-}
-
-function formatTagsArray(tags: string[]): string {
-  return tags.filter(Boolean).join(',')
 }
 
 /**

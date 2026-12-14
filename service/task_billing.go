@@ -18,34 +18,44 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
 
+// ProjectTaskPluginUsageFactsFunc is injected by relay so submission logging
+// can use the exact request-pinned plugin without a service-to-relay dependency.
+var ProjectTaskPluginUsageFactsFunc func(*jsplugin.LoadedPlugin, map[string]any, ...string) map[string]any
+
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
 	tokenName := c.GetString("token_name")
+	facts := make(map[string]any)
+	if snap := info.TieredBillingSnapshot; snap != nil {
+		facts = snap.UsageFacts
+	} else {
+		for key, value := range info.PriceData.OtherRatios() {
+			facts[key] = value
+		}
+	}
+	usageFacts := taskUsageFactsForLog(c, task, facts, info.UpstreamModelName, info.OriginModelName)
 	logContent := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": info.Action})}
 	// 支持任务仅按次计费
 	if slices.Contains(constant.TaskPricePatches, info.OriginModelName) {
 		logContent = append(logContent, common.NewMessage("Billed per request"))
 	} else {
 		var contents []string
-		if otherRatios := info.PriceData.OtherRatios(); len(otherRatios) > 0 {
-			for key, ra := range otherRatios {
-				if 1.0 != ra {
-					contents = append(contents, fmt.Sprintf("%s: %.2f", key, ra))
+		for key, value := range usageFacts {
+			if info.TieredBillingSnapshot == nil {
+				if number, ok := value.(float64); ok && number != 1 {
+					contents = append(contents, fmt.Sprintf("%s: %.2f", key, number))
 				}
-			}
-		}
-		if snap := info.TieredBillingSnapshot; snap != nil {
-			for key, value := range snap.UsageFacts {
+			} else {
 				contents = append(contents, fmt.Sprintf("%s: %v", key, value))
 			}
 		}
+		slices.Sort(contents)
 		if len(contents) > 0 {
 			logContent = append(logContent, common.NewMessage("Billing parameters: {{params}}", map[string]any{"params": strings.Join(contents, ", ")}))
 		}
@@ -55,6 +65,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetAdmin("billing_operation_key", c.GetString(adtyBillingOperationContextKey))
 	}
 	other.SetPublic("is_task", true)
+	other.SetAdmin("usage_facts_validated", true)
 	other.SetPublic("request_path", c.Request.URL.Path)
 	if taskDeliveredInline(c, task) {
 		other.SetPublic("task_sync", true)
@@ -75,12 +86,12 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("billing_mode", "tiered_expr")
 		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 		other.SetPublic("matched_tier", snap.EstimatedTier)
-		if len(snap.UsageFacts) > 0 {
-			other.SetPublic("usage_facts", snap.UsageFacts)
+		if len(usageFacts) > 0 {
+			other.SetPublic("usage_facts", usageFacts)
 		}
-		setTaskImageCount(other, snap.UsageFacts["image_count"])
+		setTaskImageCount(other, usageFacts["image_count"])
 	} else {
-		setTaskImageCount(other, info.PriceData.OtherRatios()["image_count"])
+		setTaskImageCount(other, usageFacts["image_count"])
 	}
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
@@ -98,6 +109,30 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
 }
 
+// taskUsageFactsForLog never substitutes the currently active plugin for an
+// unavailable historical version. Missing schema evidence omits the facts;
+// it does not alter the snapshot used for settlement.
+func taskUsageFactsForLog(ctx *gin.Context, task *model.Task, facts map[string]any, models ...string) map[string]any {
+	if ctx != nil && ProjectTaskPluginUsageFactsFunc != nil {
+		if value, exists := ctx.Get(jsplugin.ContextKeyPinnedPlugin); exists {
+			if pinned, ok := value.(jsplugin.PinnedPlugin); ok && pinned.Plugin != nil {
+				return ProjectTaskPluginUsageFactsFunc(pinned.Plugin, facts, models...)
+			}
+		}
+	}
+	snapshot := task.TaskPluginSnapshot()
+	if snapshot == nil || snapshot.Key == "" || snapshot.Version == "" || len(facts) == 0 {
+		return nil
+	}
+	adaptor := ResolveTaskPollingAdaptor(task, task.Platform)
+	if projector, ok := adaptor.(interface {
+		UsageFactsForLog(map[string]any, ...string) map[string]any
+	}); ok {
+		return projector.UsageFactsForLog(facts, models...)
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // 异步任务计费辅助函数
 // ---------------------------------------------------------------------------
@@ -107,6 +142,7 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 	other := model.NewLogOther()
 	// 前端列表按 is_task 选择任务档位渲染分支,缺失会把差额/退款日志误判成普通 relay 动态计费
 	other.SetPublic("is_task", true)
+	other.SetAdmin("usage_facts_validated", true)
 	if bc := task.PrivateData.BillingContext; bc != nil {
 		other.SetPublic("model_price", bc.ModelPrice)
 		if bc.ModelRatio > 0 {
@@ -114,23 +150,22 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 		}
 		other.SetPublic("group_ratio", bc.GroupRatio)
 		adtyAppendTaskSiteAdminInfo(bc, other) // 二开：分站 k、d 的快照给收益记账（任务 11.5）
-		if priceData := taskBillingContextPriceData(bc); priceData != nil {
-			for k, v := range priceData.OtherRatios() {
-				if !other.SetPublic(k, v) {
-					common.SysError(common.LogText("task billing other ratio key rejected: %s", k))
-				}
-			}
-		}
 		if snap := bc.TieredSnapshot; snap != nil {
+			usageFacts := taskUsageFactsForLog(nil, task, snap.UsageFacts, task.Properties.UpstreamModelName, taskModelName(task))
 			other.SetPublic("billing_mode", "tiered_expr")
 			other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 			other.SetPublic("matched_tier", snap.EstimatedTier)
-			if len(snap.UsageFacts) > 0 {
-				other.SetPublic("usage_facts", snap.UsageFacts)
+			if len(usageFacts) > 0 {
+				other.SetPublic("usage_facts", usageFacts)
 			}
-			setTaskImageCount(other, snap.UsageFacts["image_count"])
+			setTaskImageCount(other, usageFacts["image_count"])
 		} else if priceData := taskBillingContextPriceData(bc); priceData != nil {
-			setTaskImageCount(other, priceData.OtherRatios()["image_count"])
+			facts := make(map[string]any)
+			for key, value := range priceData.OtherRatios() {
+				facts[key] = value
+			}
+			usageFacts := taskUsageFactsForLog(nil, task, facts, task.Properties.UpstreamModelName, taskModelName(task))
+			setTaskImageCount(other, usageFacts["image_count"])
 		}
 	}
 	props := task.Properties
@@ -251,7 +286,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	other := taskBillingOther(task)
 	other.SetAdmin("billing_operation_key", key)
 	other.SetPublic("task_id", task.TaskID)
-	other.SetPublic("reason", reason)
+	other.SetPublic("reason", task.PublicFailureReason(reason))
+	other.SetAdmin("task_failure_reason_validated", true)
+	other.SetAdmin("task_failure_addresses_validated", true)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
 		LogType:   model.LogTypeRefund,
@@ -386,20 +423,10 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return false
 	}
 
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
-			group = user.Group
-		}
-	}
-	if group == "" {
+	finalGroupRatioDec, ok := adtyTaskRecalcGroupRatioDecimal(task)
+	if !ok {
 		return false
 	}
-
-	finalGroupRatioDec := ratio_setting.GetGroupRatioDecimal(group)
-	finalGroupRatioDec = adtyTaskRecalcGroupRatioDecimal(task, group, finalGroupRatioDec) // 二开：分站倍率 k（任务 11.4）
 	finalGroupRatio := finalGroupRatioDec.InexactFloat64()
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

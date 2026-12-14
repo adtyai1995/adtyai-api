@@ -458,7 +458,7 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 			var channels []Channel
 			// Read only routing fields. Lock channels in a consistent order, then
 			// update models and abilities in the same transaction as metadata.
-			if err := lockForUpdate(tx).Select("id", "models", "status", "group", "priority", "weight", "tag").Order("id").Find(&channels).Error; err != nil {
+			if err := lockForUpdate(tx).Select("id", "models", "status", "group", "tag").Order("id").Find(&channels).Error; err != nil {
 				return err
 			}
 			for _, channel := range channels {
@@ -586,10 +586,11 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 	query := DB.Table("abilities").
 		Select("abilities.model as model, channels.type as channel_type").
 		Joins("JOIN channels ON abilities.channel_id = channels.id").
-		Where("abilities.model IN ? AND abilities.enabled = ? AND channels.status = ?", modelNames, true, common.ChannelStatusEnabled).
-		Order("COALESCE(abilities.priority, 0) DESC").
-		Order("abilities.weight DESC").
-		Order("abilities.channel_id ASC")
+		Where("abilities.model IN ? AND abilities.enabled = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
+			modelNames, true, common.ChannelStatusEnabled, []ChannelSource{ChannelSourceOfficialPool, ChannelSourceUpstreamRelay}).
+		Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC").
+		Order("channels.supply_cost_multiplier ASC").
+		Order("channels.id ASC")
 
 	groups = normalizeLookupValues(groups)
 	if len(groups) > 0 {

@@ -63,7 +63,7 @@ func lockFrozenWithdrawalsForCommissionsTx(tx *gorm.DB, commissionIDs []int) err
 // shrinkFrozenWithdrawalOccupancyTx 按这次实际从冻结余额冲回的金额，缩减待审核提现明细与提现单占用；
 // 已审核待打款（approved）提现保留原金额与冻结额，只登记待核验冲回额，在打款或驳回时结算（R1-11）。
 // 返回本次已直接从冻结余额缩减的金额，供调用方在重锁账户后扣减。
-func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount decimal.Decimal) (decimal.Decimal, error) {
+func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount decimal.Decimal, cause model.ReferralReversalCause) (decimal.Decimal, error) {
 	if tx == nil || commissionId <= 0 || !amount.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -125,6 +125,7 @@ func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount dec
 				items[i].Status = model.ReferralWithdrawalItemStatusReleased
 				items[i].AmountUSD = decimal.Zero
 				items[i].PendingClawbackAmount = decimal.Zero
+				items[i].ProviderClawbackUSD = decimal.Zero
 				syncNeeded = true
 			} else {
 				items[i].AmountUSD = left
@@ -174,6 +175,9 @@ func shrinkFrozenWithdrawalOccupancyTx(tx *gorm.DB, commissionId int, amount dec
 			}
 			mark := decimal.Min(availToMark, remaining)
 			items[i].PendingClawbackAmount = normalizeReferralMoney(alreadyPending.Add(mark))
+			if cause == model.ReferralReversalVerifiedProvider {
+				items[i].ProviderClawbackUSD = items[i].ProviderClawbackUSD.Add(mark)
+			}
 			changed = true
 			remaining = remaining.Sub(mark)
 		}
@@ -441,7 +445,15 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 						return err
 					}
 					nextBook := decimal.Max(normalizeReferralMoney(comm.CommissionAmount).Sub(share), decimal.Zero)
-					if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Update("commission_amount", normalizeReferralMoney(nextBook)).Error; err != nil {
+					updates := map[string]any{"commission_amount": normalizeReferralMoney(nextBook)}
+					if facts := comm.ExternalReversal.Data; facts != nil && item.ProviderClawbackUSD.IsPositive() {
+						provider := decimal.Min(item.ProviderClawbackUSD, item.PendingClawbackAmount)
+						parts := splitDecimalByWeights(share, []decimal.Decimal{provider, item.PendingClawbackAmount.Sub(provider)})
+						bookReduced := decimal.Min(normalizeReferralMoney(parts[0]), comm.CommissionAmount.Sub(nextBook))
+						facts.BookReducedUSD = facts.BookReducedUSD.Add(bookReduced)
+						updates["external_reversal"] = comm.ExternalReversal
+					}
+					if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", comm.Id).Updates(updates).Error; err != nil {
 						return err
 					}
 					if err := syncCommissionStatusTx(tx, comm.Id); err != nil {
@@ -615,7 +627,7 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 			}
 			if reference != "" {
 				rk := adtyWithdrawalReceiptKey(withdrawal.AccountType, withdrawal.AccountNetwork, reference)
-				if err := checkAdtyWithdrawalReceiptUniqueTx(tx, rk, raw.Id); err != nil {
+				if err := checkAdtyWithdrawalReceiptUniqueTx(tx, withdrawal.AccountType, withdrawal.AccountNetwork, reference, raw.Id); err != nil {
 					return err
 				}
 				receiptKey = &rk

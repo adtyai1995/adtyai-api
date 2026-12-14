@@ -74,7 +74,7 @@ func setupLogger(fatalOnError bool) {
 	}
 	defer setupLogLock.Unlock()
 
-	logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
+	logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().In(common.BusinessLocation).Format("20060102150405")))
 	fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
 	if err != nil {
 		if fatalOnError {
@@ -128,7 +128,7 @@ func logHelper(ctx context.Context, level string, msg string) {
 			id = requestID
 		}
 	}
-	now := time.Now()
+	now := time.Now().In(common.BusinessLocation)
 	common.LogWriterMu.RLock()
 	writer := gin.DefaultErrorWriter
 	if level == loggerINFO {

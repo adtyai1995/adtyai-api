@@ -20,7 +20,7 @@ See [Quick Start & Dual Domains](/guides/overview) for details.
 
 - **`401 Unauthorized`**: Your API key is missing, mistyped, expired, disabled, or revoked (including if a team employee was disabled or removed from a team). Verify the exact `sk-...` key in **API Keys** and check that you are sending the right header (`Authorization: Bearer` vs `x-api-key` vs `x-goog-api-key`).
 - **`403 Forbidden` (`insufficient_user_quota` / Insufficient Quota)**: ADTY AI returns HTTP `403` (error code `insufficient_user_quota`) when your wallet balance (or shared team wallet balance) is too low to cover the request, or when the specific API key reaches its configured USD quota limit. Top up in **Wallet** or raise the key's quota cap. *(Other `403` responses include `api_domain_required` or model/IP allowlist denials. If HTTP `402` appears, it can only come from an upstream provider passthrough rather than ADTY AI's balance check.)*
-- **`429 Too Many Requests`**: Request-per-minute (RPM), token-per-minute (TPM), or concurrent-request capacity was temporarily exceeded. Slow down parallel bursts and retry using exponential backoff.
+- **`429 Too Many Requests`**: An upstream provider limit or temporary channel availability condition was reached. ADTY AI does not impose business RPM, TPM, or concurrency quotas. Check the returned details and channel status, then retry with exponential backoff and `Retry-After` when provided.
 - **`500` / `502` / `503` / `504`**: A transient upstream provider error or timeout occurred. Retry after a short delay, and inspect [Channel Availability](/guides/channel-status) to check whether the upstream route is experiencing an incident.
 
 ## How do USD billing, quotas, and token counting work?

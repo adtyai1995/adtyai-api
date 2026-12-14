@@ -26,9 +26,10 @@ func DeleteUserById(id int) (int64, error) {
 // attempts to mutate an administrator/root account.
 var ErrAdminTargetSessionRequired = errors.New("admin target mutation requires browser session")
 
-// GORM transaction instance keys used to coordinate AdtySite pre-locking across
+// Stable transaction setting keys used to coordinate AdtySite pre-locking across
 // AdtyPreLockUserDeleteHook and forfeitUserAssetsOnDeleteTx without ever
-// locking AdtySite after User / ReferralCommission.
+// locking AdtySite after User / ReferralCommission. InstanceSet is unsuitable:
+// it clones Statements and scopes keys to their changing pointer identities.
 const (
 	AdtyUserDeletePreLockedSitesKey = "adty_user_delete_prelocked_sites"
 	AdtyUserDeleteExtraSitesKey     = "adty_user_delete_extra_sites"
@@ -389,7 +390,7 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 		postEffects = AdtyUserDeletePostEffects{}
 		txErr = DB.Transaction(func(tx *gorm.DB) error {
 			if len(extraSites) > 0 {
-				tx.InstanceSet(AdtyUserDeleteExtraSitesKey, extraSites)
+				tx.Statement.Settings.Store(AdtyUserDeleteExtraSitesKey, extraSites)
 			}
 			// R5-008: Pre-lock AdtySite -> AdtyTeam / AdtyTeamMember rows BEFORE ValidateAuthSessionWithTx
 			// locks users(user.Id), preserving canonical adty_sites -> adty_teams -> adty_team_members -> users order.
@@ -441,7 +442,7 @@ func (user *User) deleteWithOptions(identity *AuthSessionIdentity, actorID int, 
 				// gift holds, and commission holds so deleting a customer with balance never
 				// strands frozen owner funds or triggers permanent operating balance gaps.
 				// Only Root may forfeit remaining assets; other administrators are refused.
-				if err := forfeitUserAssetsForAdminDeleteTx(tx, user.Id, actorRole); err != nil {
+				if err := forfeitUserAssetsForAdminDeleteTx(tx, user.Id, actorID, actorRole); err != nil {
 					return err
 				}
 			}
@@ -559,7 +560,7 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 		postEffects = AdtyUserDeletePostEffects{}
 		err = DB.Transaction(func(tx *gorm.DB) error {
 			if len(extraSites) > 0 {
-				tx.InstanceSet(AdtyUserDeleteExtraSitesKey, extraSites)
+				tx.Statement.Settings.Store(AdtyUserDeleteExtraSitesKey, extraSites)
 			}
 			// R6-007: Pre-lock AdtySite -> AdtyTeam / AdtyTeamMember / affected User rows in canonical
 			// order before AdtyBeforeUserDeleteHook touches tokens or users.
@@ -604,7 +605,7 @@ func (user *User) hardDelete(actorID int, actorRole int, denyAdminTarget bool, r
 			if err := disableDeletedUserAffiliatesTx(tx, user.Id); err != nil {
 				return err
 			}
-			if err := forfeitUserAssetsForAdminDeleteTx(tx, user.Id, actorRole); err != nil {
+			if err := forfeitUserAssetsForAdminDeleteTx(tx, user.Id, actorID, actorRole); err != nil {
 				return err
 			}
 			deletedAuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)

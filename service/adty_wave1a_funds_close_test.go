@@ -133,6 +133,213 @@ func TestWave1ACrossBucketPendingNegativeBlocksAllOwnerAndGiftExits(t *testing.T
 	assert.Equal(t, "1", wd.Rate)
 }
 
+// B02: new owner USDT withdrawals are six-decimal end to end. A seventh or
+// eighth decimal on the amount or on the network fee must be refused before
+// anything is frozen, so the account keeps the sub-micro remainder instead of
+// paying out a rounded figure while debiting the longer one.
+func TestSiteOwnerWithdrawalNewOrdersAreSixDecimal(t *testing.T) {
+	initWave1ATestOptionMap(t)
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtySiteTier{},
+		&model.AdtySiteWallet{},
+		&model.AdtySiteWalletLedger{},
+		&model.AdtyWithdrawal{},
+		&model.AdtyCommissionOffset{},
+		&model.AdtyAnomalyDisposition{},
+		&model.AdtySiteEarningDaily{},
+		&model.AdtySiteEarningEvent{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+	require.NoError(t, db.Create(&model.User{Id: 111, Username: "owner111", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.AdtySite{Id: 21, OwnerUserId: 111, Subdomain: "s21", Status: model.AdtySiteStatusClosed}).Error)
+	require.NoError(t, ensureAdtySiteWalletsTx(db, 21))
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+		Where("site_id = ? AND kind = ?", 21, model.AdtySiteWalletEarnings).
+		Update("balance", decimal.RequireFromString("100.00000049")).Error)
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+		MinUSD: "10", Networks: []string{"TRC20", "BEP20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1", "BEP20": "1.00000001"},
+	}, 1)
+	require.Error(t, err, "new network fee configuration must use at most six decimal places")
+	_, err = SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+		MinUSD: "10", Networks: []string{"TRC20", "BEP20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "1", "BEP20": "1.000001"},
+	}, 1)
+	require.NoError(t, err)
+
+	frozen := func() decimal.Decimal {
+		var wallet model.AdtySiteWallet
+		require.NoError(t, db.Where("site_id = ? AND kind = ?", 21, model.AdtySiteWalletEarnings).First(&wallet).Error)
+		return wallet.FrozenUSD
+	}
+	rows := func() int64 {
+		var n int64
+		require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Count(&n).Error)
+		return n
+	}
+	create := func(key, network, amount, fee, payout string) (*model.AdtySiteWithdrawal, error) {
+		return CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
+			SiteID: 21, OwnerID: 111, AmountUSD: decimal.RequireFromString(amount),
+			Method: "usdt", Network: network, AccountNo: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+			ExpectedFee: new(decimal.RequireFromString(fee)), ExpectedPayout: new(decimal.RequireFromString(payout)), IdempotencyKey: key,
+		})
+	}
+
+	// Seventh/eighth decimal on the amount: rejected, nothing frozen, nothing stored.
+	_, err = create("six-over", "TRC20", "10.00000049", "1", "9")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrAdtySiteWalletInsufficient)
+	assert.True(t, frozen().IsZero(), "a rejected over-precision request must not freeze funds, got %s", frozen())
+	assert.Zero(t, rows())
+	_, err = create("six-over-7", "TRC20", "10.0000001", "1", "9")
+	require.Error(t, err)
+	assert.Zero(t, rows())
+
+	// A stale quote that carries an eight-decimal fee cannot produce a new order.
+	_, err = create("fee-over", "BEP20", "20", "1.00000001", "19")
+	require.Error(t, err)
+	assert.True(t, frozen().IsZero())
+	assert.Zero(t, rows())
+
+	// The same six-decimal amount is accepted and the remainder stays on the account.
+	wd, err := create("six-ok", "TRC20", "10.000001", "1", "9.000001")
+	require.NoError(t, err)
+	assert.Equal(t, "9.000001", wd.PayoutAmount)
+	assert.True(t, wd.AmountUSD.Equal(decimal.RequireFromString("10.000001")))
+	assert.True(t, frozen().Equal(decimal.RequireFromString("10.000001")), "frozen %s", frozen())
+
+	// The quote endpoint applies the same rule.
+	_, err = QuoteSiteWithdrawal(decimal.RequireFromString("21.12345678"), "usdt", "TRC20")
+	require.Error(t, err)
+	_, err = QuoteSiteWithdrawal(decimal.RequireFromString("21.1234567"), "usdt", "TRC20")
+	require.Error(t, err)
+	quoteBEP, err := QuoteSiteWithdrawal(decimal.RequireFromString("20"), "usdt", "BEP20")
+	require.NoError(t, err)
+	assert.Equal(t, "18.999999", quoteBEP.PayoutAmount.String())
+	quote, err := QuoteSiteWithdrawal(decimal.RequireFromString("21.123456"), "usdt", "TRC20")
+	require.NoError(t, err)
+	assert.Equal(t, "20.123456", quote.PayoutAmount.String())
+}
+
+// B02/B22: the final full clearance of a formally closed site is the one withdrawal that may fall below
+// the ordinary minimum and carry sub-micro decimals. The balance is debited exactly, the payout is rounded
+// UP to whole six-decimal USDT, and the platform funds the difference as a separate zero-delta ledger line.
+func TestSiteOwnerFinalClearanceWaivesMinimumAndRoundsUp(t *testing.T) {
+	initWave1ATestOptionMap(t)
+	db := setupB2ServiceTestDB(t,
+		&model.Option{},
+		&model.User{},
+		&model.AdtySite{},
+		&model.AdtySiteTier{},
+		&model.AdtySiteWallet{},
+		&model.AdtySiteWalletLedger{},
+		&model.AdtyWithdrawal{},
+		&model.AdtyCommissionOffset{},
+		&model.AdtyAnomalyDisposition{},
+		&model.AdtySiteEarningDaily{},
+		&model.AdtySiteEarningEvent{},
+		&model.AuditIntent{},
+		&model.AuditLog{},
+	)
+	root := model.User{Id: 9, Username: "root_final", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&model.User{Id: 112, Username: "owner112", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
+	closed := model.AdtySite{Id: 22, OwnerUserId: 112, Subdomain: "s22", Status: model.AdtySiteStatusClosed}
+	closing := model.AdtySite{Id: 23, OwnerUserId: 112, Subdomain: "s23", Status: model.AdtySiteStatusClosing}
+	require.NoError(t, db.Create(&closed).Error)
+	require.NoError(t, db.Create(&closing).Error)
+	for _, id := range []int{closed.Id, closing.Id} {
+		require.NoError(t, ensureAdtySiteWalletsTx(db, id))
+		require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+			Where("site_id = ? AND kind = ?", id, model.AdtySiteWalletEarnings).
+			Update("balance", decimal.RequireFromString("5.00000049")).Error)
+	}
+	_, err := SaveAdtySiteWithdrawRulesWithAudit(AdtySiteWithdrawRules{
+		MinUSD: "10", Networks: []string{"TRC20"}, USDTNetworkFees: common.USDTNetworkFees{"TRC20": "0.1"},
+	}, root.Id)
+	require.NoError(t, err)
+
+	create := func(siteID int, key, amount, fee, payout string) (*model.AdtySiteWithdrawal, error) {
+		return CreateAdtySiteWithdrawal(AdtySiteWithdrawInput{
+			SiteID: siteID, OwnerID: 112, AmountUSD: decimal.RequireFromString(amount),
+			Method: "usdt", Network: "TRC20", AccountNo: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+			ExpectedFee: new(decimal.RequireFromString(fee)), ExpectedPayout: new(decimal.RequireFromString(payout)), IdempotencyKey: key,
+		})
+	}
+	earnings := func(siteID int) model.AdtySiteWallet {
+		var wallet model.AdtySiteWallet
+		require.NoError(t, db.Where("site_id = ? AND kind = ?", siteID, model.AdtySiteWalletEarnings).First(&wallet).Error)
+		return wallet
+	}
+
+	// Not final: a part of the balance, or a site still in its notice period, keeps the ordinary minimum.
+	_, err = create(closed.Id, "part", "3", "0.1", "2.9")
+	require.ErrorContains(t, err, "minimum")
+	_, err = create(closing.Id, "closing-full", "5.00000049", "0.1", "4.900001")
+	require.Error(t, err)
+	assert.True(t, earnings(closing.Id).FrozenUSD.IsZero())
+	_, err = QuoteSiteWithdrawal(decimal.RequireFromString("5.00000049"), "usdt", "TRC20")
+	require.Error(t, err, "the ordinary quote never waives the minimum or the six-decimal rule")
+	_, err = QuoteSiteWithdrawalForOwner(closed.Id, 112, decimal.NewFromInt(3), "usdt", "TRC20")
+	require.Error(t, err)
+
+	// Final: the server confirms the amount is the owner's whole clean balance of a closed site.
+	quote, err := QuoteSiteWithdrawalForOwner(closed.Id, 112, decimal.RequireFromString("5.00000049"), "usdt", "TRC20")
+	require.NoError(t, err)
+	assert.True(t, quote.Final)
+	assert.Equal(t, "4.900001", quote.PayoutAmount.String())
+	assert.Equal(t, "0.00000051", quote.PlatformSupplementUSD.String())
+
+	_, err = create(closed.Id, "stale", "5.00000049", "0.1", "4.9")
+	require.ErrorIs(t, err, ErrAdtySiteWithdrawQuoteChanged, "the confirmed payout must be the rounded-up one")
+	assert.True(t, earnings(closed.Id).FrozenUSD.IsZero())
+
+	wd, err := create(closed.Id, "final", "5.00000049", "0.1", "4.900001")
+	require.NoError(t, err)
+	assert.Equal(t, "4.900001", wd.PayoutAmount)
+	assert.True(t, wd.AmountUSD.Equal(decimal.RequireFromString("5.00000049")), "the debited amount stays exact, got %s", wd.AmountUSD)
+	assert.True(t, wd.PlatformSupplementUSD.Equal(decimal.RequireFromString("0.00000051")), "supplement %s", wd.PlatformSupplementUSD)
+	assert.True(t, earnings(closed.Id).FrozenUSD.Equal(decimal.RequireFromString("5.00000049")))
+	replay, err := create(closed.Id, "final", "5.00000049", "0.1", "4.900001")
+	require.NoError(t, err)
+	assert.Equal(t, wd.Id, replay.Id)
+
+	// Paying and paying again records exactly one supplement and clears the wallet.
+	_, _, err = MarkAdtySiteWithdrawalPayingWithAudit(wd.Id, root.Id, 0)
+	require.NoError(t, err)
+	_, replayed, err := MarkAdtySiteWithdrawalPaidWithAudit(wd.Id, root.Id, "tx-final-1", "paid", 1)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	_, replayed, err = MarkAdtySiteWithdrawalPaidWithAudit(wd.Id, root.Id, "tx-final-1", "paid", 1)
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	wallet := earnings(closed.Id)
+	assert.True(t, wallet.Balance.IsZero(), "balance %s", wallet.Balance)
+	assert.True(t, wallet.FrozenUSD.IsZero())
+	var lines []model.AdtySiteWalletLedger
+	require.NoError(t, db.Where("site_id = ? AND type = ?", closed.Id, "withdraw_platform_supplement").Find(&lines).Error)
+	require.Len(t, lines, 1)
+	assert.True(t, lines[0].Delta.IsZero() && lines[0].HoldDelta.IsZero(), "the supplement line must not move the wallet")
+	assert.True(t, lines[0].PlatformSupplementUSD.Equal(decimal.RequireFromString("0.00000051")))
+	assert.Equal(t, wd.Id, lines[0].WithdrawalId)
+
+	// The margin refund of a closed site is always a full clearance and rounds up the same way.
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).
+		Where("site_id = ? AND kind = ?", closed.Id, model.AdtySiteWalletMargin).
+		Update("balance", decimal.RequireFromString("10.0000004")).Error)
+	refund, err := CreateAdtySiteMarginRefund(AdtySiteWithdrawInput{
+		SiteID: closed.Id, OwnerID: 112, Method: "usdt", Network: "TRC20", AccountNo: "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb",
+		AmountUSD:   decimal.RequireFromString("10.0000004"),
+		ExpectedFee: new(decimal.RequireFromString("0.1")), ExpectedPayout: new(decimal.RequireFromString("9.900001")), IdempotencyKey: "margin-final",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "9.900001", refund.PayoutAmount)
+	assert.True(t, refund.AmountUSD.Equal(decimal.RequireFromString("10.0000004")))
+	assert.True(t, refund.PlatformSupplementUSD.Equal(decimal.RequireFromString("0.0000006")), "supplement %s", refund.PlatformSupplementUSD)
+}
+
 func TestWave1APendingNegativeBlocksReferralAndSiteInviteConvert(t *testing.T) {
 	db := setupB2ServiceTestDB(t,
 		&model.Option{},

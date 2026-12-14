@@ -40,6 +40,7 @@ import type {
   SystemOption,
   SystemOptionsResponse,
   UpdateOptionRequest,
+  UpdateOptionResponse,
 } from '../types'
 import { useOptionVerification } from './option-verification-context'
 
@@ -151,13 +152,15 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
         proofToken = proof.proof_token
       }
 
+      const body: UpdateOptionRequest = {
+        key: request.key,
+        value: request.value,
+      }
+      if (request.expected_version !== undefined) {
+        body.expected_version = request.expected_version
+      }
       try {
-        return requireServerSuccess(
-          await updateSystemOption(
-            { key: request.key, value: request.value },
-            proofToken
-          )
-        )
+        return requireServerSuccess(await updateSystemOption(body, proofToken))
       } catch (error) {
         if (
           !proofToken &&
@@ -169,16 +172,13 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
             throw new SecurityVerificationCancelledError()
           }
           return requireServerSuccess(
-            await updateSystemOption(
-              { key: request.key, value: request.value },
-              proof.proof_token
-            )
+            await updateSystemOption(body, proof.proof_token)
           )
         }
         throw error
       }
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (response, variables) => {
       const stringValue = String(variables.value)
       setAuthQueryData<SystemOptionsResponse>(
         queryClient,
@@ -188,6 +188,13 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
           let nextData = current.data
           if (!isSensitiveOptionKey(variables.key)) {
             nextData = upsertSystemOption(nextData, variables.key, stringValue)
+          }
+          if (variables.key === 'GroupRatio' && response.version) {
+            nextData = upsertSystemOption(
+              nextData,
+              'GroupRatioVersion',
+              response.version
+            )
           }
           if (variables.key === 'ResendApiKey' && stringValue.trim() !== '') {
             nextData = upsertSystemOption(
@@ -224,6 +231,14 @@ export function useUpdateOption(options?: UseUpdateOptionOptions) {
         refetchType: 'none',
       })
       queryClient.invalidateQueries({ queryKey: ['adty-topup'] })
+      if (
+        variables.key === 'GroupRatio' ||
+        variables.key === 'UserUsableGroups'
+      ) {
+        void queryClient.resetQueries({ queryKey: ['pricing'] })
+        void queryClient.resetQueries({ queryKey: ['user-groups'] })
+        void queryClient.invalidateQueries({ queryKey: ['groups'] })
+      }
 
       if (
         variables.key.startsWith('adty_site_setting.') ||
@@ -279,7 +294,10 @@ export type BatchUpdateOptionsResult = {
 export type BatchUpdateCallOptions = {
   successMessage?: string
   errorMessage?: string
-  onItemSaved?: (entry: UpdateOptionRequest) => void
+  onItemSaved?: (
+    entry: UpdateOptionRequest,
+    response: UpdateOptionResponse
+  ) => void
   throwOnError?: boolean
   notifyNoChanges?: boolean
 }
@@ -304,9 +322,12 @@ export function useBatchUpdateOptions() {
       try {
         for (const entry of entries) {
           try {
-            await updateOption.mutateAsync({ ...entry, silent: true })
+            const response = await updateOption.mutateAsync({
+              ...entry,
+              silent: true,
+            })
             savedKeys.push(entry.key)
-            options?.onItemSaved?.(entry)
+            options?.onItemSaved?.(entry, response)
           } catch (error) {
             if (isSecurityVerificationCancelledError(error)) {
               return {

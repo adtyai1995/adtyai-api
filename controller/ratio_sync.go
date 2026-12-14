@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -916,6 +917,39 @@ func convertNewAPIToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, 
 	return entries, nil
 }
 
+// parseOpenRouterTokenPrice bounds the literal before decimal rescaling. Keep
+// scientific notation for real provider prices, within the expression engine's
+// 64-digit exponent/magnitude budget after conversion to USD per million.
+func parseOpenRouterTokenPrice(raw string) (decimal.Decimal, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return decimal.Zero, nil
+	}
+	if len(raw) > 64 {
+		return decimal.Zero, fmt.Errorf("OpenRouter price literal is too long")
+	}
+	mantissa := raw
+	if index := strings.IndexAny(raw, "eE"); index >= 0 {
+		exponent, err := strconv.ParseInt(raw[index+1:], 10, 16)
+		if err != nil || exponent < -64 || exponent > 64 {
+			return decimal.Zero, fmt.Errorf("OpenRouter price exponent is out of bounds")
+		}
+		mantissa = raw[:index]
+	}
+	if _, err := common.ParseBoundedDecimalString(mantissa, 64, 64); err != nil {
+		return decimal.Zero, err
+	}
+	value, err := decimal.NewFromString(raw)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	exponent := int(value.Exponent())
+	if value.IsNegative() || exponent < -64 || exponent > 64 || len(value.Coefficient().String())+exponent+6 > 64 {
+		return decimal.Zero, fmt.Errorf("OpenRouter price is outside the billing expression budget")
+	}
+	return value, nil
+}
+
 // convertOpenRouterToBillingExprs parses OpenRouter's /v1/models response
 // (USD per single token) directly into canonical USD/1M billingexpr strings.
 func convertOpenRouterToBillingExprs(reader io.Reader) (map[string]syncedExprEntry, error) {
@@ -940,34 +974,26 @@ func convertOpenRouterToBillingExprs(reader io.Reader) (map[string]syncedExprEnt
 		if m.ID == "" {
 			continue
 		}
-		promptDec, promptErr := decimal.NewFromString(strings.TrimSpace(m.Pricing.Prompt))
-		compDec, compErr := decimal.NewFromString(strings.TrimSpace(m.Pricing.Completion))
-		if promptErr != nil && compErr != nil {
+		if strings.TrimSpace(m.Pricing.Prompt) == "" && strings.TrimSpace(m.Pricing.Completion) == "" {
 			continue
 		}
-		if promptErr != nil {
-			promptDec = decimal.Zero
-		}
-		if compErr != nil {
-			compDec = decimal.Zero
-		}
-		if promptDec.IsNegative() || compDec.IsNegative() {
+		promptDec, promptErr := parseOpenRouterTokenPrice(m.Pricing.Prompt)
+		compDec, compErr := parseOpenRouterTokenPrice(m.Pricing.Completion)
+		cacheDec, cacheErr := parseOpenRouterTokenPrice(m.Pricing.InputCacheRead)
+		cacheWriteDec, cacheWriteErr := parseOpenRouterTokenPrice(m.Pricing.InputCacheWrite)
+		if promptErr != nil || compErr != nil || cacheErr != nil || cacheWriteErr != nil {
 			continue
 		}
 		pUSD := promptDec.Mul(oneMillion)
 		cUSD := compDec.Mul(oneMillion)
 		var crUSD, ccUSD *decimal.Decimal
 		if rawCache := strings.TrimSpace(m.Pricing.InputCacheRead); rawCache != "" {
-			if cacheDec, err := decimal.NewFromString(rawCache); err == nil && !cacheDec.IsNegative() {
-				v := cacheDec.Mul(oneMillion)
-				crUSD = &v
-			}
+			v := cacheDec.Mul(oneMillion)
+			crUSD = &v
 		}
 		if rawCacheWrite := strings.TrimSpace(m.Pricing.InputCacheWrite); rawCacheWrite != "" {
-			if cacheWriteDec, err := decimal.NewFromString(rawCacheWrite); err == nil && !cacheWriteDec.IsNegative() {
-				v := cacheWriteDec.Mul(oneMillion)
-				ccUSD = &v
-			}
+			v := cacheWriteDec.Mul(oneMillion)
+			ccUSD = &v
 		}
 		entries[m.ID] = syncedExprEntry{
 			Expr:      formatTokenBillingExpr(pUSD, cUSD, crUSD, ccUSD, nil, nil, nil),

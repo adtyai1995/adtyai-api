@@ -179,11 +179,28 @@ func InitChannelCache() error {
 		}
 	}
 
-	// sort by priority
+	// Keep the cache index in the same deterministic order as the routing
+	// contract. Equal-cost candidates are randomized later once per request.
 	for group, model2channels := range newGroup2model2channels {
 		for model, channels := range model2channels {
 			sort.Slice(channels, func(i, j int) bool {
-				return newChannelId2channel[channels[i]].GetPriority() > newChannelId2channel[channels[j]].GetPriority()
+				left := newChannelId2channel[channels[i]]
+				right := newChannelId2channel[channels[j]]
+				leftValid := left.ValidateRoutingConfiguration() == nil
+				rightValid := right.ValidateRoutingConfiguration() == nil
+				if leftValid != rightValid {
+					return leftValid
+				}
+				if leftValid {
+					leftSource, rightSource := channelSourceOrder(left.ChannelSource), channelSourceOrder(right.ChannelSource)
+					if leftSource != rightSource {
+						return leftSource < rightSource
+					}
+					if *left.SupplyCostMultiplier != *right.SupplyCostMultiplier {
+						return *left.SupplyCostMultiplier < *right.SupplyCostMultiplier
+					}
+				}
+				return left.Id < right.Id
 			})
 			newGroup2model2channels[group][model] = channels
 		}
@@ -265,199 +282,134 @@ func syncChannelCacheOnce() {
 	InitChannelCache()
 }
 
-// ChannelSelectOptions customizes channel selection for normal routing and
-// failover retries.
+// ChannelSelectOptions contains request filters and temporary exclusions for
+// one candidate lookup. Cost routing itself is always applied by the selector.
 type ChannelSelectOptions struct {
-	Retry           int
-	Filters         []dto.ChannelFilter
-	ExcludeIDs      map[int]struct{}
-	CoolingIDs      map[int]struct{}
-	PreferMaxWeight bool
+	Filters    []dto.ChannelFilter
+	ExcludeIDs map[int]struct{}
+	CoolingIDs map[int]struct{}
 }
 
-func GetRandomSatisfiedChannel(
-	group string,
-	model string,
-	retry int,
-	filters []dto.ChannelFilter,
-) (*Channel, error) {
-	return SelectSatisfiedChannel(group, model, ChannelSelectOptions{
-		Retry:   retry,
-		Filters: filters,
-	})
+func GetRandomSatisfiedChannel(group string, modelName string, _ int, filters []dto.ChannelFilter) (*Channel, error) {
+	return SelectSatisfiedChannel(group, modelName, ChannelSelectOptions{Filters: filters})
 }
 
-func SelectSatisfiedChannel(
-	group string,
-	model string,
-	opts ChannelSelectOptions,
-) (*Channel, error) {
-	// if memory cache is disabled, get channel directly from database
+// SelectSatisfiedChannels returns the request's eligible channels in routing
+// order. Equal source and cost values are randomized once in this returned
+// slice; a caller that needs retries should retain this slice for the request.
+func SelectSatisfiedChannels(group string, modelName string, filters []dto.ChannelFilter) ([]*Channel, error) {
 	if !common.MemoryCacheEnabled {
-		return SelectChannelFromDB(group, model, opts)
+		return SelectSatisfiedChannelsFromDB(group, modelName, filters)
 	}
-
-	normalizedModel := ratio_setting.RoutingMatchModelName(model)
-
 	snap := loadChannelCacheSnapshot()
 	if snap != nil && snap.invalid {
-		return SelectChannelFromDB(group, model, opts)
+		return SelectSatisfiedChannelsFromDB(group, modelName, filters)
 	}
 	if snap == nil {
 		return nil, nil
 	}
 
-	// First, try to find channels with the exact model name.
-	channels, _ := filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][model], model, opts.Filters)
-
-	// If no channels found, try to find channels with the normalized model name.
-	if len(channels) == 0 && normalizedModel != "" && normalizedModel != model {
-		channels, _ = filterCandidateIDsFromMap(snap.channelsIDM, snap.group2model2channels[group][normalizedModel], model, opts.Filters)
+	modelNames := []string{modelName}
+	if normalizedModel := ratio_setting.RoutingMatchModelName(modelName); normalizedModel != "" && normalizedModel != modelName {
+		modelNames = append(modelNames, normalizedModel)
 	}
-
-	if len(channels) == 0 {
-		return nil, nil
-	}
-
-	// Hard-exclude channels that have already failed within this request.
-	if len(opts.ExcludeIDs) > 0 {
-		remaining := make([]int, 0, len(channels))
-		for _, channelID := range channels {
-			if _, excluded := opts.ExcludeIDs[channelID]; !excluded {
-				remaining = append(remaining, channelID)
+	for _, candidateModel := range modelNames {
+		ids := snap.group2model2channels[group][candidateModel]
+		eligible := make([]*Channel, 0, len(ids))
+		for _, channelID := range ids {
+			channel := snap.channelsIDM[channelID]
+			if channel == nil || channel.Status != common.ChannelStatusEnabled || channel.ValidateRoutingConfiguration() != nil {
+				continue
 			}
+			if ok, _ := ChannelSatisfiesFilters(channel, modelName, filters); !ok {
+				continue
+			}
+			eligible = append(eligible, channel)
 		}
-		channels = remaining
-		if len(channels) == 0 {
-			return nil, nil
+		if len(eligible) > 0 {
+			return orderChannelsBySupplyCost(eligible), nil
 		}
 	}
+	return nil, nil
+}
 
-	// Soft-exclude channels currently in short-term failure cooldown; fall back
-	// to all remaining candidates when every non-excluded channel is cooling.
-	if len(opts.CoolingIDs) > 0 && len(channels) > 1 {
-		healthy := make([]int, 0, len(channels))
-		for _, channelID := range channels {
-			if _, cooling := opts.CoolingIDs[channelID]; !cooling {
-				healthy = append(healthy, channelID)
+func SelectSatisfiedChannel(group string, modelName string, opts ChannelSelectOptions) (*Channel, error) {
+	channels, err := SelectSatisfiedChannels(group, modelName, opts.Filters)
+	if err != nil {
+		return nil, err
+	}
+	return selectFirstAvailableChannel(channels, opts), nil
+}
+
+func selectFirstAvailableChannel(channels []*Channel, opts ChannelSelectOptions) *Channel {
+	eligible := make([]*Channel, 0, len(channels))
+	for _, channel := range channels {
+		if _, excluded := opts.ExcludeIDs[channel.Id]; excluded {
+			continue
+		}
+		eligible = append(eligible, channel)
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+
+	if len(eligible) > 1 && len(opts.CoolingIDs) > 0 {
+		healthy := make([]*Channel, 0, len(eligible))
+		for _, channel := range eligible {
+			if _, cooling := opts.CoolingIDs[channel.Id]; !cooling {
+				healthy = append(healthy, channel)
 			}
 		}
 		if len(healthy) > 0 {
-			channels = healthy
+			eligible = healthy
 		}
 	}
+	return shallowCopyChannel(eligible[0])
+}
 
-	if len(channels) == 1 {
-		if channel, ok := snap.channelsIDM[channels[0]]; ok {
-			return shallowCopyChannel(channel), nil
-		}
-		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
-	}
-
-	// channels is already sorted by descending priority inside InitChannelCache,
-	// so select the target priority tier (clamped to the lowest tier) in one
-	// linear scan with zero map or slice allocations.
-	// During failover (PreferMaxWeight or ExcludeIDs present), always drain the
-	// highest available priority tier first before falling down to lower tiers.
-	targetTier := max(opts.Retry, 0)
-	if opts.PreferMaxWeight || len(opts.ExcludeIDs) > 0 {
-		targetTier = 0
-	}
-	tierIndex := 0
-	tierStart := 0
-	tierEnd := 0
-	var tierPriority int64
-	sumWeight := 0
-	for i, channelId := range channels {
-		channel, ok := snap.channelsIDM[channelId]
-		if !ok {
-			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
-		}
-		priority := channel.GetPriority()
-		if i == 0 {
-			tierPriority = priority
-			tierStart = 0
-			tierEnd = 1
-			sumWeight = channel.GetWeight()
-			continue
-		}
-		if priority == tierPriority {
-			tierEnd = i + 1
-			sumWeight += channel.GetWeight()
-			continue
-		}
-		if tierIndex == targetTier {
-			break
-		}
-		tierIndex++
-		tierPriority = priority
-		tierStart = i
-		tierEnd = i + 1
-		sumWeight = channel.GetWeight()
-	}
-
-	tierCount := tierEnd - tierStart
-	if tierCount <= 0 {
-		return nil, fmt.Errorf("no channel found, group: %s, model: %s, priority: %d", group, model, tierPriority)
-	}
-	if tierCount == 1 {
-		return shallowCopyChannel(snap.channelsIDM[channels[tierStart]]), nil
-	}
-
-	// Strategy A failover: pick the highest-weight channel in the selected tier
-	// (breaking equal max-weight ties uniformly at random).
-	if opts.PreferMaxWeight {
-		maxWeight := -1
-		topChannels := make([]*Channel, 0, tierCount)
-		for _, channelId := range channels[tierStart:tierEnd] {
-			channel := snap.channelsIDM[channelId]
-			w := channel.GetWeight()
-			if w > maxWeight {
-				maxWeight = w
-				topChannels = append(topChannels[:0], channel)
-			} else if w == maxWeight {
-				topChannels = append(topChannels, channel)
-			}
-		}
-		if len(topChannels) == 0 {
-			return nil, errors.New("channel not found")
-		}
-		if len(topChannels) == 1 {
-			return shallowCopyChannel(topChannels[0]), nil
-		}
-		return shallowCopyChannel(topChannels[rand.Intn(len(topChannels))]), nil
-	}
-
-	// smoothing factor and adjustment
-	smoothingFactor := 1
-	smoothingAdjustment := 0
-
-	if sumWeight == 0 {
-		// when all channels have weight 0, set sumWeight to the number of channels and set smoothing adjustment to 100
-		// each channel's effective weight = 100
-		sumWeight = tierCount * 100
-		smoothingAdjustment = 100
-	} else if sumWeight/tierCount < 10 {
-		// when the average weight is less than 10, set smoothing factor to 100
-		smoothingFactor = 100
-	}
-
-	// Calculate the total weight of all channels in the selected priority tier
-	totalWeight := sumWeight * smoothingFactor
-
-	// Generate a random value in the range [0, totalWeight)
-	randomWeight := rand.Intn(totalWeight)
-
-	// Find a channel based on its weight
-	for _, channelId := range channels[tierStart:tierEnd] {
-		channel := snap.channelsIDM[channelId]
-		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
-		if randomWeight < 0 {
-			return shallowCopyChannel(channel), nil
+func orderChannelsBySupplyCost(channels []*Channel) []*Channel {
+	eligible := make([]*Channel, 0, len(channels))
+	for _, channel := range channels {
+		if channel != nil && channel.ValidateRoutingConfiguration() == nil {
+			eligible = append(eligible, channel)
 		}
 	}
-	// return null if no channel is not found
-	return nil, errors.New("channel not found")
+	sort.Slice(eligible, func(i, j int) bool {
+		left, right := eligible[i], eligible[j]
+		leftSource, rightSource := channelSourceOrder(left.ChannelSource), channelSourceOrder(right.ChannelSource)
+		if leftSource != rightSource {
+			return leftSource < rightSource
+		}
+		if *left.SupplyCostMultiplier != *right.SupplyCostMultiplier {
+			return *left.SupplyCostMultiplier < *right.SupplyCostMultiplier
+		}
+		return left.Id < right.Id
+	})
+
+	for start := 0; start < len(eligible); {
+		end := start + 1
+		sourceOrder := channelSourceOrder(eligible[start].ChannelSource)
+		cost := *eligible[start].SupplyCostMultiplier
+		for end < len(eligible) && channelSourceOrder(eligible[end].ChannelSource) == sourceOrder && *eligible[end].SupplyCostMultiplier == cost {
+			end++
+		}
+		rand.Shuffle(end-start, func(i, j int) {
+			eligible[start+i], eligible[start+j] = eligible[start+j], eligible[start+i]
+		})
+		start = end
+	}
+	return eligible
+}
+
+func channelSourceOrder(source ChannelSource) int {
+	switch source {
+	case ChannelSourceOfficialPool:
+		return 0
+	case ChannelSourceUpstreamRelay:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // shallowCopyChannel copies only the top-level Channel struct header; its Keys slice

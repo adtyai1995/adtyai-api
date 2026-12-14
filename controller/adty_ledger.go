@@ -29,9 +29,16 @@ func GetAdtyUserLedger(c *gin.Context) {
 	} else if !canManageTargetRole(myRole, targetUser.Role) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to access users of same or higher level"))
 		return
+	} else if myRole != common.RoleRootUser && targetUser.SiteId != 0 {
+		// Site customers' orders and funds are hard-isolated from non-Root administrators (rules/03 §4).
+		// Report the same "not found" an unknown user gets, so the id does not reveal who belongs to a site.
+		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("User not found"))
+		return
 	}
 	pageInfo := common.GetPageQuery(c)
-	rows, total, err := model.ListAdtyLedgers(userID, pageInfo)
+	// A non-Root administrator also loses whatever in a main-site user's history came from a site:
+	// a customer inherited from a closed site keeps ledger rows tied to that site's orders.
+	rows, total, err := model.ListAdtyLedgers(userID, pageInfo, myRole != common.RoleRootUser)
 	if err != nil {
 		common.ApiError(c, err)
 		return

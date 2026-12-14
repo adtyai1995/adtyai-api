@@ -208,6 +208,7 @@ func (s *ReferralService) updateWithdrawalItemsTx(tx *gorm.DB, withdrawalId int,
 		}
 		items[i].Status = status
 		items[i].PendingClawbackAmount = decimal.Zero
+		items[i].ProviderClawbackUSD = decimal.Zero
 		if status == model.ReferralWithdrawalItemStatusReleased {
 			items[i].AmountUSD = decimal.Zero
 		}
@@ -704,6 +705,9 @@ func prepareReferralNetworkFees(previous, patch map[string]string, changes, expe
 		case !migrated && !hadFee && !slices.Contains(oldMethods, adty_setting.ReferralWithdrawMethodUSDT):
 			// A legacy form may configure USDT withdrawals for the first time.
 			fees = cfg.EffectiveUSDTNetworkFees()
+			if err := fees.ValidateChanges(nil); err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
 		case !sameLegacyReferralFee(oldFee, cfg.USDTWithdrawFee):
 			// Older forms clear the unused fee when explicitly disabling USDT.
 			methods, _ := cfg.EffectiveWithdrawConfig(false)
@@ -728,6 +732,9 @@ func prepareReferralNetworkFees(previous, patch map[string]string, changes, expe
 func applyReferralNetworkFeeEdit(current, changes, expected common.USDTNetworkFees, replace bool) (common.USDTNetworkFees, error) {
 	desired, err := changes.Normalize()
 	if err != nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	if err := desired.ValidateChanges(current); err != nil {
 		return nil, common.NewMessage("Invalid parameters")
 	}
 	baseline, err := expected.Normalize()

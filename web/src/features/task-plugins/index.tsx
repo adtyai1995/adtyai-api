@@ -147,7 +147,7 @@ export function TaskPlugins() {
                   </p>
                   <p className='text-muted-foreground'>
                     {t(
-                      'Factory plugins cannot be deleted or disabled individually. A custom version can override them; deleting or disabling that version restores the factory plugin. Third-party-only platforms become unavailable when their plugin is deleted or disabled.'
+                      'Factory plugins can be disabled individually, but cannot be deleted. Disabled plugins cannot accept new tasks. Existing tasks can continue using their pinned version while it remains available.'
                     )}
                   </p>
                 </div>

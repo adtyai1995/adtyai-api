@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ const (
 	VerificationScopeAdtyGiftFulfillmentReview   = "adty.gift_fulfillment.review"
 	VerificationScopeAdtyAdminSiteMargin         = "adty.admin.site_margin"
 	VerificationScopeAdtyAdminSiteMarginDebit    = "adty.admin.site_margin_debit"
+	VerificationScopeAdtyAdminSiteDebtRepayment  = "adty.admin.site_debt_repayment"
 	VerificationScopeAdtyAdminPartnerLeadApprove = "adty.admin.partner_lead_approve"
 	VerificationScopeAdtyAdminSiteCreate         = "adty.admin.site_create"
 	VerificationScopeAdtySiteWithdrawalReview    = "adty.site_withdrawal.review"
@@ -34,6 +36,7 @@ const (
 	VerificationScopeAdtyAdminVoucherIssue       = "adty.admin.voucher.issue"
 	VerificationScopeAdtyAdminSiteLifecycle      = "adty.admin.site.lifecycle"
 	VerificationScopeAdtyAdminSiteAdjust         = "adty.admin.site.adjust"
+	VerificationScopeAdtyAdminSiteRemove         = "adty.admin.site.remove"
 	VerificationScopeAdtyAdminResellerSettings   = "adty.admin.reseller.settings"
 	VerificationScopeAdtyAdminWithdrawSettings   = "adty.admin.withdraw.settings"
 	VerificationScopeAdtyAdminBonusMethodWrite   = "adty.admin.bonus_method.write"
@@ -190,8 +193,21 @@ type AdtyAdminDataRetentionContext struct {
 // AdtyAdminPricingPolicyContext binds a step-up proof for Root model pricing, ratio reset,
 // request policy, and team agreement-price updates.
 type AdtyAdminPricingPolicyContext struct {
+	Action             string `json:"action"`
+	TargetID           int64  `json:"target_id,omitempty"`
+	ModelIDs           []int  `json:"model_ids,omitempty"`
+	RemoveFromChannels *bool  `json:"remove_from_channels,omitempty"`
+}
+
+type AdtyAdminSiteRemoveContext struct {
 	Action   string `json:"action"`
-	TargetID int64  `json:"target_id,omitempty"`
+	TargetID int64  `json:"target_id"`
+	Reason   string `json:"reason"`
+}
+
+func AdtyAdminSiteRemoveOperation(action string, targetID int64, reason string) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteRemoveContext{Action: action, TargetID: targetID, Reason: strings.TrimSpace(reason)})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteRemove, Context: payload}
 }
 
 // AdtyAdminVoucherIssueContext binds a step-up proof for Root voucher issuance,
@@ -210,8 +226,10 @@ type AdtyAdminVoucherIssueContext struct {
 // AdtyAdminSiteLifecycleContext binds a step-up proof for Root site create/close/delete,
 // application review, tier & tier-principal updates, and commission-margin toggles.
 type AdtyAdminSiteLifecycleContext struct {
-	SiteID int    `json:"site_id"`
-	Action string `json:"action"`
+	SiteID   int    `json:"site_id"`
+	Action   string `json:"action"`
+	HoldCode string `json:"hold_code,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // AdtyAdminResellerSettingsContext binds a step-up proof for Root reseller settings updates.
@@ -244,11 +262,13 @@ var adtyTopUpVerificationPermissions = map[string]authz.Permission{
 	VerificationScopeAdtyTopUpQuery:            authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtySiteEarningReview:     authz.AdtyFinanceManualCredit,
 	VerificationScopeAdtyAdminSiteAdjust:       authz.AdtySiteAdjust,
+	VerificationScopeAdtyAdminSiteRemove:       authz.AdtySiteDelete,
 }
 
 func adtyIsRootControlPlaneVerificationScope(scope string) bool {
 	switch scope {
 	case VerificationScopeAdtyEpayChannelWrite,
+		VerificationScopeAdtyAdminSiteDebtRepayment,
 		VerificationScopeAdtySiteEarningReview,
 		VerificationScopeTaskBillingResolve,
 		VerificationScopeAdtyAdminDataRetention,
@@ -311,6 +331,38 @@ func adtyTopUpVerificationForbidden(identity AuthIdentity, role int, scope strin
 // for BindVerificationOperation.
 func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, raw common.RawMessage) (any, bool) {
 	switch scope {
+	case VerificationScopeAdtyAdminSiteDebtRepayment:
+		var context struct {
+			SiteID int `json:"site_id"`
+			AdtyClosedSiteDebtRepaymentRequest
+		}
+		if common.Unmarshal(raw, &context) != nil || context.SiteID <= 0 || len(fields) != 5 || fields["site_id"] == nil || fields["proof"] == nil || fields["reason"] == nil || fields["idempotency_key"] == nil || fields["allocations"] == nil {
+			return nil, false
+		}
+		request, err := NormalizeAdtyDebtRepaymentRequest(context.AdtyClosedSiteDebtRepaymentRequest)
+		if err != nil {
+			return nil, false
+		}
+		context.AdtyClosedSiteDebtRepaymentRequest = request
+		return context, true
+	case VerificationScopeAdtyAdminSiteRemove:
+		var context AdtyAdminSiteRemoveContext
+		if len(fields) != 3 || common.Unmarshal(raw, &context) != nil || context.TargetID <= 0 {
+			return nil, false
+		}
+		for _, key := range []string{"action", "target_id", "reason"} {
+			if fields[key] == nil || isJSONNullRaw(fields[key]) {
+				return nil, false
+			}
+		}
+		context.Reason = strings.TrimSpace(context.Reason)
+		if (context.Action != "domain_disable" && context.Action != "notice_clear") || utf8.RuneCountInString(context.Reason) > 1024 {
+			return nil, false
+		}
+		if context.Action == "domain_disable" && context.Reason != "" {
+			return nil, false
+		}
+		return context, true
 	case VerificationScopeTaskBillingResolve:
 		var context model.TaskBillingResolutionRequest
 		if len(fields) != 8 || common.Unmarshal(raw, &context) != nil {
@@ -618,7 +670,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 		}
 		for key, rawVal := range fields {
 			switch key {
-			case "action", "target_id":
+			case "action", "target_id", "model_ids", "remove_from_channels":
 				if isJSONNullRaw(rawVal) {
 					return nil, false
 				}
@@ -627,7 +679,21 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 			}
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		if context.Action != "model_pricing_delete" && (fields["model_ids"] != nil || fields["remove_from_channels"] != nil) {
+			return nil, false
+		}
 		switch context.Action {
+		case "model_pricing_delete":
+			if context.TargetID != 0 || len(context.ModelIDs) == 0 || len(context.ModelIDs) > 1000 || context.RemoveFromChannels == nil {
+				return nil, false
+			}
+			for _, id := range context.ModelIDs {
+				if id <= 0 {
+					return nil, false
+				}
+			}
+			slices.Sort(context.ModelIDs)
+			context.ModelIDs = slices.Compact(context.ModelIDs)
 		case "model_pricing", "reset_model_ratio", "request_policy",
 			"group_create", "group_update", "group_delete", "group_migrate",
 			"team_create", "team_registration_create", "site_referral_batch_policy":
@@ -816,7 +882,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 		}
 		for key, rawVal := range fields {
 			switch key {
-			case "site_id", "action":
+			case "site_id", "action", "hold_code", "reason":
 				if isJSONNullRaw(rawVal) {
 					return nil, false
 				}
@@ -825,6 +891,27 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 			}
 		}
 		context.Action = strings.ToLower(strings.TrimSpace(context.Action))
+		context.HoldCode, context.Reason = strings.TrimSpace(context.HoldCode), strings.TrimSpace(context.Reason)
+		if context.Action != "settlement_resume" && (context.HoldCode != "" || context.Reason != "") {
+			return nil, false
+		}
+		if context.Action == "settlement_resume" && context.HoldCode != "" {
+			switch context.HoldCode {
+			case model.AdtyHoldOperatingShortfall, model.AdtyHoldEarningReview, model.AdtyHoldUsageMismatch:
+			case model.AdtyHoldLegacyManual:
+				if context.Reason == "" {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+			if len(context.Reason) > 2000 {
+				return nil, false
+			}
+		}
+		if context.Action == "settlement_resume" && context.HoldCode == "" && context.Reason != "" {
+			return nil, false
+		}
 		switch context.Action {
 		case "tiers_update", "hourly_settlement_run":
 			if context.SiteID != 0 {
@@ -981,6 +1068,14 @@ func AdtyAdminSiteMarginOperation(siteID int, amountUSD, reason, idempotencyKey 
 		IdempotencyKey: strings.TrimSpace(idempotencyKey),
 	})
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteMargin, Context: payload}
+}
+
+func AdtyAdminSiteDebtRepaymentOperation(siteID int, request AdtyClosedSiteDebtRepaymentRequest) VerificationOperation {
+	payload, _ := common.Marshal(struct {
+		SiteID int `json:"site_id"`
+		AdtyClosedSiteDebtRepaymentRequest
+	}{SiteID: siteID, AdtyClosedSiteDebtRepaymentRequest: request})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteDebtRepayment, Context: payload}
 }
 
 func AdtyAdminSiteMarginDebitOperation(siteID int, amountUSD, reason, idempotencyKey string) VerificationOperation {
@@ -1141,6 +1236,13 @@ func AdtyAdminPricingPolicyOperation(action string, targetID int64) Verification
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminPricingPolicy, Context: payload}
 }
 
+func AdtyModelPricingDeleteOperation(modelIDs []int, removeFromChannels bool) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminPricingPolicyContext{
+		Action: "model_pricing_delete", ModelIDs: modelIDs, RemoveFromChannels: &removeFromChannels,
+	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminPricingPolicy, Context: payload}
+}
+
 func AdtyAdminVoucherIssueOperation(purpose, amountUSD string, count, siteID, designatedOwnerID int) VerificationOperation {
 	payload, _ := common.Marshal(AdtyAdminVoucherIssueContext{
 		Action:            "issue",
@@ -1174,6 +1276,11 @@ func AdtyAdminSiteLifecycleOperation(siteID int, action string) VerificationOper
 		SiteID: siteID,
 		Action: strings.ToLower(strings.TrimSpace(action)),
 	})
+	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteLifecycle, Context: payload}
+}
+
+func AdtyAdminSettlementHoldOperation(siteID int, release AdtySettlementHoldRelease) VerificationOperation {
+	payload, _ := common.Marshal(AdtyAdminSiteLifecycleContext{SiteID: siteID, Action: "settlement_resume", HoldCode: strings.TrimSpace(release.HoldCode), Reason: strings.TrimSpace(release.Reason)})
 	return VerificationOperation{Scope: VerificationScopeAdtyAdminSiteLifecycle, Context: payload}
 }
 

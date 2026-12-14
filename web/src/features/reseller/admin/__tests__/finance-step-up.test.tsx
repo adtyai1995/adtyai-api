@@ -24,6 +24,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,6 +41,7 @@ const {
   requestVerificationMock,
   creditAdminSiteMarginMock,
   markSiteWithdrawalPayingMock,
+  markSiteWithdrawalPaidMock,
   updateSitePartnerReferralMock,
   getAdminSiteWalletsMock,
   getAdminFundAnomaliesMock,
@@ -50,6 +52,7 @@ const {
   requestVerificationMock: vi.fn(),
   creditAdminSiteMarginMock: vi.fn(),
   markSiteWithdrawalPayingMock: vi.fn(),
+  markSiteWithdrawalPaidMock: vi.fn(),
   updateSitePartnerReferralMock: vi.fn(),
   getAdminSiteWalletsMock: vi.fn(),
   getAdminFundAnomaliesMock: vi.fn(),
@@ -81,6 +84,8 @@ vi.mock('../api', async () => {
       creditAdminSiteMarginMock(...args),
     markSiteWithdrawalPaying: (...args: unknown[]) =>
       markSiteWithdrawalPayingMock(...args),
+    markSiteWithdrawalPaid: (...args: unknown[]) =>
+      markSiteWithdrawalPaidMock(...args),
     updateSitePartnerReferral: (...args: unknown[]) =>
       updateSitePartnerReferralMock(...args),
     getAdminSiteWallets: (...args: unknown[]) =>
@@ -141,8 +146,32 @@ const baseSite = {
   partner_code: 'PARTNER42',
 } as AdminSite
 
+const baseWithdrawal = {
+  id: 88,
+  site_id: 42,
+  subdomain: 'alpha',
+  owner_user_id: 7,
+  owner_username: 'owner_alpha',
+  amount_usd: '120.00',
+  fee_usd: '1.00',
+  net_usd: '119.00',
+  payout_amount: '119.00',
+  payout_currency: 'USDT',
+  rate: '1',
+  method: 'usdt',
+  network: 'trc20',
+  account_no: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
+  account_name: '',
+  status: 'pending',
+  attempt_number: 1,
+  attempt_open: false,
+  created_at: 1_750_000_100,
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  requestVerificationMock.mockReset()
+  markSiteWithdrawalPaidMock.mockReset()
   useAuthStore.setState((prev) => ({
     ...prev,
     auth: {
@@ -159,29 +188,7 @@ beforeEach(() => {
   getAdminSiteWalletLedgerMock.mockResolvedValue({ items: [], total: 0 })
   getAdminAnomalyDispositionsMock.mockResolvedValue({ items: [], total: 0 })
   getAdminSiteWithdrawalsMock.mockResolvedValue({
-    items: [
-      {
-        id: 88,
-        site_id: 42,
-        subdomain: 'alpha',
-        owner_user_id: 7,
-        owner_username: 'owner_alpha',
-        amount_usd: '120.00',
-        fee_usd: '1.00',
-        net_usd: '119.00',
-        payout_amount: '119.00',
-        payout_currency: 'USDT',
-        rate: '1',
-        method: 'usdt',
-        network: 'trc20',
-        account_no: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
-        account_name: '',
-        status: 'pending',
-        attempt_number: 1,
-        attempt_open: false,
-        created_at: 1_750_000_100,
-      },
-    ],
+    items: [baseWithdrawal],
     total: 1,
   })
 })
@@ -191,6 +198,80 @@ afterEach(() => {
 })
 
 describe('Root financial step-up verifications (P0)', () => {
+  it.each(['site_owner', 'site_owner_margin_refund'])(
+    'shows the original %s USDT chain, recipient and payout snapshot before recording payment',
+    async (domain) => {
+      getAdminSiteWithdrawalsMock.mockResolvedValue({
+        items: [
+          {
+            ...baseWithdrawal,
+            domain,
+            status: 'paying',
+            attempt_open: true,
+            network: 'xlayer',
+            account_no: '0x3333333333333333333333333333333333333333',
+            net_usd: '1.00000001',
+            payout_amount: '1.000001',
+            platform_supplement_usd: '0.00000099',
+          },
+        ],
+        total: 1,
+      })
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'chain-proof',
+      })
+      markSiteWithdrawalPaidMock.mockResolvedValueOnce({})
+      renderWithQuery(<SiteWithdrawalsPanel />)
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Record payout' })
+      )
+
+      const dialog = within(screen.getByRole('dialog'))
+      const details = within(
+        dialog.getByRole('region', { name: 'USDT payout verification' })
+      )
+      expect(details.getByText('X Layer')).toBeTruthy()
+      expect(
+        details.getByText('0x3333333333333333333333333333333333333333')
+      ).toBeTruthy()
+      expect(details.getByText('1.000001 USDT')).toBeTruthy()
+      expect(details.queryByText('1.00000001 USDT')).toBeNull()
+      expect(
+        details.getByText(
+          "Before confirming payment, verify on the original network that the transfer used that network's designated USDT contract, paid the recipient address and exact net payout shown here, and succeeded with the required confirmations."
+        )
+      ).toBeTruthy()
+      expect(
+        details.getByText(
+          'A transaction with the same hash on another network does not prove this payout.'
+        )
+      ).toBeTruthy()
+      fireEvent.change(dialog.getByLabelText('Transaction hash'), {
+        target: { value: 'same-hash' },
+      })
+      fireEvent.click(dialog.getByRole('button', { name: 'Record payout' }))
+
+      await waitFor(() =>
+        expect(markSiteWithdrawalPaidMock).toHaveBeenCalledWith(
+          88,
+          { attempt_number: 1, tx_id: 'same-hash', proof: '' },
+          'chain-proof'
+        )
+      )
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'adty.site_withdrawal.review',
+          context: {
+            id: 88,
+            action: 'paid',
+            attempt_number: 1,
+            tx_id: 'same-hash',
+          },
+        })
+      )
+    }
+  )
+
   it('caps the direct credit reason at the 200 characters the server accepts before step-up', async () => {
     renderWithQuery(<SiteFundPanel siteId={42} siteStatus='active' />)
 
@@ -289,6 +370,46 @@ describe('Root financial step-up verifications (P0)', () => {
         'proof-wd-456'
       )
     })
+  })
+
+  it('shows an eight-decimal platform supplement only on withdrawals with a positive supplement', async () => {
+    getAdminSiteWithdrawalsMock.mockResolvedValueOnce({
+      items: [
+        {
+          ...baseWithdrawal,
+          subdomain: 'final-clearance',
+          amount_usd: '1.00000001',
+          fee_usd: '0',
+          net_usd: '1.00000001',
+          payout_amount: '1.000001',
+          platform_supplement_usd: '0.00000099',
+        },
+        {
+          ...baseWithdrawal,
+          id: 89,
+          subdomain: 'zero-supplement',
+          platform_supplement_usd: '0.00000000',
+        },
+        { ...baseWithdrawal, id: 90, subdomain: 'legacy-withdrawal' },
+      ],
+      total: 3,
+    })
+
+    renderWithQuery(<SiteWithdrawalsPanel />)
+
+    const clearance = within(
+      await screen.findByRole('row', { name: /final-clearance/ })
+    )
+    expect(clearance.getByText('1.00000001 USD')).toBeTruthy()
+    expect(clearance.getByText('1.000001 USDT')).toBeTruthy()
+    expect(
+      clearance.getByText(/Platform supplement.*0\.00000099 USD/)
+    ).toBeTruthy()
+
+    for (const site of ['zero-supplement', 'legacy-withdrawal']) {
+      const row = within(screen.getByRole('row', { name: new RegExp(site) }))
+      expect(row.queryByText(/Platform supplement/)).toBeNull()
+    }
   })
 
   it('requires adty.site_partner_referral.update with canonicalized rate_percent', async () => {

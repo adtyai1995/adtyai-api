@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -36,6 +38,100 @@ func TestZhipuCustomEndpointAndKey(t *testing.T) {
 		require.NoError(t, adapter.SetupRequestHeader(ctx, &headers, info))
 		assert.Equal(t, "Bearer local-test-key", headers.Get("Authorization"))
 	}
+}
+
+func TestBufferedResponsesRequiresProtocolTerminal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, handler := range []struct {
+		name   string
+		format types.RelayFormat
+		run    func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"native", types.RelayFormatOpenAIResponses, OaiResponsesBufferedStreamHandler},
+		{"chat", types.RelayFormatOpenAI, OaiResponsesToChatBufferedStreamHandler},
+	} {
+		for _, end := range []struct{ name, frame string }{{"EOF", ""}, {"DONE", "data: [DONE]\n\n"}} {
+			for _, output := range []struct{ name, frame string }{
+				{"text", `data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"truncated text"}`},
+				{"tool", `data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":""}}` + "\n\n" + `data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"partial\":"}`},
+			} {
+				t.Run(handler.name+"/"+end.name+"/"+output.name, func(t *testing.T) {
+					w := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(w)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					info := &relaycommon.RelayInfo{RelayFormat: handler.format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}, IsChannelTest: true}
+					resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(output.frame + "\n\n" + end.frame))}
+					usage, apiErr := handler.run(c, info, resp)
+					require.NotNil(t, apiErr, "transport EOF or [DONE] cannot certify a Responses completion")
+					assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome(), "missing terminal must not publish a healthy outcome")
+					assert.Nil(t, usage)
+					assert.Empty(t, w.Body.String(), "no incomplete output was delivered as successful JSON")
+				})
+			}
+		}
+	}
+}
+
+func TestBufferedResponsesPreservesExplicitTerminal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, status := range []string{"completed", "incomplete", "cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}, IsChannelTest: true}
+			body := `data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"delivered text"}` + "\n\n" +
+				`data: {"type":"response.` + status + `","response":{"id":"resp_1","model":"gpt-4o","status":"` + status + `","usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3},"output":[]}}` + "\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+			usage, apiErr := OaiResponsesBufferedStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 3, usage.TotalTokens)
+			assert.Contains(t, w.Body.String(), `"status":"`+status+`"`)
+			assert.Contains(t, w.Body.String(), "delivered text")
+		})
+	}
+}
+
+func TestThinkingToContentKeepsEachChoiceIndependent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+	info.ChannelSetting.ThinkingToContent = true
+	(&Adaptor{}).Init(info)
+	for _, raw := range []string{
+		`{"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"A","content":"answer0"}},{"index":1,"delta":{"reasoning_content":"B"}}]}`,
+		`{"id":"c1","choices":[{"index":1,"delta":{"reasoning_content":"C"}},{"index":0,"delta":{"content":"more0"}},{"index":2,"delta":{"content":"plain"}}]}`,
+		`{"id":"c1","choices":[{"index":1,"delta":{},"finish_reason":"stop"}]}`,
+	} {
+		var frame dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.Unmarshal([]byte(raw), &frame))
+		before, err := common.Marshal(frame)
+		require.NoError(t, err)
+		require.NoError(t, HandleStreamResponse(c, info, raw, &frame, false, true))
+		after, err := common.Marshal(frame)
+		require.NoError(t, err)
+		assert.Equal(t, string(before), string(after), "formatting cannot mutate the upstream frame used for usage")
+	}
+	contents := map[int]string{}
+	for line := range strings.SplitSeq(w.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var frame dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.Unmarshal([]byte(data), &frame))
+		for _, choice := range frame.Choices {
+			contents[choice.Index] += choice.Delta.GetContentString()
+			assert.Empty(t, choice.Delta.GetReasoningContent())
+		}
+	}
+	assert.Equal(t, "<think>\nA\n</think>\nanswer0more0", contents[0])
+	assert.Equal(t, "<think>\nBC\n</think>\n", contents[1])
+	assert.Equal(t, "plain", contents[2])
 }
 
 func TestOaiStreamHandlerSingleParsePassthroughAndHiddenUsageChunk(t *testing.T) {

@@ -276,6 +276,11 @@ func ReserveAdtySiteGiftTx(tx *gorm.DB, ext *model.PaymentOrder, marginAuthoriza
 	if !bonus.IsPositive() || !bonus.Mul(common.QuotaPerUnitDecimal()).Floor().IsPositive() {
 		return nil
 	}
+	if held, err := adtySiteNewFundingHeldTx(tx, ext.SiteId); err != nil {
+		return err
+	} else if held {
+		return ErrAdtySiteSettlementHeld
+	}
 	if err := ensureAdtySiteWalletsTx(tx, ext.SiteId); err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"strconv"
 	"strings"
 
@@ -32,29 +33,48 @@ func detectAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) {
 	if siteID < 0 {
 		return nil, ErrAdtySiteWalletInvalidOperation
 	}
-	if siteID == 0 {
-		return detectMainSiteFundAnomalies()
+	var items []adtyFundAnomalyItem
+	var opts *sql.TxOptions
+	if model.DB.Dialector.Name() == "postgres" {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	}
-	items, err := detectExistingAdtyFundAnomalies(siteID)
+	// Every comparison must observe the same committed state. In particular,
+	// a wallet credit cannot land between its balance and ledger-sum reads.
+	err := model.DB.Transaction(func(db *gorm.DB) error {
+		var err error
+		items, err = detectAdtyFundAnomaliesTx(db, siteID)
+		return err
+	}, opts)
+	return items, err
+}
+
+func detectAdtyFundAnomaliesTx(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
+	if siteID < 0 {
+		return nil, ErrAdtySiteWalletInvalidOperation
+	}
+	if siteID == 0 {
+		return detectMainSiteFundAnomalies(db)
+	}
+	items, err := detectExistingAdtyFundAnomalies(db, siteID)
 	if err != nil {
 		return nil, err
 	}
-	unbooked, err := detectUnbookedSuccessfulOrders(siteID)
+	unbooked, err := detectUnbookedSuccessfulOrders(db, siteID)
 	if err != nil {
 		return nil, err
 	}
 	items = append(items, unbooked...)
-	gifts, err := detectInsufficientGiftGuarantees(siteID)
+	gifts, err := detectInsufficientGiftGuarantees(db, siteID)
 	if err != nil {
 		return nil, err
 	}
 	items = append(items, gifts...)
-	earnings, err := detectEarningSupplyMismatches(siteID)
+	earnings, err := detectEarningSupplyMismatches(db, siteID)
 	if err != nil {
 		return nil, err
 	}
 	items = append(items, earnings...)
-	refunds, err := detectRefundAmountMismatches(siteID)
+	refunds, err := detectRefundAmountMismatches(db, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -62,9 +82,9 @@ func detectAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
+func detectMainSiteFundAnomalies(db *gorm.DB) ([]adtyFundAnomalyItem, error) {
 	var items []adtyFundAnomalyItem
-	principalQuota, giftQuota, lotGap, err := adtySiteCustomerPrincipalAndGiftQuota(0)
+	principalQuota, giftQuota, lotGap, err := adtySiteCustomerPrincipalAndGiftQuota(db, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +102,7 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 		})
 	}
 	var holds int64
-	if err := model.DB.Table("billing_operations AS h").
+	if err := db.Table("billing_operations AS h").
 		Joins("JOIN users u ON u.id = h.user_id").
 		Where("u.site_id = 0 AND u.deleted_at IS NULL AND h.hold_status = ?", model.AdtyBillingHoldOpen).
 		Count(&holds).Error; err != nil {
@@ -97,7 +117,7 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 			Evidence:   mustAnomalyEvidence(map[string]any{"open_holds": holds}),
 		})
 	}
-	dupCredit, err := adtyDuplicateEventTradeNos(0, "credited", "")
+	dupCredit, err := adtyDuplicateEventTradeNos(db, 0, "credited", "")
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +130,7 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 			Evidence:   mustAnomalyEvidence(map[string]any{"trade_nos": dupCredit, "reason": "repeated credited payment events"}),
 		})
 	}
-	dupRefund, err := adtyDuplicateEventTradeNos(0, "", "refund.succeeded")
+	dupRefund, err := adtyDuplicateEventTradeNos(db, 0, "", "refund.succeeded")
 	if err != nil {
 		return nil, err
 	}
@@ -123,12 +143,12 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 			Evidence:   mustAnomalyEvidence(map[string]any{"trade_nos": dupRefund, "reason": "repeated refund.succeeded payment events"}),
 		})
 	}
-	unbooked, err := detectUnbookedSuccessfulOrders(0)
+	unbooked, err := detectUnbookedSuccessfulOrders(db, 0)
 	if err != nil {
 		return nil, err
 	}
 	items = append(items, unbooked...)
-	refunds, err := detectRefundAmountMismatches(0)
+	refunds, err := detectRefundAmountMismatches(db, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -136,9 +156,9 @@ func detectMainSiteFundAnomalies() ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) {
+func detectExistingAdtyFundAnomalies(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
 	var wallets []model.AdtySiteWallet
-	if err := model.DB.Where("site_id = ?", siteID).Find(&wallets).Error; err != nil {
+	if err := db.Where("site_id = ?", siteID).Find(&wallets).Error; err != nil {
 		return nil, err
 	}
 	balanceGap := int64(0)
@@ -149,7 +169,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 		var sumRow struct {
 			Total decimal.Decimal `gorm:"column:total"`
 		}
-		if err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+		if err := db.Model(&model.AdtySiteWalletLedger{}).
 			Select("COALESCE(SUM(delta), 0) AS total").
 			Where("wallet_id = ?", wallet.Id).
 			Scan(&sumRow).Error; err != nil {
@@ -169,9 +189,9 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 		}
 		if wallet.Kind == model.AdtySiteWalletMargin {
 			siteClosed := false
-			if hasSite, sErr := model.AdtyTableExists(model.DB, &model.AdtySite{}); sErr == nil && hasSite {
+			if hasSite, sErr := model.AdtyTableExists(db, &model.AdtySite{}); sErr == nil && hasSite {
 				var st model.AdtySite
-				if qErr := model.DB.Select("status").Where("id = ?", siteID).Limit(1).Find(&st).Error; qErr != nil {
+				if qErr := db.Select("status").Where("id = ?", siteID).Limit(1).Find(&st).Error; qErr != nil {
 					return nil, qErr
 				}
 				siteClosed = st.Status == model.AdtySiteStatusClosed
@@ -191,11 +211,11 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 				// (explicitly bypassing 0.9T cycle limits); exclude active margin_refund holds
 				// from cycle-cap anomaly detection so full refunds never trigger false margin_anomaly.
 				effectiveFrozen := wallet.FrozenUSD
-				if hasWd, wErr := model.AdtyTableExists(model.DB, &model.AdtyWithdrawal{}); wErr == nil && hasWd {
+				if hasWd, wErr := model.AdtyTableExists(db, &model.AdtyWithdrawal{}); wErr == nil && hasWd {
 					var refundHeld struct {
 						Total decimal.Decimal
 					}
-					if qErr := model.DB.Model(&model.AdtyWithdrawal{}).
+					if qErr := db.Model(&model.AdtyWithdrawal{}).
 						Select("COALESCE(SUM(amount_usd), 0) AS total").
 						Where("site_id = ? AND domain = ? AND status IN ?",
 							siteID,
@@ -230,7 +250,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	}
 	// Stored principal lots remain operating liabilities until settlement. Gifts
 	// keep their original backing and are reconciled separately (ISS-R1-0075).
-	principalQuota, giftQuota, lotGap, err := adtySiteCustomerPrincipalAndGiftQuota(siteID)
+	principalQuota, giftQuota, lotGap, err := adtySiteCustomerPrincipalAndGiftQuota(db, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +259,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	// Both API and approved refund reservations remain a liability until
 	// settlement/reclaim reduces the original batch and operating balance.
 	var ownerQuota int64
-	if err := model.DB.Table("adty_fund_batches b").
+	if err := db.Table("adty_fund_batches b").
 		Joins("JOIN adty_sites s ON s.id = b.site_id AND s.owner_user_id = b.user_id").
 		Joins("JOIN users u ON u.id = b.user_id").
 		Where("b.site_id = ? AND b.kind = ? AND u.site_id <> ?", siteID, model.AdtyFundBatchKindPrincipal, siteID).
@@ -248,12 +268,12 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 	}
 	ownerPrincipal := decimal.NewFromInt(ownerQuota).Div(common.QuotaPerUnitDecimal())
 	var unsettledOpQuota int64
-	hasOpEventTable, err := model.AdtyTableExists(model.DB, &model.AdtyOperatingPrincipalEvent{})
+	hasOpEventTable, err := model.AdtyTableExists(db, &model.AdtyOperatingPrincipalEvent{})
 	if err != nil {
 		return nil, err
 	}
 	if hasOpEventTable {
-		if err := model.DB.Model(&model.AdtyOperatingPrincipalEvent{}).
+		if err := db.Model(&model.AdtyOperatingPrincipalEvent{}).
 			Where("event_type = ? AND site_id = ? AND settled = ?", model.AdtyPrincipalEventTypeOperating, siteID, false).
 			Select("COALESCE(SUM(quota),0)").
 			Scan(&unsettledOpQuota).Error; err != nil {
@@ -266,18 +286,18 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 		balanceGap = 1
 	}
 	var holds int64
-	if err := model.DB.Table("billing_operations AS h").
+	if err := db.Table("billing_operations AS h").
 		Joins("JOIN users u ON u.id = h.user_id").
 		Where("u.site_id = ? AND u.deleted_at IS NULL AND h.hold_status = ?", siteID, model.AdtyBillingHoldOpen).
 		Count(&holds).Error; err != nil {
 		return nil, err
 	}
 	kinds := AdtyFundAnomalies(balanceGap, int(holds), marginGap)
-	dupCredit, err := adtyDuplicateEventTradeNos(siteID, "credited", "")
+	dupCredit, err := adtyDuplicateEventTradeNos(db, siteID, "credited", "")
 	if err != nil {
 		return nil, err
 	}
-	dupRefund, err := adtyDuplicateEventTradeNos(siteID, "", "refund.succeeded")
+	dupRefund, err := adtyDuplicateEventTradeNos(db, siteID, "", "refund.succeeded")
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +350,7 @@ func detectExistingAdtyFundAnomalies(siteID int) ([]adtyFundAnomalyItem, error) 
 // liability from unconsumed gift/bonus quota for siteID (G.3 / A.11 / A.12).
 // Lot remaining includes reservations until settlement. Compare it separately
 // with the logical wallet plus outstanding shares so a gap cannot become principal.
-func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, giftQuota int64, lotGap int64, err error) {
+func adtySiteCustomerPrincipalAndGiftQuota(db *gorm.DB, siteID int) (principalQuota int64, giftQuota int64, lotGap int64, err error) {
 	type userQuotaRow struct {
 		Id           int `gorm:"column:id"`
 		Quota        int `gorm:"column:quota"`
@@ -350,11 +370,11 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 		Remaining int64  `gorm:"column:remaining"`
 	}
 
-	hasFundBatchTable, err := model.AdtyTableExists(model.DB, &model.AdtyFundBatch{})
+	hasFundBatchTable, err := model.AdtyTableExists(db, &model.AdtyFundBatch{})
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	hasAllocTable, err := model.AdtyTableExists(model.DB, &model.AdtyFundAllocation{})
+	hasAllocTable, err := model.AdtyTableExists(db, &model.AdtyFundAllocation{})
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -363,7 +383,7 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 	lastUserID := 0
 	for {
 		var users []userQuotaRow
-		if err := model.DB.Model(&model.User{}).
+		if err := db.Model(&model.User{}).
 			Select("id, quota, quota_pending").
 			Where("site_id = ? AND id > ?", siteID, lastUserID).
 			Order("id ASC").
@@ -383,7 +403,7 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 		byUser := make(map[int]batchSplit, len(users))
 		if hasFundBatchTable {
 			var batches []activeBatchRow
-			if err := model.DB.Model(&model.AdtyFundBatch{}).
+			if err := db.Model(&model.AdtyFundBatch{}).
 				Select("user_id, site_id, kind, remaining").
 				Where("user_id IN ? AND remaining > 0", userIDs).
 				Find(&batches).Error; err != nil {
@@ -415,7 +435,7 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 				UserId int
 				Quota  int64
 			}
-			if err := model.DB.Table("adty_fund_allocations AS a").
+			if err := db.Table("adty_fund_allocations AS a").
 				Joins("JOIN adty_fund_batches b ON b.id = a.batch_id").
 				Select("a.user_id, COALESCE(SUM(a.held - a.settled), 0) AS quota").
 				Where("a.user_id IN ? AND a.held > a.settled AND a.operation_id NOT LIKE ?", userIDs, "owner-refund:%").
@@ -441,7 +461,7 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 			}
 			if len(checkDepletedIDs) > 0 {
 				var depletedLotUsers []int
-				if err := model.DB.Model(&model.AdtyFundBatch{}).
+				if err := db.Model(&model.AdtyFundBatch{}).
 					Distinct("user_id").
 					Where("user_id IN ?", checkDepletedIDs).
 					Pluck("user_id", &depletedLotUsers).Error; err != nil {
@@ -482,8 +502,8 @@ func adtySiteCustomerPrincipalAndGiftQuota(siteID int) (principalQuota int64, gi
 	return principalQuota, giftQuota, lotGap, nil
 }
 
-func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string, error) {
-	if model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres" {
+func adtyDuplicateEventTradeNos(db *gorm.DB, siteID int, outcome, eventType string) ([]string, error) {
+	if db.Dialector != nil && db.Dialector.Name() == "postgres" {
 		sqlParts := []string{
 			`SELECT o.trade_no
 			 FROM payment_orders o
@@ -508,7 +528,7 @@ func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string
 		}
 		sqlParts = append(sqlParts, "GROUP BY o.trade_no HAVING COUNT(*) > 1 ORDER BY o.trade_no ASC")
 		var trades []string
-		if err := model.DB.Raw(strings.Join(sqlParts, " "), args...).Scan(&trades).Error; err != nil {
+		if err := db.Raw(strings.Join(sqlParts, " "), args...).Scan(&trades).Error; err != nil {
 			return nil, err
 		}
 		return trades, nil
@@ -518,7 +538,7 @@ func adtyDuplicateEventTradeNos(siteID int, outcome, eventType string) ([]string
 	var lastID int64
 	for {
 		var orders []model.PaymentOrder
-		if err := model.DB.Select("id", "trade_no", "payment_events").
+		if err := db.Select("id", "trade_no", "payment_events").
 			Where("site_id = ? AND id > ?", siteID, lastID).
 			Order("id ASC").
 			Limit(batchSize).

@@ -235,6 +235,11 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		if err := model.DB.WithContext(dbCtx).Where("id = ? AND site_id = ?", id, site.Id).First(&updated).Error; err != nil {
 			return nil, err
 		}
+		projected := []model.AdtySiteDomain{updated}
+		if err := ProjectAdtyDomainEdgeCertificates(dbCtx, projected); err != nil {
+			return nil, err
+		}
+		updated = projected[0]
 		return &updated, nil
 	}
 	var row model.AdtySiteDomain
@@ -253,6 +258,11 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 		return nil, common.NewMessage("Domain not found")
 	}
 	isSiteRole := adtyNormalizeDomainRole(row.Role) == model.AdtySiteDomainRoleSite
+	projected := []model.AdtySiteDomain{row}
+	if err := ProjectAdtyDomainEdgeCertificates(ctx, projected); err != nil {
+		return nil, err
+	}
+	row = projected[0]
 	if mode == "edge_cert" {
 		if row.Status != model.AdtySiteDomainPending && row.Status != model.AdtySiteDomainActive {
 			return nil, common.NewMessage("This domain failed verification. Delete it and add it again.")
@@ -766,7 +776,7 @@ func adtyEnsureEdgeCertOnAdminRetry(domain *model.AdtySiteDomain, now time.Time)
 		}
 		certName := "*." + root
 		var cert model.AdtyEdgeCert
-		res := model.DB.Where("cert_name = ?", certName).Limit(1).Find(&cert)
+		res := model.DB.Where("cert_name = ? AND environment = ?", certName, env).Limit(1).Find(&cert)
 		if res.Error != nil {
 			common.SysError(common.LogText("admin retry edge cert lookup failed for %s: %s", certName, res.Error.Error()))
 			return false
@@ -797,7 +807,7 @@ func adtyEnsureEdgeCertOnAdminRetry(domain *model.AdtySiteDomain, now time.Time)
 
 	certName := strings.ToLower(strings.TrimSpace(domain.Hostname))
 	var cert model.AdtyEdgeCert
-	res := model.DB.Where("cert_name = ?", certName).Limit(1).Find(&cert)
+	res := model.DB.Where("cert_name = ? AND environment = ?", certName, env).Limit(1).Find(&cert)
 	if res.Error != nil {
 		common.SysError(common.LogText("admin retry custom edge cert lookup failed for %s: %s", certName, res.Error.Error()))
 		return false
@@ -806,7 +816,6 @@ func adtyEnsureEdgeCertOnAdminRetry(domain *model.AdtySiteDomain, now time.Time)
 		return false
 	}
 	needsIssue := res.RowsAffected == 0 ||
-		domain.EdgeCertStatus != model.AdtyEdgeCertStatusReady ||
 		cert.Status != model.AdtyEdgeCertStatusReady ||
 		strings.TrimSpace(cert.CertPEM) == "" ||
 		strings.TrimSpace(cert.KeyEncrypted) == "" ||
@@ -879,6 +888,11 @@ func RetryAdtyDomainAutomationNow(ctx context.Context, domainID int) (*AdtyDomai
 			return nil, common.NewMessage("Invalid parameters")
 		}
 		if latest.LeaseUntil > now.Unix() {
+			projected := []model.AdtySiteDomain{latest}
+			if err := ProjectAdtyDomainEdgeCertificates(ctx, projected); err != nil {
+				return nil, err
+			}
+			latest = projected[0]
 			return &AdtyDomainRetryResult{Queued: true, Executed: false, Domain: &latest}, nil
 		}
 		return nil, common.NewMessage("Domain state changed concurrently; please try again")
@@ -985,6 +999,11 @@ func RetryAdtyDomainAutomationNow(ctx context.Context, domainID int) (*AdtyDomai
 			_ = model.DB.WithContext(saveCtx).First(&updated, fresh.Id).Error
 		}
 	}
+	projected := []model.AdtySiteDomain{updated}
+	if err := ProjectAdtyDomainEdgeCertificates(saveCtx, projected); err != nil {
+		return nil, err
+	}
+	updated = projected[0]
 	result := &AdtyDomainRetryResult{
 		Queued:         true,
 		Executed:       true,

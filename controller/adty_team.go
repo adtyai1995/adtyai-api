@@ -24,8 +24,9 @@ type adtyTeamKeyResponse struct {
 
 type adtyTeamAdminDetailResponse struct {
 	service.AdtyTeamAdminRow
-	Members []service.AdtyTeamMemberView `json:"members"`
-	Keys    []adtyTeamKeyResponse        `json:"keys"`
+	Members []service.AdtyTeamMemberView   `json:"members"`
+	Keys    []adtyTeamKeyResponse          `json:"keys"`
+	Pricing *service.AdtyTeamPricingResult `json:"pricing"`
 }
 
 type adtyTeamMineResponse struct {
@@ -98,6 +99,7 @@ func enrichAdtyTeamAdminDetail(detail *service.AdtyTeamAdminDetail) *adtyTeamAdm
 		AdtyTeamAdminRow: detail.AdtyTeamAdminRow,
 		Members:          detail.Members,
 		Keys:             enrichAdtyTeamKeys(detail.Keys),
+		Pricing:          detail.Pricing,
 	}
 }
 

@@ -26,7 +26,8 @@ import { ErrorState } from '@/components/error-state'
 import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { useAuthQuery } from '@/hooks/use-auth-query'
-import { formatQuotaWithCurrency } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatCurrencyFromUSD, formatQuotaWithCurrency } from '@/lib/currency'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 
 import { getSiteCustomers, SITE_ADMIN_PAGE_SIZE, siteAdminKeys } from '../api'
@@ -38,7 +39,8 @@ export function SiteBusinessStatsCard(props: {
   isError: boolean
   onRetry: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const totals = props.data?.stats.total
   const breakdown = props.data?.breakdown
   const payerLabels: Record<string, string> = {
@@ -130,9 +132,10 @@ export function SiteBusinessStatsCard(props: {
                 },
                 {
                   id: 'quota',
-                  header: t('Quota'),
+                  header: t('Usage (USD)'),
                   cellClassName: 'tabular-nums',
-                  cell: (row) => row.quota,
+                  cell: (row) =>
+                    formatCurrencyFromUSD(Number(row.usd), { locale }),
                 },
               ]}
             />
@@ -147,8 +150,12 @@ export function SiteBusinessStatsCard(props: {
               key={row.label}
               className='text-dim max-w-[80ch] text-[13px] leading-relaxed tabular-nums'
             >
-              {row.label} · {t('Requests')} {row.requests} · {t('Quota')}{' '}
-              {row.quota}
+              {row.label} · {t('Requests')} {row.requests} · {t('Usage (USD)')}{' '}
+              {formatQuotaWithCurrency(row.quota, {
+                locale,
+                digitsLarge: 6,
+                digitsSmall: 6,
+              })}
             </p>
           ))}
     </div>

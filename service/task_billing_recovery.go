@@ -77,6 +77,11 @@ func projectAdtySiteEarningEvent(ctx context.Context, key string) error {
 			}
 		}
 		event := rows[0]
+		ready, err := adtyReadyEarningEventsTx(tx, event.SiteId, time.Now().Unix()+1, []string{event.OperationKey})
+		if err != nil || len(ready) == 0 {
+			return err
+		}
+		event = ready[0]
 		return projectAdtySiteEarningEventWithCreditTx(tx, &event, true)
 	})
 }
@@ -86,7 +91,7 @@ func adtySiteSettlementPositiveHeldTx(tx *gorm.DB, siteID int) (bool, error) {
 		return false, nil
 	}
 	var site model.AdtySite
-	find := tx.Select("id", "status", "settle_hold_reason").Where("id = ?", siteID).Limit(1).Find(&site)
+	find := tx.Select("id", "status", "settle_hold_reason", "settle_holds").Where("id = ?", siteID).Limit(1).Find(&site)
 	if find.Error != nil {
 		return false, find.Error
 	}
@@ -99,11 +104,11 @@ func adtySiteSettlementPositiveHeldTx(tx *gorm.DB, siteID int) (bool, error) {
 		Count(&unresolved).Error; err != nil {
 		return false, err
 	}
-	holdReason := strings.TrimSpace(site.SettleHoldReason)
-	if unresolved == 0 && holdReason == model.AdtyEarningReviewHoldReason {
-		holdReason = ""
+	held := site.HasAdtySettlementHold()
+	if unresolved == 0 {
+		held = site.HasAdtySettlementHoldExceptReview()
 	}
-	return site.Status == model.AdtySiteStatusPending || holdReason != "" || unresolved > 0, nil
+	return site.Status == model.AdtySiteStatusPending || held || unresolved > 0, nil
 }
 
 func projectAdtySiteEarningEventTx(tx *gorm.DB, event *model.AdtySiteEarningEvent) error {
@@ -128,7 +133,7 @@ func projectAdtySiteEarningEventWithCreditTx(tx *gorm.DB, event *model.AdtySiteE
 	}
 	// Only an explicit finance disposition can exclude earnings. IP/device
 	// heuristics remain metadata and cannot cancel a confirmed charge's spread.
-	if event.ReviewStatus == model.AdtyEarningOriginalSkipped {
+	if model.AdtyEarningIsSkipped(event.ReviewStatus) {
 		kind = model.AdtySiteEarningSkipped
 	}
 	if kind != model.AdtySiteEarningSkipped && !earning.IsNegative() {
@@ -143,7 +148,7 @@ func projectAdtySiteEarningEventWithCreditTx(tx *gorm.DB, event *model.AdtySiteE
 	nowUnix := time.Now().Unix()
 	if err := upsertAdtySiteEarningTx(tx, event.Day+"+op", adtySiteEarningEntry{
 		SiteId: event.SiteId, SiteOwnerUserId: event.SiteOwnerUserId, UserId: event.UserId, OperationKey: event.OperationKey,
-		Kind: kind, Reason: event.RiskFlag, Quota: int64(event.Quota), Revenue: revenue, Platform: platform, Earning: earning,
+		Kind: kind, Reason: event.RiskFlag, Quota: event.AccountedQuota(), Revenue: revenue, Platform: platform, Earning: earning,
 		ImmediateCredit: kind != model.AdtySiteEarningSkipped, MarkAvailable: kind != model.AdtySiteEarningSkipped, SettledAt: nowUnix,
 	}); err != nil {
 		return err
@@ -199,13 +204,13 @@ func adtyDurableEarningSplitWithOp(event *model.AdtySiteEarningEvent, op *model.
 				err = model.ErrBillingOperationConflict
 				return
 			}
-			revenue = decimal.NewFromInt(int64(event.Quota)).Div(common.QuotaPerUnitDecimal()).Round(8)
-			platform = decimal.NewFromInt(int64(event.Quota)).Mul(group).Mul(cost).DivRound(billed.Mul(common.QuotaPerUnitDecimal()), 8)
+			revenue = decimal.NewFromInt(event.AccountedQuota()).Div(common.QuotaPerUnitDecimal()).Round(8)
+			platform = decimal.NewFromInt(event.AccountedQuota()).Mul(group).Mul(cost).DivRound(billed.Mul(common.QuotaPerUnitDecimal()), 8)
 			earning = revenue.Sub(platform)
 			return
 		}
 	}
-	revenue, platform, earning = AdtySiteEarningSplit(int64(event.Quota), decimal.NewFromFloat(event.Markup), decimal.NewFromFloat(event.CostFactor))
+	revenue, platform, earning = AdtySiteEarningSplit(event.AccountedQuota(), decimal.NewFromFloat(event.Markup), decimal.NewFromFloat(event.CostFactor))
 	return
 }
 

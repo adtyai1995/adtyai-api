@@ -1,12 +1,24 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"time"
 )
+
+var errRetrySiteInviteFundingLock = errors.New("retry site invite admission with write lock")
+
+// FitsSiteInvitePromise checks a retry against an existing funded request.
+// Older guarantees cover the entire range of a single terminal charge.
+func (spec *BillingOperation) FitsSiteInvitePromise(siteID int, ceiling int64) bool {
+	if spec.SiteId != siteID {
+		return false
+	}
+	return ceiling == common.MaxQuota || spec.SiteInviteQuotaCeiling > 0 && spec.SiteInviteQuotaCeiling <= ceiling
+}
 
 func ReserveBillingOperation(spec BillingOperation, target int) (*BillingOperation, error) {
 	return ReserveBillingOperationChecked(spec, target, false)
@@ -22,9 +34,39 @@ func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePo
 	if spec.OperationKey == "" || spec.UserId <= 0 || target < 0 {
 		return nil, ErrBillingOperationConflict
 	}
+	return reserveBillingOperationCheckedWithSiteLock(spec, target, requirePositiveBalance, false)
+}
+
+func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target int, requirePositiveBalance, forceWriteLock bool) (*BillingOperation, error) {
 	var result BillingOperation
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		var fundingSite AdtySite
+		if AdtyReserveSiteInviteFundingTx != nil && spec.SiteId > 0 {
+			var observed AdtySite
+			if err := tx.Where("id = ?", spec.SiteId).Limit(1).Find(&observed).Error; err != nil {
+				return err
+			}
+			requireWriteLock := forceWriteLock || siteInviteAdmissionMayPause(&observed)
+			lockSite := lockForShare
+			if requireWriteLock {
+				lockSite = lockForNoKeyUpdate
+			}
+			if err := lockSite(tx).Where("id = ?", spec.SiteId).Limit(1).Find(&fundingSite).Error; err != nil {
+				return err
+			}
+			if !requireWriteLock && siteInviteAdmissionMayPause(&fundingSite) {
+				// First enable may have committed between the unlocked observation
+				// and SHARE lock. Retry before acquiring payer or wallet locks.
+				return errRetrySiteInviteFundingLock
+			}
+		}
 		spec.State, spec.Kind = BillingReserved, "request"
+		spec.SiteInviteFunding = AdtyJSONObject[SiteInviteFundingSnapshot]{}
+		if spec.SiteId > 0 && AdtyReserveSiteInviteFundingTx != nil {
+			// Preserve an explicit pre-cutover decision so hourly posting never
+			// has to infer a same-second request's version from CreatedAt.
+			spec.SiteInviteFunding.Data = &SiteInviteFundingSnapshot{Version: SiteInviteFundingLegacy, Reason: "pre_cutover"}
+		}
 		spec.PayerKind, spec.PayerTeamId = "", 0
 		spec.SiteOwnerUserId = 0
 		if err := freezeBillingSiteOwnerTx(tx, &spec, true); err != nil {
@@ -40,11 +82,28 @@ func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePo
 		if result.UserId != spec.UserId || result.TokenId != spec.TokenId || result.Kind != "request" || result.State != BillingReserved {
 			return ErrBillingOperationConflict
 		}
+		// A new session can replay the same operation key. Check the original
+		// promise under the operation lock before changing any payer balance
+		// or pricing fields. Never reprice or refreeze the accepted decision.
+		if hold := result.SiteInviteFunding.Data; hold != nil && hold.Version == SiteInviteFundingV1 && hold.Reason == "" {
+			if spec.TaskDeliveryRequired != result.TaskDeliveryRequired || int64(target) > hold.QuotaCeiling ||
+				!spec.FitsSiteInvitePromise(result.SiteId, hold.QuotaCeiling) {
+				return ErrBillingOperationConflict
+			}
+		}
 		if err := freezeBillingPayerTx(tx, &result, inserted.RowsAffected == 1); err != nil {
 			return err
 		}
 		if result.PayerKind == BillingPayerOwner && result.SiteId != spec.SiteId {
 			return ErrBillingOperationConflict
+		}
+		saveReservation := func() error {
+			if inserted.RowsAffected == 1 && AdtyReserveSiteInviteFundingTx != nil && result.SiteId > 0 {
+				if err := AdtyReserveSiteInviteFundingTx(tx, &fundingSite, &result, spec.SiteInviteQuotaCeiling); err != nil {
+					return err
+				}
+			}
+			return tx.Save(&result).Error
 		}
 		snapshotWritten := false
 		if result.SiteId != spec.SiteId || result.SiteMarkup != spec.SiteMarkup || result.SiteCostFactor != spec.SiteCostFactor {
@@ -108,7 +167,7 @@ func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePo
 			if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
 				return err
 			}
-			return tx.Save(&result).Error
+			return saveReservation()
 		}
 		delta := target - result.ReservedQuota
 		if result.PayerKind == BillingPayerTeam {
@@ -167,7 +226,7 @@ func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePo
 					return err
 				}
 			}
-			return tx.Save(&result).Error
+			return saveReservation()
 		}
 		var user User
 		if err := lockForUpdate(tx).First(&user, result.UserId).Error; err != nil {
@@ -236,13 +295,22 @@ func ReserveBillingOperationChecked(spec BillingOperation, target int, requirePo
 		if err := recordBillingMovementTx(tx, &result, fmt.Sprintf("reserve:%d", target), -delta, tokenDelta); err != nil {
 			return err
 		}
-		return tx.Save(&result).Error
+		return saveReservation()
 	})
+	if errors.Is(err, errRetrySiteInviteFundingLock) && !forceWriteLock {
+		return reserveBillingOperationCheckedWithSiteLock(spec, target, requirePositiveBalance, true)
+	}
 	if err != nil {
 		return nil, err
 	}
 	refreshBillingProjections(&result)
 	return &result, nil
+}
+
+func siteInviteAdmissionMayPause(site *AdtySite) bool {
+	return site != nil && site.InviteFundingStartedAtUS > 0 &&
+		site.ReferralRateConfig.Data != nil && site.ReferralRateConfig.Data.Enabled && !site.InviteFundingPaused &&
+		!site.HasAdtySettlementHold()
 }
 
 func verifyPositiveBillingAdmissionTx(tx *gorm.DB, result *BillingOperation) error {

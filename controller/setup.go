@@ -1,7 +1,10 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +32,7 @@ type SetupRequest struct {
 	ConfirmPassword    string `json:"confirmPassword"`
 	SelfUseModeEnabled bool   `json:"SelfUseModeEnabled"`
 	DemoSiteEnabled    bool   `json:"DemoSiteEnabled"`
+	SetupToken         string `json:"setup_token"`
 }
 
 var (
@@ -203,6 +207,15 @@ func PostSetup(c *gin.Context) {
 			common.ApiErrorT(c, "The system is already initialized")
 			return
 		}
+		// Checking the lock and counting a failure are separate steps: take an
+		// in-flight slot before the comparison, as the login does, so a burst of
+		// concurrent retries cannot each get a guess past the failure limit.
+		attempt, attemptOK := common.BeginLoginAttempt(existingRoot.Username, existingRoot.SiteId, existingRoot.Id)
+		if !attemptOK {
+			common.ApiErrorT(c, "The system is already initialized")
+			return
+		}
+		defer attempt.Done()
 		if req.Username == "" || req.Username != existingRoot.Username ||
 			req.Password == "" || req.Password != req.ConfirmPassword ||
 			!common.ValidatePasswordAndHash(req.Password, existingRoot.Password) {
@@ -214,6 +227,14 @@ func PostSetup(c *gin.Context) {
 		common.ClearLoginFailuresUser(existingRoot.Id)
 		common.ClearLoginFailures(existingRoot.Username)
 	} else {
+		// Only the deployer may claim the first Root. Persisted completion
+		// makes this installation token unusable after setup succeeds.
+		expected := os.Getenv("ADTY_SETUP_TOKEN")
+		want, supplied := sha256.Sum256([]byte(expected)), sha256.Sum256([]byte(req.SetupToken))
+		if len(expected) < 32 || len(req.SetupToken) > 1024 || subtle.ConstantTimeCompare(want[:], supplied[:]) != 1 {
+			common.ApiErrorT(c, "The installation token is missing or invalid. Ask the server administrator.")
+			return
+		}
 		if req.Username == "" || !model.ValidateUsernameNoControl(req.Username) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return

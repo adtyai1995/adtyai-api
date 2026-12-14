@@ -33,6 +33,7 @@ const apiKeySchema = z.object({
   expired_time: z.number(), // -1 for never expires
   created_time: z.number(),
   accessed_time: z.number(),
+  team_id: z.number().optional(),
   group: z.string().nullish().default(''),
   auto_groups: z.array(z.string()).nullish().default(null),
   cross_group_retry: z

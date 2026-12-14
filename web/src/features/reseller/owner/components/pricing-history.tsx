@@ -52,6 +52,11 @@ export function PricingHistory(props: { customerId?: number }) {
     cancelled: t('Cancelled'),
     deleted: t('Removed'),
     activated: t('Price activated'),
+    legacy_retired: t('Legacy override archived'),
+    migrated: t('Override moved to another group'),
+    target_kept: t('Destination override kept'),
+    disallowed_removed: t('Group no longer allowed'),
+    group_deleted: t('Billing group deleted'),
     deletion_activated: t('Override removal activated'),
   }
   return (

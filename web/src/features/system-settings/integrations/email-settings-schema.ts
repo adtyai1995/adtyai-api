@@ -104,10 +104,7 @@ export const createEmailSchema = (t: (key: string) => string) =>
         return
       }
       const port = values.SMTPPort.trim()
-      if (
-        port &&
-        (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
-      ) {
+      if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
         context.addIssue({
           code: 'custom',
           path: ['SMTPPort'],

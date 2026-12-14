@@ -28,7 +28,6 @@ import (
 // protocol timeout elapses, and the plugin's render hook finally shapes the
 // OpenAI image response from the terminal task.
 func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEndpoint, deps pluginProtocolBridgeDeps) {
-	hasCustomDownloadImage := deps.downloadImage != nil
 	deps = deps.withDefaults()
 	requestValue, exists := c.Get(pluginruntime.ContextKeyProtocolRequest)
 	protocolRequest, ok := requestValue.(pluginruntime.ProtocolRequestContext)
@@ -161,13 +160,7 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 			if existing, _ := item["b64_json"].(string); strings.TrimSpace(url) == "" || existing != "" {
 				continue
 			}
-			var encoded string
-			var downloadErr error
-			if hasCustomDownloadImage {
-				_, encoded, downloadErr = deps.downloadImage(url)
-			} else {
-				_, encoded, downloadErr = service.GetImageFromUrlWithContext(c.Request.Context(), url)
-			}
+			_, encoded, downloadErr := deps.downloadImage(c.Request.Context(), url)
 			if downloadErr != nil {
 				if c.Request.Context().Err() != nil {
 					return

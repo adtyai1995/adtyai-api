@@ -121,6 +121,21 @@ func TestAdtyGiftFulfillmentReviewScopeBinding(t *testing.T) {
 	}
 }
 
+func TestSettlementHoldProofBindsSelectedCauseAndReason(t *testing.T) {
+	first, err := BindVerificationOperation(AdtyAdminSettlementHoldOperation(42, AdtySettlementHoldRelease{HoldCode: model.AdtyHoldLegacyManual, Reason: "verified accounts"}))
+	require.NoError(t, err)
+	for _, release := range []AdtySettlementHoldRelease{
+		{HoldCode: model.AdtyHoldOperatingShortfall, Reason: "verified accounts"},
+		{HoldCode: model.AdtyHoldLegacyManual, Reason: "different reason"},
+	} {
+		other, err := BindVerificationOperation(AdtyAdminSettlementHoldOperation(42, release))
+		require.NoError(t, err)
+		assert.NotEqual(t, first.ContextHash, other.ContextHash)
+	}
+	_, err = BindVerificationOperation(AdtyAdminSettlementHoldOperation(42, AdtySettlementHoldRelease{HoldCode: model.AdtyHoldLegacyManual}))
+	require.Error(t, err)
+}
+
 func TestAdtyGiftFulfillmentReviewRootOnlyAndAccessTokenScope(t *testing.T) {
 	db := setupTopUpVerificationTestDB(t)
 

@@ -80,7 +80,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 }
 
 func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	collected, apiErr := collectBufferedResponsesStream(c, info, resp, false)
+	collected, apiErr := collectBufferedResponsesStream(c, info, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}

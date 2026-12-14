@@ -42,6 +42,7 @@ describe('channel-status helpers', () => {
     expect(formatSuccessRate(1.2)).toBe('100.00%')
 
     expect(formatGroupRatio(0.75)).toBe('0.75')
+    expect(formatGroupRatio(1e-8)).toBe('0.00000001')
     expect(formatGroupRatio(0.0400001)).toBe('0.04')
   })
 

@@ -177,9 +177,9 @@ func adtyMarkupRaisedDetail(raised []model.AdtySitePrice, lang string) (string, 
 		group := row.Group
 		if group == "" {
 			if isZh {
-				group = "全部分组"
+				group = "继承默认倍率的分组"
 			} else {
-				group = "all groups"
+				group = "groups using the default multiplier"
 			}
 		}
 		if modelName := strings.TrimSpace(row.Model); modelName != "" {
@@ -205,6 +205,36 @@ func adtyNotifySiteMarkupIncrease(site *model.AdtySite, userId int, raised []mod
 	}
 	detailEn, at := adtyMarkupRaisedDetail(raised, i18n.LangEn)
 	detailZh, _ := adtyMarkupRaisedDetail(raised, i18n.LangZhCN)
+	notifyRetailIncrease(site, userId, detailEn, detailZh, at)
+}
+
+// MigrateAdtyGroup sends notifications only after all rules and keys commit.
+func MigrateAdtyGroup(from, to string, actor int) (model.AdtyGroupRefs, error) {
+	moved, err := model.MigrateAdtyGroup(from, to, actor)
+	if err != nil {
+		return moved, err
+	}
+	for _, increase := range moved.RetailRaises {
+		site, err := GetAdtySite(increase.SiteID)
+		if err != nil {
+			common.SysError(common.LogText("load site %d customers for mail: %s", increase.SiteID, err.Error()))
+			continue
+		}
+		var en, zh []string
+		if increase.SourceRaised {
+			en = append(en, "Prices increased for personal keys moved from "+from+" to "+to+".")
+			zh = append(zh, "从 "+from+" 迁移至 "+to+" 的个人 Key 价格已提高。")
+		}
+		if increase.TargetRaised {
+			en = append(en, "Prices increased for existing personal keys in "+to+".")
+			zh = append(zh, to+" 分组原有个人 Key 的价格已提高。")
+		}
+		notifyRetailIncrease(site, 0, strings.Join(en, " "), strings.Join(zh, ""), increase.EffectiveAt)
+	}
+	return moved, nil
+}
+
+func notifyRetailIncrease(site *model.AdtySite, userId int, detailEn, detailZh string, at int64) {
 	name := AdtyBrandFor(site).Name
 	when := adtyMailWhen(at)
 	actionURL := AdtySitePublicBaseURL(site)

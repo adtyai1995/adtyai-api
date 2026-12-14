@@ -41,7 +41,7 @@ import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-walle
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { handleServerError } from '@/lib/handle-server-error'
-import { isPositiveDecimalUsd } from '@/lib/money-bigint'
+import { isPositiveDecimalUsd, parseUsdUnits } from '@/lib/money-bigint'
 import {
   ADDRESS_HINTS,
   isValidUsdtAddress,
@@ -124,7 +124,14 @@ export function WithdrawalPanel({
   )
 
   const trimmedAmount = amount.trim()
-  const amountValid = isPositiveDecimalUsd(trimmedAmount, 8)
+  const ordinaryAmountValid = isPositiveDecimalUsd(trimmedAmount, 6)
+  const exactAmount = parseUsdUnits(trimmedAmount)
+  const fullArchivedBalance =
+    Boolean(siteId) &&
+    exactAmount !== null &&
+    exactAmount > 0n &&
+    exactAmount === parseUsdUnits(earnings.data?.balances.available_usd)
+  const amountValid = ordinaryAmountValid || fullArchivedBalance
   const quote = useAuthQuery({
     queryKey: siteOwnerKeys.list('withdrawal-quote', {
       siteId,
@@ -138,16 +145,20 @@ export function WithdrawalPanel({
     queryFn: () =>
       getSiteWithdrawalQuote(trimmedAmount, WITHDRAWAL_METHOD, network, siteId),
   })
-  const quoteSignature = quote.data
-    ? JSON.stringify([
-        originalSite,
-        trimmedAmount,
-        WITHDRAWAL_METHOD,
-        network,
-        quote.data.fee_usd,
-        quote.data.payout_amount,
-      ])
-    : ''
+  const quoteUsable =
+    amountValid && (ordinaryAmountValid || quote.data?.final === true)
+  const amountInvalid = trimmedAmount !== '' && !amountValid
+  const quoteSignature =
+    quote.data && quoteUsable
+      ? JSON.stringify([
+          originalSite,
+          trimmedAmount,
+          WITHDRAWAL_METHOD,
+          network,
+          quote.data.fee_usd,
+          quote.data.payout_amount,
+        ])
+      : ''
   const confirmed =
     !!network && !!quoteSignature && confirmedQuote === quoteSignature
   const confirmationSignal = useRef<AbortSignal | null>(null)
@@ -173,7 +184,7 @@ export function WithdrawalPanel({
           t('Withdrawal quote changed. Confirm the updated amount.')
         )
       }
-      if (!isPositiveDecimalUsd(trimmedAmount, 8)) {
+      if (!quoteUsable) {
         throw new Error(t('Enter a positive USD amount'))
       }
       const payload = {
@@ -328,6 +339,13 @@ export function WithdrawalPanel({
                 : t('Minimum {{min}} USD', { min: rules.data?.min_usd })}{' '}
               {t('Each USD after fees pays 1 USDT.')}
             </p>
+            {siteId && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'After the site is closed, the full remaining earnings balance may be withdrawn below the minimum if the payout after fees is positive.'
+                )}
+              </p>
+            )}
             <div className='grid max-w-2xl gap-4 sm:grid-cols-2'>
               <div className='flex flex-col gap-2'>
                 <Label htmlFor='withdraw-amount'>{t('Amount USD')}</Label>
@@ -335,9 +353,17 @@ export function WithdrawalPanel({
                   id='withdraw-amount'
                   inputMode='decimal'
                   value={amount}
+                  aria-invalid={amountInvalid || undefined}
                   onChange={(event) => setAmount(event.target.value)}
                   required
                 />
+                {amountInvalid && (
+                  <p className='text-destructive text-xs' role='alert'>
+                    {isPositiveDecimalUsd(trimmedAmount)
+                      ? t('Amount can have at most 6 decimal places')
+                      : t('Enter a positive USD amount')}
+                  </p>
+                )}
               </div>
               <div className='flex flex-col gap-2'>
                 <Label htmlFor='withdraw-network'>{t('Network')}</Label>
@@ -387,8 +413,11 @@ export function WithdrawalPanel({
                 )}
               </div>
             </div>
-            {quote.data && (
+            {quote.data && quoteUsable && (
               <p className='text-sm tabular-nums'>
+                {quote.data.final && (
+                  <span className='mr-2'>{t('Final earnings clearance')}</span>
+                )}
                 <span className='text-dim'>{t('Payout amount')}</span>{' '}
                 <span className='font-display text-lg font-extrabold tracking-[-0.02em]'>
                   {quote.data.payout_amount} USDT
@@ -403,7 +432,7 @@ export function WithdrawalPanel({
                 type='checkbox'
                 className='mt-1'
                 checked={confirmed}
-                disabled={!payeeReady || !quote.data || submit.isPending}
+                disabled={!payeeReady || !quoteSignature || submit.isPending}
                 onChange={(event) =>
                   setConfirmedQuote(event.target.checked ? quoteSignature : '')
                 }

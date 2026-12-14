@@ -275,6 +275,30 @@ func ConsumeAuthFlow(token string, match AuthFlowMatch) (*AuthFlow, error) {
 	return ConsumeAuthFlowWithAction(token, match, nil)
 }
 
+// ConsumeAuthFlowForSession locks the live account and session before the
+// challenge, matching account deletion's account-first lock order.
+func ConsumeAuthFlowForSession(token string, match AuthFlowMatch, identity AuthSessionIdentity) (*AuthFlow, error) {
+	if token == "" || match.Purpose == "" || match.UserId != identity.UserID || match.SessionId != identity.SessionID {
+		return nil, ErrAuthFlowInvalid
+	}
+	var consumed *AuthFlow
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+			return err
+		}
+		var err error
+		consumed, err = claimAuthFlowTx(tx, token, match)
+		if err != nil {
+			return err
+		}
+		return clearAuthFlowPayloadTx(tx, consumed)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return consumed, nil
+}
+
 // ConsumeAuthFlowWithAction consumes a flow and runs action in the same
 // database transaction. An action failure rolls the consumption back.
 func ConsumeAuthFlowWithAction(token string, match AuthFlowMatch, action func(tx *gorm.DB, flow *AuthFlow) error) (*AuthFlow, error) {

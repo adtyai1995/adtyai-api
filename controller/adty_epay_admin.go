@@ -238,11 +238,12 @@ func CreateAdtyEpayChannel(c *gin.Context) {
 	}
 	channel.Status = model.AdtyEpayStatusDisabled
 	channel.StatusReason = model.AdtyEpayReasonManual
-	if err := model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{}); err != nil {
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.create", nil)
+	if err := model.SaveAdtyEpayChannelWithOptions(channel, model.AdtyEpayChannelSaveOptions{Audit: &event}); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	recordManageAudit(c, "adty.epay_channel.create", map[string]any{"id": channel.Id, "name": channel.Name, "sign_type": channel.SignType})
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, gin.H{"id": channel.Id})
 }
 
@@ -304,17 +305,18 @@ func UpdateAdtyEpayChannel(c *gin.Context) {
 			return
 		}
 	}
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.update", map[string]any{"id": id})
 	saveOpts := model.AdtyEpayChannelSaveOptions{
 		KeepMerchantKey:        keepKey,
 		KeepMerchantPrivateKey: keepPrivateKey,
 		KeepPlatformPublicKey:  keepPublicKey,
+		Audit:                  &event,
 	}
 	if err := model.SaveAdtyEpayChannelWithOptions(channel, saveOpts); err != nil {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
-	keyChanged := !keepKey || !keepPrivateKey || (!keepPublicKey && channel.PlatformPublicKey != existing.PlatformPublicKey)
-	recordManageAudit(c, "adty.epay_channel.update", map[string]any{"id": id, "name": channel.Name, "sign_type": channel.SignType, "key_changed": keyChanged})
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, nil)
 }
 
@@ -327,17 +329,13 @@ func DeleteAdtyEpayChannel(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyEpayChannelWriteOperation(id, "delete")) == nil {
 		return
 	}
-	res, err := model.DeleteAdtyEpayChannelWithActor(id, c.GetInt("id"))
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.delete", map[string]any{"id": id})
+	res, err := model.DeleteAdtyEpayChannelWithAudit(id, c.GetInt("id"), event)
 	if err != nil {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
-	recordManageAudit(c, "adty.epay_channel.delete", map[string]any{
-		"id":              id,
-		"name":            res.Name,
-		"updated_scenes":  res.UpdatedScenes,
-		"disabled_scenes": res.DisabledScenes,
-	})
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, res)
 }
 
@@ -406,20 +404,14 @@ func ReplaceAdtyEpayChannel(c *gin.Context) {
 		}
 		opts.ExpectedTargetConfigVersion = target.ConfigVersion
 	}
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.replace", map[string]any{"id": id})
+	opts.Audit = &event
 	res, err := model.ReplaceAdtyEpayChannel(id, opts)
 	if err != nil {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
-	recordManageAudit(c, "adty.epay_channel.replace", map[string]any{
-		"id":             res.OldID,
-		"old_name":       res.OldName,
-		"new_id":         res.NewID,
-		"new_name":       res.NewName,
-		"deleted_old":    res.DeletedOld,
-		"enable_target":  req.EnableTarget,
-		"updated_scenes": res.UpdatedScenes,
-	})
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, res)
 }
 
@@ -481,11 +473,12 @@ func SetAdtyEpayChannelStatus(c *gin.Context) {
 			return
 		}
 	}
-	if err := model.SetAdtyEpayChannelStatus(id, body.Status, model.AdtyEpayReasonManual); err != nil {
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.status", map[string]any{"id": id})
+	if err := model.SetAdtyEpayChannelStatusWithAudit(id, body.Status, model.AdtyEpayReasonManual, event); err != nil {
 		writeAdtyEpayAdminError(c, err)
 		return
 	}
-	recordManageAudit(c, "adty.epay_channel.status", map[string]any{"id": id, "status": body.Status})
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, nil)
 }
 
@@ -502,6 +495,10 @@ type adtyEpayTestResult struct {
 //   - submit 通道先通过只读探活验证网关连通性与商户凭据，再本地生成并校验签名跳转链接；
 //   - API 通道使用受网关签名保护的 ADTYTEST_ 单号前缀（不向 notify_url 拼接 query 参数，严格符合彩虹易支付规范）避免污染生产孤儿告警，仅在明确未开通支付方式时自动关闭方式。
 func TestAdtyEpayChannel(c *gin.Context) {
+	testAdtyEpayChannel(c, service.CreateAdtyEpayOrder)
+}
+
+func testAdtyEpayChannel(c *gin.Context, createOrder func(context.Context, *model.AdtyEpayChannel, *model.AdtyEpayChannelMethod, service.AdtyEpayCreateRequest) (*service.AdtyEpayCreateResult, error)) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -515,6 +512,7 @@ func TestAdtyEpayChannel(c *gin.Context) {
 	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
 	testNotifyURL := callback + "/api/user/epay/notify/" + strconv.Itoa(channel.Id)
 	results := make([]adtyEpayTestResult, 0, len(channel.Methods))
+	event := prepareManageAudit(c, c.GetInt("id"), "adty.epay_channel.test", map[string]any{"id": id, "order_mode": channel.OrderMode})
 
 	if channel.OrderMode == model.AdtyEpayOrderModeSubmit {
 		probeChannel := *channel
@@ -544,7 +542,7 @@ func TestAdtyEpayChannel(c *gin.Context) {
 			if !money.IsPositive() {
 				money = decimal.NewFromInt(1)
 			}
-			result, signErr := service.CreateAdtyEpayOrder(c.Request.Context(), channel, method, service.AdtyEpayCreateRequest{
+			result, signErr := createOrder(c.Request.Context(), channel, method, service.AdtyEpayCreateRequest{
 				TradeNo:   fmt.Sprintf("ADTYTEST_%d_%d", channel.Id, time.Now().UnixNano()%1_000_000_000),
 				Name:      "Channel test",
 				ClientIP:  c.ClientIP(),
@@ -562,11 +560,16 @@ func TestAdtyEpayChannel(c *gin.Context) {
 			}
 			results = append(results, item)
 		}
-		recordManageAudit(c, "adty.epay_channel.test", map[string]any{"id": id, "order_mode": channel.OrderMode})
+		if _, err := model.ApplyAdtyEpayChannelTestResults(channel, nil, event); err != nil {
+			writeAdtyEpayAdminError(c, err)
+			return
+		}
+		deliverCommittedAudits(c, []model.AuditLog{event})
 		common.ApiSuccess(c, results)
 		return
 	}
 
+	changes := make([]model.AdtyEpayChannelTestChange, 0, len(channel.Methods))
 	for i := range channel.Methods {
 		method := &channel.Methods[i]
 		if !method.Enabled {
@@ -577,7 +580,7 @@ func TestAdtyEpayChannel(c *gin.Context) {
 			money = decimal.NewFromInt(1)
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
-		result, err := service.CreateAdtyEpayOrder(ctx, channel, method, service.AdtyEpayCreateRequest{
+		result, err := createOrder(ctx, channel, method, service.AdtyEpayCreateRequest{
 			TradeNo:   fmt.Sprintf("ADTYTEST_%d_%d", channel.Id, time.Now().UnixNano()%1_000_000_000),
 			Name:      "Channel test",
 			ClientIP:  c.ClientIP(),
@@ -593,19 +596,26 @@ func TestAdtyEpayChannel(c *gin.Context) {
 			common.SysError(common.LogText("epay channel %d method %s test failed: %s", channel.Id, method.Method, safeErr.Error()))
 			item.Message = safeErr.Error()
 			if adtyEpayMethodNotOpen(safeErr) {
-				_ = model.SetAdtyEpayMethodEnabled(channel.Id, method.Method, channel.ConfigVersion, false)
-				item.Disabled = true
+				changes = append(changes, model.AdtyEpayChannelTestChange{Method: method.Method, Disable: true})
 			}
 		} else {
 			item.OK = true
 			item.ReturnType = result.Mode
 			if result.Mode != "submit" {
-				_ = model.UpdateAdtyEpayMethodReturnType(channel.Id, method.Method, channel.ConfigVersion, result.Mode)
+				changes = append(changes, model.AdtyEpayChannelTestChange{Method: method.Method, ReturnType: result.Mode})
 			}
 		}
 		results = append(results, item)
 	}
-	recordManageAudit(c, "adty.epay_channel.test", map[string]any{"id": id, "order_mode": channel.OrderMode})
+	disabled, err := model.ApplyAdtyEpayChannelTestResults(channel, changes, event)
+	if err != nil {
+		writeAdtyEpayAdminError(c, err)
+		return
+	}
+	for i := range results {
+		results[i].Disabled = disabled[results[i].Method]
+	}
+	deliverCommittedAudits(c, []model.AuditLog{event})
 	common.ApiSuccess(c, results)
 }
 

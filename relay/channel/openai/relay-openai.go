@@ -284,66 +284,32 @@ func sendStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, data string
 		}
 	}
 
-	hasThinkingContent := false
-	hasContent := false
-	var thinkingContent strings.Builder
-	for _, choice := range lastStreamResponse.Choices {
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			hasThinkingContent = true
-			thinkingContent.WriteString(choice.Delta.GetReasoningContent())
-		}
-		if len(choice.Delta.GetContentString()) > 0 {
-			hasContent = true
-		}
-	}
-
-	// Handle think to content conversion
-	if info.ThinkingContentInfo.IsFirstThinkingContent {
-		if hasThinkingContent {
-			response := lastStreamResponse.Copy()
-			for i := range response.Choices {
-				// send `think` tag with thinking content
-				response.Choices[i].Delta.SetContentString("<think>\n" + thinkingContent.String())
-				response.Choices[i].Delta.ReasoningContent = nil
-				response.Choices[i].Delta.Reasoning = nil
+	for i := range lastStreamResponse.Choices {
+		choice := &lastStreamResponse.Choices[i]
+		reasoning := choice.Delta.GetReasoningContent()
+		content := choice.Delta.GetContentString()
+		var converted strings.Builder
+		if reasoning != "" {
+			if info.ThinkingOpenByChoice == nil {
+				info.ThinkingOpenByChoice = make(map[int]bool)
 			}
-			info.ThinkingContentInfo.IsFirstThinkingContent = false
-			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return wrapStreamWriteError(helper.ObjectData(c, response))
-		}
-	}
-
-	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return wrapStreamWriteError(helper.ObjectData(c, lastStreamResponse))
-	}
-
-	// Process each choice
-	for i, choice := range lastStreamResponse.Choices {
-		// Handle transition from thinking to content
-		// only send `</think>` tag when previous thinking content has been sent
-		if hasContent && !info.ThinkingContentInfo.SendLastThinkingContent && info.ThinkingContentInfo.HasSentThinkingContent {
-			response := lastStreamResponse.Copy()
-			for j := range response.Choices {
-				response.Choices[j].Delta.SetContentString("\n</think>\n")
-				response.Choices[j].Delta.ReasoningContent = nil
-				response.Choices[j].Delta.Reasoning = nil
+			if !info.ThinkingOpenByChoice[choice.Index] {
+				converted.WriteString("<think>\n")
 			}
-			info.ThinkingContentInfo.SendLastThinkingContent = true
-			if err := helper.ObjectData(c, response); err != nil {
-				return wrapStreamWriteError(err)
-			}
+			converted.WriteString(reasoning)
+			info.ThinkingOpenByChoice[choice.Index] = true
 		}
-
-		// Convert reasoning content to regular content if any
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			lastStreamResponse.Choices[i].Delta.SetContentString(choice.Delta.GetReasoningContent())
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
-		} else if !hasThinkingContent && !hasContent {
-			// flush thinking content
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
+		finished := choice.FinishReason != nil && *choice.FinishReason != ""
+		if info.ThinkingOpenByChoice[choice.Index] && (content != "" || len(choice.Delta.ToolCalls) > 0 || finished) {
+			converted.WriteString("\n</think>\n")
+			delete(info.ThinkingOpenByChoice, choice.Index)
 		}
+		converted.WriteString(content)
+		if converted.Len() > 0 {
+			choice.Delta.SetContentString(converted.String())
+		}
+		choice.Delta.ReasoningContent = nil
+		choice.Delta.Reasoning = nil
 	}
 
 	return wrapStreamWriteError(helper.ObjectData(c, lastStreamResponse))

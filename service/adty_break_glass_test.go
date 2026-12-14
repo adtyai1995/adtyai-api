@@ -223,9 +223,12 @@ func TestRootHighRiskStepUpRejectsBackupCodesAnd2FALockout(t *testing.T) {
 	require.NoError(t, db.Create(&root).Error)
 
 	const secret = "JBSWY3DPEHPK3PXP"
+	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
+	sealedSeed, err := model.SealTwoFASecret(root.Id, secret)
+	require.NoError(t, err)
 	require.NoError(t, db.Create(&model.TwoFA{
 		UserId:    root.Id,
-		Secret:    secret,
+		Secret:    sealedSeed,
 		IsEnabled: true,
 	}).Error)
 	backupPlain := "ABCD-1234"

@@ -679,9 +679,9 @@ func lookupAdtyGroupChannelType(groupKey, modelName string) (int, error) {
 			res := model.DB.Table("abilities").
 				Select("channels.type").
 				Joins("JOIN channels ON channels.id = abilities.channel_id").
-				Where("abilities.enabled = ? AND abilities."+groupCol+" = ? AND abilities.model = ? AND channels.status = ?",
-					true, groupKey, modelName, common.ChannelStatusEnabled).
-				Order("COALESCE(abilities.priority, 0) DESC, abilities.weight DESC, channels.id DESC").
+				Where("abilities.enabled = ? AND abilities."+groupCol+" = ? AND abilities.model = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
+					true, groupKey, modelName, common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
+				Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, channels.supply_cost_multiplier ASC, channels.id ASC").
 				Limit(1).
 				Scan(&channelType)
 			if res.Error != nil {
@@ -694,9 +694,9 @@ func lookupAdtyGroupChannelType(groupKey, modelName string) (int, error) {
 		res := model.DB.Table("abilities").
 			Select("channels.type").
 			Joins("JOIN channels ON channels.id = abilities.channel_id").
-			Where("abilities.enabled = ? AND abilities."+groupCol+" = ? AND channels.status = ?",
-				true, groupKey, common.ChannelStatusEnabled).
-			Order("COALESCE(abilities.priority, 0) DESC, abilities.weight DESC, channels.id DESC").
+			Where("abilities.enabled = ? AND abilities."+groupCol+" = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
+				true, groupKey, common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
+			Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, channels.supply_cost_multiplier ASC, channels.id ASC").
 			Limit(1).
 			Scan(&channelType)
 		if res.Error != nil {

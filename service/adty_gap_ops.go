@@ -67,6 +67,15 @@ func (s jsonRawString) MarshalJSON() ([]byte, error) {
 }
 
 func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustment) error {
+	// The adjustment transaction holds AdtySite before User. Never reacquire
+	// that earlier lock here, after reaching the user/batch part of the chain.
+	var site model.AdtySite
+	if err := tx.Select("id", "settle_hold_reason", "settle_holds").First(&site, row.SiteId).Error; err != nil {
+		return err
+	}
+	if site.HasAdtySettlementHold() {
+		return ErrAdtySiteSettlementHeld
+	}
 	kind := ""
 	marginExcessOnly := false
 	switch row.FundingSource {

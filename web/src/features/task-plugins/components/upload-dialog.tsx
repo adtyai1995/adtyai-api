@@ -83,9 +83,14 @@ export function UploadDialog(props: UploadDialogProps) {
   const [importError, setImportError] = useState('')
   // The declaration preview re-parses the whole source; let typing go first.
   const deferredSource = useDeferredValue(source)
+  const sourceBytes = pluginSourceByteLength(source)
+  const sourceTooLarge = sourceBytes > MAX_PLUGIN_SOURCE_BYTES
   const primaryActionRef = useRef<HTMLButtonElement>(null)
   const mutation = useMutation({
     mutationFn: async () => {
+      if (sourceTooLarge) {
+        throw new Error(t('Plugin source exceeds the 8 MiB limit.'))
+      }
       const sourceSha256 = await sha256Hex(source)
       const proof = await verification.requestVerification({
         scope: 'task_plugin.write',
@@ -102,19 +107,29 @@ export function UploadDialog(props: UploadDialogProps) {
       if (!data) return
       setActivated(false)
       setActivatedNotice(undefined)
-      setResult(data)
+      if ('meta' in data) {
+        setResult(data)
+        queryClient.invalidateQueries({
+          queryKey: ['task-plugin', data.meta.key],
+        })
+        queryClient.invalidateQueries({
+          queryKey: ['task-plugin-versions', data.meta.key],
+        })
+      }
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
-      queryClient.invalidateQueries({
-        queryKey: ['task-plugin', data.meta.key],
-      })
-      queryClient.invalidateQueries({
-        queryKey: ['task-plugin-versions', data.meta.key],
-      })
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
       })
+      if (data.recovery_required) {
+        toast.warning(
+          t(
+            'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+          )
+        )
+        return
+      }
       toast.success(
-        data.plugin?.active === false
+        'meta' in data && data.plugin?.active === false
           ? t('Plugin saved, activation required')
           : t('Plugin uploaded successfully')
       )
@@ -156,7 +171,15 @@ export function UploadDialog(props: UploadDialogProps) {
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
       })
-      toast.success(t('Plugin version activated'))
+      if (outcome.notice?.recovery_required) {
+        toast.warning(
+          t(
+            'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+          )
+        )
+      } else {
+        toast.success(t('Plugin version activated'))
+      }
     },
   })
 
@@ -228,6 +251,17 @@ export function UploadDialog(props: UploadDialogProps) {
   }
 
   const needsActivation = result?.plugin?.active === false && !activated
+  const runtimeSyncPending = activated
+    ? activatedNotice?.recovery_required
+    : result?.recovery_required
+  let resultTitle = t('Plugin version activated')
+  if (runtimeSyncPending) {
+    resultTitle = t(
+      'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+    )
+  } else if (needsActivation) {
+    resultTitle = t('Plugin saved, activation required')
+  }
   const pricingIssues = activated
     ? activatedNotice?.pricing_issues
     : result?.pricing_issues
@@ -271,16 +305,12 @@ export function UploadDialog(props: UploadDialogProps) {
       }
     >
       <Alert role='status'>
-        {needsActivation ? (
+        {needsActivation || runtimeSyncPending ? (
           <AlertTriangle aria-hidden='true' />
         ) : (
           <CircleCheck aria-hidden='true' />
         )}
-        <AlertTitle>
-          {needsActivation
-            ? t('Plugin saved, activation required')
-            : t('Plugin version activated')}
-        </AlertTitle>
+        <AlertTitle>{resultTitle}</AlertTitle>
         {needsActivation && (
           <AlertDescription>
             {t(
@@ -331,7 +361,7 @@ export function UploadDialog(props: UploadDialogProps) {
             {t('Close')}
           </Button>
           <Button
-            disabled={!source.trim() || mutation.isPending}
+            disabled={!source.trim() || sourceTooLarge || mutation.isPending}
             onClick={() => mutation.mutate()}
           >
             {mutation.isPending ? (
@@ -372,7 +402,7 @@ export function UploadDialog(props: UploadDialogProps) {
         <CodeBlockEditor
           actions={
             <span className='text-muted-foreground font-mono text-[11px]'>
-              {t('{{bytes}} bytes', { bytes: pluginSourceByteLength(source) })}
+              {t('{{bytes}} bytes', { bytes: sourceBytes })}
             </span>
           }
           ariaLabel={t('Plugin source')}
@@ -390,6 +420,9 @@ export function UploadDialog(props: UploadDialogProps) {
           title={t('Plugin source')}
           value={source}
         />
+        {sourceTooLarge ? (
+          <FieldError>{t('Plugin source exceeds the 8 MiB limit.')}</FieldError>
+        ) : null}
 
         {deferredSource.trim() ? (
           <MarketplaceCapabilities source={deferredSource} />

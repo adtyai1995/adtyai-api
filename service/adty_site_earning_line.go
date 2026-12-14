@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -11,7 +12,18 @@ import (
 	"gorm.io/gorm"
 )
 
-func ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit int) ([]model.AdtySiteEarningLine, error) {
+type AdtyOwnerEarningLineFilter struct {
+	Search string
+	Group  string
+}
+
+type AdtyOwnerEarningLinePage struct {
+	Items  []model.AdtySiteEarningLine
+	Total  int64
+	Groups []string
+}
+
+func ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit int, filters ...AdtyOwnerEarningLineFilter) (*AdtyOwnerEarningLinePage, error) {
 	if siteID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
 	}
@@ -21,21 +33,46 @@ func ListAdtyFinancialOwnerEarningLines(siteID, ownerID, offset, limit int) ([]m
 	if offset < 0 {
 		offset = 0
 	}
-	var dailies []model.AdtySiteEarningDaily
-	if err := model.DB.Where("kind = ?", model.AdtySiteEarningKindLine).
-		Scopes(model.AdtyFinancialOwnerScope(siteID, ownerID)).
-		Order("id DESC").Offset(offset).Limit(limit).Find(&dailies).Error; err != nil {
-		return nil, err
+	filter := AdtyOwnerEarningLineFilter{}
+	if len(filters) > 0 {
+		filter = filters[0]
 	}
-	rows := make([]model.AdtySiteEarningLine, 0, len(dailies))
-	for _, d := range dailies {
-		rows = append(rows, d.ToAdtySiteEarningLine())
-	}
-	return rows, nil
+	page := &AdtyOwnerEarningLinePage{Items: []model.AdtySiteEarningLine{}, Groups: []string{}}
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		base := func() *gorm.DB {
+			return tx.Model(&model.AdtySiteEarningDaily{}).Where("kind = ?", model.AdtySiteEarningKindLine).
+				Scopes(model.AdtyFinancialOwnerScope(siteID, ownerID))
+		}
+		if err := base().Select("DISTINCT line_meta ->> 'group' AS group_name").
+			Where("COALESCE(line_meta ->> 'group', '') <> ''").Order("group_name").Scan(&page.Groups).Error; err != nil {
+			return err
+		}
+		query := base()
+		if filter.Group != "" {
+			query = query.Where("line_meta ->> 'group' = ?", filter.Group)
+		}
+		if search := strings.ToLower(strings.TrimSpace(filter.Search)); search != "" {
+			pattern := "%" + strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(search) + "%"
+			users := tx.Unscoped().Model(&model.User{}).Select("id").Where("LOWER(username) LIKE ? ESCAPE '\\'", pattern)
+			query = query.Where("(LOWER(COALESCE(line_meta ->> 'model_name', '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(line_meta ->> 'request_id', '')) LIKE ? ESCAPE '\\' OR CAST(user_id AS TEXT) LIKE ? ESCAPE '\\' OR user_id IN (?))", pattern, pattern, pattern, users)
+		}
+		if err := query.Count(&page.Total).Error; err != nil {
+			return err
+		}
+		var dailies []model.AdtySiteEarningDaily
+		if err := query.Order("id DESC").Offset(offset).Limit(limit).Find(&dailies).Error; err != nil {
+			return err
+		}
+		for _, daily := range dailies {
+			page.Items = append(page.Items, daily.ToAdtySiteEarningLine())
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return page, err
 }
 
 func recordDurableAdtySiteEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarningEvent, revenue, platform, earning decimal.Decimal) error {
-	if event.Quota == 0 || event.ReviewStatus == model.AdtyEarningOriginalSkipped || event.ReviewStatus == model.AdtyEarningNeedsReview {
+	if event.Quota == 0 || model.AdtyEarningIsSkipped(event.ReviewStatus) || event.ReviewStatus == model.AdtyEarningNeedsReview {
 		return nil
 	}
 	var ops []model.BillingOperation
@@ -128,7 +165,7 @@ func recordDurableAdtySiteEarningLineTx(tx *gorm.DB, event *model.AdtySiteEarnin
 		UserId:          event.UserId,
 		Day:             lineDay,
 		Kind:            model.AdtySiteEarningKindLine,
-		Quota:           int64(event.Quota),
+		Quota:           event.AccountedQuota(),
 		Revenue:         revenue,
 		Platform:        platform,
 		Earning:         earning,
@@ -165,7 +202,7 @@ func recordDurableAdtySiteEarningLinesBatchTx(tx *gorm.DB, siteID int, items []a
 	seenRootKey := make(map[string]struct{})
 	for _, it := range items {
 		ev := it.Event
-		if ev == nil || ev.Quota == 0 || ev.ReviewStatus == model.AdtyEarningOriginalSkipped || ev.ReviewStatus == model.AdtyEarningNeedsReview {
+		if ev == nil || ev.Quota == 0 || model.AdtyEarningIsSkipped(ev.ReviewStatus) || ev.ReviewStatus == model.AdtyEarningNeedsReview {
 			continue
 		}
 		op, ok := opsByKey[ev.OperationKey]
@@ -351,7 +388,7 @@ func recordDurableAdtySiteEarningLinesBatchTx(tx *gorm.DB, siteID int, items []a
 			UserId:          rc.event.UserId,
 			Day:             rc.lineDay,
 			Kind:            model.AdtySiteEarningKindLine,
-			Quota:           int64(rc.event.Quota),
+			Quota:           rc.event.AccountedQuota(),
 			Revenue:         rc.revenue,
 			Platform:        rc.platform,
 			Earning:         rc.earning,

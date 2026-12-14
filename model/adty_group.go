@@ -35,10 +35,8 @@ var AdtyOnSiteGroupConfigChanged func()
 var ValidateAdtyGroupOptionTx func(tx *gorm.DB, key, value string) error
 
 var adtyGroupOptionKeysSorted = []string{
-	"GroupGroupRatio",
 	AdtyGroupModelAllowOption,
 	"GroupRatio",
-	"TopupGroupRatio",
 	"UserUsableGroups",
 	"group_ratio_setting.group_special_usable_group",
 }
@@ -49,10 +47,6 @@ func adtyGroupOptionDefaultValue(key string) string {
 		return ratio_setting.GroupRatio2JSONString()
 	case "UserUsableGroups":
 		return setting.UserUsableGroups2JSONString()
-	case "TopupGroupRatio":
-		return common.TopupGroupRatio2JSONString()
-	case "GroupGroupRatio":
-		return ratio_setting.GroupGroupRatio2JSONString()
 	case "group_ratio_setting.group_special_usable_group":
 		if spec := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup; spec != nil {
 			return spec.MarshalJSONString()
@@ -86,7 +80,7 @@ func preLockAdtyGroupOptionsTx(tx *gorm.DB, keys []string) error {
 		}
 	}
 	var rows []Option
-	return lockForUpdate(tx).Where(commonKeyCol+" IN ?", sorted).Order(commonKeyCol + " ASC").Find(&rows).Error
+	return lockForUpdate(tx).Where(map[string]any{"key": sorted}).Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&rows).Error
 }
 
 // adtyGroupConfigMu 让删除分组时的整份回写和单键保存排队。
@@ -95,7 +89,7 @@ var adtyGroupConfigMu sync.Mutex
 
 func adtyGroupConfigOption(key string) bool {
 	switch key {
-	case "GroupRatio", "UserUsableGroups", "TopupGroupRatio", "GroupGroupRatio",
+	case "GroupRatio", "UserUsableGroups",
 		"group_ratio_setting.group_special_usable_group", AdtyGroupModelAllowOption:
 		return true
 	default:
@@ -219,10 +213,12 @@ func (group AdtyGroup) DisplayDesc(preferredLangs ...string) string {
 
 // AdtyGroupRefs 是分组被引用的数量。一个密钥即使分组和自动分组都命中，也只算一次。
 type AdtyGroupRefs struct {
-	Users    int64 `json:"users"`
-	Tokens   int64 `json:"tokens"`
-	Channels int64 `json:"channels"`
-	Sites    int64 `json:"sites"`
+	// Internal post-commit notifications, never part of the reference counts API.
+	RetailRaises []AdtyGroupPriceIncrease `json:"-"`
+	Users        int64                    `json:"users"`
+	Tokens       int64                    `json:"tokens"`
+	Channels     int64                    `json:"channels"`
+	Sites        int64                    `json:"sites"`
 }
 
 // Total 是四类引用之和。

@@ -15,6 +15,13 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+func adtyAdminSiteResponse(site *model.AdtySite) any {
+	return struct {
+		*model.AdtySite
+		SettleHolds map[string]string `json:"settle_holds"`
+	}{site, site.AdtySettlementHolds()}
+}
+
 // CreateAdtyAdminSite 是管理员直接开站（仅 Root）：按 R-32 (#25) 同步创建独立纯管理端站长账号。
 func CreateAdtyAdminSite(c *gin.Context) {
 	if c.GetInt("role") < common.RoleRootUser {
@@ -119,7 +126,7 @@ func CreateAdtyAdminSite(c *gin.Context) {
 	recordAdtyPreparedAudit(c, eventID, replayed)
 	views, err := buildSiteAdminViews([]model.AdtySite{*site})
 	if err != nil || len(views) == 0 {
-		common.ApiSuccess(c, site)
+		common.ApiSuccess(c, adtyAdminSiteResponse(site))
 		return
 	}
 	common.ApiSuccess(c, views[0])
@@ -158,7 +165,7 @@ func ReviewAdtyAdminSite(c *gin.Context) {
 		return
 	}
 	recordAdtyPreparedEvent(c, eventID)
-	common.ApiSuccess(c, site)
+	common.ApiSuccess(c, adtyAdminSiteResponse(site))
 }
 
 // AdjustAdtyAdminSite 改单站 d、可见范围与基础资料（分站·调整）。clear 列出要改回「用全局」的项：cost_factor。
@@ -220,7 +227,7 @@ func AdjustAdtyAdminSite(c *gin.Context) {
 	} else {
 		markIdempotentReplayNoAudit(c)
 	}
-	common.ApiSuccess(c, site)
+	common.ApiSuccess(c, adtyAdminSiteResponse(site))
 }
 
 // DeleteAdtyAdminSite deletes a zero-data site or archives/hides a closed site (Root only, R-32 #1).
@@ -307,7 +314,7 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, site)
+	common.ApiSuccess(c, adtyAdminSiteResponse(site))
 }
 
 // ResumeAdtySiteSettlement 清掉对账暂停并立刻再结一次（仅限 Root 会话 + 生命周期 Step-Up）。
@@ -316,16 +323,24 @@ func ResumeAdtySiteSettlement(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "settlement_resume")) == nil {
+	var body service.AdtySettlementHoldRelease
+	if err := common.DecodeJson(c.Request.Body, &body); err != nil || strings.TrimSpace(body.HoldCode) == "" {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	site, eventID, err := service.ResumeAdtySiteSettlementWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), time.Now())
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSettlementHoldOperation(id, body)) == nil {
+		return
+	}
+	site, eventID, err := service.ResumeAdtySiteSettlementWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), time.Now(), body)
 	if err != nil {
 		writeAdtyFinanceError(c, err)
 		return
 	}
 	recordAdtyPreparedEvent(c, eventID)
-	common.ApiSuccess(c, site)
+	common.ApiSuccess(c, struct {
+		*model.AdtySite
+		SettleHolds map[string]string `json:"settle_holds"`
+	}{site, site.AdtySettlementHolds()})
 }
 
 // ClearAdtyAdminSiteNotice 一键下线分站公告（分站·调整）：DELETE /api/adty/admin/sites/:id/notice {reason?}。
@@ -342,6 +357,9 @@ func ClearAdtyAdminSiteNotice(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteRemoveOperation("notice_clear", int64(id), body.Reason)) == nil {
+		return
 	}
 	old, eventID, err := service.ClearAdtySiteNoticeWithAuditForActor(id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), body.Reason)
 	if err != nil {

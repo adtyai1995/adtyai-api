@@ -175,7 +175,7 @@ func TestRound9P1_08_And_P2_02_SiteCloseOrphanSessionMatchAndActiveSiteMarginAno
 		Balance: decimal.NewFromInt(100), ExcessFrozenUSD: decimal.NewFromInt(200),
 		CycleTierUSD: decimal.NewFromInt(1000), RequiredBalance: decimal.NewFromInt(1000),
 	}).Error)
-	anoms, err := detectExistingAdtyFundAnomalies(9230)
+	anoms, err := detectExistingAdtyFundAnomalies(model.DB, 9230)
 	require.NoError(t, err)
 	foundMargin := false
 	for _, a := range anoms {

@@ -94,9 +94,4 @@ const (
 	MsgAdtyRelayHostDisallowed    = "adty.relay.host_disallowed"
 	MsgAdtyEpayMaintenanceSubject = "adty.epay.maintenance_subject"
 	MsgAdtyEpayMaintenanceBody    = "adty.epay.maintenance_body"
-
-	MsgAdtyLimitRPM         = "adty.limit.rpm"
-	MsgAdtyLimitTPM         = "adty.limit.tpm"
-	MsgAdtyLimitConcurrency = "adty.limit.concurrency"
-	MsgAdtyLimitUnavailable = "adty.limit.unavailable"
 )

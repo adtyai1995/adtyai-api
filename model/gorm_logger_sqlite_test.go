@@ -1,15 +1,27 @@
 package model
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	sqlitedriver "github.com/glebarez/go-sqlite"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGormLogUsesShanghaiTime(t *testing.T) {
+	previousLocal := time.Local
+	time.Local = time.FixedZone("test-server", -5*3600)
+	t.Cleanup(func() { time.Local = previousLocal })
+	var output bytes.Buffer
+	newGormLogger(&output).Warn(context.Background(), "china-sql-marker")
+	assert.Contains(t, output.String(), time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006/01/02 15:"))
+}
 
 func init() {
 	registerDBErrorSanitizer(func(err error) (error, bool) {

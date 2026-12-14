@@ -383,14 +383,14 @@ func applySiteGiftSpendOnBonusTx(tx *gorm.DB, userID int, spends []model.AdtyBon
 		return err
 	}
 	for _, spend := range spends {
-		if err := applySiteGiftSpendForSourceTx(tx, userID, spend.Source, spend.Quota); err != nil {
+		if err := applySiteGiftSpendForSourceTx(tx, userID, spend.Source, spend.Quota, spend.OriginalOperation); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, takenQuota int64) error {
+func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, takenQuota int64, operations ...string) error {
 	if tx == nil || userID <= 0 || tradeNo == "" || takenQuota <= 0 {
 		return nil
 	}
@@ -464,18 +464,29 @@ func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, take
 	if err != nil {
 		return err
 	}
+	originalOperation := ""
+	var quotaDelta int64
+	if len(operations) > 0 {
+		originalOperation = operations[0]
+		if originalOperation != "" {
+			quotaDelta = -takenQuota
+		}
+	}
 	if relEarning.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, relEarning.Neg(), AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":earn",
-			HoldDelta: relEarning.Neg(),
+			HoldDelta:       relEarning.Neg(),
+			GiftOperationID: originalOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
 		}
+		quotaDelta = 0
 	}
 	if relMargin.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, relMargin.Neg(), AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":margin",
-			HoldDelta: relMargin.Neg(),
+			HoldDelta:       relMargin.Neg(),
+			GiftOperationID: originalOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
 		}
@@ -635,14 +646,14 @@ func reverseSiteGiftSpendOnBonusTx(tx *gorm.DB, userID int, operationKey string,
 		return err
 	}
 	for _, item := range refunds {
-		if err := reverseSiteGiftSpendForSourceTx(tx, userID, operationKey, item.Source, item.Quota); err != nil {
+		if err := reverseSiteGiftSpendForSourceTx(tx, userID, operationKey, item.Source, item.Quota, item.OriginalOperation); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, tradeNo string, refundedQuota int64) error {
+func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, tradeNo string, refundedQuota int64, operations ...string) error {
 	if tx == nil || userID <= 0 || tradeNo == "" || refundedQuota <= 0 {
 		return nil
 	}
@@ -661,6 +672,33 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 	if err := tx.Where("site_id = ? AND ref_type = ? AND ref_id = ? AND type = ?", ext.SiteId, "topup", tradeNo, "gift_spend").
 		Find(&rows).Error; err != nil {
 		return err
+	}
+	originalOperation := ""
+	if len(operations) > 0 {
+		originalOperation = operations[0]
+	}
+	// Only complete attribution proves which wallet and margin cycle funded
+	// this consumption. Old/mixed-version rows may still restore the source's
+	// guarantee, but must not release another operation's current-cycle usage.
+	attributed := false
+	var operationRemaining int64
+	if originalOperation != "" {
+		var matched []model.AdtySiteWalletLedger
+		var knownQuota int64
+		for _, row := range rows {
+			if row.GiftOperationID == originalOperation {
+				matched = append(matched, row)
+				knownQuota -= row.GiftQuotaDelta
+			}
+		}
+		if err := tx.Model(&model.AdtyFundAllocation{}).
+			Where("user_id = ? AND operation_id = ? AND source = ? AND kind = ?", userID, originalOperation, tradeNo, "bonus").
+			Select("COALESCE(SUM(settled),0)").Scan(&operationRemaining).Error; err != nil {
+			return err
+		}
+		if knownQuota > 0 && knownQuota == operationRemaining+refundedQuota {
+			rows, attributed = matched, true
+		}
 	}
 	spentEarning := decimal.Zero
 	spentMargin := decimal.Zero
@@ -682,11 +720,13 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 	if !totalSpent.IsPositive() {
 		return nil
 	}
-	var netSpentQuota int64
-	if err := tx.Model(&model.AdtyFundBatch{}).
-		Where("user_id = ? AND source = ? AND kind = ?", userID, tradeNo, "bonus").
-		Select("COALESCE(SUM(original - remaining),0)").Scan(&netSpentQuota).Error; err != nil {
-		return err
+	netSpentQuota := operationRemaining
+	if !attributed {
+		if err := tx.Model(&model.AdtyFundBatch{}).
+			Where("user_id = ? AND source = ? AND kind = ?", userID, tradeNo, "bonus").
+			Select("COALESCE(SUM(original - remaining),0)").Scan(&netSpentQuota).Error; err != nil {
+			return err
+		}
 	}
 	toRestore := bonus.Mul(decimal.NewFromInt(refundedQuota)).Div(decimal.NewFromInt(siteQuota)).RoundFloor(8)
 	if netSpentQuota <= 0 || toRestore.GreaterThan(totalSpent) {
@@ -710,19 +750,33 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 			restEarning = spentEarning
 		}
 	}
-	sum := sha256.Sum256([]byte(tradeNo + "|" + operationKey))
+	identity := tradeNo + "|" + operationKey
+	if originalOperation != "" {
+		identity += "|" + originalOperation
+	}
+	sum := sha256.Sum256([]byte(identity))
 	key := "gift-rev:" + hex.EncodeToString(sum[:12])
 	already, err := adtyWalletIdempotencyExists(tx, key+":earn", key+":margin")
 	if err != nil {
 		return err
 	}
+	if already {
+		return nil
+	}
+	ledgerOperation := ""
+	var quotaDelta int64
+	if attributed {
+		ledgerOperation, quotaDelta = originalOperation, refundedQuota
+	}
 	if restEarning.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, restEarning, AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":earn",
 			HoldDelta: restEarning, AllowOverdraft: true,
+			GiftOperationID: ledgerOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
 		}
+		quotaDelta = 0
 	}
 	if restMargin.IsPositive() {
 		if !restEarning.IsPositive() {
@@ -738,7 +792,7 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 		if mLookup.Error != nil {
 			return mLookup.Error
 		}
-		if mLookup.RowsAffected > 0 && marginWallet.CycleNumber > 0 {
+		if attributed && mLookup.RowsAffected > 0 && marginWallet.CycleNumber > 0 {
 			sameCycleSpent := decimal.Zero
 			sameCycleReleased := decimal.Zero
 			for _, r := range rows {
@@ -769,6 +823,7 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, restMargin, AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":margin",
 			HoldDelta: restMargin, AllowOverdraft: true, ReleaseCycleUsed: releaseCycleUsed,
+			GiftOperationID: ledgerOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
 		}
@@ -782,7 +837,8 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 			map[string]any{
 				"trade_no": tradeNo, "operation_key": operationKey,
 				"earning": restEarning.String(), "margin": restMargin.String(),
-				"refunded_quota": refundedQuota,
+				"refunded_quota":     refundedQuota,
+				"original_operation": originalOperation, "funding_attributed": attributed,
 			}); err != nil {
 			return err
 		}

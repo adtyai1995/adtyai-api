@@ -92,7 +92,7 @@ function customerCommissionStatusLabel(t: TFunction, status: string): string {
     case 'risk_held':
       return t('Risk held')
     case 'pending_coverage':
-      return t('Pending')
+      return t('Pending coverage')
     case 'covered':
       return t('In freeze period')
     case 'pending':
@@ -235,6 +235,23 @@ export function SiteCustomerReferral() {
     profile.observation_days >= 0
       ? Math.floor(profile.observation_days)
       : 7
+  let programNotice = ''
+  if (
+    profile.affiliate_disabled === true ||
+    profile.affiliate_status === 'disabled'
+  ) {
+    programNotice = t(
+      'Your affiliate account has been disabled by the site administrator.'
+    )
+  } else if (profile.funding_paused === true) {
+    programNotice = t(
+      'New referral commissions are paused. Existing commissions are still available to manage.'
+    )
+  } else if (!profile.enabled) {
+    programNotice = t(
+      'The referral program is currently disabled on this site.'
+    )
+  }
 
   return (
     <div className='flex flex-col gap-4'>
@@ -272,16 +289,9 @@ export function SiteCustomerReferral() {
                 />
               </div>
             </div>
-            {!profile.enabled && (
-              <p className='text-warning text-sm'>
-                {profile.affiliate_disabled === true ||
-                profile.affiliate_status === 'disabled'
-                  ? t(
-                      'Your affiliate account has been disabled by the site administrator.'
-                    )
-                  : t(
-                      'The referral program is currently disabled on this site.'
-                    )}
+            {programNotice && (
+              <p className='text-sm font-medium' role='status'>
+                {programNotice}
               </p>
             )}
             <dl className='grid grid-cols-2 gap-4 text-sm sm:grid-cols-3'>

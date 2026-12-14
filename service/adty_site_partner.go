@@ -73,38 +73,73 @@ func AdtyPartnerFreezeDays() int {
 	return max(0, min(cfg.PartnerReferralFreezeDays, 90))
 }
 
-// resolveAdtyPartnerRatePercentTx resolves the effective partner referral rate
-// for referredSite with priority: site override > enabled site tier rate > global default.
+// AdtyPartnerRateTierCode identifies which tier, if any, supplies a referral rate.
+func AdtyPartnerRateTierCode(site *model.AdtySite) string {
+	if site == nil || site.ReferrerRate != nil {
+		return ""
+	}
+	basis := site.ReferrerInheritanceBasis.Data
+	if basis == nil {
+		return strings.TrimSpace(site.TierCode)
+	}
+	if basis.Source == model.AdtyPartnerRateSourceTier {
+		return strings.TrimSpace(basis.TierCode)
+	}
+	return ""
+}
+
+// ResolveAdtyPartnerRatePercent uses a previously loaded tier to resolve the
+// same inheritance policy for settlement and batch administrative reads.
+func ResolveAdtyPartnerRatePercent(site *model.AdtySite, tier *model.AdtySiteTier) (decimal.Decimal, string, error) {
+	if site != nil {
+		if site.ReferrerRate != nil {
+			return *site.ReferrerRate, model.AdtyPartnerRateSourceOverride, nil
+		}
+		if basis := site.ReferrerInheritanceBasis.Data; basis != nil {
+			switch basis.Source {
+			case model.AdtyPartnerRateSourceTier:
+				if tier == nil || tier.Code != basis.TierCode {
+					return decimal.Zero, "", ErrAdtySiteTierNotFound
+				}
+			case model.AdtyPartnerRateSourceGlobal:
+				return adtyPartnerDefaultRatePercent(), model.AdtyPartnerRateSourceGlobal, nil
+			default:
+				return decimal.Zero, "", ErrAdtySiteTierInvalid
+			}
+		}
+	}
+	if tier != nil && tier.PartnerReferralRate != nil {
+		return *tier.PartnerReferralRate, model.AdtyPartnerRateSourceTier, nil
+	}
+	return adtyPartnerDefaultRatePercent(), model.AdtyPartnerRateSourceGlobal, nil
+}
+
+// resolveAdtyPartnerRatePercentTx resolves the live inherited rate without
+// taking a tier lock after settlement has locked site rows.
 func resolveAdtyPartnerRatePercentTx(tx *gorm.DB, referredSite *model.AdtySite) (decimal.Decimal, string, error) {
-	if referredSite == nil {
-		return adtyPartnerDefaultRatePercent(), "global_default", nil
+	code := AdtyPartnerRateTierCode(referredSite)
+	if tx == nil {
+		tx = model.DB
 	}
-	if referredSite.ReferrerRate != nil {
-		return *referredSite.ReferrerRate, "site_override", nil
+	if code == "" || tx == nil {
+		return ResolveAdtyPartnerRatePercent(referredSite, nil)
 	}
-	if tierCode := strings.TrimSpace(referredSite.TierCode); tierCode != "" {
-		db := tx
-		if db == nil {
-			db = model.DB
-		}
-		if db != nil {
-			hasTierTable, err := model.AdtyTableExists(db, &model.AdtySiteTier{})
-			if err != nil {
-				return decimal.Zero, "", err
-			}
-			if hasTierTable {
-				var tier model.AdtySiteTier
-				res := db.Select("partner_referral_rate").Where("code = ? AND enabled = ?", tierCode, true).Limit(1).Find(&tier)
-				if res.Error != nil {
-					return decimal.Zero, "", res.Error
-				}
-				if res.RowsAffected > 0 && tier.PartnerReferralRate != nil {
-					return *tier.PartnerReferralRate, "tier", nil
-				}
-			}
-		}
+	hasTierTable, err := model.AdtyTableExists(tx, &model.AdtySiteTier{})
+	if err != nil {
+		return decimal.Zero, "", err
 	}
-	return adtyPartnerDefaultRatePercent(), "global_default", nil
+	if !hasTierTable {
+		return ResolveAdtyPartnerRatePercent(referredSite, nil)
+	}
+	var tier model.AdtySiteTier
+	result := tx.Select("code", "partner_referral_rate").Where("code = ?", code).Limit(1).Find(&tier)
+	if result.Error != nil {
+		return decimal.Zero, "", result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ResolveAdtyPartnerRatePercent(referredSite, nil)
+	}
+	return ResolveAdtyPartnerRatePercent(referredSite, &tier)
 }
 
 func validateAdtyPartnerRate(rate decimal.Decimal) error {
@@ -1368,16 +1403,13 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 							return err
 						}
 						if len(pendingRows) > 0 {
-							ids := make([]int, len(pendingRows))
-							for i := range pendingRows {
-								ids[i] = pendingRows[i].Id
-							}
 							// P0-2: Voiding pending rows cancels only their unreleased portion;
-							// preserve offset_applied_usd and clawed_usd without clawing back real balances.
-							if err := tx.Model(&model.ReferralCommission{}).
-								Where("id IN ?", ids).
-								Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
-								return err
+							// preserve offset_applied_usd and clawed_usd without clawing back real
+							// balances, and keep the released part reversible by its own refunds.
+							for _, pending := range pendingRows {
+								if _, err := voidPendingPartnerCommissionRowTx(tx, pending); err != nil {
+									return err
+								}
 							}
 							voidedPendingCount = int64(len(pendingRows))
 						}
@@ -1402,15 +1434,17 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 				return ErrAdtySiteStatus
 			}
 			oldSnap := map[string]any{
-				"referrer_site_id": site.ReferrerSiteId,
-				"referrer_rate":    site.ReferrerRate,
+				"referrer_site_id":           site.ReferrerSiteId,
+				"referrer_rate":              site.ReferrerRate,
+				"referrer_inheritance_basis": site.ReferrerInheritanceBasis.Data,
 			}
 			var newRate any = nil
 			if hasRate {
 				newRate = *input.RatePercent
 			}
 			updates := map[string]any{
-				"referrer_rate": newRate,
+				"referrer_rate":              newRate,
+				"referrer_inheritance_basis": nil,
 			}
 			if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(updates).Error; err != nil {
 				return err
@@ -1761,12 +1795,18 @@ func clawbackSitePartnerDeficitTx(
 	return walletDeducted, offsetCarried, nil
 }
 
-func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool) (bool, error) {
+type adtyPartnerHourSnapshot struct {
+	GrossUSD    decimal.Decimal
+	RatePercent decimal.Decimal
+}
+
+func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool, exact ...adtyPartnerHourSnapshot) (bool, error) {
+	hasExactGross := len(exact) > 0
 	hourSlot = strings.TrimSpace(hourSlot)
 	batchHash = strings.TrimSpace(batchHash)
 	if tx == nil || referrerSite == nil || referredSite == nil ||
 		referrerSite.Id <= 0 || referredSite.Id <= 0 || referrerSite.Id == referredSite.Id ||
-		hourSlot == "" || supplyNetUSD.IsZero() {
+		hourSlot == "" || supplyNetUSD.IsZero() && !hasExactGross {
 		return false, nil
 	}
 	if referredSite.ReferrerSiteId != referrerSite.Id {
@@ -1794,9 +1834,17 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	}
 	existing := existingRaw.ToAdtySitePartnerEarning()
 
-	ratePercent, _, rateErr := resolveAdtyPartnerRatePercentTx(tx, referredSite)
-	if rateErr != nil {
-		return false, rateErr
+	var ratePercent decimal.Decimal
+	if hasExactGross {
+		// The event captured the hour's rate before any deferred posting. Keep
+		// that rate even when live inheritance changed while posting was held.
+		ratePercent = exact[0].RatePercent
+	} else {
+		var rateErr error
+		ratePercent, _, rateErr = resolveAdtyPartnerRatePercentTx(tx, referredSite)
+		if rateErr != nil {
+			return false, rateErr
+		}
 	}
 	rawDeltaSupply := supplyNetUSD
 	calcBase := rawDeltaSupply
@@ -1843,115 +1891,121 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		priorHasRows = len(priorRows) > 0
 		return priorHistRate, priorNetCap, priorHasRows, nil
 	}
-	if res.RowsAffected > 0 {
-		// R7-P1-01 / R9-P0-01 / R10-P1-01: Preserve the rate locked on first settlement for this
-		// hour slot (including an explicit 0% lock) so later rate increases never
-		// retroactively pay historical 0% hours or distort same-hour refunds.
-		if existing.RatePercent.IsPositive() {
-			ratePercent = existing.RatePercent
-		} else if !rawDeltaSupply.IsNegative() || !existing.SupplyNetUSD.Add(rawDeltaSupply).IsNegative() {
-			// Slot was locked at 0% and either received more positive supply or a same-hour
-			// refund still within this 0% slot's positive supply: stay locked at 0%, update
-			// base_amount & settle_at watermark, and never pay or claw back prior hours.
-			if err := tx.Model(&model.ReferralCommission{}).
-				Where("id = ?", existing.Id).
-				Updates(map[string]any{
-					"base_amount": existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8),
-					"settle_at":   now,
-				}).Error; err != nil {
-				return false, err
-			}
-			return true, nil
-		} else {
-			// Same-hour refund pushed or deepened this 0%-locked slot below zero; claw back
-			// ONLY the newly negative delta against prior positive partner hours (never
-			// re-counting already-negative existing.SupplyNetUSD and never overwriting base_amount delta).
-			newBase := existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8)
-			clawbackBase := rawDeltaSupply
-			if existing.SupplyNetUSD.IsPositive() {
-				clawbackBase = newBase
-			}
-			histRate, netCap, _, histErr := loadPriorPartnerHistoryTx()
-			if histErr != nil {
-				return false, histErr
-			}
-			if !histRate.IsPositive() || !netCap.IsPositive() {
+	if !hasExactGross {
+		if res.RowsAffected > 0 {
+			// R7-P1-01 / R9-P0-01 / R10-P1-01: Preserve the rate locked on first settlement for this
+			// hour slot (including an explicit 0% lock) so later rate increases never
+			// retroactively pay historical 0% hours or distort same-hour refunds.
+			if existing.RatePercent.IsPositive() {
+				ratePercent = existing.RatePercent
+			} else if !rawDeltaSupply.IsNegative() || !existing.SupplyNetUSD.Add(rawDeltaSupply).IsNegative() {
+				// Slot was locked at 0% and either received more positive supply or a same-hour
+				// refund still within this 0% slot's positive supply: stay locked at 0%, update
+				// base_amount & settle_at watermark, and never pay or claw back prior hours.
 				if err := tx.Model(&model.ReferralCommission{}).
 					Where("id = ?", existing.Id).
 					Updates(map[string]any{
-						"base_amount": newBase,
+						"base_amount": existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8),
 						"settle_at":   now,
 					}).Error; err != nil {
 					return false, err
 				}
 				return true, nil
+			} else {
+				// Same-hour refund pushed or deepened this 0%-locked slot below zero; claw back
+				// ONLY the newly negative delta against prior positive partner hours (never
+				// re-counting already-negative existing.SupplyNetUSD and never overwriting base_amount delta).
+				newBase := existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8)
+				clawbackBase := rawDeltaSupply
+				if existing.SupplyNetUSD.IsPositive() {
+					clawbackBase = newBase
+				}
+				histRate, netCap, _, histErr := loadPriorPartnerHistoryTx()
+				if histErr != nil {
+					return false, histErr
+				}
+				if !histRate.IsPositive() || !netCap.IsPositive() {
+					if err := tx.Model(&model.ReferralCommission{}).
+						Where("id = ?", existing.Id).
+						Updates(map[string]any{
+							"base_amount": newBase,
+							"settle_at":   now,
+						}).Error; err != nil {
+						return false, err
+					}
+					return true, nil
+				}
+				calcBase = clawbackBase
+				ratePercent = histRate
+				usedHistoricalRate = true
 			}
-			calcBase = clawbackBase
+		} else if !ratePercent.IsPositive() {
+			if !rawDeltaSupply.IsNegative() {
+				// R9-P0-01: Persist a locked rate=0 ReferralCommission row for positive supply
+				// settled during a 0%-rate hour so a subsequent rate increase cannot trigger
+				// reconcileAllDeferredPartnerHoursLocked to retroactively pay this historical hour.
+				if referrerSite.Status == model.AdtySiteStatusPending {
+					return false, nil
+				}
+				earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
+					HourSlot:           hourSlot,
+					ReferrerSiteId:     referrerSite.Id,
+					ReferredSiteId:     referredSite.Id,
+					SupplyNetUSD:       rawDeltaSupply.Round(8),
+					RatePercent:        decimal.Zero,
+					GrossCommissionUSD: decimal.Zero,
+					OffsetAppliedUSD:   decimal.Zero,
+					CreditedUSD:        decimal.Zero,
+					Status:             "settled",
+					AvailableAt:        now,
+					SettledAt:          now,
+				})
+				if err := tx.Create(&earning).Error; err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			// Negative supply refunds arriving after the partner rate was lowered to 0% must
+			// still claw back against previously settled partner earnings using the latest
+			// historical positive rate, capped at net settled partner commissions for the pair.
+			histRate, netCap, _, histErr := loadPriorPartnerHistoryTx()
+			if histErr != nil {
+				return false, histErr
+			}
+			if !histRate.IsPositive() || !netCap.IsPositive() {
+				// P1-04: Persist a locked rate=0 ReferralCommission row for zero-rate negative
+				// refunds with zero prior net cap so later rate raises cannot trigger retroactive clawback.
+				if referrerSite.Status == model.AdtySiteStatusPending {
+					return false, nil
+				}
+				earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
+					HourSlot:           hourSlot,
+					ReferrerSiteId:     referrerSite.Id,
+					ReferredSiteId:     referredSite.Id,
+					SupplyNetUSD:       rawDeltaSupply.Round(8),
+					RatePercent:        decimal.Zero,
+					GrossCommissionUSD: decimal.Zero,
+					OffsetAppliedUSD:   decimal.Zero,
+					CreditedUSD:        decimal.Zero,
+					Status:             "settled",
+					AvailableAt:        now,
+					SettledAt:          now,
+				})
+				if err := tx.Create(&earning).Error; err != nil {
+					return false, err
+				}
+				return true, nil
+			}
 			ratePercent = histRate
 			usedHistoricalRate = true
 		}
-	} else if !ratePercent.IsPositive() {
-		if !rawDeltaSupply.IsNegative() {
-			// R9-P0-01: Persist a locked rate=0 ReferralCommission row for positive supply
-			// settled during a 0%-rate hour so a subsequent rate increase cannot trigger
-			// reconcileAllDeferredPartnerHoursLocked to retroactively pay this historical hour.
-			if referrerSite.Status == model.AdtySiteStatusPending {
-				return false, nil
-			}
-			earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
-				HourSlot:           hourSlot,
-				ReferrerSiteId:     referrerSite.Id,
-				ReferredSiteId:     referredSite.Id,
-				SupplyNetUSD:       rawDeltaSupply.Round(8),
-				RatePercent:        decimal.Zero,
-				GrossCommissionUSD: decimal.Zero,
-				OffsetAppliedUSD:   decimal.Zero,
-				CreditedUSD:        decimal.Zero,
-				Status:             "settled",
-				AvailableAt:        now,
-				SettledAt:          now,
-			})
-			if err := tx.Create(&earning).Error; err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		// Negative supply refunds arriving after the partner rate was lowered to 0% must
-		// still claw back against previously settled partner earnings using the latest
-		// historical positive rate, capped at net settled partner commissions for the pair.
-		histRate, netCap, _, histErr := loadPriorPartnerHistoryTx()
-		if histErr != nil {
-			return false, histErr
-		}
-		if !histRate.IsPositive() || !netCap.IsPositive() {
-			// P1-04: Persist a locked rate=0 ReferralCommission row for zero-rate negative
-			// refunds with zero prior net cap so later rate raises cannot trigger retroactive clawback.
-			if referrerSite.Status == model.AdtySiteStatusPending {
-				return false, nil
-			}
-			earning := model.FromAdtySitePartnerEarning(model.AdtySitePartnerEarning{
-				HourSlot:           hourSlot,
-				ReferrerSiteId:     referrerSite.Id,
-				ReferredSiteId:     referredSite.Id,
-				SupplyNetUSD:       rawDeltaSupply.Round(8),
-				RatePercent:        decimal.Zero,
-				GrossCommissionUSD: decimal.Zero,
-				OffsetAppliedUSD:   decimal.Zero,
-				CreditedUSD:        decimal.Zero,
-				Status:             "settled",
-				AvailableAt:        now,
-				SettledAt:          now,
-			})
-			if err := tx.Create(&earning).Error; err != nil {
-				return false, err
-			}
-			return true, nil
-		}
-		ratePercent = histRate
-		usedHistoricalRate = true
+	} else if res.RowsAffected > 0 {
+		ratePercent = existing.RatePercent
 	}
 	grossUSD := calcBase.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
-	if res.RowsAffected > 0 && !usedHistoricalRate && existing.RatePercent.Equal(ratePercent) {
+	if hasExactGross {
+		grossUSD = exact[0].GrossUSD.Round(8)
+	} else if res.RowsAffected > 0 && !usedHistoricalRate && existing.RatePercent.Equal(ratePercent) {
 		priorGross := existing.SupplyNetUSD.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
 		cumSupply := existing.SupplyNetUSD.Add(rawDeltaSupply)
 		cumGross := cumSupply.Mul(ratePercent).Div(decimal.NewFromInt(100)).Round(8)
@@ -2014,8 +2068,12 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		}
 		deficit := grossUSD.Abs().Round(8)
 		selfAbsorb := decimal.Min(deficit, voidedResidual).Round(8)
+		if hasExactGross {
+			// Exact original-event accounting already excluded unissued voids.
+			selfAbsorb = decimal.Zero
+		}
 		remainingDeficit := deficit.Sub(selfAbsorb).Round(8)
-		if remainingDeficit.IsPositive() {
+		if remainingDeficit.IsPositive() && !hasExactGross {
 			_, netCap, _, histErr := loadPriorPartnerHistoryTx()
 			if histErr != nil {
 				return false, histErr
@@ -2081,7 +2139,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	// P0-4: Enforce cross-hour pair net cap across ALL negative refund paths unconditionally
 	// (no hasPriorRows exemption; zero history means netCap == 0).
 	cappedNegativeToZero := false
-	if grossUSD.IsNegative() {
+	if grossUSD.IsNegative() && !hasExactGross {
 		_, netCap, _, histErr := loadPriorPartnerHistoryTx()
 		if histErr != nil {
 			return false, histErr
@@ -2105,7 +2163,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			}
 			return true, nil
 		}
-		if cappedNegativeToZero && referrerSite.Status != model.AdtySiteStatusPending {
+		if (cappedNegativeToZero || hasExactGross) && referrerSite.Status != model.AdtySiteStatusPending {
 			lockRate := ratePercent
 			if usedHistoricalRate {
 				lockRate = decimal.Zero
@@ -2133,7 +2191,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	// GAP-P0-03: Block positive partner commission payouts when the referrer site is
 	// held (e.g. operating_shortfall or earning review hold) or still pending.
 	if grossUSD.IsPositive() {
-		referrerHoldReason := strings.TrimSpace(referrerSite.SettleHoldReason)
+		referrerHeld := referrerSite.HasAdtySettlementHold()
 		hasReferrerReview := false
 		if hasEarnTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); tblErr != nil {
 			return false, tblErr
@@ -2145,11 +2203,11 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				return false, err
 			}
 			hasReferrerReview = unresolved > 0
-			if !hasReferrerReview && referrerHoldReason == model.AdtyEarningReviewHoldReason {
-				referrerHoldReason = ""
+			if !hasReferrerReview {
+				referrerHeld = referrerSite.HasAdtySettlementHoldExceptReview()
 			}
 		}
-		if referrerSite.Status == model.AdtySiteStatusPending || referrerHoldReason != "" || hasReferrerReview {
+		if referrerSite.Status == model.AdtySiteStatusPending || referrerHeld || hasReferrerReview {
 			return false, nil
 		}
 	}
@@ -2394,7 +2452,7 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 			if siteRes.Error != nil || siteRes.RowsAffected == 0 {
 				return siteRes.Error
 			}
-			referrerHoldReason := strings.TrimSpace(referrerSite.SettleHoldReason)
+			referrerHeld := referrerSite.HasAdtySettlementHold()
 			hasReferrerReview := false
 			if hasEarnTable, tblErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); tblErr != nil {
 				return tblErr
@@ -2406,11 +2464,11 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 					return err
 				}
 				hasReferrerReview = unresolved > 0
-				if !hasReferrerReview && referrerHoldReason == model.AdtyEarningReviewHoldReason {
-					referrerHoldReason = ""
+				if !hasReferrerReview {
+					referrerHeld = referrerSite.HasAdtySettlementHoldExceptReview()
 				}
 			}
-			if referrerSite.Status == model.AdtySiteStatusPending || referrerSite.Status == model.AdtySiteStatusDeleting || referrerHoldReason != "" || hasReferrerReview {
+			if referrerSite.Status == model.AdtySiteStatusPending || referrerSite.Status == model.AdtySiteStatusDeleting || referrerHeld || hasReferrerReview {
 				return nil
 			}
 			// P1-14: Verify the referrer site owner account still exists and is not soft-deleted/closed.
@@ -2605,15 +2663,11 @@ func VoidAdtySitePartnerCommissionWithAudit(commissionID int64, operatorID int, 
 			return common.NewMessage("Only pending frozen partner commission can be voided")
 		}
 		// P0-2: Voiding a pending row cancels only its unreleased portion; preserve
-		// offset_applied_usd and clawed_usd without clawing back real balances.
-		if err := tx.Model(&model.ReferralCommission{}).
-			Where("id = ?", row.Id).
-			Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
+		// offset_applied_usd and clawed_usd without clawing back real balances, and
+		// keep the released part reversible by the refunds of the sales that earned it.
+		voidedPendingNet, err := voidPendingPartnerCommissionRowTx(tx, row)
+		if err != nil {
 			return err
-		}
-		voidedPendingNet := row.CommissionAmount.Sub(row.OffsetAppliedUSD).Sub(row.CreditedUSD).Sub(row.ClawedUSD).Round(8)
-		if voidedPendingNet.IsNegative() {
-			voidedPendingNet = decimal.Zero
 		}
 		auditNew := map[string]any{
 			"status":                 model.ReferralCommissionStatusVoid,
@@ -2863,105 +2917,7 @@ func reconcileSitePartnerHourForSiteLockedTx(referrerSiteID, referredSiteID int,
 		} else if err := preLockAdtySiteWalletsTx(tx, referrerSiteID, model.AdtySiteWalletEarnings); err != nil {
 			return err
 		}
-		var existingRaw model.ReferralCommission
-		res := model.AdtyLockForUpdate(tx).
-			Where("program_kind = ? AND hour_slot = ? AND site_id = ? AND referred_site_id = ?", model.ReferralProgramSitePartner, hourSlot, referrerSite.Id, referredSite.Id).
-			Limit(1).Find(&existingRaw)
-		if res.Error != nil {
-			return res.Error
-		}
-		// Compute authoritative eligible projected supply INSIDE the locked transaction
-		// using the locked site cutoff timestamps (evaluating negative refunds against
-		// their original root consumption timestamp).
-		stopCutoff := referredSite.ReferrerStoppedAt
-		if referrerSite.ClosedAt > 0 && (stopCutoff == 0 || referrerSite.ClosedAt < stopCutoff) {
-			stopCutoff = referrerSite.ClosedAt
-		}
-		totalSupplyNetUSD := decimal.Zero
-		var maxSettledAt int64
-		lastOpKey := ""
-		const eventBatch = 1000
-		for {
-			var events []model.AdtySiteEarningEvent
-			eq := tx.Where("site_id = ? AND projected = ? AND hour_slot = ? AND operation_key > ? AND (review_status IS NULL OR review_status NOT IN ?)",
-				referredSite.Id, true, hourSlot, lastOpKey, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped})
-			if err := eq.Order("operation_key ASC").Limit(eventBatch).Find(&events).Error; err != nil {
-				return err
-			}
-			if len(events) == 0 {
-				break
-			}
-			lastOpKey = events[len(events)-1].OperationKey
-			opsByKey, loadErr := adtyBatchLoadBillingOpsTx(tx, events)
-			if loadErr != nil {
-				return loadErr
-			}
-			rootCreated, rootErr := adtyBatchLoadPartnerRootCreatedAtTx(tx, events)
-			if rootErr != nil {
-				return rootErr
-			}
-			for i := range events {
-				if events[i].SettledAt > maxSettledAt {
-					maxSettledAt = events[i].SettledAt
-				}
-				partnerAt := adtyPartnerCutoffTime(&events[i], rootCreated)
-				if referredSite.ReferrerBoundAt > 0 && partnerAt < referredSite.ReferrerBoundAt {
-					continue
-				}
-				if stopCutoff > 0 && partnerAt > stopCutoff {
-					continue
-				}
-				var opPtr *model.BillingOperation
-				if op, found := opsByKey[events[i].OperationKey]; found {
-					opCopy := op
-					opPtr = &opCopy
-				}
-				_, platform, _, splitErr := adtyDurableEarningSplitWithOp(&events[i], opPtr)
-				if splitErr != nil {
-					return splitErr
-				}
-				totalSupplyNetUSD = totalSupplyNetUSD.Add(adtyPartnerEligibleSupplyUSD(&events[i], platform))
-			}
-			if len(events) < eventBatch {
-				break
-			}
-		}
-		totalSupplyNetUSD = totalSupplyNetUSD.Round(8)
-
-		existingBase := decimal.Zero
-		batchHash := ""
-		if res.RowsAffected > 0 {
-			existingBase = existingRaw.ToAdtySitePartnerEarning().SupplyNetUSD.Round(8)
-			var priorLedgers int64
-			refID := fmt.Sprintf("%d:%s", referredSite.Id, hourSlot)
-			if err := tx.Model(&model.AdtySiteWalletLedger{}).
-				Where("site_id = ? AND ref_type = ? AND ref_id = ?", referrerSite.Id, "site_partner", refID).
-				Count(&priorLedgers).Error; err != nil {
-				return err
-			}
-			batchHash = adtyHourlyStringBatchHash([]string{
-				"reconcile",
-				hourSlot,
-				fmt.Sprintf("seq:%d", priorLedgers+1),
-				existingBase.StringFixed(8),
-				totalSupplyNetUSD.StringFixed(8),
-			})
-		}
-		deltaSupply := totalSupplyNetUSD.Sub(existingBase).Round(8)
-		if deltaSupply.IsZero() {
-			// Advance settle_at watermark past maxSettledAt so catch-up queries
-			// comparing e.settled_at >= rc.settle_at do not repeatedly rescan no-op slots.
-			if res.RowsAffected > 0 && maxSettledAt >= existingRaw.SettleAt {
-				nextWatermark := max(now, maxSettledAt+1)
-				if err := tx.Model(&model.ReferralCommission{}).
-					Where("id = ?", existingRaw.Id).
-					Update("settle_at", nextWatermark).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		ok, err := settleSitePartnerHourTxWithCutoff(tx, referrerSite, referredSite, hourSlot, deltaSupply, batchHash, now, true)
+		ok, err := settleAdtyPartnerEventsTx(tx, referrerSite, referredSite, hourSlot, nil, now)
 		if err != nil {
 			return err
 		}
@@ -3134,14 +3090,15 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 		return []AdtyOwnerPartnerSiteItem{}, total, nil
 	}
 	var rows []struct {
-		Id                int
-		Status            string
-		TierCode          string
-		ReferrerRate      *decimal.Decimal
-		CreatedAt         int64
-		ReferrerStoppedAt int64
+		Id                       int
+		Status                   string
+		TierCode                 string
+		ReferrerRate             *decimal.Decimal
+		ReferrerInheritanceBasis model.AdtyJSONObject[model.AdtyPartnerInheritanceBasis]
+		CreatedAt                int64
+		ReferrerStoppedAt        int64
 	}
-	if err := query.Select("id", "status", "tier_code", "referrer_rate", "created_at", "referrer_stopped_at").
+	if err := query.Select("id", "status", "tier_code", "referrer_rate", "referrer_inheritance_basis", "created_at", "referrer_stopped_at").
 		Order("id DESC").
 		Offset(startIdx).
 		Limit(pageSize).
@@ -3201,9 +3158,10 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 	items := make([]AdtyOwnerPartnerSiteItem, len(rows))
 	for i, r := range rows {
 		rate, _, rateErr := resolveAdtyPartnerRatePercentTx(model.DB, &model.AdtySite{
-			Id:           r.Id,
-			TierCode:     r.TierCode,
-			ReferrerRate: r.ReferrerRate,
+			Id:                       r.Id,
+			TierCode:                 r.TierCode,
+			ReferrerRate:             r.ReferrerRate,
+			ReferrerInheritanceBasis: r.ReferrerInheritanceBasis,
 		})
 		if rateErr != nil {
 			return nil, 0, rateErr
@@ -3224,8 +3182,20 @@ func ListAdtyOwnerPartnerSites(referrerSiteID int, page, pageSize int) ([]AdtyOw
 }
 
 type AdtyOwnerPartnerEarningItem struct {
-	model.AdtySitePartnerEarning
-	MaskedName string `json:"masked_name"`
+	Id                 int64           `json:"id"`
+	HourSlot           string          `json:"hour_slot"`
+	ReferrerSiteId     int             `json:"referrer_site_id"`
+	ReferredSiteId     int             `json:"referred_site_id"`
+	MaskedName         string          `json:"masked_name"`
+	RatePercent        decimal.Decimal `json:"rate_percent"`
+	GrossCommissionUSD decimal.Decimal `json:"gross_commission_usd"`
+	ClawedUSD          decimal.Decimal `json:"clawed_usd"`
+	OffsetAppliedUSD   decimal.Decimal `json:"offset_applied_usd"`
+	CreditedUSD        decimal.Decimal `json:"credited_usd"`
+	Status             string          `json:"status"`
+	AvailableAt        int64           `json:"available_at"`
+	SettledAt          int64           `json:"settled_at"`
+	CreatedAt          int64           `json:"created_at"`
 }
 
 // ListAdtyOwnerPartnerEarnings returns paginated anonymized hourly partner
@@ -3270,8 +3240,11 @@ func ListAdtyOwnerPartnerEarnings(referrerSiteID int, page, pageSize int) ([]Adt
 	for i, raw := range rawRows {
 		r := raw.ToAdtySitePartnerEarning()
 		items[i] = AdtyOwnerPartnerEarningItem{
-			AdtySitePartnerEarning: r,
-			MaskedName:             fmt.Sprintf("Site #%d", r.ReferredSiteId),
+			Id: r.Id, HourSlot: r.HourSlot, ReferrerSiteId: r.ReferrerSiteId, ReferredSiteId: r.ReferredSiteId,
+			MaskedName: fmt.Sprintf("Site #%d", r.ReferredSiteId), RatePercent: r.RatePercent,
+			GrossCommissionUSD: r.GrossCommissionUSD, ClawedUSD: r.ClawedUSD,
+			OffsetAppliedUSD: r.OffsetAppliedUSD, CreditedUSD: r.CreditedUSD,
+			Status: r.Status, AvailableAt: r.AvailableAt, SettledAt: r.SettledAt, CreatedAt: r.CreatedAt,
 		}
 	}
 	return items, total, nil

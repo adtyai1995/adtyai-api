@@ -297,9 +297,7 @@ export function formatSuccessRate(uptime: number | null | undefined): string {
   return `${(clamped * 100).toFixed(2)}%`
 }
 
-export function formatGroupRatio(ratio: number): string {
-  return String(Number(ratio.toFixed(6)))
-}
+export { formatGroupRatio } from '@/lib/group-quote'
 
 export function formatCheckedTimestamp(
   value: string | number | null | undefined

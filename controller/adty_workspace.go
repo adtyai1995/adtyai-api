@@ -829,6 +829,21 @@ func PostAdtyTranslationRun(c *gin.Context) {
 		return
 	}
 	result, err := service.TranslateAdtyDynamic(body.ObjectKey, body.Source, 0)
+	// A manual run spends translation quota and can replace the stored text of
+	// the entry, so it is audited like retry, complete and edit, also when it
+	// fails. The source text itself is not recorded, only its size.
+	auditParams := map[string]any{"object_key": body.ObjectKey, "source_bytes": len(body.Source)}
+	if result != nil {
+		if result.ObjectKey != "" {
+			auditParams["object_key"] = result.ObjectKey
+		}
+		auditParams["version"] = result.Version
+		auditParams["status"] = result.Status
+	}
+	if err != nil {
+		auditParams["failed"] = true
+	}
+	recordManageAudit(c, "adty.translation.run", auditParams)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -27,6 +27,7 @@ import { Progress } from '@/components/ui/progress'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
+import { getRollingDateRange } from '@/lib/time'
 
 import {
   cancelSystemTask,
@@ -36,15 +37,7 @@ import {
 } from '../api'
 import type { LogCleanupTask } from '../types'
 
-const HOURS_IN_DAY = 24
-
-const getDateHoursAgo = (hours: number) => {
-  const date = new Date()
-  date.setHours(date.getHours() - hours)
-  return date
-}
-
-const getDateDaysAgo = (days: number) => getDateHoursAgo(days * HOURS_IN_DAY)
+const getDateDaysAgo = (days: number) => getRollingDateRange(days).start
 
 const logCleanupRetentionDays = 90
 

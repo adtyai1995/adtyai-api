@@ -71,6 +71,10 @@ export function GroupMigrateDialog(props: GroupMigrateDialogProps) {
         queryClient.invalidateQueries({ queryKey: adminGroupsQueryKey }),
         queryClient.invalidateQueries({ queryKey: groupDisplayQueryKey }),
         queryClient.invalidateQueries({ queryKey: ['system-options'] }),
+        queryClient.resetQueries({ queryKey: ['pricing'] }),
+        queryClient.resetQueries({ queryKey: ['keys'] }),
+        queryClient.resetQueries({ queryKey: ['api-key'] }),
+        queryClient.invalidateQueries({ queryKey: ['channels'] }),
       ])
       toast.success(
         t(

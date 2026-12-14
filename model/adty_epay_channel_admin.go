@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +63,51 @@ type AdtyEpayChannelSaveOptions struct {
 	KeepMerchantKey        bool
 	KeepMerchantPrivateKey bool
 	KeepPlatformPublicKey  bool
+	Audit                  *AuditLog
+}
+
+// adtyEpayChannelAuditValue deliberately excludes all signing material,
+// including the platform public key. Only configuration and credential presence
+// belong in the recoverable management evidence.
+func adtyEpayChannelAuditValue(channel *AdtyEpayChannel) map[string]any {
+	return map[string]any{
+		"id": channel.Id, "name": channel.Name, "gateway_url": channel.GatewayURL,
+		"merchant_id": channel.MerchantId, "sign_type": channel.EffectiveSignType(),
+		"priority": channel.Priority, "weight": channel.Weight,
+		"order_mode": channel.OrderMode, "probe_mode": channel.ProbeMode,
+		"status": channel.Status, "status_reason": channel.StatusReason,
+		"unpaid_threshold": channel.UnpaidThreshold, "methods": append([]AdtyEpayChannelMethod(nil), channel.Methods...),
+		"unpaid_streak": channel.UnpaidStreak, "probe_fail_count": channel.ProbeFailCount,
+		"probe_ok_count": channel.ProbeOkCount, "last_probe_at": channel.LastProbeAt,
+		"config_version": channel.ConfigVersion, "credential_present": channel.HasCredentials(),
+	}
+}
+
+func appendAdtyEpayChannelAuditTx(tx *gorm.DB, event *AuditLog, id int, params map[string]any, before, after any) error {
+	if event == nil {
+		return nil
+	}
+	var err error
+	event.ObjectType, event.ObjectId = "adty.epay_channel", strconv.Itoa(id)
+	event.BeforeValue, err = encodeOfficialAuditValue(before)
+	if err != nil {
+		return err
+	}
+	event.AfterValue, err = encodeOfficialAuditValue(after)
+	if err != nil {
+		return err
+	}
+	if event.Other.Op == nil {
+		event.Other.Op = &AuditOperation{Action: event.Action}
+	}
+	if event.Other.Op.Params == nil {
+		event.Other.Op.Params = AuditFields{}
+	}
+	event.Other.Op.Params["id"] = id
+	for key, value := range params {
+		event.Other.Op.Params[key] = value
+	}
+	return AppendAuditIntentTx(tx, *event)
 }
 
 func updatePaymentScenesForChannelTx(tx *gorm.DB, oldID, replacementID, actorID int) (updatedScenes, disabledScenes int, err error) {
@@ -138,6 +184,7 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 		return common.NewMessage("Invalid parameters")
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		var before any
 		channel.SignType = channel.EffectiveSignType()
 		methods := channel.Methods
 		defer func() { channel.Methods = methods }()
@@ -154,6 +201,9 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 					return ErrAdtyEpayChannelNotFound
 				}
 				return err
+			}
+			if opts.Audit != nil {
+				before = adtyEpayChannelAuditValue(&existing)
 			}
 			merchantOrGatewayChanged = strings.TrimSpace(existing.MerchantId) != strings.TrimSpace(channel.MerchantId) ||
 				!strings.EqualFold(strings.TrimRight(strings.TrimSpace(existing.GatewayURL), "/"), strings.TrimRight(strings.TrimSpace(channel.GatewayURL), "/"))
@@ -297,6 +347,15 @@ func SaveAdtyEpayChannelWithOptions(channel *AdtyEpayChannel, opts AdtyEpayChann
 			}
 		}
 		channel.Methods = methods
+		if opts.Audit != nil {
+			var saved AdtyEpayChannel
+			if err := tx.First(&saved, channel.Id).Error; err != nil {
+				return err
+			}
+			return appendAdtyEpayChannelAuditTx(tx, opts.Audit, saved.Id, map[string]any{
+				"name": saved.Name, "sign_type": saved.EffectiveSignType(), "key_changed": credentialsOrSignTypeChanged,
+			}, before, adtyEpayChannelAuditValue(&saved))
+		}
 		return nil
 	})
 }
@@ -320,6 +379,16 @@ func DeleteAdtyEpayChannel(id int) error {
 // scene references in one transaction (canonical lock order:
 // adty_payment_scene_configs -> adty_epay_channels).
 func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResult, error) {
+	return deleteAdtyEpayChannel(id, actorID, nil)
+}
+
+// DeleteAdtyEpayChannelWithAudit atomically persists management evidence and all
+// channel deletion side effects, including scene changes and pending-order alerts.
+func DeleteAdtyEpayChannelWithAudit(id, actorID int, event AuditLog) (*AdtyEpayChannelDeleteResult, error) {
+	return deleteAdtyEpayChannel(id, actorID, &event)
+}
+
+func deleteAdtyEpayChannel(id, actorID int, event *AuditLog) (*AdtyEpayChannelDeleteResult, error) {
 	var res *AdtyEpayChannelDeleteResult
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		updatedScenes, disabledScenes, err := updatePaymentScenesForChannelTx(tx, id, 0, actorID)
@@ -345,7 +414,9 @@ func DeleteAdtyEpayChannelWithActor(id, actorID int) (*AdtyEpayChannelDeleteResu
 			UpdatedScenes:  updatedScenes,
 			DisabledScenes: disabledScenes,
 		}
-		return nil
+		return appendAdtyEpayChannelAuditTx(tx, event, id, map[string]any{
+			"name": channel.Name, "updated_scenes": updatedScenes, "disabled_scenes": disabledScenes,
+		}, adtyEpayChannelAuditValue(&channel), nil)
 	})
 	return res, err
 }
@@ -358,6 +429,7 @@ type AdtyEpayChannelReplaceOptions struct {
 	EnableTarget                bool
 	ActorID                     int
 	ExpectedTargetConfigVersion int64
+	Audit                       *AuditLog
 }
 
 // AdtyEpayChannelReplaceResult summarizes a payment channel replacement.
@@ -392,6 +464,7 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 
 		var oldChannel AdtyEpayChannel
 		var targetChannel AdtyEpayChannel
+		var targetBefore any
 		if hasTarget {
 			firstID, secondID := min(oldID, opts.TargetChannelID), max(oldID, opts.TargetChannelID)
 			var first, second AdtyEpayChannel
@@ -411,6 +484,9 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 				oldChannel, targetChannel = first, second
 			} else {
 				oldChannel, targetChannel = second, first
+			}
+			if opts.Audit != nil {
+				targetBefore = adtyEpayChannelAuditValue(&targetChannel)
 			}
 			if targetChannel.Status == AdtyEpayStatusRevoked || !targetChannel.HasCredentials() {
 				return common.NewMessage("The replacement payment channel is revoked or missing credentials")
@@ -497,6 +573,29 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 			DeletedOld:    opts.DeleteOld,
 			UpdatedScenes: updatedScenes,
 		}
+		if opts.Audit != nil {
+			var savedTarget AdtyEpayChannel
+			if err := tx.First(&savedTarget, targetChannel.Id).Error; err != nil {
+				return err
+			}
+			before := adtyEpayChannelAuditValue(&oldChannel)
+			before["target"] = targetBefore
+			after := map[string]any{
+				"deleted_old": opts.DeleteOld, "updated_scenes": updatedScenes,
+				"target": adtyEpayChannelAuditValue(&savedTarget),
+			}
+			if !opts.DeleteOld {
+				var savedOld AdtyEpayChannel
+				if err := tx.First(&savedOld, oldID).Error; err != nil {
+					return err
+				}
+				after["old_channel"] = adtyEpayChannelAuditValue(&savedOld)
+			}
+			return appendAdtyEpayChannelAuditTx(tx, opts.Audit, oldID, map[string]any{
+				"old_name": result.OldName, "new_id": result.NewID, "new_name": result.NewName,
+				"deleted_old": result.DeletedOld, "enable_target": opts.EnableTarget, "updated_scenes": result.UpdatedScenes,
+			}, before, after)
+		}
 		return nil
 	})
 	return result, err
@@ -506,6 +605,29 @@ func ReplaceAdtyEpayChannel(oldID int, opts AdtyEpayChannelReplaceOptions) (*Adt
 func SetAdtyEpayChannelStatus(id int, status, reason string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		return setAdtyEpayChannelStatus(tx, id, status, reason)
+	})
+}
+
+// SetAdtyEpayChannelStatusWithAudit freezes the actual row transition together
+// with its management event before the status transaction can commit.
+func SetAdtyEpayChannelStatusWithAudit(id int, status, reason string, event AuditLog) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var before AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&before, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtyEpayChannelNotFound
+			}
+			return err
+		}
+		if err := setAdtyEpayChannelStatus(tx, id, status, reason); err != nil {
+			return err
+		}
+		var after AdtyEpayChannel
+		if err := tx.First(&after, id).Error; err != nil {
+			return err
+		}
+		return appendAdtyEpayChannelAuditTx(tx, &event, id, map[string]any{"status": after.Status},
+			adtyEpayChannelAuditValue(&before), adtyEpayChannelAuditValue(&after))
 	})
 }
 
@@ -624,26 +746,18 @@ func RevokeAdtyEpayChannelWithAudit(id int, event AuditLog) error {
 		if err := AdtyLockForUpdate(tx).First(&channel, id).Error; err != nil {
 			return err
 		}
-		before, err := encodeOfficialAuditValue(map[string]any{
-			"status": channel.Status, "status_reason": channel.StatusReason, "credential_present": channel.HasCredentials(),
-		})
-		if err != nil {
-			return err
-		}
-		after, err := encodeOfficialAuditValue(map[string]any{
-			"status": AdtyEpayStatusRevoked, "status_reason": AdtyEpayReasonManual, "credential_present": false,
-		})
-		if err != nil {
-			return err
-		}
-		event.BeforeValue, event.AfterValue = before, after
 		if err := setAdtyEpayChannelStatus(tx, id, AdtyEpayStatusRevoked, AdtyEpayReasonManual); err != nil {
 			return err
 		}
 		if err := queueChannelDeletedUnknownOrphansTx(tx, id, channel.Name, "Epay channel credentials were revoked while orders were pending"); err != nil {
 			return err
 		}
-		return AppendAuditIntentTx(tx, event)
+		var revoked AdtyEpayChannel
+		if err := tx.First(&revoked, id).Error; err != nil {
+			return err
+		}
+		return appendAdtyEpayChannelAuditTx(tx, &event, id, nil,
+			adtyEpayChannelAuditValue(&channel), adtyEpayChannelAuditValue(&revoked))
 	})
 }
 
@@ -716,6 +830,62 @@ func updateAdtyEpayMethodField(channelID int, methodName string, expectedConfigV
 			Where("id = ? AND config_version = ?", channel.Id, expectedConfigVersion).
 			Update("methods", channel.Methods).Error
 	})
+}
+
+// AdtyEpayChannelTestChange contains only persistent facts from an authenticated
+// test response. Gateway requests finish before this batch acquires any row lock.
+type AdtyEpayChannelTestChange struct {
+	Method     string
+	Disable    bool
+	ReturnType string
+}
+
+// ApplyAdtyEpayChannelTestResults commits all method changes and the test event
+// together. A concurrent edit or status transition invalidates the whole batch.
+func ApplyAdtyEpayChannelTestResults(tested *AdtyEpayChannel, changes []AdtyEpayChannelTestChange, event AuditLog) (map[string]bool, error) {
+	disabled := make(map[string]bool)
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var current AdtyEpayChannel
+		if err := AdtyLockForUpdate(tx).First(&current, tested.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAdtyEpayChannelNotFound
+			}
+			return err
+		}
+		if current.ConfigVersion != tested.ConfigVersion || current.Status != tested.Status ||
+			current.StatusReason != tested.StatusReason || current.OrderMode != tested.OrderMode ||
+			current.Status == AdtyEpayStatusRevoked {
+			return common.NewMessage("Channel configuration changed, please retry")
+		}
+		before := adtyEpayChannelAuditValue(&current)
+		changed := false
+		for _, change := range changes {
+			for i := range current.Methods {
+				method := &current.Methods[i]
+				if method.Method != change.Method {
+					continue
+				}
+				if change.Disable {
+					changed = changed || method.Enabled
+					method.Enabled = false
+					disabled[method.Method] = true
+				}
+				if change.ReturnType != "" && method.ReturnType != change.ReturnType {
+					method.ReturnType = change.ReturnType
+					changed = true
+				}
+				break
+			}
+		}
+		if changed {
+			if err := tx.Model(&AdtyEpayChannel{}).Where("id = ?", current.Id).Update("methods", current.Methods).Error; err != nil {
+				return err
+			}
+		}
+		return appendAdtyEpayChannelAuditTx(tx, &event, current.Id, map[string]any{"order_mode": current.OrderMode},
+			before, adtyEpayChannelAuditValue(&current))
+	})
+	return disabled, err
 }
 
 // UpdateAdtyEpayMethodReturnType 记下这种方式实际返回的是二维码、链接还是 scheme，

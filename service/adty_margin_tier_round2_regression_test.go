@@ -32,6 +32,48 @@ func setupRound2MarginTierTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestPG18HeldSiteFinancialAdjustmentKeepsCommittedReplay(t *testing.T) {
+	InitAdtyHooks()
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtyFinancialAdjustment{}))
+	owner := model.User{Username: "held-adjust-owner", Status: common.UserStatusEnabled}
+	root := model.User{Username: "held-adjust-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	require.NoError(t, db.Create(&root).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Subdomain: "held-adjust", Status: model.AdtySiteStatusActive, TierMode: AdtySiteTierModeManual}
+	require.NoError(t, db.Create(&site).Error)
+	customer := model.User{Username: "held-adjust-customer", SiteId: site.Id, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&customer).Error)
+	require.NoError(t, db.Create(&model.PaymentOrder{TradeNo: "HELD_ADJUST_ORDER", UserId: customer.Id, SiteId: site.Id,
+		Status: common.TopUpStatusSuccess, FaceUSD: decimal.NewFromInt(1)}).Error)
+	require.NoError(t, EnsureAdtySiteWallets(site.Id))
+	for _, kind := range []string{model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin} {
+		_, err := ApplyAdtySiteWalletChange(site.Id, kind, decimal.NewFromInt(10), AdtySiteWalletChange{Type: "test_seed", IdempotencyKey: "held-adjust-seed:" + kind})
+		require.NoError(t, err)
+	}
+	adjust := func(source, key string) (*model.AdtyQuotaAdjustResult, error) {
+		return model.AdjustUserQuotaWithLedgerForActor(customer.Id, root.Id, common.RoleRootUser, false,
+			"add", 500000, "fund original order", key,
+			model.AdtyQuotaAdjustProvenance{OrderRef: "HELD_ADJUST_ORDER", FundingSource: source})
+	}
+	first, err := adjust(model.AdtyStaffFundingSourceMargin, "pg18-held-original")
+	require.NoError(t, err)
+	require.False(t, first.Replayed)
+	require.NoError(t, db.Model(&site).Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error)
+	for _, source := range []string{model.AdtyStaffFundingSourceMargin, model.AdtyStaffFundingSourceEarnings} {
+		_, err := adjust(source, "pg18-held-new:"+source)
+		require.ErrorIs(t, err, ErrAdtySiteSettlementHeld)
+	}
+	replay, err := adjust(model.AdtyStaffFundingSourceMargin, "pg18-held-original")
+	require.NoError(t, err)
+	require.True(t, replay.Replayed)
+	var count int64
+	require.NoError(t, db.Model(&model.AdtyFinancialAdjustment{}).Count(&count).Error)
+	require.Equal(t, int64(1), count)
+	require.NoError(t, db.First(&customer, customer.Id).Error)
+	require.Equal(t, 500000, customer.Quota)
+}
+
 func TestRound2P1_14_PostCommitTierRefreshCollectorDeterministicAndNoConnPoolHijack(t *testing.T) {
 	db := setupRound2MarginTierTestDB(t)
 	now := time.Now().Unix()
@@ -150,6 +192,19 @@ func TestRound2P1_14_PostCommitTierRefreshCollectorDeterministicAndNoConnPoolHij
 	var mAfterAdj model.AdtySiteWallet
 	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&mAfterAdj).Error)
 	assert.True(t, mAfterAdj.Balance.Equal(decimal.NewFromInt(450)), "expected margin balance 450 after $100 adjustment, got %s", mAfterAdj.Balance)
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error)
+	for _, funding := range []string{model.AdtyStaffFundingSourceMargin, model.AdtyStaffFundingSourceEarnings} {
+		_, holdErr := model.AdjustUserQuotaWithLedgerForActor(cust.Id, root.Id, common.RoleRootUser, false,
+			"add", int(oneUSD), "held site funding", "held-source-"+funding,
+			model.AdtyQuotaAdjustProvenance{OrderRef: "R2_P114_TOPUP", FundingSource: funding})
+		require.ErrorIs(t, holdErr, ErrAdtySiteSettlementHeld)
+	}
+	replay, err := model.AdjustUserQuotaWithLedgerForActor(cust.Id, root.Id, common.RoleRootUser, false,
+		"add", int(100*oneUSD), "r2 p114 margin funded adjust", "r2-p114-adj-1",
+		model.AdtyQuotaAdjustProvenance{OrderRef: "R2_P114_TOPUP", FundingSource: model.AdtyStaffFundingSourceMargin})
+	require.NoError(t, err, "an already committed request remains replayable while held")
+	require.True(t, replay.Replayed)
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("settle_hold_reason", "").Error)
 
 	// 6. End-to-end ApplyBillingSettlement spending margin-backed bonus triggers synchronous post-commit downgrade (no sleep).
 	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Updates(map[string]any{
@@ -602,7 +657,8 @@ func TestRound2P2_03_06_07_08_TierDisplayOrderClosingRefreshAndArchivedNextTier(
 	// Remove tie tiers before testing clean 3-tier progress.
 	require.NoError(t, db.Where("code IN ?", []string{"tie_better", "tie_worse"}).Delete(&model.AdtySiteTier{}).Error)
 
-	// P2-03: Disabled assigned tier must fall back to global default partner referral rate in GetAdtyOwnerSiteTierProgress.
+	// B32: a tier disabled after a site was placed in it keeps supplying its partner
+	// referral rate to that existing site; disabling only stops new placements.
 	disabledRate := decimal.RequireFromString("12")
 	require.NoError(t, db.Create(&model.AdtySiteTier{
 		Code: "legacy_vip", Name: "Legacy VIP", MinPrincipalUSD: decimal.Zero, DepositUSD: decimal.Zero,
@@ -636,13 +692,15 @@ func TestRound2P2_03_06_07_08_TierDisplayOrderClosingRefreshAndArchivedNextTier(
 		require.NoError(t, ensureAdtySiteWalletsTx(db, s.Id))
 	}
 
-	// Verify P2-03 consistency with resolveAdtyPartnerRatePercentTx.
+	// B32: the settlement resolver and the owner's progress view must agree, and both
+	// must keep the disabled tier's own rate (12%), not drop to the global default.
 	progDisabled, err := GetAdtyOwnerSiteTierProgress(siteDisabledTier.Id)
 	require.NoError(t, err)
-	resolvedRate, _, err := resolveAdtyPartnerRatePercentTx(db, &siteDisabledTier)
+	resolvedRate, source, err := resolveAdtyPartnerRatePercentTx(db, &siteDisabledTier)
 	require.NoError(t, err)
-	assert.True(t, resolvedRate.Equal(decimal.NewFromInt(5)))
-	assert.True(t, progDisabled.PartnerReferralRate.Equal(resolvedRate), "disabled tier must fall back to global default rate 5%%, got %s", progDisabled.PartnerReferralRate)
+	assert.True(t, resolvedRate.Equal(decimal.NewFromInt(12)), "disabled tier must keep its own rate for an existing site, got %s", resolvedRate)
+	assert.Equal(t, "tier", source, "the rate source must stay the tier, not silently become the global default")
+	assert.True(t, progDisabled.PartnerReferralRate.Equal(resolvedRate), "owner view must match settlement, got %s", progDisabled.PartnerReferralRate)
 
 	// Verify P2-08: closed site must NOT return NextTier; closing auto site still returns NextTier.
 	progClosed, err := GetAdtyOwnerSiteTierProgress(siteClosed.Id)

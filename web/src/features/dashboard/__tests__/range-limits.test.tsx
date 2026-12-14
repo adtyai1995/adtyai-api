@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -247,6 +247,39 @@ describe('dashboard range limits', () => {
         Number(requests[index - 1]?.end_timestamp) + 1
       )
     }
+  })
+
+  it('refreshes a mounted summary at Shanghai midnight and starts the new month', async () => {
+    statusState.status.log_max_range_days = 365
+    vi.useFakeTimers()
+    const midnight = Date.parse('2026-12-01T00:00:00+08:00')
+    vi.setSystemTime(midnight - 1000)
+    const november = { created_at: midnight / 1000 - 3600, quota: 1_500_000 }
+    const december = { created_at: midnight / 1000, quota: 4_000_000 }
+    vi.mocked(getUserQuotaDates).mockImplementation(async () => ({
+      success: true,
+      data: Date.now() < midnight ? [november] : [november, december],
+    }))
+
+    renderSummary()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(screen.getByText('$3')).toBeTruthy()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    const calls = vi.mocked(getUserQuotaDates).mock.calls
+    expect(calls).toHaveLength(2)
+    expect(calls.at(-1)?.[0].end_timestamp).toBeGreaterThan(
+      calls[0][0].end_timestamp
+    )
+    // The hour change starts a new query when React commits the render above.
+    // Run the query observer's scheduled notification before reading its result.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(screen.getByText('$8')).toBeTruthy()
   })
 
   it.each(['UTC', 'America/New_York', 'Asia/Shanghai'])(

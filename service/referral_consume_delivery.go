@@ -14,7 +14,11 @@ const referralPrincipalClock = "COALESCE(NULLIF(e.referral_clock_us,0), e.create
 // Zero means pending, a negative timestamp means failed, and a positive one
 // identifies the earliest point at which this principal could earn commission.
 func referralDeliveryTimeTx(tx *gorm.DB) (clause.Expr, error) {
-	const principal = referralPrincipalClock
+	return billingDeliveryTimeTx(tx, referralPrincipalClock)
+}
+
+// principal is an expression owned by this package, never request input.
+func billingDeliveryTimeTx(tx *gorm.DB, principal string) (clause.Expr, error) {
 	hasOps, err := model.AdtyTableExists(tx, &model.BillingOperation{})
 	if err != nil || !hasOps {
 		return gorm.Expr(principal), err
@@ -30,7 +34,7 @@ func referralDeliveryTimeTx(tx *gorm.DB) (clause.Expr, error) {
 		// Historical rows carry the previous delivery gate's updated_at until
 		// their first post-upgrade edit snapshots it in referral_finalized_at.
 		const finalized = "COALESCE(NULLIF(t.referral_clock_us,0), COALESCE(NULLIF(t.referral_finalized_at,0), t.updated_at) * 1000000)"
-		const earned = "CASE WHEN " + finalized + " > " + principal + " THEN " + finalized + " ELSE " + principal + " END"
+		earned := "CASE WHEN " + finalized + " > " + principal + " THEN " + finalized + " ELSE " + principal + " END"
 		ops = ops.Joins("LEFT JOIN tasks AS t ON t.id = op.reference_id AND t.user_id = op.user_id").
 			Select("CASE WHEN t.billing_pending OR t.billing_initial_pending OR COALESCE(t.private_data->>'billing_review_reason','') <> '' THEN 0 WHEN t.status = ? THEN ("+earned+") WHEN t.status = ? THEN -("+earned+") ELSE 0 END", model.TaskStatusSuccess, model.TaskStatusFailure)
 	} else {

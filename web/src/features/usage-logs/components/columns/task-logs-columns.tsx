@@ -24,9 +24,11 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
 import { formatTaskFailureReason } from '../../lib/task-details'
@@ -106,6 +108,11 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
               setSelectedUserId,
               setUserInfoDialogOpen,
             } = useUsageLogsContext()
+            const currentUser = useAuthStore((state) => state.auth.user)
+            const canReadUser = canAdmin(
+              currentUser,
+              ADTY_PERMISSIONS.USER_READ
+            )
             const log = row.original
             const displayName = log.username || String(log.user_id || '?')
 
@@ -113,8 +120,17 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
               <button
                 type='button'
                 className='flex items-center gap-1.5 text-left'
+                disabled={!canReadUser}
                 onClick={(e) => {
                   e.stopPropagation()
+                  if (
+                    !canAdmin(
+                      useAuthStore.getState().auth.user,
+                      ADTY_PERMISSIONS.USER_READ
+                    )
+                  ) {
+                    return
+                  }
                   setSelectedUserId(log.user_id)
                   setUserInfoDialogOpen(true)
                 }}

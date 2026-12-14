@@ -17,12 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
   Tooltip,
@@ -36,21 +36,13 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { updateChannel } from '../api'
-import { MODEL_FETCHABLE_TYPES } from '../constants'
+import { CHANNEL_SOURCE_OPTIONS, MODEL_FETCHABLE_TYPES } from '../constants'
 import { useChannelPermissions } from '../hooks/use-channel-permissions'
-import {
-  channelsQueryKeys,
-  createChannelFieldUpdateScheduler,
-  handleUpdateChannelField,
-  handleUpdateTagField,
-  isTagAggregateRow,
-  type TagRow,
-} from '../lib'
+import { channelsQueryKeys, isTagAggregateRow } from '../lib'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { useChannels } from './channels-provider'
-import { NumericSpinnerInput } from './numeric-spinner-input'
 
 const MAX_INLINE_USAGE_CHARS = 8
 export const SENSITIVE_MASK = '••••'
@@ -128,138 +120,36 @@ export function UpstreamUpdateTags({ channel }: { channel: Channel }) {
   )
 }
 
-function TagFieldCell({
-  channel,
-  field,
-  min,
-}: {
-  channel: TagRow
-  field: 'priority' | 'weight'
-  min: number
-}) {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const { canWrite } = useChannelPermissions()
-  const currentValue = field === 'priority' ? channel.priority : channel.weight
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [pendingValue, setPendingValue] = useState<number | null>(null)
-  const tag = channel.tag || ''
-  const channelCount = channel.children?.length || 0
-
-  const desc =
-    field === 'priority'
-      ? t(
-          'This will update the priority to {{value}} for all {{count}} channel(s) with tag "{{tag}}". Continue?',
-          { value: pendingValue, count: channelCount, tag }
-        )
-      : t(
-          'This will update the weight to {{value}} for all {{count}} channel(s) with tag "{{tag}}". Continue?',
-          { value: pendingValue, count: channelCount, tag }
-        )
-
-  return (
-    <>
-      <NumericSpinnerInput
-        value={currentValue ?? 0}
-        disabled={!canWrite}
-        onChange={(value) => {
-          if (!canWrite) return
-          setPendingValue(value)
-          setConfirmOpen(true)
-        }}
-        min={min}
-      />
-      <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title={t('Confirm Batch Update')}
-        desc={desc}
-        confirmText={t('Update')}
-        disabled={!canWrite}
-        handleConfirm={() => {
-          if (canWrite && pendingValue !== null) {
-            handleUpdateTagField(tag, field, pendingValue, queryClient)
-          }
-          setConfirmOpen(false)
-        }}
-      />
-    </>
-  )
-}
-
-function ChannelFieldCell({
-  channelId,
-  value,
-  field,
-  min,
-}: {
-  channelId: number
-  value: number | null | undefined
-  field: 'priority' | 'weight'
-  min: number
-}) {
-  const queryClient = useQueryClient()
-  const { canWrite } = useChannelPermissions()
-  const fieldUpdateScheduler = useMemo(
-    () =>
-      createChannelFieldUpdateScheduler((nextValue) => {
-        if (!canWrite) return
-        void handleUpdateChannelField(channelId, field, nextValue, queryClient)
-      }),
-    [canWrite, channelId, field, queryClient]
-  )
-
-  useEffect(() => () => fieldUpdateScheduler.flush(), [fieldUpdateScheduler])
-
-  return (
-    <NumericSpinnerInput
-      value={value ?? 0}
-      disabled={!canWrite}
-      onChange={canWrite ? fieldUpdateScheduler.schedule : () => {}}
-      onCommit={canWrite ? fieldUpdateScheduler.flush : undefined}
-      min={min}
-    />
-  )
-}
-
-/**
- * Priority cell component with inline editing
- */
-export function PriorityCell({ channel }: { channel: Channel }) {
-  if (isTagAggregateRow(channel)) {
-    return <TagFieldCell channel={channel} field='priority' min={-999} />
-  }
-
-  return (
-    <ChannelFieldCell
-      channelId={channel.id}
-      value={channel.priority}
-      field='priority'
-      min={-999}
-    />
-  )
-}
-
-/**
- * Weight cell component with inline editing
- */
-export function WeightCell({ channel }: { channel: Channel }) {
-  if (isTagAggregateRow(channel)) {
-    return <TagFieldCell channel={channel} field='weight' min={0} />
-  }
-
-  return (
-    <ChannelFieldCell
-      channelId={channel.id}
-      value={channel.weight}
-      field='weight'
-      min={0}
-    />
-  )
-}
-
 function formatSupplyCost(value: number | null | undefined) {
   return value == null ? '' : `${value.toFixed(3)}x`
+}
+
+export function ChannelSourceCell({ channel }: { channel: Channel }) {
+  const { t } = useTranslation()
+  const { canWrite } = useChannelPermissions()
+  const { setCurrentRow, setOpen } = useChannels()
+  if (isTagAggregateRow(channel)) {
+    return <span className='text-muted-foreground'>-</span>
+  }
+  const source = CHANNEL_SOURCE_OPTIONS.find(
+    (option) => option.value === channel.channel_source
+  )
+  if (source) return <span>{t(source.label)}</span>
+  if (!canWrite) {
+    return <span className='text-muted-foreground'>{t('Not set')}</span>
+  }
+  return (
+    <Button
+      variant='link'
+      className='h-auto p-0 text-xs'
+      onClick={() => {
+        setCurrentRow(channel)
+        setOpen('update-channel')
+      }}
+    >
+      {t('Set channel source')}
+    </Button>
+  )
 }
 
 function SupplyCostInput({ channel }: { channel: Channel }) {
@@ -272,6 +162,7 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
   const invalidMessage = t(
     'Enter a non-negative multiplier with up to three decimal places.'
   )
+  const requiredMessage = t('Supply cost multiplier is required.')
   const discard = () => {
     setDraft(null)
     setInvalid(false)
@@ -279,11 +170,15 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
   const commit = async () => {
     if (draft === null || saving) return
     const raw = draft.trim()
-    const value = raw === '' ? null : Number(raw.replace(/x$/i, ''))
+    if (!raw) {
+      setInvalid(true)
+      toast.error(requiredMessage)
+      return
+    }
+    const value = Number(raw.replace(/x$/i, ''))
     if (
-      value !== null &&
-      (!/^(?:\d+(?:\.\d{0,3})?|\.\d{1,3})x?$/i.test(raw) ||
-        !Number.isFinite(value))
+      !/^(?:\d+(?:\.\d{0,3})?|\.\d{1,3})x?$/i.test(raw) ||
+      !Number.isFinite(value)
     ) {
       setInvalid(true)
       toast.error(invalidMessage)
@@ -297,7 +192,10 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
     setSaving(true)
     try {
       requireServerSuccess(
-        await updateChannel(channel.id, { supply_cost_multiplier: value })
+        await updateChannel(channel.id, {
+          channel_source: channel.channel_source,
+          supply_cost_multiplier: value,
+        })
       )
       await queryClient.invalidateQueries({
         queryKey: channelsQueryKeys.lists(),
@@ -312,12 +210,14 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
 
   return (
     <Input
-      aria-label={t('Supply cost')}
+      aria-label={t('Supply cost multiplier')}
       aria-invalid={invalid}
+      required
       title={invalid ? invalidMessage : undefined}
       type='text'
       inputMode='decimal'
       className='h-7 w-20 max-w-full px-1.5 text-xs tabular-nums md:text-xs'
+      placeholder={t('Not set')}
       value={draft ?? formatSupplyCost(saved)}
       disabled={saving}
       onChange={(event) => {
@@ -340,16 +240,17 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
 }
 
 export function SupplyCostCell({ channel }: { channel: Channel }) {
+  const { t } = useTranslation()
   const { canWrite } = useChannelPermissions()
   const { sensitiveVisible } = useChannels()
   if (isTagAggregateRow(channel)) {
     return <span className='text-muted-foreground'>-</span>
   }
   if (!sensitiveVisible) return <span>{SENSITIVE_MASK}</span>
-  if (!canWrite) {
+  if (!canWrite || !channel.channel_source) {
     return (
       <span className='tabular-nums'>
-        {formatSupplyCost(channel.supply_cost_multiplier)}
+        {formatSupplyCost(channel.supply_cost_multiplier) || t('Not set')}
       </span>
     )
   }

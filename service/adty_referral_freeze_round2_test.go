@@ -819,6 +819,7 @@ func TestRound2P2_04_And_P2_05_RiskReleasePreservesFreezeAndFreezeDaysClamped(t 
 
 func TestModeF_P0_03_CrossInviteeOffsetConservationMainAndSiteInvite(t *testing.T) {
 	db := setupB2ServiceTestDB(t,
+		&model.BillingOperation{},
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},

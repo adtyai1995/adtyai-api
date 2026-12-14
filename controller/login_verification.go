@@ -50,6 +50,9 @@ func completeVerifiedLoginResponse(c *gin.Context, bundle *service.AuthBundle, m
 	}
 	user, err := model.GetSelfUserById(identity.UserID)
 	if err != nil {
+		if cleanupErr := service.AbandonIssuedLogin(identity.UserID, identity.SessionID, "login_profile_failed", bundle); cleanupErr != nil {
+			common.SysError(common.LogText("revoke undelivered login after profile failure user=%d: %s", identity.UserID, cleanupErr.Error()))
+		}
 		writeAuthSessionError(c, err)
 		return
 	}

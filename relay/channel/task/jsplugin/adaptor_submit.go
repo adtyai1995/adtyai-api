@@ -26,7 +26,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
-	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -373,18 +372,9 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	mediaType := common.NormalizedContentMediaType(resp.Header.Get("Content-Type"))
 	eventStream := mediaType == "text/event-stream"
 	acceptedStream := streaming || eventStream
-	relayed := false
 	defer func() {
 		switch {
 		case taskErr == nil:
-		case relayed:
-			// The client already holds the vendor's events, so the task
-			// completes at the reserved quota instead of failing and refunding
-			// the vendor's work.
-			logger.LogWarn(c, common.LogText("task plugin %s could not read the result of a relayed submit stream; settling at the reserved quota: %s", a.plugin.Meta.Key, taskErr.Message))
-			a.keepReservation = true
-			submitted = &channel.TaskSubmitResponse{UpstreamTaskID: info.PublicTaskID, Immediate: &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete}}
-			taskErr = nil
 		case acceptedStream || (resp != nil && resp.StatusCode/100 == 2):
 			// Upstream already answered with a 2xx response or event stream.
 			// Retrying would risk submitting paid work again, and holding the
@@ -407,10 +397,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		if relaysSubmitEvents(c) {
 			client = c
 		}
-		var stopped bool
-		responseBody, stopped, err = a.readSubmitEvents(context.WithoutCancel(c.Request.Context()), resp, a.submitContext(c, info), submitEventStream{client: client, frameLimit: replyLimit})
-		relayed = client != nil && c.Writer.Written()
-		a.keepReservation = stopped
+		responseBody, err = a.readSubmitEvents(context.WithoutCancel(c.Request.Context()), resp, a.submitContext(c, info), submitEventStream{client: client, frameLimit: replyLimit})
 	} else {
 		var body []byte
 		body, err = io.ReadAll(io.LimitReader(resp.Body, replyLimit+1))
@@ -509,11 +496,6 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	if immediate.Status != model.TaskStatusSuccess || !a.hasHook(hookCtx, "extractUsageOnComplete") {
 		return response, nil
 	}
-	// A relayed stream that stopped early keeps the reservation: the plugin
-	// did not see the end of the vendor's work.
-	if a.keepReservation {
-		return response, nil
-	}
 	// Match the polling hook context without persisting a temporary task.
 	task := &model.Task{TaskID: info.PublicTaskID, Action: info.Action, Data: taskData,
 		Properties: model.Properties{OriginModelName: info.OriginModelName, UpstreamModelName: info.UpstreamModelName}}
@@ -522,15 +504,18 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	ctx, err := a.queryContext(task, info.ApiKey, info.ChannelBaseUrl, info.ChannelSetting.Proxy)
 	if err != nil {
 		logger.LogWarn(c, common.LogText("task plugin %s completion context failed; retaining reserved quota: %v", a.plugin.Meta.Key, err))
+		immediate.UsageExtractError = "extractUsageOnComplete context failed"
 		return response, nil
 	}
 	facts, err := a.plugin.Engine.Call(hookCtx, "extractUsageOnComplete", ctx, jsonValue(immediate), parsed.TaskData)
 	if err != nil {
 		logger.LogWarn(c, common.LogText("task plugin %s completion usage failed; retaining reserved quota: %v", a.plugin.Meta.Key, err))
+		immediate.UsageExtractError = "extractUsageOnComplete failed"
 		return response, nil
 	}
 	if err := a.applyCompletionUsageFacts(immediate, facts, info.UpstreamModelName, info.OriginModelName); err != nil {
 		logger.LogWarn(c, common.LogText("task plugin %s completion usage rejected; retaining reserved quota: %v", a.plugin.Meta.Key, err))
+		immediate.UsageExtractError = "extractUsageOnComplete invalid usage"
 	}
 	return response, nil
 }

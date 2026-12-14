@@ -154,11 +154,23 @@ func FindAdtyLedgerByIdemKeyTx(tx *gorm.DB, key string) (*AdtyBalanceLedger, err
 }
 
 // ListAdtyLedgers 分页列出一个用户的余额流水。
-func ListAdtyLedgers(userId int, pageInfo *common.PageInfo) ([]AdtyBalanceLedger, int64, error) {
+//
+// mainSiteOnly 是给非 Root 的后台账号用的：分站订单和分站资金对它们不可见（rules/03 §4），
+// 过滤仍关联分站来源的记录。充值、退款、赠金补发都以原订单号为 ref_id，人工调额以调账单号为
+// ref_id，过期赠金以批次号为 ref_id；这些来源带站点的（site_id 大于 0）一律排除。
+// 站点来源证不出来的（批次站点为 NULL）不当作分站处理。
+func ListAdtyLedgers(userId int, pageInfo *common.PageInfo, mainSiteOnly bool) ([]AdtyBalanceLedger, int64, error) {
 	if userId <= 0 {
 		return []AdtyBalanceLedger{}, 0, nil
 	}
 	query := DB.Model(&AdtyBalanceLedger{}).Where("owner_type = ? AND owner_id = ?", AdtyBalanceOwnerUser, int64(userId))
+	if mainSiteOnly {
+		// COALESCE keeps rows with a NULL ref_type or ref_id: NOT (NULL AND ...) is NULL and would drop them.
+		query = query.
+			Where("NOT (COALESCE(ref_type, '') = 'topup' AND COALESCE(ref_id, '') IN (SELECT trade_no FROM payment_orders WHERE site_id > 0 AND trade_no IS NOT NULL))").
+			Where("NOT (COALESCE(ref_type, '') = 'financial_adjustment' AND COALESCE(ref_id, '') IN (SELECT CAST(id AS TEXT) FROM adty_financial_adjustments WHERE site_id > 0))").
+			Where("NOT (COALESCE(ref_type, '') = 'fund_batch' AND EXISTS (SELECT 1 FROM adty_fund_batches b WHERE (b.site_id > 0 OR b.source IN (SELECT trade_no FROM payment_orders WHERE site_id > 0)) AND COALESCE(adty_balance_ledgers.ref_id, '') LIKE 'batch:' || CAST(b.id AS TEXT) || '|%'))")
+	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

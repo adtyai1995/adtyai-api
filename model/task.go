@@ -122,9 +122,12 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	Key            string `json:"key,omitempty"`
-	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	Key string `json:"key,omitempty"`
+	// UpstreamAddresses preserves the submission's private address boundary
+	// when a channel is edited or removed before task completion.
+	UpstreamAddresses []string `json:"upstream_addresses,omitempty"`
+	UpstreamTaskID    string   `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL         string   `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -205,6 +208,40 @@ func (t *Task) TaskPluginSnapshot() *TaskPluginSnapshot {
 	return t.PrivateData.Execution.TaskPlugin
 }
 
+// PublicTaskFailureReason masks known request credentials as well as the
+// standard credential, URL-query and IP patterns used by relay errors.
+func PublicTaskFailureReason(reason string, knownSecrets ...string) string {
+	for _, secret := range knownSecrets {
+		if secret != "" {
+			reason = strings.ReplaceAll(reason, secret, "***")
+		}
+	}
+	return common.MaskSensitiveInfo(reason)
+}
+
+func (t *Task) PublicFailReason() string {
+	if t == nil || t.Status == TaskStatusSuccess {
+		return ""
+	}
+	return t.PublicFailureReason(t.FailReason)
+}
+
+// PublicFailureReason projects task and refund errors through the same source
+// boundary, while keeping unrelated documentation and result URLs readable.
+func (t *Task) PublicFailureReason(reason string) string {
+	addresses := append([]string(nil), t.PrivateData.UpstreamAddresses...)
+	if t.ChannelId > 0 && DB != nil {
+		if channel, err := CacheGetChannel(t.ChannelId); err == nil {
+			addresses = append(addresses, channel.GetBaseURL(), channel.GetSetting().Proxy)
+		} else if len(addresses) == 0 {
+			// The original channel is gone and old tasks did not capture its
+			// addresses. The raw diagnostic cannot be projected safely.
+			return "Task failed"
+		}
+	}
+	return common.MaskSensitiveInfo(PublicTaskFailureReason(reason, t.PrivateData.Key), common.PrivateUpstreamAddresses(addresses...)...)
+}
+
 type TaskPluginAuthorSnapshot struct {
 	Name string `json:"name"`
 	URL  string `json:"url,omitempty"`
@@ -268,7 +305,7 @@ func (p *TaskPrivateData) Scan(val any) error {
 }
 
 func (p TaskPrivateData) Value() (driver.Value, error) {
-	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
+	if p.Key == "" && len(p.UpstreamAddresses) == 0 && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil && p.BillingOperationKey == "" && p.TokenConsumedQuota == nil && p.CompletionBilling == nil && p.MidjourneyBilling == nil && p.BillingReviewReason == "" &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 && p.PollRetryAt == 0 && p.PollReviewReason == "" &&
@@ -354,7 +391,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	query := buildTaskQuery(DB, userId, queryParams)
 	// Task lists never render the persisted upstream snapshot; the dashboard
 	// loads media through the artifacts endpoint instead.
-	if err := query.Omit("channel_id", "data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
+	if err := query.Omit("data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error; err != nil {
 		common.SysError(common.LogText("failed to query user tasks: %v", err))
 		return nil
 	}
@@ -403,6 +440,21 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return out
 }
 
+// timeoutTaskScope is independent of polling eligibility: an unknown submission
+// still expires while billing is pending, under review, or at 100% progress.
+func timeoutTaskScope(db *gorm.DB, cutoffUnix int64) *gorm.DB {
+	return TaskWithoutBillingResolution(db.Model(&Task{})).
+		Where("status NOT IN ?", []TaskStatus{TaskStatusFailure, TaskStatusSuccess}).
+		Where(`CASE WHEN created_at > 0 THEN created_at
+			WHEN platform = ? THEN submit_time / 1000 ELSE submit_time END BETWEEN 1 AND ?`, constant.TaskPlatformMidjourney, cutoffUnix-1)
+}
+
+func GetTaskTimeoutCandidates(ctx context.Context, cutoffUnix int64, limit int) ([]*Task, error) {
+	var tasks []*Task
+	err := timeoutTaskScope(DB.WithContext(ctx), cutoffUnix).Order("id ASC").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
 func unfinishedPollTasks(db *gorm.DB) *gorm.DB {
 	return taskWithoutBillingReviewScope(db.Model(&Task{})).
 		Where("platform <> ?", constant.TaskPlatformMidjourney).
@@ -428,10 +480,13 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 // persisted cursor survives restarts and hands off between scheduler nodes.
 // A new task joins the next sweep, so continuous arrivals cannot delay a wrap.
 func NextUnfinishedTaskPollPage(ctx context.Context, limit int) ([]*Task, error) {
+	return nextUnfinishedTaskPollPage(ctx, limit, AdtyStoreOptionPrefix+"task_poll.cursor", unfinishedPollTasks)
+}
+
+func nextUnfinishedTaskPollPage(ctx context.Context, limit int, key string, scope func(*gorm.DB) *gorm.DB) ([]*Task, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	const key = AdtyStoreOptionPrefix + "task_poll.cursor"
 	type cursor struct {
 		After   int64 `json:"after"`
 		Through int64 `json:"through"`
@@ -447,7 +502,7 @@ func NextUnfinishedTaskPollPage(ctx context.Context, limit int) ([]*Task, error)
 				return err
 			}
 		}
-		if err := unfinishedPollTasks(tx).Where("id > ? AND id <= ?", page.After, page.Through).
+		if err := scope(tx).Where("id > ? AND id <= ?", page.After, page.Through).
 			Order("id").Limit(limit).Find(&tasks).Error; err != nil {
 			return err
 		}
@@ -470,10 +525,9 @@ func NextUnfinishedTaskPollPage(ctx context.Context, limit int) ([]*Task, error)
 	return filtered, nil
 }
 
-// HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is
-// still in progress. It is a cheap existence check (LIMIT 1) used to decide
-// whether the async_task_poll system task needs to run; when no task is pending
-// the scheduler skips creating a row entirely.
+// HasUnfinishedSyncTasks schedules either normal polling or an expired task's
+// independent timeout sweep, including ambiguous Midjourney submissions. Review
+// tasks within their deadline do not keep empty polling jobs alive.
 func HasUnfinishedSyncTasks() bool {
 	var id int64
 	err := taskWithoutBillingReviewScope(DB.Model(&Task{})).
@@ -483,6 +537,14 @@ func HasUnfinishedSyncTasks() bool {
 		Where("status != ?", TaskStatusSuccess).
 		Limit(1).
 		Pluck("id", &id).Error
+	if err != nil || id != 0 {
+		return err == nil && id != 0
+	}
+	if constant.TaskTimeoutMinutes <= 0 {
+		return false
+	}
+	cutoff := time.Now().Unix() - int64(constant.TaskTimeoutMinutes)*60
+	err = timeoutTaskScope(DB, cutoff).Limit(1).Pluck("id", &id).Error
 	return err == nil && id != 0
 }
 

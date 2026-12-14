@@ -87,29 +87,31 @@ type AdtyQuotaAdjustInput struct {
 
 // A correction is a new financial fact, never an edit to the original order.
 type AdtyFinancialAdjustment struct {
-	Id             int64  `json:"id"`
-	UserId         int    `json:"user_id" gorm:"index;not null"`
-	SiteId         int    `json:"site_id" gorm:"index"`
-	Mode           string `json:"mode" gorm:"type:varchar(16);not null"`
-	Direction      string `json:"direction" gorm:"type:varchar(16);not null"`
-	RequestedValue int    `json:"requested_value"`
-	DeltaQuota     int64  `json:"delta_quota"`
-	BalanceBefore  int64  `json:"balance_before"`
-	BalanceAfter   int64  `json:"balance_after"`
-	RawBefore      int    `json:"raw_before"`
-	RawAfter       int    `json:"raw_after"`
-	Reason         string `json:"reason" gorm:"type:text"`
-	OrderRef       string `json:"order_ref" gorm:"type:varchar(64);index"`
-	FundingSource  string `json:"funding_source" gorm:"type:varchar(64)"`
-	BatchKind      string `json:"batch_kind" gorm:"type:varchar(32)"`
-	BatchSource    string `json:"batch_source" gorm:"type:varchar(64)"`
-	ApprovalRef    string `json:"approval_ref" gorm:"type:varchar(128);index"`
-	ApproverId     int    `json:"approver_id" gorm:"index"`
-	ExecutorId     int    `json:"executor_id" gorm:"index"`
-	OperatorRole   int    `json:"operator_role"`
-	LedgerId       int64  `json:"ledger_id" gorm:"index"`
-	IdempotencyKey string `json:"idempotency_key" gorm:"type:varchar(64);uniqueIndex"`
-	CreatedAt      int64  `json:"created_at" gorm:"autoCreateTime"`
+	Id                  int64                                       `json:"id"`
+	UserId              int                                         `json:"user_id" gorm:"index;not null"`
+	SiteId              int                                         `json:"site_id" gorm:"index"`
+	Mode                string                                      `json:"mode" gorm:"type:varchar(16);not null"`
+	Direction           string                                      `json:"direction" gorm:"type:varchar(16);not null"`
+	RequestedValue      int                                         `json:"requested_value"`
+	DeltaQuota          int64                                       `json:"delta_quota"`
+	BalanceBefore       int64                                       `json:"balance_before"`
+	BalanceAfter        int64                                       `json:"balance_after"`
+	RawBefore           int                                         `json:"raw_before"`
+	RawAfter            int                                         `json:"raw_after"`
+	Reason              string                                      `json:"reason" gorm:"type:text"`
+	OrderRef            string                                      `json:"order_ref" gorm:"type:varchar(64);index"`
+	FundingSource       string                                      `json:"funding_source" gorm:"type:varchar(64)"`
+	BatchKind           string                                      `json:"batch_kind" gorm:"type:varchar(32)"`
+	BatchSource         string                                      `json:"batch_source" gorm:"type:varchar(64)"`
+	ApprovalRef         string                                      `json:"approval_ref" gorm:"type:varchar(128);index"`
+	ApproverId          int                                         `json:"approver_id" gorm:"index"`
+	ExecutorId          int                                         `json:"executor_id" gorm:"index"`
+	OperatorRole        int                                         `json:"operator_role"`
+	LedgerId            int64                                       `json:"ledger_id" gorm:"index"`
+	IdempotencyKey      string                                      `json:"idempotency_key" gorm:"type:varchar(64);uniqueIndex"`
+	ExternalEvidenceKey *string                                     `json:"-" gorm:"type:varchar(64);uniqueIndex"`
+	ReversalDetails     AdtyJSONObject[AdtyExternalReversalDetails] `json:"-"`
+	CreatedAt           int64                                       `json:"created_at" gorm:"autoCreateTime"`
 }
 
 func (AdtyFinancialAdjustment) TableName() string { return "adty_financial_adjustments" }
@@ -213,6 +215,23 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 	var tierCollector *AdtyPostCommitTierRefreshCollector
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
+		// Site-funded adjustments share the site's financial gate. Acquire its
+		// row before users and wallets, then recheck the order attribution below.
+		fundingSiteID := 0
+		if prov.FundingSource == AdtyStaffFundingSourceEarnings || prov.FundingSource == AdtyStaffFundingSourceMargin {
+			var sourceOrder PaymentOrder
+			if err := tx.Select("site_id").Where("trade_no = ? AND user_id = ?", prov.OrderRef, userID).First(&sourceOrder).Error; err != nil {
+				return err
+			}
+			fundingSiteID = sourceOrder.SiteId
+			if fundingSiteID <= 0 {
+				return common.NewMessage("Select an authorized funding source")
+			}
+			var fundingSite AdtySite
+			if err := lockForUpdate(tx).Select("id").First(&fundingSite, fundingSiteID).Error; err != nil {
+				return err
+			}
+		}
 		var user User
 		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
@@ -249,6 +268,9 @@ func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, den
 		order, err := ValidateAdtyAdjustmentOrderTx(tx, userID, prov.OrderRef, nil)
 		if err != nil {
 			return err
+		}
+		if fundingSiteID > 0 && order.SiteId != fundingSiteID {
+			return ErrAdtyIdempotencyConflict
 		}
 		if order.TeamId != 0 || order.IsOwnerBusiness() {
 			return common.NewMessage("No permission to perform this action")

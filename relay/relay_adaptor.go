@@ -29,6 +29,9 @@ import (
 )
 
 func init() {
+	service.ProjectTaskPluginUsageFactsFunc = func(plugin *pluginruntime.LoadedPlugin, facts map[string]any, models ...string) map[string]any {
+		return jspluginadaptor.New(plugin).UsageFactsForLog(facts, models...)
+	}
 	service.GetTaskAdaptorForTaskFunc = func(task *model.Task, platform constant.TaskPlatform) service.TaskPollingAdaptor {
 		if task == nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 			return nil

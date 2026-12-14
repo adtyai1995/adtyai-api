@@ -20,7 +20,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import {
   sideDrawerContentClassName,
@@ -64,6 +63,7 @@ import {
   userFormSchema,
   type UserFormValues,
 } from '../lib'
+import { notifyUserMutation } from '../lib/mutation-feedback'
 import type { User } from '../types'
 import { UserBasicSection } from './mutate-drawer/user-basic-section'
 import { UserBindingsSection } from './mutate-drawer/user-bindings-section'
@@ -245,10 +245,12 @@ export function UsersMutateDrawer({
         : await createUser(payload, proofToken)
 
       if (result.success) {
-        toast.success(
+        notifyUserMutation(
+          result,
           isUpdate
             ? t(SUCCESS_MESSAGES.USER_UPDATED)
-            : t(SUCCESS_MESSAGES.USER_CREATED)
+            : t(SUCCESS_MESSAGES.USER_CREATED),
+          t
         )
         onOpenChange(false)
         triggerRefresh()

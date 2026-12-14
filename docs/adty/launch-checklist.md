@@ -5,7 +5,7 @@
 ## 1. 部署和初始化
 
 - [ ] 按 [deploy.md](deploy.md) 第 1–4 节初始化宿主机 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 目录，确认 `adtyai-api` 按实际安全基线（`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`tmpfs /tmp` 与可写数据/日志卷）正常启动；若同时部署香港边缘节点，核验 `adtyai-edge` 的 `read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与命名卷 `edge_cache:/var/cache/nginx`；`docker network inspect` 确认网关和 `TRUSTED_PROXIES` 一致，日志里没有 `TRUSTED_PROXIES is unset`。
-- [ ] 配 Nginx 之前，用 SSH 隧道（`ssh -L 3000:127.0.0.1:3000 <服务器>`）打开 `http://localhost:3000`，完成初始化向导，只建超级管理员。
+- [ ] 配 Nginx 之前，配置独立随机且至少 32 字符的 `ADTY_SETUP_TOKEN`；用 SSH 隧道（`ssh -L 3000:127.0.0.1:3000 <服务器>`）打开 `http://localhost:3000`，输入一次性安装口令完成初始化向导，只建超级管理员。完成后清空部署中的安装口令并重建 API。
 - [ ] 建好超级管理员后再按 deploy.md 第 5 节开放 Nginx 和防火墙；之后的后台设置都用正式域名登录后改。
 - [ ] 生产环境统一锁定不可变 `sha-<7位>` 标签（`ghcr.io/adtyai1995/adtyai-api:sha-<7位>`、`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`），严禁使用 `:main` 或 `:latest`；GHCR 包的可见性和 deploy.md 第 3 节选的拉取方式一致。
 
@@ -93,6 +93,8 @@
 
 ## 7. 推广和后台权限实测
 
+- [ ] USDT 人工打款确认：核对原单网络、该链指定 USDT 合约、收款地址、实付净额、成功及所需确认数；同链同凭证跨财务域拒绝复用，不同链同哈希须各自提供已核实的原链转账。系统不代替人工查验链上回执。
+
 - [ ] 用两个账号走完 点击 → 注册 → 充值 → 实付本金终态消费 → 当小时实时预估与整点小时批量结算（验证主站推广 `freeze_days` 与分站客户邀请 `observation_days` 默认 7 天冻结期按配置落库 `pending`/`covered` 并到期经整点 `RunReferralSettlementOnce` / `ReleaseAdtySiteInviteCommissions` 自动释放，设 0 天时即时可用；另验证风控停结账号入 `risk_held` 并可释放/作废） → 三种提现（转入余额 `balance`、USDT `usdt`、支付宝 `alipay`，均受 `withdraw_methods` / `withdraw_usdt_networks` 控制；支付宝收款码为选填，微信提现已移除；营业中分站站长上传打款凭证后释放冻结、无 72 小时冷却，关站后由主站推广财务接管代付） → 核验主站、分站及 Root 后台均无客户站内充值退款入口残留，并实测外部支付商异常支付/拒付事件在 `/recharge-audit` 异常队列中的凭证核查与结案流程。
 - [ ] 推广管理（`/admin-referral`）的「佣金明细」与「后台操作记录」页签能对上这几步的每一笔佣金变动与审核记录（原「计佣任务」「佣金流水」前端页签已移除）。
 - [ ] 建一个管理员，分别套用客服、运营、财务预设，确认菜单和接口都按权限放行。
@@ -109,7 +111,7 @@
 
 - [ ] 按 deploy.md 第 7 节做真实 IP 验证（用户设置里要打开「记录 IP」）。
 - [ ] 真实 IP 验证通过之后，把批量注册阈值改回 3。
-- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练，确认 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 权限正常且在 `cap_drop: [ALL]` + `no-new-privileges: true` 容器下正常写日志、缓存与上传文件；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。
+- [ ] 主库、配置了 LOG_SQL_DSN 时的独立日志库、/data 按 deploy.md 第 9 节使用同时间戳备份做恢复演练，确认 `/opt/adtyai/data` 与 `/opt/adtyai/logs` 权限正常且在 `cap_drop: [ALL]` + `no-new-privileges: true` 容器下正常写日志、缓存与上传文件；核对活余额、订单、账本、消费/审计日志与上传文件，确认失败不发布不完整组，最好在另一台机器上。另行核验 `BACKUP_KEYS_CERT` / `BACKUP_KEYS_REMOTE` 的独立加密密钥包与异地保管，按受控离线流程恢复原 `SESSION_SECRET` / `CRYPTO_SECRET` 并记录演练证据；数据库恢复成功不能代替密钥恢复演练。
 - [ ] 数据保留：在「数据保留」页为各分类设保留期（API 日志和工单最低 90 天；订单及支付事件、资金流水永久不自动删；任务产物 `task_artifacts` 按平台默认保留，到期或注销账号均不自动删除；通知历史按永久保留排除自动清理）。主节点每 24 小时自动清理一次，跑完在「数据保留」页下方的「最近的清理记录」看每类删了多少（接口 `GET /api/adty/admin/data-retention/runs`）。
 
 ## 10. SEO
@@ -154,9 +156,9 @@
 ### 中国大陆首页加速（选配，按 deploy.md 第 12 节）
 
 - [ ] 在阿里云根域 `adtyai-fz.top` 默认线路添加一次 `_acme-challenge.adtyai-fz.top CNAME wild.acme.adtyaicf.top`；源站 `.env` 配置 `ADTY_EDGE_TOKEN` 与 `ADTY_EDGE_ALLOW_IPS`，将香港 VPS 公网 IPv4 写入 `/etc/adtyai/edge-ips.txt` 并执行 `sudo /opt/adtyai/update-edge-ips.sh` 刷新 Nginx 白名单与 UFW `adtyai-edge` 规则。
-- [ ] 在「分站管理 → 域名设置 → 中国大陆首页加速」填写一个或多个香港节点 IPv4（单节点填 1 行、多节点填多行）并先勾选 Let's Encrypt 测试环境验证通过，再切回生产环境确认 `*.adtyai-fz.top` 泛域名证书签发 `ready`；确认香港节点 `adtyai-edge` 容器（锁定不可变 `sha-<7位>`、`read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与命名卷 `edge_cache:/var/cache/nginx`）正常拉取清单、通过 `nginx -t` 并命中静态缓存，同时拒绝未知 Host 与 `api-sN.adtyai-fz.top`。
+- [ ] 先在源站放行节点 IP，再启动香港节点并确认清单可达；客户 DNS 保持 Cloudflare。按 deploy.md 第 12 节步骤 D 在隔离环境完成 staging 联调后切回 production，确认泛域名正式证书 ready、全部 Edge 的实际握手证书链与探活正常，再保存节点 IP 接入大陆线路。已接流量的生产环境先回切 Cloudflare 后才能测试；失败保持 Cloudflare，不混用环境材料。核验节点镜像 sha 标签、只读资产与 tmpfs 运行目录分离、缓存卷、nginx -t、未知 Host 及 API 域名拒绝。
 - [ ] 验证阿里云按用途分流：平台网站域名（`role=site`）存在 `default -> edge.adtyaicf.top` 与 `internal -> cn.adtyaicf.top`；平台 API 域名（`role=base_url`）仅存在 `default -> edge.adtyaicf.top`，不经香港节点。
-- [ ] 验证站长自定义域名极简绑定（新域名先提域名再加 2 条默认线路 CNAME 即可生效、无需 TXT；跨站认领历史释放域名仍强验 TXT；可选中国大陆首页加速默认折叠、支持展开第 1 步 `_acme-challenge` 并行预签与「立即检测证书」、仅在域名 `active` 且证书 `ready` 后才展示第 2 步大陆 CNAME；自定义 API 域名不展示）、Root 后台「一键回切 Cloudflare」（将 `cn.adtyaicf.top` 安全切换为指向 `origin.adtyaicf.top`/`edge.adtyaicf.top` 的橙云 `CNAME` `proxied=true`；缺失合法回源目标时拒切并高优告警，绝不退化为指向死机香港 IP 的橙云 A 记录）/「切回香港边缘节点」（恢复全部已配置节点灰云 TTL 60s）、每分钟并发多节点 HTTPS SNI 探活与节点明细表（含开启「自动摘除故障节点与全挂回切」后的连续 3 次失败摘除、连续 5–10 分钟稳定健康 + 15 分钟切换冷却窗恢复加回/自动切回，以及 Redis 不可用时降级只读监控不自动切回行为）。
+- [ ] 验证站长自定义域名极简绑定（新域名先提域名再加 2 条默认线路 CNAME 即可生效、无需 TXT；跨站认领历史释放域名仍强验 TXT；可选中国大陆首页加速默认折叠、支持展开第 1 步 `_acme-challenge` 并行预签与「立即检测证书」、仅在域名 `active` 且证书 `ready` 后才展示第 2 步大陆 CNAME；自定义 API 域名不展示）、Root 后台「一键回切 Cloudflare」（将 `cn.adtyaicf.top` 安全切换为指向 `origin.adtyaicf.top`/`edge.adtyaicf.top` 的橙云 `CNAME` `proxied=true`；缺失合法回源目标时拒切并高优告警，绝不退化为指向死机香港 IP 的橙云 A 记录）/「切回香港边缘节点」（恢复全部已配置节点灰云 TTL 60s）、每分钟并发多节点 HTTPS SNI 探活与节点明细表（含开启「自动摘除故障节点与全挂回切」后的连续 3 次失败摘除、连续 2 次成功恢复加回/自动切回，并遵守管理员手动回切锁定；5–10 分钟稳定健康、15 分钟冷却窗及 Redis 故障只读降级为尚未实现的上线后演进项，不计入现行功能验收）。
 
 ## 12. 收尾
 

@@ -507,6 +507,10 @@ const (
 // 外部已提现的记 ref_withdrawn 追偿，不扣可提现。
 // 从待处理或已审核提现里扣回的冻结占用，会同步缩减或解除对应提现单，避免后续打款或驳回再按原冻结额搬账户。
 func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionAccount, commission *model.ReferralCommission, part decimal.Decimal, tradeNo string, entry model.ReferralCommissionLedger) error {
+	return clawBackSettledCommissionByCauseTx(tx, account, commission, part, tradeNo, model.ReferralReversalSettledConsumeRefund, entry)
+}
+
+func clawBackSettledCommissionByCauseTx(tx *gorm.DB, account *model.ReferralCommissionAccount, commission *model.ReferralCommission, part decimal.Decimal, tradeNo string, cause model.ReferralReversalCause, entry model.ReferralCommissionLedger) error {
 	if !part.IsPositive() {
 		return nil
 	}
@@ -519,7 +523,71 @@ func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionA
 	} else if exists {
 		return nil
 	}
+	if cause == model.ReferralReversalVerifiedProvider {
+		// A single adjustment can reverse several spends from this commission.
+		// The caller already holds its lock; reload the book changed by any
+		// earlier spend instead of reusing the caller's original snapshot.
+		var current model.ReferralCommission
+		if err := tx.First(&current, commission.Id).Error; err != nil {
+			return err
+		}
+		*commission = current
+		_, _, recovered, err := referralCommissionRefundBalanceTx(tx, commission)
+		if err != nil {
+			return err
+		}
+		cashRoom := decimal.Max(commission.CommissionAmount.Sub(recovered), decimal.Zero)
+		if commission.Status == model.ReferralCommissionStatusVoid || commission.Status == model.ReferralCommissionStatusClawedBack {
+			cashRoom = decimal.Zero
+		}
+		authorized, err := consumeProviderReferralAllowanceTx(tx, commission, part)
+		if err != nil || !authorized.IsPositive() {
+			return err
+		}
+		cash := decimal.Min(authorized, cashRoom)
+		offset := authorized.Sub(cash)
+		before := commission.CommissionAmount
+		if cash.IsPositive() {
+			err = clawBackSettledCommissionCashTx(tx, account, commission, cash, tradeNo, cause, entry)
+		} else {
+			err = addReferralLedgerTx(tx, &entry)
+		}
+		if err != nil {
+			return err
+		}
+		if offset.IsPositive() {
+			if _, _, err := applyMainReferralCrossBucketOffsetTx(tx, commission.AffiliateId, commission.InviteeUserId, offset.Neg()); err != nil {
+				return err
+			}
+		}
+		var after model.ReferralCommission
+		if err := tx.Select("commission_amount").First(&after, commission.Id).Error; err != nil {
+			return err
+		}
+		return recordProviderReferralReversalTx(tx, commission, authorized, offset, decimal.Max(before.Sub(after.CommissionAmount), decimal.Zero))
+	}
+	return clawBackSettledCommissionCashTx(tx, account, commission, part, tradeNo, cause, entry)
+}
+
+func clawBackSettledCommissionCashTx(tx *gorm.DB, account *model.ReferralCommissionAccount, commission *model.ReferralCommission, part decimal.Decimal, tradeNo string, cause model.ReferralReversalCause, entry model.ReferralCommissionLedger) error {
+	if cause == model.ReferralReversalVerifiedProvider && (commission.Status == model.ReferralCommissionStatusPending || commission.Status == model.ReferralCommissionStatusRiskHeld) {
+		if part.GreaterThan(account.PendingAmount) {
+			return errReferralRefundNeedsReview
+		}
+		remaining := decimal.Max(commission.CommissionAmount.Sub(part), decimal.Zero)
+		updates := map[string]any{"commission_amount": remaining}
+		if remaining.IsZero() {
+			updates["status"] = model.ReferralCommissionStatusClawedBack
+		}
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return AdjustAccountTx(tx, account, part.Neg(), decimal.Zero, decimal.Zero, decimal.Zero, entry)
+	}
 	_, remaining, recovered, err := referralCommissionRefundBalanceTx(tx, commission)
+	if cause == model.ReferralReversalVerifiedProvider {
+		remaining = decimal.Max(commission.CommissionAmount.Sub(recovered), decimal.Zero)
+	}
 	if err != nil {
 		return err
 	}
@@ -563,7 +631,7 @@ func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionA
 	}
 	frozenAlloc = decimal.Max(frozenAlloc, decimal.Zero)
 	free := decimal.Max(remaining.Sub(frozenAlloc).Sub(convertedLeft).Sub(externalLeft), decimal.Zero)
-	parts := splitDecimalByWeights(part, []decimal.Decimal{convertedLeft, externalLeft, frozenAlloc, free})
+	parts := model.MainReferralCommissionReversalParts(part, convertedLeft, externalLeft, frozenAlloc, free, cause)
 	if parts[0].IsPositive() {
 		shortfall, reclaimErr := reclaimConvertedReferralCommissionTx(tx, commission, balanceItems, parts[0], entry.ExternalRefId)
 		if reclaimErr != nil {
@@ -583,7 +651,7 @@ func clawBackSettledCommissionTx(tx *gorm.DB, account *model.ReferralCommissionA
 	actualFrozenDeduct := decimal.Zero
 	if parts[2].IsPositive() {
 		var shrinkErr error
-		actualFrozenDeduct, shrinkErr = shrinkFrozenWithdrawalOccupancyTx(tx, commission.Id, parts[2])
+		actualFrozenDeduct, shrinkErr = shrinkFrozenWithdrawalOccupancyTx(tx, commission.Id, parts[2], cause)
 		if shrinkErr != nil {
 			return shrinkErr
 		}
@@ -1037,7 +1105,7 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 	rateNormalized := rate.Round(6)
 	var rawComm decimal.Decimal
 	if batch.byTrade != nil {
-		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms)
+		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms, remainingCap)
 		if err != nil {
 			return err
 		}

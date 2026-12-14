@@ -137,7 +137,8 @@ export function CommonLogsFilterBar<TData>(
   })
   const { data: userGroups } = useAuthQuery({
     queryKey: ['user-groups'],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUserGroups(signal)),
     enabled: !isAdmin,
   })
   const groupOptions = useMemo(() => {

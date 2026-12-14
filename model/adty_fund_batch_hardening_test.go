@@ -1,12 +1,14 @@
 package model
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -44,6 +46,88 @@ func setupFundBatchFixTestDB(t *testing.T) *gorm.DB {
 		_ = sqlDB.Close()
 	})
 	return db
+}
+
+func TestPG18TeamRefundMatchesExternalReversalToItsOriginalBatch(t *testing.T) {
+	dsn := os.Getenv("ADTY_TEST_PG18_DSN")
+	if dsn == "" {
+		t.Skip("ADTY_TEST_PG18_DSN not configured")
+	}
+	db := openIsolatedPG18Schema(t, dsn)
+	var version int
+	require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+	require.GreaterOrEqual(t, version, 180000)
+	require.Less(t, version, 190000)
+	t.Logf("PostgreSQL server_version_num=%d", version)
+	for range 2 {
+		require.NoError(t, db.AutoMigrate(&AdtyTeam{}, &BillingOperation{}, &AdtyFundBatch{}, &AdtyFundAllocation{}))
+	}
+	team := AdtyTeam{Id: 19, LeaderUserId: 12, Name: "External reversal team", Status: "active", Discount: decimal.NewFromInt(1)}
+	require.NoError(t, db.Create(&team).Error)
+	const operation = "direct:team-mixed"
+	unit := int64(500000)
+	batchB := AdtyFundBatch{OwnerType: AdtyBalanceOwnerTeam, OwnerId: team.Id, Kind: "topup", Source: "team-topup-b", Original: 60 * unit}
+	batchA := AdtyFundBatch{OwnerType: AdtyBalanceOwnerTeam, OwnerId: team.Id, Kind: "topup", Source: "team-topup-a", Original: 40 * unit}
+	require.NoError(t, db.Create(&batchB).Error)
+	require.NoError(t, db.Create(&batchA).Error)
+	// Existing team allocations have no Kind/Source; only their original batch
+	// proves which payment funded the returned consumption.
+	allocationB := AdtyFundAllocation{OwnerType: AdtyBalanceOwnerTeam, OwnerId: team.Id, BatchId: batchB.Id, OperationId: operation, RootKey: operation, Held: 60 * unit}
+	allocationA := AdtyFundAllocation{OwnerType: AdtyBalanceOwnerTeam, OwnerId: team.Id, BatchId: batchA.Id, OperationId: operation, RootKey: operation, Held: 40 * unit, ExternalAttributedQuota: 40 * unit}
+	require.NoError(t, db.Create(&allocationB).Error)
+	// Reproduce an upgraded table containing a real historical allocation.
+	// Repeated schema migration must preserve it and initialize both facts to zero.
+	for _, field := range []string{"ExternalAttributedQuota", "ExternalRefundOverlapQuota"} {
+		require.NoError(t, db.Migrator().DropColumn(&AdtyFundAllocation{}, field))
+	}
+	for range 2 {
+		require.NoError(t, db.AutoMigrate(&AdtyFundAllocation{}))
+	}
+	require.NoError(t, db.First(&allocationB, allocationB.Id).Error)
+	assert.Equal(t, 60*unit, allocationB.Held)
+	assert.Zero(t, allocationB.ExternalAttributedQuota)
+	assert.Zero(t, allocationB.ExternalRefundOverlapQuota)
+	require.NoError(t, db.Create(&allocationA).Error)
+	refund := func(amount int64) []AdtyReversedFundShare {
+		t.Helper()
+		var result []AdtyReversedFundShare
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			locked, shares := withAdtyTeamRefundSources(tx)
+			if err := ApplyAdtyTeamFundMovementTx(locked, &team, "refund", operation, amount); err != nil {
+				return err
+			}
+			result = *shares
+			return nil
+		}))
+		return result
+	}
+	first := refund(20 * unit)
+	require.Len(t, first, 1)
+	assert.Equal(t, allocationA.Id, first[0].AllocationID)
+	assert.Equal(t, batchA.Source, first[0].Source)
+	assert.Equal(t, "topup", first[0].Kind)
+	assert.Equal(t, 20*unit, first[0].Quota)
+	assert.Equal(t, 20*unit, first[0].ExternalOverlapQuota)
+	firstEvent := AdtySiteEarningEvent{Quota: int(-20 * unit)}
+	require.NoError(t, setAdtyPartnerRefundSourcesTx(db, &firstEvent, first, true))
+	assert.Equal(t, int64(0), firstEvent.AccountedQuota(), "the earlier external reversal already reversed all this earned consumption")
+	second := refund(50 * unit)
+	require.Len(t, second, 2)
+	assert.Equal(t, 20*unit, second[0].ExternalOverlapQuota)
+	assert.Equal(t, batchA.Source, second[0].Source)
+	assert.Zero(t, second[1].ExternalOverlapQuota)
+	assert.Equal(t, batchB.Source, second[1].Source)
+	assert.Equal(t, 30*unit, second[1].Quota)
+	secondEvent := AdtySiteEarningEvent{Quota: int(-50 * unit)}
+	require.NoError(t, setAdtyPartnerRefundSourcesTx(db, &secondEvent, second, true))
+	assert.Equal(t, -30*unit, secondEvent.AccountedQuota(), "only the other original top-up reverses additional spread")
+	assert.Equal(t, int(-50*unit), secondEvent.Quota, "the full real refund remains recorded")
+	require.NoError(t, db.First(&allocationA, allocationA.Id).Error)
+	assert.Equal(t, 40*unit, allocationA.ExternalRefundOverlapQuota)
+	require.NoError(t, db.First(&batchA, batchA.Id).Error)
+	require.NoError(t, db.First(&batchB, batchB.Id).Error)
+	assert.Equal(t, 40*unit, batchA.Remaining)
+	assert.Equal(t, 30*unit, batchB.Remaining)
 }
 
 func TestSumAdtyFundBatchRemainingExcludesExpiredOverdueAndInFlightHolds(t *testing.T) {

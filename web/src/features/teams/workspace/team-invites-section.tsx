@@ -51,12 +51,15 @@ type TeamInvitesSectionProps = {
   onRun: TeamActionRunner
 }
 
+const MAX_EMPLOYEE_INVITE_TTL_HOURS = 7 * 24
+
 /** Issues employee registration invite links and lists / revokes team invites. */
 export function TeamInvitesSection(props: TeamInvitesSectionProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [issued, setIssued] = useState('')
   const [ttlHours, setTtlHours] = useState('24')
+  const [ttlError, setTtlError] = useState(false)
 
   const employeeLink = issued
     ? `${teamRegistrationUrl(issued)}?kind=employee`
@@ -80,17 +83,22 @@ export function TeamInvitesSection(props: TeamInvitesSectionProps) {
 
   const issueInvite = async () => {
     const hours = Number(ttlHours)
-    if (!Number.isFinite(hours) || hours <= 0) {
-      props.onErrorChange(t('Invalid parameters'))
+    const ttlSeconds = Math.round(hours * 3600)
+    props.onErrorChange('')
+    if (
+      !Number.isFinite(hours) ||
+      hours > MAX_EMPLOYEE_INVITE_TTL_HOURS ||
+      ttlSeconds <= 0
+    ) {
+      setTtlError(true)
       return
     }
     props.onPendingChange(true)
-    props.onErrorChange('')
     try {
       const response = await api.post(
         `/api/adty/teams/${props.team.team_id}/invites`,
         {
-          ttl_seconds: Math.round(hours * 3600),
+          ttl_seconds: ttlSeconds,
         }
       )
       const body = response.data as {
@@ -120,8 +128,25 @@ export function TeamInvitesSection(props: TeamInvitesSectionProps) {
           value={ttlHours}
           inputMode='decimal'
           autoComplete='off'
-          onChange={(event) => setTtlHours(event.target.value)}
+          aria-invalid={ttlError}
+          aria-describedby={ttlError ? 'team-invite-ttl-error' : undefined}
+          onChange={(event) => {
+            setTtlHours(event.target.value)
+            setTtlError(false)
+          }}
         />
+        {ttlError && (
+          <p
+            id='team-invite-ttl-error'
+            className='text-destructive text-xs'
+            role='alert'
+          >
+            {t(
+              'Invite validity must be greater than 0 and no more than {{hours}} hours',
+              { hours: MAX_EMPLOYEE_INVITE_TTL_HOURS }
+            )}
+          </p>
+        )}
       </div>
       <Button
         type='button'

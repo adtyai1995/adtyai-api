@@ -27,12 +27,18 @@ func shouldCloseActiveWebSocketsAfterDisable(channelId int) bool {
 
 // disable & notify
 func DisableChannel(channelError types.ChannelError, reason string) {
+	if disableChannelStatus(channelError, reason) {
+		notifyChannelDisabled(channelError, reason)
+	}
+}
+
+func disableChannelStatus(channelError types.ChannelError, reason string) bool {
 	common.SysLog(common.LogText("channel %q (#%d) failed, disabling it, reason: %s", channelError.ChannelName, channelError.ChannelId, common.LocalLogPreview(reason)))
 
 	// 检查是否启用自动禁用功能
 	if !channelError.AutoBan {
 		common.SysLog(common.LogText("channel %q (#%d) has automatic disabling turned off, skipping", channelError.ChannelName, channelError.ChannelId))
-		return
+		return false
 	}
 
 	success := model.UpdateChannelStatus(channelError.ChannelId, channelError.UsingKey, common.ChannelStatusAutoDisabled, reason)
@@ -40,13 +46,17 @@ func DisableChannel(channelError types.ChannelError, reason string) {
 		if shouldCloseActiveWebSocketsAfterDisable(channelError.ChannelId) {
 			CloseActiveWebSocketsForChannel(channelError.ChannelId, ChannelDisabledCloseReason)
 		}
-		params := map[string]any{"Name": channelError.ChannelName, "Id": channelError.ChannelId, "Reason": reason}
-		NotifyChannelWatchersWithEventID(channelStatusEventID(channelError.ChannelId, common.ChannelStatusAutoDisabled), formatNotifyType(channelError.ChannelId, common.ChannelStatusAutoDisabled), func(lang string) (string, string) {
-			subj := i18n.Translate(lang, i18n.MsgChannelNotifyDisabledSubject, params)
-			body := i18n.Translate(lang, i18n.MsgChannelNotifyDisabledContent, params)
-			return ResolveAdtyNoticeTemplateForNotify("channel_disabled", lang, subj, body, []any{channelError.ChannelName, channelError.ChannelId, reason})
-		})
 	}
+	return success
+}
+
+func notifyChannelDisabled(channelError types.ChannelError, reason string) {
+	params := map[string]any{"Name": channelError.ChannelName, "Id": channelError.ChannelId, "Reason": reason}
+	NotifyChannelWatchersWithEventID(channelStatusEventID(channelError.ChannelId, common.ChannelStatusAutoDisabled), formatNotifyType(channelError.ChannelId, common.ChannelStatusAutoDisabled), func(lang string) (string, string) {
+		subj := i18n.Translate(lang, i18n.MsgChannelNotifyDisabledSubject, params)
+		body := i18n.Translate(lang, i18n.MsgChannelNotifyDisabledContent, params)
+		return ResolveAdtyNoticeTemplateForNotify("channel_disabled", lang, subj, body, []any{channelError.ChannelName, channelError.ChannelId, reason})
+	})
 }
 
 func EnableChannel(channelId int, usingKey string, channelName string) {

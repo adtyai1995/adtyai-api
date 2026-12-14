@@ -80,6 +80,7 @@ export type SiteCustomerReferralProfile = {
   site_name: string
   site_status: string
   enabled: boolean
+  funding_paused?: boolean
   affiliate_disabled?: boolean
   affiliate_status?: string
   rate_configured: boolean

@@ -117,7 +117,7 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 			return ch.Type != constant.ChannelTypeTaskPlugin && !pluginChannel
 		}
 		// Ordinary channels and matching plugin channels compete using the same
-		// group, priority, weight, affinity, and pin rules. Unrelated type-61
+		// group, source/cost, affinity, and pin rules. Unrelated type-61
 		// plugins cannot execute this endpoint.
 		return ch.Type != constant.ChannelTypeTaskPlugin || pluginChannel
 	case dto.FilterResponsesWebSocket:

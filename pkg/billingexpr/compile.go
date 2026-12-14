@@ -443,6 +443,16 @@ func (v *exprTreeValidator) Visit(node *ast.Node) {
 		}
 		if !supportedExprCallNames[ident.Value] {
 			v.err = fmt.Errorf("unsupported function %q", ident.Value)
+			return
+		}
+		if ident.Value == "param" || ident.Value == "header" {
+			if len(n.Arguments) != 1 {
+				v.err = fmt.Errorf("%s() requires one string literal argument", ident.Value)
+				return
+			}
+			if _, ok := n.Arguments[0].(*ast.StringNode); !ok {
+				v.err = fmt.Errorf("%s() requires one string literal argument", ident.Value)
+			}
 		}
 	default:
 		v.err = fmt.Errorf("unsupported expression syntax %T", *node)

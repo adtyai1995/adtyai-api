@@ -229,7 +229,7 @@ function describeCondition(
 ): string {
   if (cond.source === SOURCE_TIME) {
     const fn = t(TIME_FUNC_LABELS[cond.timeFunc] || cond.timeFunc)
-    const tz = cond.timezone || DEFAULT_BILLING_TIMEZONE
+    const tz = DEFAULT_BILLING_TIMEZONE
     if (cond.mode === MATCH_RANGE) {
       return `${fn} ${cond.rangeStart}:00~${cond.rangeEnd}:00 (${tz})`
     }

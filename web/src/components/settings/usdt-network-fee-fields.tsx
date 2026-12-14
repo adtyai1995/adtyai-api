@@ -32,6 +32,8 @@ type Props = {
   disabled: boolean
   networks: UsdtNetwork[]
   fees: Partial<Record<UsdtNetwork, string>>
+  feeDecimalPlaces?: number
+  invalidFees?: UsdtNetwork[]
   onToggleNetwork: (network: UsdtNetwork, checked: boolean) => void
   onFeeChange: (network: UsdtNetwork, value: string) => void
 }
@@ -41,6 +43,8 @@ export function USDTNetworkFeeFields({
   disabled,
   networks,
   fees,
+  feeDecimalPlaces = 8,
+  invalidFees,
   onToggleNetwork,
   onFeeChange,
 }: Props) {
@@ -77,9 +81,10 @@ export function USDTNetworkFeeFields({
               type='number'
               inputMode='decimal'
               min='0'
-              step='0.00000001'
+              step={10 ** -feeDecimalPlaces}
               placeholder='0'
               disabled={disabled || !enabled}
+              aria-invalid={invalidFees?.includes(network) || undefined}
               value={fees[network] ?? ''}
               onChange={(event) => onFeeChange(network, event.target.value)}
             />

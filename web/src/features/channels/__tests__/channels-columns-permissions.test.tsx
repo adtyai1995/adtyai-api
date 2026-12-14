@@ -31,16 +31,23 @@ import {
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
 import { ChannelCard } from '../components/channel-card'
 import {
+  ChannelSourceCell,
   SupplyCostCell,
   UsedQuotaCell,
-  PriorityCell,
   UpstreamUpdateTags,
-  WeightCell,
 } from '../components/channel-column-cells'
 import { useChannelsColumns } from '../components/channels-columns'
-import type { TagRow } from '../lib'
+import { DataTableBulkActions } from '../components/data-table-bulk-actions'
+import {
+  aggregateChannelsByTag,
+  getChannelTableRowId,
+  isTagAggregateRow,
+  type TagRow,
+} from '../lib'
 import type { Channel } from '../types'
 
 const permissionsState = {
@@ -51,6 +58,7 @@ const permissionsState = {
 
 const openModalMock = vi.fn()
 const setCurrentRowMock = vi.fn()
+const setOpenMock = vi.fn()
 const updateChannelMock = vi.fn()
 
 vi.mock('react-i18next', () => ({
@@ -72,6 +80,7 @@ vi.mock('../components/channels-provider', () => ({
   useChannels: () => ({
     sensitiveVisible: permissionsState.sensitiveVisible,
     setCurrentRow: setCurrentRowMock,
+    setOpen: setOpenMock,
     upstream: {
       openModal: openModalMock,
     },
@@ -103,8 +112,8 @@ const baseChannel: Channel = {
   status: 1,
   models: 'gpt-4o',
   group: 'default',
-  priority: 10,
-  weight: 5,
+  channel_source: 'official_pool',
+  supply_cost_multiplier: 0.7,
   balance: 12.5,
   balance_updated_time: 0,
   used_quota: 500_000,
@@ -140,32 +149,28 @@ beforeEach(() => {
   permissionsState.canOperate = false
   openModalMock.mockReset()
   setCurrentRowMock.mockReset()
+  setOpenMock.mockReset()
   permissionsState.sensitiveVisible = true
   updateChannelMock.mockReset()
   updateChannelMock.mockResolvedValue({ success: true })
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   cleanup()
 })
 
 describe('channels-columns permission gating (S10-P1-01)', () => {
-  test('disables PriorityCell, WeightCell (channel and tag rows) and UpstreamUpdateTags when canWrite is false', () => {
+  test('keeps source and cost read-only and disables UpstreamUpdateTags when canWrite is false', () => {
     renderWithQueryClient(
       <div>
-        <PriorityCell channel={baseChannel} />
-        <WeightCell channel={baseChannel} />
-        <PriorityCell channel={tagRow} />
-        <WeightCell channel={tagRow} />
+        <ChannelSourceCell channel={baseChannel} />
+        <SupplyCostCell channel={baseChannel} />
         <UpstreamUpdateTags channel={baseChannel} />
       </div>
     )
 
-    const buttons = screen.getAllByRole('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(12)
-    for (const button of buttons) {
-      expect(button).toBeDisabled()
-    }
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByText('+1'))
     fireEvent.click(screen.getByText('-1'))
@@ -173,21 +178,14 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     expect(setCurrentRowMock).not.toHaveBeenCalled()
   })
 
-  test('enables PriorityCell, WeightCell and UpstreamUpdateTags click actions when canWrite is true', () => {
+  test('keeps source labels read-only and enables UpstreamUpdateTags click actions when canWrite is true', () => {
     permissionsState.canWrite = true
     renderWithQueryClient(
       <div>
-        <PriorityCell channel={baseChannel} />
-        <WeightCell channel={tagRow} />
+        <ChannelSourceCell channel={baseChannel} />
         <UpstreamUpdateTags channel={baseChannel} />
       </div>
     )
-
-    const buttons = screen.getAllByRole('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(6)
-    for (const button of buttons) {
-      expect(button).toBeEnabled()
-    }
 
     fireEvent.click(screen.getByText('+1'))
     expect(setCurrentRowMock).toHaveBeenCalledWith(baseChannel)
@@ -203,8 +201,11 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     const { result } = renderHook(() => useChannelsColumns())
     const columns = result.current
     const headers = columns.map((column) => column.header)
-    expect(headers).toContain('Supply cost')
-    expect(headers[headers.indexOf('Supply cost') + 1]).toBe('Used')
+    expect(headers).toContain('Channel source')
+    expect(headers).toContain('Supply cost multiplier')
+    expect(headers[headers.indexOf('Supply cost multiplier') + 1]).toBe('Used')
+    expect(headers).not.toContain('Priority')
+    expect(headers).not.toContain('Weight')
     expect(headers).not.toContain('Used / Remaining')
     for (const [header, oldWidth] of [
       ['Name', 260],
@@ -234,12 +235,12 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
       const columns = useChannelsColumns().filter(
         (column) =>
           'accessorKey' in column &&
-          ['used_quota', 'supply_cost_multiplier'].includes(
+          ['channel_source', 'used_quota', 'supply_cost_multiplier'].includes(
             String(column.accessorKey)
           )
       )
       const table = useReactTable({
-        data: [{ ...baseChannel, supply_cost_multiplier: 0.7 }],
+        data: [baseChannel],
         columns,
         getCoreRowModel: getCoreRowModel(),
       })
@@ -249,18 +250,18 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     }
     renderWithQueryClient(<CostCard />)
     expect(screen.getAllByRole('term').map((term) => term.textContent)).toEqual(
-      ['Supply cost', 'Used', 'Response', 'Last Tested']
+      ['Supply cost multiplier', 'Used', 'Response', 'Last Tested']
     )
-    expect(screen.getByRole('textbox', { name: 'Supply cost' })).toHaveValue(
-      '0.700x'
-    )
+    expect(
+      screen.getByRole('textbox', { name: 'Supply cost multiplier' })
+    ).toHaveValue('0.700x')
+    expect(screen.getByText('Official / self-managed pool')).toBeInTheDocument()
   })
 
   test.each([
     ['0.700x', 0.7],
     ['0.8', 0.8],
     ['0', 0],
-    ['', null],
   ])('saves the entered supply cost "%s" as %s', async (draft, expected) => {
     permissionsState.canWrite = true
     renderWithQueryClient(
@@ -268,23 +269,36 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
         channel={{ ...baseChannel, supply_cost_multiplier: 1.2 }}
       />
     )
-    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    const input = screen.getByRole('textbox', {
+      name: 'Supply cost multiplier',
+    })
     expect(input).toHaveValue('1.200x')
     input.focus()
     fireEvent.change(input, { target: { value: draft } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() =>
       expect(updateChannelMock).toHaveBeenCalledWith(baseChannel.id, {
+        channel_source: baseChannel.channel_source,
         supply_cost_multiplier: expected,
       })
     )
   })
 
-  test('allows a missing cost to stay blank and rejects malformed input', () => {
+  test('requires a missing cost and rejects malformed inline input', () => {
     permissionsState.canWrite = true
-    renderWithQueryClient(<SupplyCostCell channel={baseChannel} />)
-    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    renderWithQueryClient(
+      <SupplyCostCell
+        channel={{ ...baseChannel, supply_cost_multiplier: null }}
+      />
+    )
+    const input = screen.getByRole('textbox', {
+      name: 'Supply cost multiplier',
+    })
     expect(input).toHaveValue('')
+    input.focus()
+    fireEvent.blur(input)
+    expect(input).toBeInvalid()
+    expect(updateChannelMock).not.toHaveBeenCalled()
     fireEvent.change(input, { target: { value: '-0.7x' } })
     fireEvent.blur(input)
     expect(input).toBeInvalid()
@@ -297,7 +311,9 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     permissionsState.canWrite = true
     updateChannelMock.mockRejectedValueOnce(new Error('Offline'))
     renderWithQueryClient(<SupplyCostCell channel={baseChannel} />)
-    const input = screen.getByRole('textbox', { name: 'Supply cost' })
+    const input = screen.getByRole('textbox', {
+      name: 'Supply cost multiplier',
+    })
     fireEvent.change(input, { target: { value: '0.5' } })
     fireEvent.blur(input)
     await waitFor(() => expect(input).toBeEnabled())
@@ -332,5 +348,83 @@ describe('channels-columns permission gating (S10-P1-01)', () => {
     )
     expect(screen.getAllByText('••••')).toHaveLength(2)
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+})
+
+const legacyChannel: Channel = {
+  ...baseChannel,
+  id: 102,
+  channel_source: '',
+  supply_cost_multiplier: null,
+}
+
+function SelectedTagChildren() {
+  const table = useReactTable<Channel>({
+    columns: [],
+    data: aggregateChannelsByTag([baseChannel, legacyChannel]),
+    getRowId: getChannelTableRowId,
+    getSubRows: (row) => (isTagAggregateRow(row) ? row.children : undefined),
+    getCoreRowModel: getCoreRowModel(),
+    initialState: {
+      rowSelection: { 'channel:101': true, 'channel:102': true },
+    },
+  })
+  return <DataTableBulkActions table={table} />
+}
+
+describe('missing channel sources', () => {
+  test('opens the existing editor before entering the cost of a legacy channel', () => {
+    permissionsState.canWrite = true
+    renderWithQueryClient(
+      <>
+        <ChannelSourceCell channel={legacyChannel} />
+        <SupplyCostCell channel={legacyChannel} />
+      </>
+    )
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Set channel source' }))
+    expect(setCurrentRowMock).toHaveBeenCalledWith(legacyChannel)
+    expect(setOpenMock).toHaveBeenCalledWith('update-channel')
+  })
+
+  test('blocks the bulk action without channel write permission', () => {
+    renderWithQueryClient(<SelectedTagChildren />)
+    const action = screen.getByRole('button', {
+      name: 'Fill missing channel sources',
+    })
+    expect(action).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(action)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  test('requires an explicit source and posts only missing child IDs and the chosen source', async () => {
+    permissionsState.canWrite = true
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true, data: 1 } })
+    renderWithQueryClient(<SelectedTagChildren />)
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fill missing channel sources' })
+    )
+    const confirm = await screen.findByRole('button', {
+      name: 'Set channel source',
+    })
+    expect(confirm).toBeDisabled()
+    fireEvent.click(screen.getByRole('radio', { name: 'Upstream relay' }))
+    expect(confirm).toBeEnabled()
+    fireEvent.click(confirm)
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/batch/source',
+        {
+          ids: [102],
+          channel_source: 'upstream_relay',
+        },
+        expect.any(Object)
+      )
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+    )
   })
 })

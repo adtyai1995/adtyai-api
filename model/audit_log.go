@@ -291,8 +291,11 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 // indexes on LOG_DB (including when LOG_SQL_DSN points to a separate database).
 // No TTL clause or usage-log cleanup integration is intentional.
 func MigrateAuditLogs() error {
-	if err := LOG_DB.AutoMigrate(&AuditLog{}); err != nil {
+	if err := migrateManagedModels(LOG_DB, &AuditLog{}); err != nil {
 		return err
+	}
+	if LOG_DB.Dialector.Name() == "postgres" {
+		return nil
 	}
 	return ensureAdtyHotPathIndexSpecs(LOG_DB, []adtyHotPathIndexSpec{
 		{table: "audit_logs", indexName: "idx_audit_category_time_id", columns: []string{"category", "created_at", "id"}},

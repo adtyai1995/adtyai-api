@@ -743,7 +743,7 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
 
     expect(updateOptionMutateAsyncMock).not.toHaveBeenCalled()
     expect(toastErrorMock).toHaveBeenCalledWith(
-      'Enter a valid https:// gateway address before enabling USDT payments'
+      'BEpusdt gateway URL must be a valid https:// URL without credentials, query, or fragment'
     )
   })
 

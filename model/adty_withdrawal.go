@@ -29,6 +29,7 @@ type AdtyWithdrawalItemEntry struct {
 	CommissionId          int64           `json:"commission_id"`
 	AmountUSD             decimal.Decimal `json:"amount_usd"`
 	PendingClawbackAmount decimal.Decimal `json:"pending_clawback_amount,omitempty"`
+	ProviderClawbackUSD   decimal.Decimal `json:"provider_clawback_usd,omitempty"`
 	ReleasedUSD           decimal.Decimal `json:"released_usd,omitempty"`
 	RefundUSD             decimal.Decimal `json:"refund_usd,omitempty"`
 	Status                string          `json:"status"`
@@ -97,6 +98,10 @@ type AdtyWithdrawal struct {
 	LegacyDecisionAt int64                                  `json:"legacy_decision_at,omitempty" gorm:"not null;default:0"`
 	CreatedAt        int64                                  `json:"created_at" gorm:"autoCreateTime;index"`
 	UpdatedAt        int64                                  `json:"updated_at" gorm:"autoUpdateTime"`
+
+	// PlatformSupplementUSD is what the platform adds so a final full clearance is paid in whole
+	// six-decimal USDT. AmountUSD stays the exact balance debited; zero on every ordinary order.
+	PlatformSupplementUSD decimal.Decimal `json:"platform_supplement_usd" gorm:"type:decimal(20,8);not null;default:0"`
 }
 
 func (AdtyWithdrawal) TableName() string { return "adty_withdrawals" }
@@ -284,6 +289,7 @@ func (w AdtyWithdrawal) ToReferralWithdrawalItems() []ReferralWithdrawalItem {
 			CommissionId:          int(it.CommissionId),
 			AllocatedAmount:       it.AmountUSD,
 			PendingClawbackAmount: it.PendingClawbackAmount,
+			ProviderClawbackUSD:   it.ProviderClawbackUSD,
 			Status:                it.Status,
 			CreatedAt:             it.CreatedAt,
 		})
@@ -412,6 +418,8 @@ func FromAdtySiteWithdrawal(w *AdtySiteWithdrawal) AdtyWithdrawal {
 		ReviewedAt:     w.ReviewedAt,
 		PaidAt:         w.PaidAt,
 		CreatedAt:      w.CreatedAt,
+
+		PlatformSupplementUSD: w.PlatformSupplementUSD,
 	}
 }
 
@@ -448,5 +456,7 @@ func (w AdtyWithdrawal) ToAdtySiteWithdrawal() AdtySiteWithdrawal {
 		ReviewedAt:     w.ReviewedAt,
 		PaidAt:         w.PaidAt,
 		CreatedAt:      w.CreatedAt,
+
+		PlatformSupplementUSD: w.PlatformSupplementUSD,
 	}
 }

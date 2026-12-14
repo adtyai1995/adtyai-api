@@ -162,7 +162,7 @@ function RuleConditionRow({
       </Select>
       {timeCond.mode === MATCH_RANGE ? (
         <BillingTimeRangeFields
-          normalizeNumberDrafts
+          useNumberDraftInput
           start={timeCond.rangeStart}
           end={timeCond.rangeEnd}
           onChange={(rangeStart, rangeEnd) =>
@@ -171,10 +171,9 @@ function RuleConditionRow({
         />
       ) : (
         <DraftNumberInput
+          inputMode='numeric'
           value={timeCond.value}
-          onValueChange={(value) =>
-            onChange({ ...timeCond, value: String(value) })
-          }
+          onDraftChange={(value) => onChange({ ...timeCond, value })}
           placeholder={t('Value')}
           className='w-24'
         />
@@ -262,7 +261,7 @@ function RuleConditionRow({
       </Button>
       {condition.source === SOURCE_TIME && condition.mode === MATCH_RANGE && (
         <p className='text-muted-foreground w-full text-xs'>
-          {t('Start ≤ end: within the day; start > end: across midnight')}
+          {t('The start and end must differ. A later start crosses midnight.')}
         </p>
       )}
     </div>
@@ -357,12 +356,8 @@ export function RuleGroupCard({
       <div className='flex items-center gap-2'>
         <Label className='text-xs'>{t('Multiplier')}</Label>
         <DraftNumberInput
-          min={0}
-          step={0.000001}
           value={group.multiplier}
-          onValueChange={(value) =>
-            onChange({ ...group, multiplier: String(value) })
-          }
+          onDraftChange={(multiplier) => onChange({ ...group, multiplier })}
           className='w-32'
           placeholder='1.0'
         />

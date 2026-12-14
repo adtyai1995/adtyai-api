@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 type adtySuccessOrderRow struct {
@@ -26,9 +27,9 @@ type adtySuccessOrderRow struct {
 	HasExt                bool
 }
 
-func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
+func detectUnbookedSuccessfulOrders(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
 	const batchSize = 500
-	hasGiftTable, err := model.AdtyTableExists(model.DB, &model.AdtyGiftFulfillment{})
+	hasGiftTable, err := model.AdtyTableExists(db, &model.AdtyGiftFulfillment{})
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 	lastID := 0
 	for {
 		var rows []adtySuccessOrderRow
-		err := model.DB.Table("payment_orders AS a").
+		err := db.Table("payment_orders AS a").
 			Select(`a.id AS id, a.trade_no AS trade_no, a.user_id AS user_id, a.status AS status,
 				a.site_id AS site_id,
 				COALESCE(a.business, '') AS business,
@@ -91,7 +92,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 				RefId   string
 				Total   decimal.Decimal
 			}
-			if err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+			if err := db.Model(&model.AdtySiteWalletLedger{}).
 				Select("ref_type, ref_id, COALESCE(SUM(delta), 0) AS total").
 				Where("site_id = ? AND wallet_kind = ? AND ref_type IN ? AND ref_id IN ? AND delta > 0",
 					siteID, model.AdtySiteWalletMargin, []string{"topup", "voucher"}, marginRefs).
@@ -111,7 +112,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 				RefId  string
 				Total  int64
 			}
-			if err := model.DB.Model(&model.AdtyBalanceLedger{}).
+			if err := db.Model(&model.AdtyBalanceLedger{}).
 				Select("owner_id AS team_id, ref_id, COALESCE(SUM(delta_quota), 0) AS total").
 				Where("owner_type = ? AND ref_id IN ? AND delta_quota > 0", model.AdtyBalanceOwnerTeam, teamRefs).
 				Group("owner_id, ref_id").
@@ -126,7 +127,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 		giftBonusByTrade := make(map[string]int64, len(giftRefs))
 		if len(giftRefs) > 0 {
 			var fulfills []model.AdtyGiftFulfillment
-			if err := model.DB.Select("trade_no, bonus_quota").Where("trade_no IN ?", giftRefs).Find(&fulfills).Error; err != nil {
+			if err := db.Select("trade_no, bonus_quota").Where("trade_no IN ?", giftRefs).Find(&fulfills).Error; err != nil {
 				return nil, err
 			}
 			for _, f := range fulfills {
@@ -143,7 +144,7 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 				RefId  string
 				Total  int64
 			}
-			if err := model.DB.Model(&model.AdtyBalanceLedger{}).
+			if err := db.Model(&model.AdtyBalanceLedger{}).
 				Select("user_id, ref_id, COALESCE(SUM(delta_quota), 0) AS total").
 				Where("ref_id IN ? AND delta_quota > 0 AND ((type = ? AND ref_type = ?) OR (type = ? AND ref_type = ?) OR (type = ? AND ref_type = ?))",
 					balanceRefs,
@@ -271,13 +272,13 @@ func detectUnbookedSuccessfulOrders(siteID int) ([]adtyFundAnomalyItem, error) {
 	return items, nil
 }
 
-func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error) {
+func detectInsufficientGiftGuarantees(db *gorm.DB, siteID int) ([]adtyFundAnomalyItem, error) {
 	const batchSize = 1000
 	var items []adtyFundAnomalyItem
 	var lastID int64
 	for {
 		var orders []model.PaymentOrder
-		if err := model.DB.Omit("payment_events").
+		if err := db.Omit("payment_events").
 			Where("site_id = ? AND bonus_usd > 0 AND id > ?", siteID, lastID).
 			Order("id ASC").
 			Limit(batchSize).
@@ -292,11 +293,11 @@ func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error)
 		for _, ext := range orders {
 			tradeNos = append(tradeNos, ext.TradeNo)
 		}
-		holdByTrade, ledgerCountByTrade, err := loadGiftHoldByTrade(siteID, tradeNos)
+		holdByTrade, ledgerCountByTrade, err := loadGiftHoldByTrade(db, siteID, tradeNos)
 		if err != nil {
 			return nil, err
 		}
-		bonusBatchByTrade, err := loadGiftBatchRemainingByTrade(siteID, tradeNos)
+		bonusBatchByTrade, err := loadGiftBatchRemainingByTrade(db, siteID, tradeNos)
 		if err != nil {
 			return nil, err
 		}
@@ -327,7 +328,7 @@ func detectInsufficientGiftGuarantees(siteID int) ([]adtyFundAnomalyItem, error)
 				continue
 			}
 			batchInfo, hasBatch := bonusBatchByTrade[ext.TradeNo]
-			required, err := currentRequiredGiftGuaranteeUSD(&ext, status, batchInfo, hasBatch)
+			required, err := currentRequiredGiftGuaranteeUSD(db, &ext, status, batchInfo, hasBatch)
 			if err != nil {
 				return nil, err
 			}
@@ -372,12 +373,12 @@ type giftBatchRemainingInfo struct {
 	Original  int64
 }
 
-func loadGiftBatchRemainingByTrade(siteID int, tradeNos []string) (map[string]giftBatchRemainingInfo, error) {
+func loadGiftBatchRemainingByTrade(db *gorm.DB, siteID int, tradeNos []string) (map[string]giftBatchRemainingInfo, error) {
 	out := map[string]giftBatchRemainingInfo{}
 	if len(tradeNos) == 0 {
 		return out, nil
 	}
-	hasFundBatchTable, err := model.AdtyTableExists(model.DB, &model.AdtyFundBatch{})
+	hasFundBatchTable, err := model.AdtyTableExists(db, &model.AdtyFundBatch{})
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +393,7 @@ func loadGiftBatchRemainingByTrade(siteID int, tradeNos []string) (map[string]gi
 	for start := 0; start < len(tradeNos); start += chunkSize {
 		end := min(start+chunkSize, len(tradeNos))
 		var batches []model.AdtyFundBatch
-		if err := model.DB.Where("source IN ? AND (site_id = ? OR site_id = 0 OR site_id IS NULL) AND kind IN ?", tradeNos[start:end], siteID, kinds).
+		if err := db.Where("source IN ? AND (site_id = ? OR site_id = 0 OR site_id IS NULL) AND kind IN ?", tradeNos[start:end], siteID, kinds).
 			Find(&batches).Error; err != nil {
 			return nil, err
 		}
@@ -410,11 +411,14 @@ func loadGiftBatchRemainingByTrade(siteID int, tradeNos []string) (map[string]gi
 // gift guarantee liability for ext (ISS-R1-0076 / G.9.4 / A.8 / A.12).
 // Already consumed or legitimately reclaimed gift quota no longer requires a
 // frozen guarantee; a fully refunded order with zero remaining gift requires 0.
-func currentRequiredGiftGuaranteeUSD(ext *model.PaymentOrder, status string, batchInfo giftBatchRemainingInfo, hasBatch bool) (decimal.Decimal, error) {
+func currentRequiredGiftGuaranteeUSD(db *gorm.DB, ext *model.PaymentOrder, status string, batchInfo giftBatchRemainingInfo, hasBatch bool) (decimal.Decimal, error) {
 	if ext == nil {
 		return decimal.Zero, nil
 	}
-	siteBonus := adtyBonusUSDForSite(ext)
+	siteBonus, totalBonusQuota, err := effectiveSiteGiftBasisTx(db, ext)
+	if err != nil {
+		return decimal.Zero, err
+	}
 	if !siteBonus.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -424,10 +428,6 @@ func currentRequiredGiftGuaranteeUSD(ext *model.PaymentOrder, status string, bat
 	switch ext.GiftFulfillmentStatus {
 	case model.AdtyGiftFulfillmentPending, model.AdtyGiftFulfillmentPendingReview, model.AdtyGiftFulfillmentCanceled:
 		return decimal.Zero, nil
-	}
-	totalBonusQuota, err := siteGiftBonusQuota(ext)
-	if err != nil {
-		return decimal.Zero, err
 	}
 	if totalBonusQuota <= 0 {
 		return decimal.Zero, nil
@@ -446,12 +446,12 @@ func currentRequiredGiftGuaranteeUSD(ext *model.PaymentOrder, status string, bat
 		return adtyProportionalGiftUSD(siteBonus, rem, totalBonusQuota), nil
 	}
 	reclaimedQuota := ext.RefundBonusQuota
-	hasRefundTable, err := model.AdtyTableExists(model.DB, &model.AdtyManualRefund{})
+	hasRefundTable, err := model.AdtyTableExists(db, &model.AdtyManualRefund{})
 	if err != nil {
 		return decimal.Zero, err
 	}
 	if hasRefundTable {
-		hasRows, _, cumReclaimed, err := adtyCompletedManualRefundBonusStatsTx(model.DB, ext)
+		hasRows, _, cumReclaimed, err := adtyCompletedManualRefundBonusStatsTx(db, ext)
 		if err != nil {
 			return decimal.Zero, err
 		}
@@ -469,13 +469,13 @@ func currentRequiredGiftGuaranteeUSD(ext *model.PaymentOrder, status string, bat
 	}
 	required := adtyProportionalGiftUSD(siteBonus, remainingBonusQuota, totalBonusQuota)
 	var spent decimal.Decimal
-	if err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+	if err := db.Model(&model.AdtySiteWalletLedger{}).
 		Where("site_id = ? AND ref_type = ? AND ref_id = ? AND type = ?", ext.SiteId, "topup", ext.TradeNo, "gift_spend").
 		Select("COALESCE(SUM(-delta), 0)").Scan(&spent).Error; err != nil {
 		return decimal.Zero, err
 	}
 	var adjustReleased decimal.Decimal
-	if err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+	if err := db.Model(&model.AdtySiteWalletLedger{}).
 		Where("site_id = ? AND ref_type = ? AND ref_id = ? AND type = ? AND idempotency_key LIKE ?", ext.SiteId, "topup", ext.TradeNo, "gift_release", "%:adjust-release:%").
 		Select("COALESCE(SUM(-hold_delta), 0)").Scan(&adjustReleased).Error; err != nil {
 		return decimal.Zero, err
@@ -492,7 +492,7 @@ func giftGuaranteeShouldBeHeld(status string) bool {
 	}
 }
 
-func loadGiftHoldByTrade(siteID int, tradeNos []string) (map[string]decimal.Decimal, map[string]int64, error) {
+func loadGiftHoldByTrade(db *gorm.DB, siteID int, tradeNos []string) (map[string]decimal.Decimal, map[string]int64, error) {
 	holds := map[string]decimal.Decimal{}
 	counts := map[string]int64{}
 	if len(tradeNos) == 0 {
@@ -508,7 +508,7 @@ func loadGiftHoldByTrade(siteID int, tradeNos []string) (map[string]decimal.Deci
 	for start := 0; start < len(tradeNos); start += chunkSize {
 		end := min(start+chunkSize, len(tradeNos))
 		var rows []holdRow
-		err := model.DB.Model(&model.AdtySiteWalletLedger{}).
+		err := db.Model(&model.AdtySiteWalletLedger{}).
 			Select("ref_id, COALESCE(SUM(hold_delta), 0) AS held, COUNT(*) AS ledgers").
 			Where("site_id = ? AND ref_type = ? AND ref_id IN ? AND type IN ?", siteID, "topup", tradeNos[start:end], netTypes).
 			Group("ref_id").Scan(&rows).Error

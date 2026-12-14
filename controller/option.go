@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -251,10 +253,27 @@ func isRetiredOptionKey(k string) bool {
 		strings.HasPrefix(k, "adty_reseller_setting.trial_grant_")
 }
 
+// The version identifies the exact document read by the editor, including
+// changes made by group creation/deletion outside the option endpoint.
+func groupRatioVersion(raw string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+}
+
+func currentGroupRatioDocument() string {
+	if raw, ok := readCurrentOptionRow(model.DB, "GroupRatio"); ok {
+		return raw
+	}
+	return ratio_setting.GroupRatio2JSONString()
+}
+
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
+	ratio := currentGroupRatioDocument()
 	common.OptionMapRWMutex.RLock()
 	for k, v := range common.OptionMap {
+		if k == "GroupRatio" || k == "GroupRatioVersion" {
+			continue
+		}
 		if strings.HasPrefix(k, "model_deployment.") || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" || k == "TurnstileSecretConfigured" || k == "BEpusdtSecretConfigured" || isRetiredOptionKey(k) || model.IsInternalSystemOptionKey(k) {
 			continue
 		}
@@ -275,6 +294,8 @@ func GetOptions(c *gin.Context) {
 		Key: "BEpusdtSecretConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap[setting.BEpusdtOptionKeySecret]) != ""),
 	})
 	common.OptionMapRWMutex.RUnlock()
+	options = append(options, &model.Option{Key: "GroupRatio", Value: ratio},
+		&model.Option{Key: "GroupRatioVersion", Value: groupRatioVersion(ratio)})
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{
@@ -297,8 +318,9 @@ func GetOptions(c *gin.Context) {
 }
 
 type OptionUpdateRequest struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
+	Key             string `json:"key"`
+	Value           any    `json:"value"`
+	ExpectedVersion string `json:"expected_version"`
 }
 
 func UpdateOption(c *gin.Context) {
@@ -405,6 +427,9 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Option value exceeds maximum allowed size"))
 		return
 	}
+	if option.Key == "TurnstileSiteKey" || option.Key == "SMTPPort" {
+		option.Value = strings.TrimSpace(option.Value.(string))
+	}
 	if option.Key == "TaskPublicAddress" && option.Value.(string) != "" {
 		if err := service.ValidateTaskPublicAddressURL(option.Value.(string)); err != nil {
 			common.ApiError(c, err)
@@ -413,6 +438,12 @@ func UpdateOption(c *gin.Context) {
 	}
 	// 二开：分组类配置里的 ID 必须在分组表里，GroupRatio 不能漏掉还在的分组（任务 2.2）
 	if err := service.ValidateAdtyGroupOption(option.Key, option.Value.(string)); err != nil {
+		// A group created or deleted during editing also invalidates the draft.
+		// Successful writes still compare versions under the SQL row lock.
+		if option.Key == "GroupRatio" && option.ExpectedVersion != groupRatioVersion(currentGroupRatioDocument()) {
+			common.ApiErrorStatus(c, http.StatusConflict, service.ErrAdtySitePricingConflict)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -426,6 +457,10 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	case "GroupRatio":
+		if option.ExpectedVersion == "" {
+			common.ApiErrorStatus(c, http.StatusConflict, service.ErrAdtySitePricingConflict)
+			return
+		}
 		err = ratio_setting.CheckGroupRatio(option.Value.(string))
 		if err != nil {
 			common.ApiError(c, err)
@@ -780,13 +815,20 @@ func UpdateOption(c *gin.Context) {
 				}
 			}
 		}
-		err = model.UpdateOptionWithAudit(option.Key, valueStr, auditEvent, func(beforeRaw string) model.AuditLog {
+		err = model.UpdateOptionWithAudit(option.Key, valueStr, auditEvent, func(beforeRaw string) (model.AuditLog, error) {
+			if option.Key == "GroupRatio" && option.ExpectedVersion != groupRatioVersion(beforeRaw) {
+				return model.AuditLog{}, service.ErrAdtySitePricingConflict
+			}
 			auditBefore := formatOptionAuditValue(option.Key, beforeRaw)
 			auditAfter := formatOptionAuditValue(option.Key, valueStr)
 			auditParams := buildOptionAuditParams(option.Key, beforeRaw, valueStr)
 			auditEvent = prepareManageAuditChange(c, c.GetInt("id"), "option.update", auditParams, auditBefore, auditAfter, "", "")
-			return auditEvent
+			return auditEvent, nil
 		})
+	}
+	if errors.Is(err, service.ErrAdtySitePricingConflict) {
+		common.ApiErrorStatus(c, http.StatusConflict, err)
+		return
 	}
 	if err != nil {
 		common.ApiError(c, err)
@@ -804,8 +846,9 @@ func UpdateOption(c *gin.Context) {
 		InvalidateUptimeStatusCache()
 	}
 	deliverCommittedAudits(c, []model.AuditLog{auditEvent})
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
+	response := gin.H{"success": true, "message": ""}
+	if option.Key == "GroupRatio" {
+		response["version"] = groupRatioVersion(valueStr)
+	}
+	c.JSON(http.StatusOK, response)
 }

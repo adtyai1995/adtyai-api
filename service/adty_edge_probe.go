@@ -755,7 +755,7 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 			certNames[i] = "*." + root
 		}
 		var certRows []model.AdtyEdgeCert
-		if err := model.DB.Where("cert_name IN ?", certNames).Find(&certRows).Error; err != nil {
+		if err := model.DB.Where("cert_name IN ? AND environment = ?", certNames, adtyEdgeACMEEnvironment(cfg)).Find(&certRows).Error; err != nil {
 			return nil, err
 		}
 		rowsByName := make(map[string]*model.AdtyEdgeCert, len(certRows))
@@ -797,10 +797,11 @@ func GetAdtyEdgeStatus() (*AdtyEdgeStatusSummary, error) {
 		Total          int
 	}
 	if err := model.DB.Model(&model.AdtySiteDomain{}).
-		Select("edge_cert_status, COUNT(*) AS total").
-		Where("managed_by <> ? AND role = ? AND status = ? AND desired_state IN ?",
+		Joins("LEFT JOIN adty_edge_certs AS cert ON cert.domain_id = adty_site_domains.id AND cert.cert_name = adty_site_domains.hostname AND cert.environment = ? AND cert.kind = ? AND adty_site_domains.edge_acme_alias <> '' AND LOWER(cert.alias_fqdn) LIKE LOWER(TRIM(adty_site_domains.edge_acme_alias)) || '.%'", adtyEdgeACMEEnvironment(cfg), model.AdtyEdgeCertKindCustom).
+		Select("COALESCE(cert.status, '') AS edge_cert_status, COUNT(*) AS total").
+		Where("adty_site_domains.managed_by <> ? AND adty_site_domains.role = ? AND adty_site_domains.status = ? AND adty_site_domains.desired_state IN ?",
 			"platform", model.AdtySiteDomainRoleSite, model.AdtySiteDomainActive, []string{"", "serve", "redirect_only"}).
-		Group("edge_cert_status").Scan(&customStatusRows).Error; err != nil {
+		Group("cert.status").Scan(&customStatusRows).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range customStatusRows {

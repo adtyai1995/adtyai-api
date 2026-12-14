@@ -30,11 +30,13 @@ export type SystemOptionsResponse = {
 export type UpdateOptionRequest = {
   key: string
   value: string | boolean | number
+  expected_version?: string
 }
 
 export type UpdateOptionResponse = {
   success: boolean
   message: string
+  version?: string
 }
 
 export type SystemTaskStatus =
@@ -255,15 +257,6 @@ export type OperationsSettings = {
 }
 
 export type SecuritySettings = {
-  'adty_limit_setting.enabled': boolean
-  'adty_limit_setting.default_rpm': number
-  'adty_limit_setting.default_tpm': number
-  'adty_limit_setting.default_concurrency': number
-  ModelRequestRateLimitEnabled: boolean
-  ModelRequestRateLimitCount: number
-  ModelRequestRateLimitSuccessCount: number
-  ModelRequestRateLimitDurationMinutes: number
-  ModelRequestRateLimitGroup: string
   'fetch_setting.enable_ssrf_protection': boolean
   'fetch_setting.allow_private_ip': boolean
   'fetch_setting.domain_filter_mode': boolean

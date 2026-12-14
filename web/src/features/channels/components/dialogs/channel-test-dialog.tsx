@@ -237,6 +237,8 @@ function ChannelTestDialogContent({
     setIsDeletingFailed(true)
     try {
       const response = await updateChannel(currentRow.id, {
+        channel_source: currentRow.channel_source,
+        supply_cost_multiplier: currentRow.supply_cost_multiplier,
         models: remaining.join(','),
       })
       if (response.success) {
@@ -270,6 +272,8 @@ function ChannelTestDialogContent({
     }
   }, [
     currentRow.id,
+    currentRow.channel_source,
+    currentRow.supply_cost_multiplier,
     models,
     refreshChannelLists,
     setTestResults,

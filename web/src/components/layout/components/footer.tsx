@@ -24,6 +24,7 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { ADTY_BRAND_NAME } from '@/lib/adty-brand'
 import { DEFAULT_LOGO } from '@/lib/constants'
+import { formatShanghai } from '@/lib/dayjs'
 import { subsiteDocument } from '@/lib/subsite-document'
 import { cn } from '@/lib/utils'
 
@@ -173,7 +174,7 @@ export function Footer(props: FooterProps) {
     systemLogo || (subsiteDocument() ? '' : props.logo || '/logo.png')
   const displayName = systemName || props.name || ADTY_BRAND_NAME
   const isDemoSiteMode = Boolean(demoSiteEnabled)
-  const currentYear = new Date().getFullYear()
+  const currentYear = formatShanghai(Date.now(), 'YYYY')
   const displayColumns = props.columns ?? []
 
   return (

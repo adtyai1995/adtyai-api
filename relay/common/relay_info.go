@@ -22,9 +22,7 @@ import (
 )
 
 type ThinkingContentInfo struct {
-	IsFirstThinkingContent  bool
-	SendLastThinkingContent bool
-	HasSentThinkingContent  bool
+	ThinkingOpenByChoice map[int]bool
 }
 
 const (
@@ -323,11 +321,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.UseRuntimeHeadersOverride = false
 	info.ParamOverrideAudit = nil
 	info.responsesToolState = nil
-	info.ThinkingContentInfo = ThinkingContentInfo{
-		IsFirstThinkingContent:  true,
-		SendLastThinkingContent: false,
-		HasSentThinkingContent:  false,
-	}
+	info.ThinkingContentInfo = ThinkingContentInfo{}
 	if info.RelayFormat == types.RelayFormatClaude {
 		info.ClaudeConvertInfo = &ClaudeConvertInfo{
 			LastMessagesType: LastMessageTypeNone,
@@ -453,7 +447,7 @@ func (info *RelayInfo) ToString() string {
 	// Time info
 	latencyMs := info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
 	fmt.Fprintf(b, "Timing{ Start: %s, FirstResponse: %s, LatencyMs: %d }, ",
-		info.StartTime.Format(time.RFC3339Nano), info.FirstResponseTime.Format(time.RFC3339Nano), latencyMs)
+		info.StartTime.In(common.BusinessLocation).Format(time.RFC3339Nano), info.FirstResponseTime.In(common.BusinessLocation).Format(time.RFC3339Nano), latencyMs)
 
 	// Audio / realtime
 	if info.InputAudioFormat != "" || info.OutputAudioFormat != "" || len(info.RealtimeTools) > 0 || info.AudioUsage {

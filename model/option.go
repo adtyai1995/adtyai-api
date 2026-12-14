@@ -34,24 +34,14 @@ func isQuotaDisplayOption(key string) bool {
 }
 
 func expandQuotaDisplayOptions(values map[string]string) map[string]string {
-	if legacy, ok := values["DisplayInCurrencyEnabled"]; ok {
-		if _, explicit := values["general_setting.quota_display_type"]; !explicit {
-			displayType := operation_setting.GetQuotaDisplayType()
-			if legacy != "true" {
-				displayType = operation_setting.QuotaDisplayTypeTokens
-			} else if displayType == "" || displayType == operation_setting.QuotaDisplayTypeTokens {
-				displayType = operation_setting.QuotaDisplayTypeUSD
-			}
-			values = maps.Clone(values)
-			values["general_setting.quota_display_type"] = displayType
-		}
-	}
-	if displayType, ok := values["general_setting.quota_display_type"]; ok {
-		// Persist the legacy flag in the same transaction. Otherwise a stale false
-		// row can override the display type during reload, depending on row order.
-		// The explicit display type takes precedence over a conflicting legacy flag.
+	_, legacy := values["DisplayInCurrencyEnabled"]
+	_, modern := values["general_setting.quota_display_type"]
+	if legacy || modern {
+		// Keep both compatibility rows atomic while normalizing old clients to
+		// the approved USD display policy. Payment exchange rates stay separate.
 		values = maps.Clone(values)
-		values["DisplayInCurrencyEnabled"] = strconv.FormatBool(displayType != operation_setting.QuotaDisplayTypeTokens)
+		values["general_setting.quota_display_type"] = operation_setting.QuotaDisplayTypeUSD
+		values["DisplayInCurrencyEnabled"] = "true"
 	}
 	return values
 }
@@ -126,16 +116,14 @@ func IsAllowedWritableOptionKey(key string) bool {
 	if key == "" || len(key) > 128 || strings.TrimSpace(key) != key {
 		return false
 	}
-	if IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) {
+	if IsInternalSystemOptionKey(key) || IsRetiredTelegramOAuthOptionKey(key) || IsRetiredAdtyGroupOptionKey(key) {
 		return false
 	}
 	if key == operation_setting.ToolPriceOptionKey ||
 		key == operation_setting.ChannelTestConcurrencyOptionKey ||
 		key == operation_setting.LogMaxRangeDaysOptionKey ||
 		key == AdtyGroupModelAllowOption ||
-		key == "theme.frontend" ||
-		key == "GroupGroupRatio" ||
-		key == "TopupGroupRatio" {
+		key == "theme.frontend" {
 		return true
 	}
 	knownBaseOptionKeysMu.RLock()
@@ -342,8 +330,8 @@ func loadOptionsFromDatabase() {
 		// 这次整批都读得出来，之前「哪条被清空」的记录就该消失。
 		recordAdtyClearedOptionSecrets(nil)
 	}
-	// Apply the legacy switch first: older databases can contain conflicting
-	// rows, and an explicitly stored display type must win without reload writes.
+	// Apply both compatibility rows in stable order; both normalize to USD
+	// without changing the stored legacy facts during reload.
 	slices.SortStableFunc(options, func(a, b *Option) int {
 		if a.Key == b.Key {
 			return 0
@@ -463,6 +451,9 @@ func rejectChangedQuotaPerUnit(value string) error {
 }
 
 func validateOptionValue(key string, value string) error {
+	if IsRetiredAdtyGroupOptionKey(key) {
+		return common.NewMessage("Invalid parameters")
+	}
 	if IsRetiredTelegramOAuthOptionKey(key) {
 		return common.NewMessage("Telegram sign-in has been retired; Telegram is a notification channel only")
 	}
@@ -506,6 +497,11 @@ func validateOptionValue(key string, value string) error {
 		return operation_setting.ValidateLogMaxRangeDays(value)
 	}
 	switch key {
+	case "SMTPPort":
+		port, err := strconv.Atoi(value)
+		if err != nil || port < 1 || port > 65535 {
+			return common.NewMessage("{{key}} must be an integer between {{min}} and {{max}}", map[string]any{"key": key, "min": 1, "max": 65535})
+		}
 	case "QuotaPerUnit":
 		return rejectChangedQuotaPerUnit(value)
 	case "Price", "USDExchangeRate":
@@ -515,22 +511,8 @@ func validateOptionValue(key string, value string) error {
 		if err != nil || n < 0 {
 			return common.NewMessage("{{key}} must be a non-negative integer", map[string]any{"key": key})
 		}
-	case "TopupGroupRatio":
-		parsed := map[string]float64{}
-		if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
-			return common.NewMessage("{{key}} must be a JSON object", map[string]any{"key": key})
-		}
-		for _, ratio := range parsed {
-			if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio <= 0 {
-				return common.NewMessage("{{key}} must be a positive number", map[string]any{"key": key})
-			}
-		}
 	case "GroupRatio":
 		if err := ratio_setting.CheckGroupRatio(value); err != nil {
-			return common.NewMessage("{{key}} must be a JSON object", map[string]any{"key": key})
-		}
-	case "GroupGroupRatio":
-		if err := ratio_setting.CheckGroupGroupRatio(value); err != nil {
 			return common.NewMessage("{{key}} must be a JSON object", map[string]any{"key": key})
 		}
 	case "UserUsableGroups":
@@ -593,7 +575,7 @@ func preLockOptionKeysTx(tx *gorm.DB, keys []string) error {
 
 // UpdateOptionWithAudit freezes the optional SQL snapshot inside the writer's
 // transaction. Policy, pricing and group writers retain their existing locks.
-func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(string) AuditLog) error {
+func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(string) (AuditLog, error)) error {
 	freeze := func(tx *gorm.DB) error {
 		if len(snapshot) > 0 {
 			seed := Option{Key: key}
@@ -604,7 +586,10 @@ func UpdateOptionWithAudit(key, value string, event AuditLog, snapshot ...func(s
 			if err != nil {
 				return err
 			}
-			event = snapshot[0](before)
+			event, err = snapshot[0](before)
+			if err != nil {
+				return err
+			}
 		}
 		return AppendAuditIntentTx(tx, event)
 	}
@@ -954,6 +939,12 @@ func ParseEmailDomainWhitelist(value string) []string {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == "general_setting.quota_display_type" {
+		value = operation_setting.QuotaDisplayTypeUSD
+	}
+	if key == "DisplayInCurrencyEnabled" {
+		value = "true"
+	}
 	if key == "adty_reseller_setting.unknown_host_mode" {
 		value = "reject"
 	}
@@ -966,7 +957,7 @@ func updateOptionMap(key string, value string) (err error) {
 	if key == "adty_legal_setting.site_customer_terms_version" {
 		value = "0"
 	}
-	if key == retiredThemeOptionKey || key == "LegacyAccessTokenRetireAt" {
+	if key == retiredThemeOptionKey || key == "LegacyAccessTokenRetireAt" || IsRetiredAdtyGroupOptionKey(key) {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)
 		common.OptionMapRWMutex.Unlock()
@@ -1033,18 +1024,10 @@ func updateOptionMap(key string, value string) (err error) {
 		case "LogConsumeEnabled":
 			common.LogConsumeEnabled = boolValue
 		case "DisplayInCurrencyEnabled":
-			// 兼容旧字段：同步到新配置 general_setting.quota_display_type（运行时生效）
-			// false -> TOKENS；true 仅在当前未配置或为 TOKENS 时设为 USD，避免覆盖已有的 CNY/CUSTOM
-			// 注意：此处已持有 OptionMapRWMutex 写锁，直接读 cfg 避免调用 GetQuotaDisplayType 自锁。
-			common.DisplayInCurrencyEnabled = boolValue
+			common.DisplayInCurrencyEnabled = true
+			common.OptionMap["general_setting.quota_display_type"] = operation_setting.QuotaDisplayTypeUSD
 			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
-				if !boolValue {
-					_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeTokens})
-				} else if gs, ok := cfg.(*operation_setting.GeneralSetting); ok && gs != nil {
-					if gs.QuotaDisplayType == "" || gs.QuotaDisplayType == operation_setting.QuotaDisplayTypeTokens {
-						_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeUSD})
-					}
-				}
+				_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeUSD})
 			}
 		case "DisplayTokenStatEnabled":
 			common.DisplayTokenStatEnabled = boolValue
@@ -1138,8 +1121,6 @@ func updateOptionMap(key string, value string) (err error) {
 			return common.NewMessage("{{key}} must be a non-negative integer", map[string]any{"key": key})
 		}
 		operation_setting.SetMinTopUp(n)
-	case "TopupGroupRatio":
-		err = common.UpdateTopupGroupRatioByJSONString(value)
 	case "Footer":
 		common.Footer = value
 	case "SystemName":
@@ -1166,8 +1147,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.DataExportDefaultTime = value
 	case "GroupRatio":
 		err = ratio_setting.UpdateGroupRatioByJSONString(value)
-	case "GroupGroupRatio":
-		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	//case "ChatLink":

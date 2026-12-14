@@ -51,6 +51,7 @@ import { ModelsChartPreferences } from './components/models/models-chart-prefere
 import { ModelsFilter } from './components/models/models-filter-dialog'
 import { OverviewDashboard } from './components/overview/overview-dashboard'
 import { DEFAULT_TIME_GRANULARITY } from './constants'
+import { useDashboardHour } from './hooks/use-dashboard-hour'
 import {
   buildDefaultDashboardFilters,
   getDefaultDays,
@@ -203,9 +204,9 @@ export function Dashboard() {
   const [dataLoading, setDataLoading] = useState(false)
   const [chartPreferences, setChartPreferences] =
     useState<DashboardChartPreferences>(() => getSavedChartPreferences())
-  const [modelFilters, setModelFilters] = useState<DashboardFilters>(() =>
-    buildDefaultDashboardFilters(getSavedChartPreferences())
-  )
+  const now = useDashboardHour()
+  const [appliedModelFilters, setAppliedModelFilters] =
+    useState<DashboardFilters | null>(null)
   const [userChartsFilters, setUserChartsFilters] = useState<UserChartsFilters>(
     () => {
       const granularity = getSavedGranularity()
@@ -221,9 +222,21 @@ export function Dashboard() {
     () => limitDashboardPreferences(chartPreferences, maxRangeDays),
     [chartPreferences, maxRangeDays]
   )
+  const boundedAppliedFilters = useMemo(
+    () =>
+      appliedModelFilters &&
+      limitDashboardFilters(appliedModelFilters, maxRangeDays),
+    [appliedModelFilters, maxRangeDays]
+  )
   const effectiveModelFilters = useMemo(
-    () => limitDashboardFilters(modelFilters, maxRangeDays),
-    [modelFilters, maxRangeDays]
+    () =>
+      boundedAppliedFilters ??
+      buildDefaultDashboardFilters(
+        effectiveChartPreferences,
+        maxRangeDays,
+        new Date(now)
+      ),
+    [boundedAppliedFilters, effectiveChartPreferences, maxRangeDays, now]
   )
   const currency = useSystemConfigStore((state) => state.config.currency)
   const palette = useChartPalette()
@@ -254,16 +267,14 @@ export function Dashboard() {
 
   const handleFilterChange = useCallback(
     (filters: DashboardFilters) => {
-      setModelFilters(limitDashboardFilters(filters, maxRangeDays))
+      setAppliedModelFilters(limitDashboardFilters(filters, maxRangeDays))
     },
     [maxRangeDays]
   )
 
   const handleResetFilters = useCallback(() => {
-    setModelFilters(
-      buildDefaultDashboardFilters(effectiveChartPreferences, maxRangeDays)
-    )
-  }, [effectiveChartPreferences, maxRangeDays])
+    setAppliedModelFilters(null)
+  }, [])
 
   const handleDataUpdate = useCallback(
     (data: QuotaDataItem[], loading: boolean) => {
@@ -277,7 +288,7 @@ export function Dashboard() {
     (preferences: DashboardChartPreferences) => {
       const bounded = limitDashboardPreferences(preferences, maxRangeDays)
       setChartPreferences(bounded)
-      setModelFilters(buildDefaultDashboardFilters(bounded, maxRangeDays))
+      setAppliedModelFilters(null)
       saveChartPreferences(bounded)
     },
     [maxRangeDays]

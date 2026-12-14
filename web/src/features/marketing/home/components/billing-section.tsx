@@ -36,7 +36,9 @@ export function BillingSection() {
     t(
       'An estimate is held first, then the request settles on real usage and the difference comes back.'
     ),
-    t('A failed, cancelled or interrupted request returns what was held.'),
+    t(
+      'Unused holds are returned. Billable usage still settles; cancelling a per-image stream bills the requested image count.'
+    ),
     t('Your usage log shows the model, tokens and cost of every request.'),
   ]
 

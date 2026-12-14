@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { isAxiosError } from 'axios'
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -42,7 +43,12 @@ import {
   saveOwnerSiteAuthConfig,
   siteOwnerKeys,
 } from '../api'
-import type { OwnerSite, SiteAuthConfig, SiteAuthConfigView } from '../types'
+import type {
+  OwnerSite,
+  SiteAuthConfig,
+  SiteAuthConfigUpdate,
+  SiteAuthConfigView,
+} from '../types'
 import { useOwnerVerification } from './owner-verification-context'
 
 const AUTH_CONFIG_ACTION: SiteOwnerAction = 'auth.config'
@@ -56,6 +62,14 @@ type AuthDraft = {
   email_alias_restriction_enabled: boolean
   email_domain_whitelist_text: string
 }
+
+const authBooleanFields = [
+  'register_enabled',
+  'password_register_enabled',
+  'email_verification_enabled',
+  'email_domain_restriction_enabled',
+  'email_alias_restriction_enabled',
+] as const
 
 function toDraft(cfg: SiteAuthConfig): AuthDraft {
   return {
@@ -81,13 +95,40 @@ function parseWhitelistText(text: string): string[] {
   return out
 }
 
-function serializeDraft(draft: AuthDraft): string {
-  return JSON.stringify({
-    ...draft,
-    email_domain_whitelist_text: parseWhitelistText(
-      draft.email_domain_whitelist_text
-    ).join('\n'),
-  })
+function toPatch(
+  draft: AuthDraft,
+  baseline: SiteAuthConfigView
+): SiteAuthConfigUpdate {
+  const patch: SiteAuthConfigUpdate = {
+    expected_revision: baseline.auth_config_revision,
+  }
+  for (const field of authBooleanFields) {
+    if (draft[field] !== baseline[field]) patch[field] = draft[field]
+  }
+  const whitelist = parseWhitelistText(draft.email_domain_whitelist_text)
+  const savedWhitelist = parseWhitelistText(
+    (baseline.email_domain_whitelist ?? []).join('\n')
+  )
+  if (JSON.stringify(whitelist) !== JSON.stringify(savedWhitelist)) {
+    patch.email_domain_whitelist = whitelist
+  }
+  return patch
+}
+
+function rebaseDraft(
+  draft: AuthDraft,
+  baseline: SiteAuthConfigView,
+  current: SiteAuthConfigView
+): AuthDraft {
+  const changes = toPatch(draft, baseline)
+  const next = toDraft(current)
+  for (const field of authBooleanFields) {
+    if (changes[field] !== undefined) next[field] = draft[field]
+  }
+  if (changes.email_domain_whitelist !== undefined) {
+    next.email_domain_whitelist_text = draft.email_domain_whitelist_text
+  }
+  return next
 }
 
 /** Per-subsite Basic Authentication controls in Site Owner Center. */
@@ -103,14 +144,16 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
   })
 
   const [draft, setDraft] = useState<AuthDraft | null>(null)
-  const [baseline, setBaseline] = useState<AuthDraft | null>(null)
+  const [baseline, setBaseline] = useState<SiteAuthConfigView | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [hasConflict, setHasConflict] = useState(false)
   const initializedRef = useRef(false)
 
-  const isDirty = useMemo(() => {
-    if (!draft || !baseline) return false
-    return serializeDraft(draft) !== serializeDraft(baseline)
+  const patch = useMemo(() => {
+    if (!draft || !baseline) return null
+    return toPatch(draft, baseline)
   }, [draft, baseline])
+  const isDirty = Boolean(patch && Object.keys(patch).length > 1)
 
   useDraftNavigation(isDirty)
 
@@ -120,7 +163,7 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
     if (!initializedRef.current || !isDirty) {
       initializedRef.current = true
       setDraft(next)
-      setBaseline(next)
+      setBaseline(configQuery.data)
     }
   }, [configQuery.data, isDirty])
 
@@ -130,8 +173,9 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
   }
 
   const save = useMutation({
+    retry: false,
     mutationFn: async (
-      payload: SiteAuthConfig
+      payload: SiteAuthConfigUpdate
     ): Promise<SiteAuthConfigView | null> => {
       const proof = await ownerVerification.verify(
         AUTH_CONFIG_ACTION,
@@ -147,11 +191,36 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
       void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       const next = toDraft(updated)
       setDraft(next)
-      setBaseline(next)
+      setBaseline(updated)
       setValidationError(null)
+      setHasConflict(false)
       toast.success(t('Saved successfully'))
     },
-    onError: (error) => handleServerError(error),
+    onError: (error) => {
+      if (
+        isAxiosError<{
+          success: boolean
+          code: string
+          data?: { current?: SiteAuthConfigView }
+        }>(error) &&
+        error.response?.status === 409 &&
+        error.response.data.success === false &&
+        error.response.data.code === 'AUTH_CONFIG_CONFLICT'
+      ) {
+        const current = error.response.data.data?.current
+        if (current && baseline) {
+          setDraft((local) =>
+            local ? rebaseDraft(local, baseline, current) : toDraft(current)
+          )
+          setBaseline(current)
+          setAuthQueryData(queryClient, authConfigQueryKey, current)
+          setValidationError(null)
+          setHasConflict(true)
+          return
+        }
+      }
+      handleServerError(error)
+    },
   })
 
   if (configQuery.isLoading || (!draft && !configQuery.isError)) {
@@ -173,7 +242,7 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
 
   const handleSave = (event: FormEvent) => {
     event.preventDefault()
-    if (!canSave) return
+    if (!canSave || !patch) return
 
     const whitelist = parseWhitelistText(draft.email_domain_whitelist_text)
     if (draft.email_verification_enabled && !mailConfigured) {
@@ -193,16 +262,7 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
       return
     }
 
-    save.mutate({
-      // Password login must remain enabled to prevent owner/customer lockout.
-      password_login_enabled: true,
-      register_enabled: draft.register_enabled,
-      password_register_enabled: draft.password_register_enabled,
-      email_verification_enabled: draft.email_verification_enabled,
-      email_domain_restriction_enabled: draft.email_domain_restriction_enabled,
-      email_alias_restriction_enabled: draft.email_alias_restriction_enabled,
-      email_domain_whitelist: whitelist,
-    })
+    save.mutate(patch)
   }
 
   return (
@@ -378,6 +438,14 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
             </p>
           </div>
 
+          {hasConflict && (
+            <Alert>
+              <AlertDescription>
+                {t('These settings have changed')}
+              </AlertDescription>
+            </Alert>
+          )}
+
           {validationError && (
             <Alert variant='destructive'>
               <AlertDescription>{validationError}</AlertDescription>
@@ -388,10 +456,11 @@ export function SiteAuthPanel(props: { site: OwnerSite }) {
             <Button
               type='button'
               variant='outline'
-              disabled={!isDirty || disabled}
+              disabled={(!isDirty && !hasConflict) || disabled}
               onClick={() => {
-                if (baseline) setDraft(baseline)
+                if (baseline) setDraft(toDraft(baseline))
                 setValidationError(null)
+                setHasConflict(false)
               }}
             >
               {t('Reset')}

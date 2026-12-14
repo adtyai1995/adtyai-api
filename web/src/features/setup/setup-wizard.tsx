@@ -70,6 +70,7 @@ const STEPS = [
 ]
 
 const DEFAULT_FORM_VALUES: SetupFormValues = {
+  setupToken: '',
   username: '',
   password: '',
   confirmPassword: '',
@@ -246,6 +247,16 @@ export function SetupWizard() {
         return false
       }
       return true
+    }
+
+    if (!form.getValues('setupToken')) {
+      form.setError('setupToken', {
+        type: 'manual',
+        message: t(
+          'Enter the installation token provided by the server administrator.'
+        ),
+      })
+      return false
     }
 
     if (!accountPasswordSchema.safeParse(password).success) {

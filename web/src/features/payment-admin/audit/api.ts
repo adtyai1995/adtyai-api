@@ -121,7 +121,7 @@ export type PaymentOrphanDismissalReason =
 
 export type PaymentOrphanReview = {
   id: number
-  status: PaymentOrphanReviewStatus
+  status: PaymentOrphanReviewStatus | 'reversal_reconciled'
   note: string
   proof: string
   dismissal_reason?: PaymentOrphanDismissalReason
@@ -181,14 +181,9 @@ export async function getRechargeAudit(
   return requireServerSuccess(res.data).data
 }
 
-export async function getRechargeAuditSummary(
-  filters: RechargeAuditFilters,
-  ownerMode = false
-) {
+export async function getRechargeAuditSummary(filters: RechargeAuditFilters) {
   const res = await api.get<ApiResponse<RechargeAuditSummary>>(
-    ownerMode
-      ? '/api/adty/site/orders/summary'
-      : '/api/user/admin/finance/recharge-audit/summary',
+    '/api/user/admin/finance/recharge-audit/summary',
     { params: auditParams(filters) }
   )
   return requireServerSuccess(res.data).data

@@ -42,9 +42,68 @@ func AdtyProjectUserLog(log *Log) {
 	log.ChannelName = ""
 	log.UpstreamRequestId = ""
 	if log.Type == LogTypeTopup {
+		log.Ip = ""
 		log.Content = adtyScrubCNYTopUpContent(log.Content)
 	}
-	log.Other = adtyProjectUserLogOther(log.Other, log.Type == LogTypeTopup)
+	adtyScrubUnvalidatedTaskLog(log)
+	log.Other = adtyProjectUserLogOther(log.Other, log.Type == LogTypeTopup, log.Type == LogTypeRefund)
+}
+
+// Old task logs contain unrestricted plugin facts in both structured content
+// and its plain-text fallback. Only the host's private validation marker allows
+// those facts to reach a customer; the persisted administrator record is kept.
+func adtyScrubUnvalidatedTaskLog(log *Log) {
+	var values map[string]json.RawMessage
+	_ = common.UnmarshalJsonStr(log.Other, &values)
+	var isTask bool
+	_ = common.Unmarshal(values["is_task"], &isTask)
+	var admin struct {
+		Validated bool `json:"usage_facts_validated"`
+	}
+	_ = common.Unmarshal(values[logOtherAdminInfoKey], &admin)
+	if isTask && admin.Validated {
+		return
+	}
+	_, hasFacts := values["usage_facts"]
+	delete(values, "usage_facts")
+	changed := hasFacts
+	if isTask || hasFacts || strings.HasPrefix(log.Content, "Action ") {
+		var parts []*common.Message
+		if raw, exists := values[logOtherContentPartsKey]; exists {
+			if common.Unmarshal(raw, &parts) == nil {
+				kept := make([]*common.Message, 0, len(parts))
+				texts := make([]string, 0, len(parts))
+				for _, part := range parts {
+					if part == nil || part.Key == "Billing parameters: {{params}}" {
+						continue
+					}
+					kept = append(kept, part)
+					texts = append(texts, part.Error())
+				}
+				if len(kept) != len(parts) {
+					values[logOtherContentPartsKey], _ = common.Marshal(kept)
+					log.Content = strings.Join(texts, ", ")
+					changed = true
+				}
+			} else {
+				delete(values, logOtherContentPartsKey)
+				changed = true
+			}
+		}
+		if before, _, found := strings.Cut(log.Content, ", Billing parameters: "); found {
+			log.Content = before
+		} else if strings.HasPrefix(log.Content, "Billing parameters: ") {
+			log.Content = ""
+		}
+	}
+	if changed {
+		encoded, err := common.Marshal(values)
+		if err != nil {
+			log.Other = "{}"
+			return
+		}
+		log.Other = string(encoded)
+	}
 }
 
 func adtyScrubCNYTopUpContent(content string) string {
@@ -91,7 +150,7 @@ func adtyScrubCNYContentParts(raw json.RawMessage) json.RawMessage {
 	return encoded
 }
 
-func adtyProjectUserLogOther(value string, scrubCNYTopUp bool) string {
+func adtyProjectUserLogOther(value string, scrubCNYTopUp, scrubTaskRefund bool) string {
 	if value == "" {
 		return ""
 	}
@@ -109,6 +168,26 @@ func adtyProjectUserLogOther(value string, scrubCNYTopUp bool) string {
 			raw = adtyKeepFields(raw, true, "name", "count")
 		case "stream_status":
 			raw = adtyKeepFields(raw, false, "status", "end_reason")
+		case "reason":
+			var isTask bool
+			_ = common.Unmarshal(values["is_task"], &isTask)
+			if isTask {
+				var reason string
+				if common.Unmarshal(raw, &reason) != nil {
+					continue
+				}
+				var admin struct {
+					Validated          bool `json:"task_failure_reason_validated"`
+					AddressesValidated bool `json:"task_failure_addresses_validated"`
+				}
+				_ = common.Unmarshal(values[logOtherAdminInfoKey], &admin)
+				if scrubTaskRefund && (!admin.Validated || !admin.AddressesValidated) {
+					// Old rows have no evidence that the original request key
+					// was removed. Keep the refund facts and omit that free text.
+					reason = "Task failed"
+				}
+				raw, _ = common.Marshal(PublicTaskFailureReason(reason))
+			}
 		case logOtherContentPartsKey:
 			if scrubCNYTopUp {
 				raw = adtyScrubCNYContentParts(raw)

@@ -13,7 +13,7 @@ By creating an account or sending API requests through `https://api.adtyai.com`,
 
 - **Lawful & compliant workloads**: Do not use the gateway for illegal activities, malware generation, unauthorized intrusion, harassment, fraud, or content prohibited by applicable law or upstream model provider policies.
 - **Account & credential integrity**: Keep your account credentials, 2FA recovery codes, Personal Access Tokens, and `sk-...` API keys confidential. Do not engage in credential harvesting, automated fake account creation, or referral manipulation.
-- **Fair network behavior**: Respect per-key quotas, concurrency rules, and upstream rate limits. Do not attempt to probe, overload, bypass authentication, or disrupt gateway infrastructure.
+- **Fair network behavior**: Respect per-key quotas and upstream provider limits. ADTY AI does not impose business RPM, TPM, or concurrency quotas. Do not attempt to probe, overload, bypass authentication, or disrupt gateway infrastructure.
 
 ::: warning Enforcement
 Accounts that violate the User Agreement or abuse billing, voucher, or referral mechanisms may have affected keys suspended or accounts restricted pending review.

@@ -10,7 +10,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/logger"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/gin-gonic/gin"
@@ -27,19 +26,15 @@ type submitEventStream struct {
 // readSubmitEvents owns only SSE framing and bounded JSON state. The plugin
 // interprets data, accumulates provider output and decides when it is
 // complete. On a native route each event also reaches the client as the
-// vendor sent it, before the plugin reads it. Once one has, the client holds
-// vendor output and the submission settles instead of failing. The upstream
-// finished the stream when the plugin reports completion or the upstream
-// closes it, and the last result settles as usual. A stream that stops any
-// other way (a read error, the idle timeout or the submission deadline, a
-// failed hook, invalid state or changes, a size limit) is reported stopped:
-// the plugin did not see the end of the vendor's work, so its usage cannot
-// lower the reserved charge, and the client's stream is cut off rather than
-// closed. A result that invalid changes left half applied is never published.
-func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Response, driverContext map[string]any, stream submitEventStream) (_ any, stopped bool, _ error) {
+// vendor sent it, before the plugin reads it. Only the plugin's explicit
+// completion confirms a result. EOF, heartbeat writes, partial output and
+// parser failures leave accepted work ambiguous, retaining its reservation
+// for review or the independent timeout sweep. Partial state is never
+// published as a completed task.
+func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Response, driverContext map[string]any, stream submitEventStream) (any, error) {
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || mediaType != "text/event-stream" {
-		return nil, false, fmt.Errorf("expected a text/event-stream submit response")
+		return nil, fmt.Errorf("expected a text/event-stream submit response")
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -190,24 +185,18 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 			readErr = valueErr
 		}
 	}
-	switch {
-	case readErr == nil && completed:
-		return result, false, nil
-	case !relayed:
-		if readErr == nil {
-			readErr = fmt.Errorf("task submit stream ended before the plugin reported completion")
-		}
-		return nil, false, readErr
-	case readErr == nil:
-		logger.LogDebug(stream.client, "task_plugin subsystem=adaptor event=relayed_stream_closed plugin=%q reason=eof_before_done", a.plugin.Meta.Key)
-		return result, false, nil
-	default:
-		logger.LogWarn(stream.client, common.LogText("task plugin %s settles a relayed submit stream that stopped early at the reserved quota: %s", a.plugin.Meta.Key, readErr.Error()))
+	if readErr == nil && completed {
+		return result, nil
+	}
+	if readErr == nil {
+		readErr = fmt.Errorf("task submit stream ended before the plugin reported completion")
+	}
+	if relayed {
 		// The client's stream is cut off rather than closed, so a downstream
 		// gateway relaying it keeps its reservation too.
 		_ = http.NewResponseController(stream.client.Writer).SetWriteDeadline(time.Now())
-		return result, true, nil
 	}
+	return nil, readErr
 }
 
 // relaySubmitEvent writes one upstream SSE event, as the vendor framed it, to

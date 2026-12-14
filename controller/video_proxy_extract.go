@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -39,6 +40,67 @@ func setTaskMediaResponseSecurityHeaders(header http.Header) {
 	header.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("X-Content-Type-Options", "nosniff")
+}
+
+// taskMediaBase64Content seeks in encoded quartets so Range output stays
+// streaming and does not allocate another full decoded copy of an artifact.
+type taskMediaBase64Content struct {
+	payload  []byte
+	encoding *base64.Encoding
+	size     int64
+	offset   int64
+	decoder  io.Reader
+}
+
+func (content *taskMediaBase64Content) Read(p []byte) (int, error) {
+	if content.offset >= content.size {
+		return 0, io.EOF
+	}
+	if content.decoder == nil {
+		encodedOffset := content.offset / 3 * 4
+		content.decoder = base64.NewDecoder(content.encoding, bytes.NewReader(content.payload[encodedOffset:]))
+		if _, err := io.CopyN(io.Discard, content.decoder, content.offset%3); err != nil {
+			return 0, err
+		}
+	}
+	n, err := content.decoder.Read(p)
+	content.offset += int64(n)
+	return n, err
+}
+
+func (content *taskMediaBase64Content) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		offset += content.offset
+	case io.SeekEnd:
+		offset += content.size
+	default:
+		return content.offset, fmt.Errorf("invalid artifact seek mode")
+	}
+	if offset < 0 || offset > content.size {
+		return content.offset, fmt.Errorf("invalid artifact seek offset")
+	}
+	content.offset, content.decoder = offset, nil
+	return offset, nil
+}
+
+func serveDecodedTaskMedia(c *gin.Context, payload []byte, encoding *base64.Encoding, mimeType string) error {
+	// Removing the permitted line breaks preserves direct quartet addressing.
+	if bytes.IndexByte(payload, '\r') >= 0 {
+		payload = bytes.ReplaceAll(payload, []byte("\r"), nil)
+	}
+	if bytes.IndexByte(payload, '\n') >= 0 {
+		payload = bytes.ReplaceAll(payload, []byte("\n"), nil)
+	}
+	size, err := io.Copy(io.Discard, base64.NewDecoder(encoding, bytes.NewReader(payload)))
+	if err != nil {
+		return fmt.Errorf("invalid base64 data: %w", err)
+	}
+	c.Writer.Header().Set("Content-Type", mimeType)
+	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
+	http.ServeContent(c.Writer, c.Request, "artifact", time.Time{}, &taskMediaBase64Content{payload: payload, encoding: encoding, size: size})
+	return nil
 }
 
 func writeTaskMediaProxyError(c *gin.Context, err error) {
@@ -98,20 +160,7 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	mimeType = sanitizeTaskMediaMimeType(mimeType)
 
 	encoding := selectBase64Encoding(common.StringToByteSlice(payload))
-	contentLength, err := io.Copy(io.Discard, base64.NewDecoder(encoding, strings.NewReader(payload)))
-	if err != nil {
-		return fmt.Errorf("invalid base64 data")
-	}
-
-	c.Writer.Header().Set("Content-Type", mimeType)
-	c.Writer.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
-	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
-	c.Writer.WriteHeader(http.StatusOK)
-	if c.Request.Method == http.MethodHead {
-		return nil
-	}
-	_, err = io.Copy(c.Writer, base64.NewDecoder(encoding, strings.NewReader(payload)))
-	return err
+	return serveDecodedTaskMedia(c, common.StringToByteSlice(payload), encoding, mimeType)
 }
 
 type taskMediaJSONPathSegment struct {
@@ -298,24 +347,12 @@ func writeJSONExtractedTaskMedia(c *gin.Context, body io.Reader, contentPath, ra
 		}
 	}
 	encoding := selectBase64Encoding(payload)
-	contentLength, decodeErr := io.Copy(io.Discard, base64.NewDecoder(encoding, bytes.NewReader(payload)))
-	if decodeErr != nil {
+	contentType := sanitizeTaskMediaMimeType(mimeCandidate)
+	if err := serveDecodedTaskMedia(c, payload, encoding, contentType); err != nil {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_upstream_error",
-			message: "Failed to decode artifact content", err: decodeErr,
+			message: "Failed to decode artifact content", err: err,
 		}
-	}
-	contentType := sanitizeTaskMediaMimeType(mimeCandidate)
-	c.Writer.Header().Set("Content-Type", contentType)
-	c.Writer.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
-	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
-	c.Status(http.StatusOK)
-	c.Writer.WriteHeaderNow()
-	if c.Request.Method == http.MethodHead {
-		return nil
-	}
-	if _, err := io.Copy(c.Writer, base64.NewDecoder(encoding, bytes.NewReader(payload))); err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Failed to write task media: %v", err))
 	}
 	return nil
 }

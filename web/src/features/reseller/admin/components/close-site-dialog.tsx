@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -37,6 +38,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { setSiteStatus, siteAdminKeys, type AdminSiteDomain } from '../api'
 import type { AdminSite } from '../types'
+
+const MIN_CLOSE_NOTICE_SECONDS = 7 * 24 * 60 * 60
 
 function parseShanghaiDateTimeLocal(raw: string): number {
   const trimmed = raw.trim()
@@ -90,15 +93,20 @@ export function CloseSiteDialog(props: {
     }
   }, [props.open, props.site.id, props.site.close_execute_at, revising])
   const executeAt = parseShanghaiDateTimeLocal(deadline)
-  const executeAtValid =
-    Number.isFinite(executeAt) && executeAt > Date.now() / 1000
+  const minimumExecuteAt = () =>
+    Math.floor(Date.now() / 1000) + MIN_CLOSE_NOTICE_SECONDS
+  const scheduling = revising && !immediate
+  const executeAtValid = executeAt >= minimumExecuteAt()
   const close = useMutation({
     mutationFn: async () => {
       if (useAuthStore.getState().auth.user?.role !== ROLE.SUPER_ADMIN) {
         throw new Error(t('No permission to perform this action'))
       }
-      if (revising && !executeAtValid) {
+      if (scheduling && !Number.isFinite(executeAt)) {
         throw new Error(t('Enter a valid future closing time'))
+      }
+      if (scheduling && executeAt < minimumExecuteAt()) {
+        throw new Error(t('Rescheduling requires at least 7 days of notice.'))
       }
       const proof = await verification.requestVerification({
         scope: 'adty.admin.site.lifecycle',
@@ -109,14 +117,17 @@ export function CloseSiteDialog(props: {
         ),
       })
       if (!proof?.proof_token) return null
+      if (scheduling && executeAt < minimumExecuteAt()) {
+        throw new Error(t('Rescheduling requires at least 7 days of notice.'))
+      }
       return setSiteStatus(
         props.site.id,
         {
           status: 'closed',
           transfer_to: 0,
           claw_back: false,
-          immediate: !revising && immediate,
-          ...(revising
+          immediate,
+          ...(scheduling
             ? {
                 execute_at: executeAt,
                 expected_execute_at: props.site.close_execute_at,
@@ -129,7 +140,11 @@ export function CloseSiteDialog(props: {
     },
     onSuccess: (updated) => {
       if (!updated) return
-      toast.success(t('Site closing scheduled'))
+      toast.success(
+        updated.status === 'closed'
+          ? t('Site closed')
+          : t('Site closing scheduled')
+      )
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
       props.onOpenChange(false)
     },
@@ -181,11 +196,11 @@ export function CloseSiteDialog(props: {
                 close.isPending ||
                 verification.isActive ||
                 reason.trim() === '' ||
-                (revising && !executeAtValid)
+                (scheduling && !executeAtValid)
               }
               onClick={() => close.mutate()}
             >
-              {revising ? t('Reschedule closure') : t('Close site')}
+              {scheduling ? t('Reschedule closure') : t('Close site')}
             </Button>
           </>
         }
@@ -212,25 +227,34 @@ export function CloseSiteDialog(props: {
                 </li>
               ))}
           </ul>
-          {revising ? (
-            <Label>
-              {t('Closes on')}{' '}
-              <input
+          <div className='flex items-center gap-2'>
+            <Checkbox
+              id={`${id}-now`}
+              checked={immediate}
+              onCheckedChange={(value) => setImmediate(value === true)}
+            />
+            <Label htmlFor={`${id}-now`}>
+              {t('Close now without the notice period')}
+            </Label>
+          </div>
+          {scheduling && (
+            <div className='space-y-1'>
+              <Label htmlFor={`${id}-deadline`}>{t('Closes on')}</Label>
+              <Input
+                id={`${id}-deadline`}
                 type='datetime-local'
                 value={deadline}
+                min={formatShanghaiUnix(
+                  Math.ceil(minimumExecuteAt() / 60) * 60,
+                  'YYYY-MM-DDTHH:mm'
+                )}
+                aria-describedby={`${id}-notice`}
+                aria-invalid={Boolean(deadline) && !executeAtValid}
                 onChange={(event) => setDeadline(event.target.value)}
               />
-            </Label>
-          ) : (
-            <div className='flex items-center gap-2'>
-              <Checkbox
-                id={`${id}-now`}
-                checked={immediate}
-                onCheckedChange={(value) => setImmediate(value === true)}
-              />
-              <Label htmlFor={`${id}-now`}>
-                {t('Close now without the notice period')}
-              </Label>
+              <p id={`${id}-notice`} className='text-muted-foreground text-xs'>
+                {t('Rescheduling requires at least 7 days of notice.')}
+              </p>
             </div>
           )}
           <div className='space-y-1'>

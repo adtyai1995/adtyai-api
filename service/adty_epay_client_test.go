@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,78 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestEpayRSACreateRejectsUnauthenticatedBusinessErrors(t *testing.T) {
+	fixedNow := time.Unix(1764000000, 0)
+	setFixedEpayClock(t, fixedNow)
+	merchantKeys := generateTestRSAKeyPair(t)
+	platformKeys := generateTestRSAKeyPair(t)
+	const message = "payment method not enabled"
+	for _, tc := range []struct {
+		name, merchant                       string
+		tls, signed, stale, corrupt, trusted bool
+	}{
+		{name: "unsigned_http"},
+		{name: "signed_http", signed: true, trusted: true},
+		{name: "expired_http", signed: true, stale: true},
+		{name: "corrupt_http", signed: true, corrupt: true},
+		{name: "other_merchant_http", signed: true, merchant: "another-merchant"},
+		{name: "unsigned_https", tls: true, trusted: true},
+		{name: "corrupt_https", tls: true, signed: true, corrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{"code": -1, "msg": message}
+			if tc.merchant != "" {
+				payload["pid"] = tc.merchant
+			}
+			raw, err := common.Marshal(payload)
+			require.NoError(t, err)
+			if tc.signed {
+				signedAt := fixedNow
+				if tc.stale {
+					signedAt = signedAt.Add(-EpayTimestampTolerance - time.Second)
+				}
+				raw = signEpayPlatformPayloadForClientTest(t, platformKeys.pkcs8PEM, signedAt, payload)
+				if tc.corrupt {
+					require.NoError(t, common.Unmarshal(raw, &payload))
+					payload["msg"] = message + " tampered"
+					raw, err = common.Marshal(payload)
+					require.NoError(t, err)
+				}
+			}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(raw)
+			})
+			var server *httptest.Server
+			if tc.tls {
+				server = httptest.NewTLSServer(handler)
+			} else {
+				server = httptest.NewServer(handler)
+			}
+			defer server.Close()
+			previousClient := adtyEpayHTTPClient
+			adtyEpayHTTPClient = server.Client
+			t.Cleanup(func() { adtyEpayHTTPClient = previousClient })
+			channel := &model.AdtyEpayChannel{
+				GatewayURL: server.URL, MerchantId: "merchant-1", SignType: model.AdtyEpaySignTypeRSA,
+				MerchantPrivateKey: merchantKeys.pkcs8PEM, PlatformPublicKey: platformKeys.pkixPEM,
+				OrderMode: model.AdtyEpayOrderModeAPI,
+			}
+			_, err = CreateAdtyEpayOrder(context.Background(), channel,
+				&model.AdtyEpayChannelMethod{Method: "alipay", TypeCode: "alipay", Enabled: true},
+				AdtyEpayCreateRequest{TradeNo: "test-business-error", MoneyCNY: decimal.NewFromInt(1)})
+			require.Error(t, err)
+			var businessError *epayRSAAPIError
+			assert.Equal(t, tc.trusted, errors.As(err, &businessError), "only authenticated business messages may trigger persistent payment-method changes")
+			if tc.trusted {
+				assert.Contains(t, err.Error(), message)
+			} else {
+				assert.NotContains(t, err.Error(), message, "untrusted response text must not reach the controller's automatic-disable classifier")
+			}
+		})
+	}
+}
 
 func signEpayPlatformPayloadForClientTest(t *testing.T, platformPrivPEM string, now time.Time, payload map[string]any) []byte {
 	t.Helper()

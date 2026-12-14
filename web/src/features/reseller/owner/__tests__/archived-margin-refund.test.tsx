@@ -44,6 +44,7 @@ import {
   getOwnerWalletLedger,
   getSiteMarginRefunds,
   getSiteWithdrawalQuote,
+  getSiteWithdrawals,
   getSiteWithdrawRules,
   siteOwnerKeys,
 } from '../api'
@@ -224,7 +225,7 @@ describe('ArchivedAccountsPanel margin refund idempotency and quote_changed refr
 
   it.each([
     ['6', 'The amount must be larger than the withdrawal fee'],
-    ['4.99999999', 'The payout amount is too small'],
+    ['5', 'The amount must be larger than the withdrawal fee'],
   ])(
     'explains a blocked full refund with fee %s and offers a payable chain',
     async (fee, reason) => {
@@ -256,6 +257,118 @@ describe('ArchivedAccountsPanel margin refund idempotency and quote_changed refr
       ).toBeNull()
     }
   )
+
+  it.each([
+    ['10.00000004', '0.1', '9.900001'],
+    ['4.99999999', '4.99999998', '0.000001'],
+  ])(
+    'rounds the payout of a full refund of %s with fee %s up to %s so the owner is never short-paid',
+    async (balance, fee, payout) => {
+      vi.mocked(getArchivedOwnerWallets).mockResolvedValue([
+        { id: 702, kind: 'margin', balance, frozen_usd: '0' },
+      ])
+      vi.mocked(getSiteWithdrawRules).mockResolvedValue({
+        configured: true,
+        min_usd: '10',
+        networks: ['TRC20'],
+        usdt_network_fees: { TRC20: fee },
+        methods: ['usdt'],
+      })
+      renderWithQuery(<ArchivedAccountsPanel />)
+      expect(await screen.findByText(`${payout} USDT`)).toBeTruthy()
+      expect(screen.queryByText('The payout amount is too small')).toBeNull()
+    }
+  )
+
+  it('quotes ordinary withdrawals at six decimals and shows original eight-decimal orders', async () => {
+    const { WithdrawalPanel } = await vi.importActual<
+      typeof import('../components/withdrawal-panel')
+    >('../components/withdrawal-panel')
+    vi.mocked(getSiteWithdrawals).mockResolvedValueOnce({
+      items: [
+        {
+          id: 51,
+          amount_usd: '10.12345678',
+          fee_usd: '1.01',
+          method: 'usdt',
+          network: 'TRC20',
+          status: 'paid',
+          rate: '1',
+          payout_amount: '9.113457',
+          payout_currency: 'USDT',
+        },
+      ],
+      total: 1,
+    })
+    vi.mocked(getSiteWithdrawalQuote).mockResolvedValue({
+      network: 'TRC20',
+      payout_amount: '9.123456',
+      fee_usd: '1',
+    })
+    renderWithQuery(<WithdrawalPanel siteId={7} />)
+    const amount = await screen.findByLabelText('Amount USD')
+    expect(await screen.findByText('10.12345678 USD')).toBeTruthy()
+    expect(screen.getByText('9.113457 USDT')).toBeTruthy()
+
+    fireEvent.change(amount, { target: { value: '10.12345678' } })
+    expect(amount.getAttribute('aria-invalid')).toBe('true')
+    expect(getSiteWithdrawalQuote).not.toHaveBeenCalled()
+    fireEvent.change(amount, { target: { value: '10.123456' } })
+    await waitFor(() =>
+      expect(getSiteWithdrawalQuote).toHaveBeenCalledWith(
+        '10.123456',
+        'usdt',
+        'TRC20',
+        7
+      )
+    )
+  })
+
+  it('quotes a full archived balance below the minimum at its original precision', async () => {
+    const { WithdrawalPanel } = await vi.importActual<
+      typeof import('../components/withdrawal-panel')
+    >('../components/withdrawal-panel')
+    vi.mocked(getOwnerEarnings).mockResolvedValue({
+      balances: {
+        pending_usd: '0',
+        maturing_usd: '0',
+        operating_available_usd: '2.00000001',
+        available_usd: '2.00000001',
+        skipped_usd: '0',
+        next_unlock_at: 0,
+        frozen_usd: '0',
+        withdrawn_usd: '0',
+        requires_review: false,
+      },
+      page: { items: [], total: 0, page: 1, page_size: 20 },
+    })
+    const finalQuote = {
+      network: 'TRC20',
+      payout_amount: '1.000001',
+      fee_usd: '1',
+      final: true,
+      platform_supplement_usd: '0.00000099',
+    }
+    vi.mocked(getSiteWithdrawalQuote).mockResolvedValue(finalQuote)
+    renderWithQuery(<WithdrawalPanel siteId={7} />)
+    const amount = await screen.findByLabelText('Amount USD')
+    expect(
+      screen.getByText(
+        'After the site is closed, the full remaining earnings balance may be withdrawn below the minimum if the payout after fees is positive.'
+      )
+    ).toBeTruthy()
+    fireEvent.change(amount, { target: { value: '2.00000001' } })
+    await waitFor(() =>
+      expect(getSiteWithdrawalQuote).toHaveBeenCalledWith(
+        '2.00000001',
+        'usdt',
+        'TRC20',
+        7
+      )
+    )
+    expect(await screen.findByText('1.000001 USDT')).toBeTruthy()
+    expect(screen.getByText('Final earnings clearance')).toBeTruthy()
+  })
 
   it('invalidates an earnings withdrawal address and pending proof when the chosen chain is disabled', async () => {
     const { WithdrawalPanel } = await vi.importActual<

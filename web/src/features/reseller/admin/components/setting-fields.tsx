@@ -61,6 +61,9 @@ export function TextField(props: {
   onChange: (value: string) => void
   disabled?: boolean
   type?: 'text' | 'number'
+  min?: number
+  step?: number
+  error?: string
   required?: boolean
   placeholder?: string
   inputClassName?: string
@@ -74,15 +77,23 @@ export function TextField(props: {
       <Input
         id={id}
         type={props.type ?? 'text'}
-        step={props.type === 'number' ? 'any' : undefined}
+        min={props.min}
+        step={props.type === 'number' ? (props.step ?? 'any') : undefined}
         className={props.inputClassName}
         value={props.value}
         disabled={props.disabled}
         placeholder={props.placeholder}
+        aria-invalid={props.error ? true : undefined}
+        aria-describedby={props.error ? `${id}-error` : undefined}
         onChange={(event) => props.onChange(event.target.value)}
       />
       {props.required && props.value.trim() === '' && (
         <p className='text-warning text-xs'>{t('Not configured')}</p>
+      )}
+      {props.error && (
+        <p id={`${id}-error`} role='alert' className='text-destructive text-xs'>
+          {props.error}
+        </p>
       )}
       {props.children}
     </div>

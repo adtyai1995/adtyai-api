@@ -10,7 +10,7 @@ import (
 )
 
 func TestTokenCreationRequiresCurrentBrowserSession(t *testing.T) {
-	db := setupRound7BatchBModelDB(t, &User{}, &UserSession{}, &UserAccessToken{})
+	db := setupRound7BatchBModelDB(t, &User{}, &UserSession{}, &UserAccessToken{}, &AdtySite{})
 	user := User{Username: "token-owner", Status: common.UserStatusEnabled, AuthVersion: 2}
 	require.NoError(t, db.Create(&user).Error)
 	session := UserSession{SID: "token-session", UserID: user.Id, Version: 1, UserAuthVersion: 2,

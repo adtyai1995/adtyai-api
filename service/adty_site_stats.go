@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -67,17 +68,68 @@ func adtyCreditedCustomerOrders(siteIDs []int, start, end int64, scopes ...func(
 	return orders, err
 }
 
-// adtyRetainedTopUpUSD 是这笔订单还留在充值额里的面额。
-// 没退本金时是整笔面额；退过一部分时按还没退的本金比例留下，应退本金为 0 时整笔仍在。
-func adtyRetainedTopUpUSD(order *model.PaymentOrder) decimal.Decimal {
+// adtyExternalReversalPrincipalQuotasTx returns the greatest verified cumulative
+// principal target for each requested original payment. Historical customer
+// refunds and provider reversals are cumulative evidence for the same face
+// amount, so their targets must not be added together.
+func adtyExternalReversalPrincipalQuotasTx(tx *gorm.DB, orders []model.PaymentOrder) (map[string]int64, error) {
+	quotas := make(map[string]int64)
+	if tx == nil || len(orders) == 0 {
+		return quotas, nil
+	}
+	hasAdjustments, err := model.AdtyTableExists(tx, &model.AdtyFinancialAdjustment{})
+	if err != nil || !hasAdjustments {
+		return quotas, err
+	}
+	tradeNos := make([]string, 0, len(orders))
+	for _, order := range orders {
+		if order.TradeNo != "" {
+			tradeNos = append(tradeNos, order.TradeNo)
+		}
+	}
+	slices.Sort(tradeNos)
+	uniqueTradeNos := slices.Compact(tradeNos)
+	for start := 0; start < len(uniqueTradeNos); start += 500 {
+		end := min(start+500, len(uniqueTradeNos))
+		var rows []model.AdtyFinancialAdjustment
+		if err := tx.Select("order_ref", "reversal_details").
+			Where("funding_source = ? AND order_ref IN ?", model.AdtyAdjustSourceExternalReversal, uniqueTradeNos[start:end]).
+			Order("id ASC").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			facts := row.ReversalDetails.Data
+			if facts == nil || facts.Version != 1 || facts.Request.TradeNo != row.OrderRef ||
+				facts.OriginalOrder.TradeNo != row.OrderRef || facts.OriginalOrder.FaceQuota <= 0 ||
+				facts.CumulativePrincipalQuota < facts.PriorPrincipalQuota ||
+				facts.CumulativePrincipalQuota > facts.OriginalOrder.FaceQuota {
+				return nil, model.ErrAdtyExternalReversalInvalid
+			}
+			if facts.CumulativePrincipalQuota > quotas[row.OrderRef] {
+				quotas[row.OrderRef] = facts.CumulativePrincipalQuota
+			}
+		}
+	}
+	return quotas, nil
+}
+
+// adtyRetainedTopUpUSD is the face amount still retained after both legacy
+// customer-refund accounting and verified provider-reversal accounting.
+func adtyRetainedTopUpUSD(order *model.PaymentOrder, externalReversalQuota int64) decimal.Decimal {
 	if order == nil || !order.FaceUSD.IsPositive() {
 		return decimal.Zero
 	}
-	kept := decimal.NewFromInt(1).Sub(order.RefundRatio())
-	if !kept.IsPositive() {
+	faceQuota := order.FaceQuota()
+	if faceQuota <= 0 {
 		return decimal.Zero
 	}
-	return order.FaceUSD.Mul(kept).Round(8)
+	processedQuota := max(order.RefundQuota, externalReversalQuota)
+	processedQuota = min(max(processedQuota, int64(0)), faceQuota)
+	retainedQuota := faceQuota - processedQuota
+	if retainedQuota <= 0 {
+		return decimal.Zero
+	}
+	return order.FaceUSD.Mul(decimal.NewFromInt(retainedQuota)).Div(decimal.NewFromInt(faceQuota)).Round(8)
 }
 
 func adtyDayUnix(day string, endOfDay bool, loc *time.Location) int64 {
@@ -210,10 +262,14 @@ func getAdtySiteStats(siteId int, from, to string, scope func(*gorm.DB) *gorm.DB
 	if err != nil {
 		return nil, err
 	}
+	externalReversalQuotas, err := adtyExternalReversalPrincipalQuotasTx(model.DB, orders)
+	if err != nil {
+		return nil, err
+	}
 	payers := map[string]map[int]bool{}
 	allPayers := map[int]bool{}
 	for _, order := range orders {
-		kept := adtyRetainedTopUpUSD(&order)
+		kept := adtyRetainedTopUpUSD(&order, externalReversalQuotas[order.TradeNo])
 		if !kept.IsPositive() {
 			continue
 		}
@@ -286,8 +342,12 @@ func AdtySitesMonthTotals(siteIds []int, now time.Time) (map[int]AdtySiteMonthTo
 	if err != nil {
 		return nil, err
 	}
+	externalReversalQuotas, err := adtyExternalReversalPrincipalQuotasTx(model.DB, orders)
+	if err != nil {
+		return nil, err
+	}
 	for _, order := range orders {
-		kept := adtyRetainedTopUpUSD(&order)
+		kept := adtyRetainedTopUpUSD(&order, externalReversalQuotas[order.TradeNo])
 		if !kept.IsPositive() {
 			continue
 		}
@@ -331,9 +391,10 @@ type AdtySitesOverview struct {
 
 // AdtySettlementHold 是对账对不上、正收益暂停结算的站。
 type AdtySettlementHold struct {
-	SiteId           int    `json:"site_id"`
-	Subdomain        string `json:"subdomain"`
-	SettleHoldReason string `json:"settle_hold_reason"`
+	SiteId           int               `json:"site_id"`
+	Subdomain        string            `json:"subdomain"`
+	SettleHoldReason string            `json:"settle_hold_reason"`
+	SettleHolds      map[string]string `json:"settle_holds"`
 }
 
 const (
@@ -418,11 +479,15 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 	startUnix, endUnix := adtyDayUnix(from, false, loc), adtyDayUnix(to, true, loc)
 	var orderBatch []model.PaymentOrder
 	if err := model.DB.Model(&model.PaymentOrder{}).Scopes(adtyCustomerTopUpOrders).
-		Select("id, site_id, face_usd, credit_quota, refund_quota").
+		Select("id, trade_no, site_id, face_usd, credit_quota, refund_quota").
 		Where("status IN ? AND complete_time >= ? AND complete_time <= ?", []string{common.TopUpStatusSuccess, model.TopUpStatusRefunded}, startUnix, endUnix).
 		FindInBatches(&orderBatch, 500, func(_ *gorm.DB, _ int) error {
+			externalReversalQuotas, err := adtyExternalReversalPrincipalQuotasTx(model.DB, orderBatch)
+			if err != nil {
+				return err
+			}
 			for i := range orderBatch {
-				kept := adtyRetainedTopUpUSD(&orderBatch[i])
+				kept := adtyRetainedTopUpUSD(&orderBatch[i], externalReversalQuotas[orderBatch[i].TradeNo])
 				if orderBatch[i].SiteId > 0 {
 					result.SiteTopUpUSD = result.SiteTopUpUSD.Add(kept)
 				} else {
@@ -453,13 +518,14 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 	}
 	result.EarningHookFailures = hookSum.Total
 	var held []model.AdtySite
-	if err := model.DB.Select("id", "subdomain", "settle_hold_reason").Where("settle_hold_reason <> ''").Order("id").Find(&held).Error; err != nil {
+	if err := model.DB.Select("id", "subdomain", "settle_hold_reason", "settle_holds").Where(model.AdtySettlementHeldSQL("")).Order("id").Find(&held).Error; err != nil {
 		return nil, err
 	}
 	result.SettlementHolds = make([]AdtySettlementHold, 0, len(held))
 	for _, site := range held {
 		result.SettlementHolds = append(result.SettlementHolds, AdtySettlementHold{
 			SiteId: site.Id, Subdomain: site.Subdomain, SettleHoldReason: site.SettleHoldReason,
+			SettleHolds: site.AdtySettlementHolds(),
 		})
 	}
 	return result, nil
@@ -467,15 +533,16 @@ func GetAdtySitesOverview(from, to string) (*AdtySitesOverview, error) {
 
 // AdtySiteBalances 是站长中心收益页顶部的数字：待结算、可提现、已提现、风控不计。
 type AdtySiteBalances struct {
-	RequiresReview bool            `json:"requires_review,omitempty"`
-	PendingUSD     decimal.Decimal `json:"pending_usd"`
-	PendingHourUSD decimal.Decimal `json:"pending_hour_usd"`
-	SkippedUSD     decimal.Decimal `json:"skipped_usd"`
-	AvailableUSD   decimal.Decimal `json:"available_usd"` // Eligible for external withdrawal.
-	MaturingUSD    decimal.Decimal `json:"maturing_usd"`  // Settled spread still within 24h of posting.
-	NextUnlockAt   int64           `json:"next_unlock_at"`
-	FrozenUSD      decimal.Decimal `json:"frozen_usd"`
-	WithdrawnUSD   decimal.Decimal `json:"withdrawn_usd"`
+	RequiresReview        bool            `json:"requires_review,omitempty"`
+	PendingUSD            decimal.Decimal `json:"pending_usd"`
+	PendingHourUSD        decimal.Decimal `json:"pending_hour_usd"`
+	SkippedUSD            decimal.Decimal `json:"skipped_usd"`
+	AvailableUSD          decimal.Decimal `json:"available_usd"`           // Eligible for external withdrawal.
+	OperatingAvailableUSD decimal.Decimal `json:"operating_available_usd"` // After freezes and debt, including immature spread.
+	MaturingUSD           decimal.Decimal `json:"maturing_usd"`            // Settled spread still within 24h of posting.
+	NextUnlockAt          int64           `json:"next_unlock_at"`
+	FrozenUSD             decimal.Decimal `json:"frozen_usd"`
+	WithdrawnUSD          decimal.Decimal `json:"withdrawn_usd"`
 }
 
 // GetAdtySiteBalances retains the administrative site totals.
@@ -539,6 +606,7 @@ func getAdtySiteBalances(site *model.AdtySite, ownerID int) (*AdtySiteBalances, 
 		return nil, err
 	}
 	result.MaturingUSD, result.NextUnlockAt = siteSpreadMaturity(&wallet, available, model.DB.NowFunc().Unix())
+	result.OperatingAvailableUSD = available
 	result.AvailableUSD, result.FrozenUSD = available.Sub(result.MaturingUSD), frozen
 	return result, nil
 }

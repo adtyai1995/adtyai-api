@@ -51,6 +51,15 @@ export type PricingSyncRow = {
 export type PricingSourceSelection = { model: string; source: string }
 export type PricingSourceSelections = Record<string, string>
 
+export function isSyncPriceConfident(
+  differences: DifferencesMap[string] | undefined,
+  source: string
+): boolean {
+  return Object.values(differences ?? {}).every(
+    (diff) => diff?.confidence?.[source] !== false
+  )
+}
+
 export function getUpstreamDisplayName(
   sourceName: string,
   t: (key: string) => string

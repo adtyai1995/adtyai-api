@@ -33,6 +33,25 @@ export const RULE_KEYS = [
 ] as const
 export type RuleKey = (typeof RULE_KEYS)[number]
 
+export const MIN_CLOSE_NOTICE_DAYS = 7
+
+export const RULE_MINIMUMS: Record<RuleKey, number> = {
+  markup_increase_delay_hours: 0,
+  close_notice_days: MIN_CLOSE_NOTICE_DAYS,
+  fingerprint_window_days: 1,
+  customer_lookup_per_hour: 0,
+  max_custom_domains_per_site: 0,
+  custom_domain_creates_per_hour: 0,
+}
+
+export function parseResellerRule(key: RuleKey, raw: string): number | null {
+  if (raw.trim() === '') return null
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value >= RULE_MINIMUMS[key]
+    ? value
+    : null
+}
+
 /** Feature switches other than enabled and the two that need Cloudflare / Resend. */
 export const SWITCH_KEYS = [
   'site_login_only',
@@ -295,8 +314,8 @@ export function buildResellerUpdate(
     body.aliyun_access_key_Secret = drafts.aliyun_secret.trim()
   }
   for (const key of RULE_KEYS) {
-    const next = Number(drafts[key])
-    if (next !== saved[key]) body[key] = next
+    const next = parseResellerRule(key, drafts[key])
+    if (next !== null && next !== saved[key]) body[key] = next
   }
   for (const key of SWITCH_KEYS) {
     if (drafts[key] !== saved[key]) body[key] = drafts[key]

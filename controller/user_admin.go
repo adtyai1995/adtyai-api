@@ -17,27 +17,27 @@ import (
 )
 
 type adminUserResponse struct {
-	Id                  int                        `json:"id"`
-	Username            string                     `json:"username"`
-	DisplayName         string                     `json:"display_name"`
-	Role                int                        `json:"role"`
-	Status              int                        `json:"status"`
-	Email               string                     `json:"email"`
-	TelegramId          string                     `json:"telegram_id"`
-	Quota               int                        `json:"quota"`
-	LiveQuota           int                        `json:"live_quota"`
-	UsedQuota           int                        `json:"used_quota"`
-	RequestCount        int                        `json:"request_count"`
-	Group               string                     `json:"group"`
-	DeletedAt           gorm.DeletedAt             `json:"DeletedAt"`
-	Setting             string                     `json:"setting"`
-	Remark              string                     `json:"remark,omitempty"`
-	CreatedAt           int64                      `json:"created_at"`
-	LastLoginAt         int64                      `json:"last_login_at"`
-	SiteId              int                        `json:"site_id"`
-	SiteName            string                     `json:"site_name"`
-	InheritedFromSiteId int                        `json:"inherited_from_site_id"`
-	StaffSiteId         int                        `json:"staff_site_id"`
+	Id                    int                        `json:"id"`
+	Username              string                     `json:"username"`
+	DisplayName           string                     `json:"display_name"`
+	Role                  int                        `json:"role"`
+	Status                int                        `json:"status"`
+	Email                 string                     `json:"email"`
+	TelegramId            string                     `json:"telegram_id"`
+	Quota                 int                        `json:"quota"`
+	LiveQuota             int                        `json:"live_quota"`
+	UsedQuota             int                        `json:"used_quota"`
+	RequestCount          int                        `json:"request_count"`
+	Group                 string                     `json:"group"`
+	DeletedAt             gorm.DeletedAt             `json:"DeletedAt"`
+	Setting               string                     `json:"setting"`
+	Remark                string                     `json:"remark,omitempty"`
+	CreatedAt             int64                      `json:"created_at"`
+	LastLoginAt           int64                      `json:"last_login_at"`
+	SiteId                int                        `json:"site_id"`
+	SiteName              string                     `json:"site_name"`
+	InheritedFromSiteId   int                        `json:"inherited_from_site_id"`
+	StaffSiteId           int                        `json:"staff_site_id"`
 	IsTeamEmployee        bool                       `json:"is_team_employee"`
 	AdtySiteOwner         bool                       `json:"adty_site_owner"`
 	AdtyArchivedSiteOwner bool                       `json:"adty_archived_site_owner,omitempty"`
@@ -614,19 +614,28 @@ func AdminResetUserPassword(c *gin.Context) {
 		return
 	}
 	deliverCommittedAudits(c, []model.AuditLog{auditEvent})
+	var postCommitWarnings []string
 	if err := model.PublishUserAuthCache(id); err != nil {
 		common.SysError(common.LogText("failed to publish auth cache after admin password reset: user=%d err=%v", id, err))
+		postCommitWarnings = append(postCommitWarnings, "auth_cache_publish_failed")
 	}
 	if _, err := model.RevokeAllUserSessions(id, "admin_user_password_reset"); err != nil {
 		common.SysError(common.LogText("failed to revoke sessions after admin password reset: user=%d err=%v", id, err))
+		postCommitWarnings = append(postCommitWarnings, "session_revoke_failed")
 	}
 	model.ClearAccountLoginFailures(id, targetUsername, targetEmail, targetSiteID)
 	setAuthNoStore(c)
-	common.ApiSuccess(c, gin.H{
-		"user_id":            id,
-		"username":           targetUsername,
-		"generated_password": generatedPassword,
-	})
+	response := gin.H{
+		"success": true, "committed": true, "message": "",
+		"data": gin.H{
+			"user_id": id, "username": targetUsername, "generated_password": generatedPassword,
+		},
+	}
+	if len(postCommitWarnings) > 0 {
+		response["recovery_required"] = true
+		response["post_commit_warnings"] = postCommitWarnings
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func AdminClearUserBinding(c *gin.Context) {

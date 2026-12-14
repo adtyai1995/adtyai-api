@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
@@ -316,6 +318,9 @@ func DeleteModelMeta(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	if removePricing && middleware.RequireSecurityProof(c, service.AdtyModelPricingDeleteOperation([]int{id}, removeFromChannels)) == nil {
+		return
+	}
 	result, err := model.DeleteModelMetadata([]int{id}, removeFromChannels, removePricing)
 	if err != nil {
 		common.ApiError(c, err)
@@ -345,6 +350,9 @@ func BatchDeleteModelMeta(c *gin.Context) {
 	}
 	if err := adtyAuthorizeAdminActions(c, permissions...); err != nil {
 		denyAdtyAdminAction(c)
+		return
+	}
+	if request.RemovePricing && middleware.RequireSecurityProof(c, service.AdtyModelPricingDeleteOperation(request.ModelIDs, request.RemoveFromChannels)) == nil {
 		return
 	}
 	result, err := model.DeleteModelMetadata(request.ModelIDs, request.RemoveFromChannels, request.RemovePricing)

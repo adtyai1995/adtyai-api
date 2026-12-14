@@ -45,6 +45,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getUserGroups, getUserModels } from '@/lib/api'
 import dayjs, { SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
+import { groupQuote } from '@/lib/group-quote'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -126,7 +127,8 @@ export function ApiKeysMutateDrawer({
     isFetching: groupsFetching,
   } = useAuthQuery({
     queryKey: ['user-groups', userId],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getUserGroups(signal)),
     enabled: open && Boolean(userId),
     staleTime: 0,
   })
@@ -139,13 +141,16 @@ export function ApiKeysMutateDrawer({
     refetch: refetchApiKey,
   } = useAuthQuery({
     queryKey: ['api-key', userId, currentRowId],
-    queryFn: async () =>
-      requireServerSuccess(await getApiKey(currentRowId ?? 0)),
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getApiKey(currentRowId ?? 0, signal)),
     enabled: open && isUpdate && currentRowId !== undefined && Boolean(userId),
     staleTime: 0,
   })
 
   const models = modelsData?.data || []
+  const teamKey =
+    groupsData?.price_scope === 'team' ||
+    Boolean((apiKeyData?.data ?? currentRow)?.team_id)
   const groups = useMemo<ApiKeyGroupOption[]>(() => {
     return Object.entries(groupsData?.data || {})
       .filter(([key]) => key.trim() !== '' && key !== 'auto')
@@ -156,9 +161,9 @@ export function ApiKeysMutateDrawer({
         desc:
           groupDisplay.desc(key) ||
           (info.desc ? translateServerText(t, info.desc) : ''),
-        ratio: info.ratio,
+        ratio: groupQuote(groupsData, key, teamKey),
       }))
-  }, [groupsData, t, groupDisplay])
+  }, [groupsData, t, groupDisplay, teamKey])
   const defaultConcreteGroup = useMemo(
     () =>
       groups.find((group) => group.value === 'default')?.value ??
@@ -185,6 +190,7 @@ export function ApiKeysMutateDrawer({
     if (!open) {
       submitAbortRef.current?.abort()
       submitAbortRef.current = null
+      setIsSubmitting(false)
     }
   }, [open])
 
@@ -396,7 +402,8 @@ export function ApiKeysMutateDrawer({
       >
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
-            {isUpdate ? t('Update API Key') : t('Create API Key')}
+            {isUpdate ? t('Update API Key') : t('Create API Key')} ·{' '}
+            {teamKey ? t('Team Key') : t('Personal Key')}
           </SheetTitle>
           <SheetDescription>
             {isUpdate
@@ -411,6 +418,14 @@ export function ApiKeysMutateDrawer({
             onRetry={() => void refetchApiKey()}
           />
         )}
+        {teamKey &&
+          groupsData &&
+          groupsData.price_scope !== 'team' &&
+          !groupsData.team_group_ratio && (
+            <p className='text-muted-foreground px-4 text-sm'>
+              {t('Team pricing is unavailable.')}
+            </p>
+          )}
         <Form {...form}>
           <form
             id='api-key-form'

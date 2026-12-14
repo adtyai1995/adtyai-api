@@ -20,6 +20,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw, X } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
@@ -146,10 +147,18 @@ function PluginDetailContent(props: {
     onSuccess: (outcome) => {
       if (outcome.cancelled) return
       setCompareVersion('')
-      toastPluginChange(
-        t('Plugin version activated'),
-        outcome.notice?.pricing_issues
-      )
+      const issues = outcome.notice?.pricing_issues
+      const pending = outcome.notice?.recovery_required
+      const message = pending
+        ? t(
+            'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+          )
+        : t('Plugin version activated')
+      if (pending && !issues?.length) {
+        toast.warning(message)
+      } else {
+        toastPluginChange(message, issues)
+      }
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({ queryKey: ['task-plugin', key] })
       queryClient.invalidateQueries({ queryKey: ['task-plugin-versions', key] })

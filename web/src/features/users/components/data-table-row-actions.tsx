@@ -29,7 +29,6 @@ import {
   KeyRound,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
 import { Button } from '@/components/ui/button'
@@ -57,6 +56,7 @@ import {
   isUserDeleted,
 } from '../constants'
 import { canManageTargetUser, getUserActionMessage } from '../lib'
+import { notifyUserMutation } from '../lib/mutation-feedback'
 import type { User } from '../types'
 import { useUsers } from './users-context'
 
@@ -65,6 +65,13 @@ const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
   enable: 'Verify to enable user',
   promote: 'Verify to promote user',
   demote: 'Verify to demote user',
+}
+
+const MANAGE_ACTION_ERRORS: Record<AdminUserManageAction, string> = {
+  disable: 'Failed to disable user',
+  enable: 'Failed to enable user',
+  promote: 'Failed to promote user',
+  demote: 'Failed to demote user',
 }
 
 function isAnySiteOwner(user: {
@@ -128,10 +135,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       if (!proof) return
       const result = await manageUser(user.id, action, proof.proof_token)
       if (result.success) {
-        toast.success(t(getUserActionMessage(action)))
+        notifyUserMutation(result, t(getUserActionMessage(action)), t)
         triggerRefresh()
       } else {
-        handleServerError(result, t('Failed to {{action}} user', { action }))
+        handleServerError(result, t(MANAGE_ACTION_ERRORS[action]))
       }
     } catch (error) {
       handleServerError(

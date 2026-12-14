@@ -27,6 +27,10 @@ import { EmptyState } from '@/components/empty-state'
 import { ContentSection } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import {
   domainLabel,
   edgeCertLabel,
 } from '@/features/reseller/shared/domain-helpers'
@@ -63,6 +67,7 @@ export function SiteDomainsCard(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const verification = useSecureVerification()
   const user = useAuthStore((state) => state.auth.user)
   const canDelete = canAdmin(user, ADTY_PERMISSIONS.SITE_DELETE)
   const siteStatus = props.siteStatus ?? props.site.status
@@ -70,7 +75,7 @@ export function SiteDomainsCard(props: {
   const [retryingDomainId, setRetryingDomainId] = useState<number | null>(null)
   const [retryingCertName, setRetryingCertName] = useState<string | null>(null)
   const disableDomain = useMutation({
-    mutationFn: (id: number) => {
+    mutationFn: async (id: number) => {
       if (
         !canAdmin(
           useAuthStore.getState().auth.user,
@@ -79,9 +84,18 @@ export function SiteDomainsCard(props: {
       ) {
         throw new Error(t('No permission to perform this action'))
       }
-      return disableSiteDomain(id)
+      const proof = await verification.requestVerification({
+        scope: 'adty.admin.site.remove',
+        context: { action: 'domain_disable', target_id: id, reason: '' },
+        title: t('Confirm it is you'),
+        description: t('Updating site settings requires a fresh verification.'),
+      })
+      if (!proof?.proof_token) return false
+      await disableSiteDomain(id, proof.proof_token)
+      return true
     },
-    onSuccess: () => {
+    onSuccess: (completed) => {
+      if (!completed) return
       toast.success(t('Saved successfully'))
       void queryClient.invalidateQueries({ queryKey: siteAdminKeys.all })
     },
@@ -412,6 +426,7 @@ export function SiteDomainsCard(props: {
           </div>
         </ContentSection>
       )}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

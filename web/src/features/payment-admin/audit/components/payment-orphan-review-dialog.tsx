@@ -24,6 +24,7 @@ import { toast } from 'sonner'
 import { Dialog } from '@/components/dialog'
 import { DraftDiscardDialog } from '@/components/settings/draft-discard-dialog'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -33,6 +34,8 @@ import { useSecureVerification } from '@/features/auth/secure-verification/hooks
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   resolvePaymentOrphan,
@@ -40,10 +43,10 @@ import {
   type PaymentOrphanEvent,
   type PaymentOrphanReviewRequest,
 } from '../api'
+import { orphanStatusLabel } from '../trace-labels'
 
 const outcomes = {
   pending_review: 'Pending review',
-  refunded: 'Reconciled',
   never_credited: 'Never credited',
   dismissed: 'Dismiss',
 } as const
@@ -74,6 +77,19 @@ export function PaymentOrphanReviewDialog(props: {
   const [draft, setDraft] = useState(initial)
   const [discardOpen, setDiscardOpen] = useState(false)
   const editable = props.canReview && props.event.status === 'pending_review'
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
+  const canReconcile =
+    isRoot &&
+    props.canReview &&
+    review &&
+    review.status === props.event.status &&
+    (review.status === 'pending_review' || review.status === 'refunded') &&
+    review.trade_no === props.event.reference_id &&
+    /[1-9]/.test(review.external_amount) &&
+    !!review.proof.trim() &&
+    !!review.external_currency.trim()
   const dirty = Object.keys(initial).some(
     (key) =>
       draft[key as keyof typeof draft] !== initial[key as keyof typeof initial]
@@ -85,9 +101,17 @@ export function PaymentOrphanReviewDialog(props: {
         scope: 'adty.payment_orphan.resolve',
         context: { id: props.event.id, ...request },
         title: t('Confirm it is you'),
-        description: t(
-          'Saving a payment review requires a fresh verification.'
-        ),
+        description:
+          request.status === 'refunded'
+            ? t(
+                'Confirm the cumulative reversal of {{amount}} {{currency}} for order {{order}}.',
+                {
+                  amount: request.external_amount,
+                  currency: request.external_currency,
+                  order: request.trade_no,
+                }
+              )
+            : t('Saving a payment review requires a fresh verification.'),
       })
       if (!proof?.proof_token) return false
       await resolvePaymentOrphan(props.event.id, request, proof.proof_token)
@@ -111,13 +135,15 @@ export function PaymentOrphanReviewDialog(props: {
   const positive = decimal && /[1-9]/.test(amount)
   const dismissed = draft.status === 'dismissed'
   const validAmount = decimal && (draft.status === 'pending_review' || positive)
+  const proofTooLong = new TextEncoder().encode(draft.proof.trim()).length > 512
+  const noteTooLong = new TextEncoder().encode(draft.note.trim()).length > 2000
   const ready =
     editable &&
     props.event.reference_id.trim() !== '' &&
     draft.proof.trim() !== '' &&
-    draft.proof.trim().length <= 512 &&
+    !proofTooLong &&
     draft.note.trim() !== '' &&
-    draft.note.trim().length <= 2000 &&
+    !noteTooLong &&
     (dismissed
       ? draft.dismissal !== ''
       : validAmount &&
@@ -155,6 +181,25 @@ export function PaymentOrphanReviewDialog(props: {
             >
               {t(editable ? 'Cancel' : 'Close')}
             </Button>
+            {canReconcile && (
+              <Button
+                type='button'
+                variant='destructive'
+                disabled={dirty || verification.isActive || mutation.isPending}
+                onClick={() =>
+                  mutation.mutate({
+                    status: 'refunded',
+                    trade_no: review.trade_no,
+                    external_amount: review.external_amount,
+                    external_currency: review.external_currency,
+                    proof: review.proof,
+                    note: review.note,
+                  })
+                }
+              >
+                {t('Reconcile external reversal')}
+              </Button>
+            )}
             {editable && (
               <Button
                 type='button'
@@ -187,7 +232,7 @@ export function PaymentOrphanReviewDialog(props: {
             <h3 className='font-medium'>{t('Latest recorded review')}</h3>
             <dl className='grid gap-x-4 gap-y-2 sm:grid-cols-2'>
               <dt className='text-muted-foreground'>{t('Review outcome')}</dt>
-              <dd>{t(outcomes[review.status])}</dd>
+              <dd>{orphanStatusLabel(t, review.status)}</dd>
               <dt className='text-muted-foreground'>
                 {t('Cumulative external reversal amount')}
               </dt>
@@ -218,6 +263,13 @@ export function PaymentOrphanReviewDialog(props: {
                 </>
               )}
             </dl>
+            {canReconcile && (
+              <p role='note' className='text-muted-foreground'>
+                {t(
+                  'Reconciliation applies only the outstanding amount from the recorded evidence. Save any changes to the review first.'
+                )}
+              </p>
+            )}
           </section>
         ) : (
           <p className='text-muted-foreground text-sm'>
@@ -329,24 +381,38 @@ export function PaymentOrphanReviewDialog(props: {
               </Label>
               <Input
                 id={`${id}-proof`}
+                aria-invalid={proofTooLong || undefined}
+                aria-describedby={
+                  proofTooLong ? `${id}-proof-error` : undefined
+                }
                 value={draft.proof}
-                maxLength={512}
                 onChange={(event) =>
                   setDraft({ ...draft, proof: event.target.value })
                 }
               />
+              {proofTooLong && (
+                <FieldError id={`${id}-proof-error`}>
+                  {t('Enter at most {{limit}} UTF-8 bytes', { limit: 512 })}
+                </FieldError>
+              )}
             </div>
             <div className='space-y-2'>
               <Label htmlFor={`${id}-note`}>{t('Note')}</Label>
               <Textarea
                 id={`${id}-note`}
+                aria-invalid={noteTooLong || undefined}
+                aria-describedby={noteTooLong ? `${id}-note-error` : undefined}
                 value={draft.note}
                 rows={3}
-                maxLength={2000}
                 onChange={(event) =>
                   setDraft({ ...draft, note: event.target.value })
                 }
               />
+              {noteTooLong && (
+                <FieldError id={`${id}-note-error`}>
+                  {t('Enter at most {{limit}} UTF-8 bytes', { limit: 2000 })}
+                </FieldError>
+              )}
             </div>
           </fieldset>
         )}

@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -140,6 +143,9 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 }
 
 func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
+	previousLocal := time.Local
+	time.Local = time.FixedZone("test-server", -5*3600)
+	t.Cleanup(func() { time.Local = previousLocal })
 	previousMode, previousWriter, previousErrorWriter := gin.Mode(), gin.DefaultWriter, gin.DefaultErrorWriter
 	previousLogDir := *common.LogDir
 	gin.SetMode(gin.TestMode)
@@ -153,22 +159,33 @@ func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
 	})
 
 	logger.SetupLogger()
+	china := time.FixedZone("Asia/Shanghai", 8*3600)
+	assert.True(t, strings.HasPrefix(filepath.Base(logger.GetCurrentLogPath()), "oneapi-"+time.Now().In(china).Format("20060102")))
 	router := gin.New()
 	router.Use(PanicRecover())
 	SetUpLogger(router)
 	router.GET("/ok/:step", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	router.GET("/api/adty/telegram/webhook/:purpose/:secret", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/team-register/:code", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	router.GET("/panic", func(c *gin.Context) { panic("rotation-panic-marker") })
 
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok/before-rotation", nil))
 	content, err := os.ReadFile(logger.GetCurrentLogPath())
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "/ok/before-rotation")
+	assert.Contains(t, string(content), "[GIN] "+time.Now().In(china).Format("2006/01/02 - 15:"))
+	common.SysLog("china-system-marker")
+	logger.LogInfo(nil, "china-logger-marker")
+	content, err = os.ReadFile(logger.GetCurrentLogPath())
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "[SYS] "+time.Now().In(china).Format("2006/01/02 - 15:"))
+	assert.Contains(t, string(content), "[INFO] "+time.Now().In(china).Format("2006/01/02 - 15:"))
 
 	// Rotation closes the file the middleware saw at startup.
 	logger.SetupLogger()
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok/after-rotation", nil))
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/adty/telegram/webhook/notify/super-secret-token", nil))
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/team-register/registration-secret-marker?code=registration-query-marker", nil))
 	panicResponse := httptest.NewRecorder()
 	router.ServeHTTP(panicResponse, httptest.NewRequest(http.MethodGet, "/panic", nil))
 	require.Equal(t, http.StatusInternalServerError, panicResponse.Code)
@@ -180,7 +197,11 @@ func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
 	assert.Contains(t, string(content), "/ok/after-rotation")
 	assert.Contains(t, string(content), "/api/adty/telegram/webhook/notify/[REDACTED]")
 	assert.NotContains(t, string(content), "super-secret-token")
+	assert.Contains(t, string(content), "/team-register/[REDACTED]")
+	assert.NotContains(t, string(content), "registration-secret-marker")
+	assert.NotContains(t, string(content), "registration-query-marker")
 	assert.Contains(t, string(content), "[Recovery]")
+	assert.Contains(t, string(content), "[Recovery] "+time.Now().In(china).Format("2006/01/02 - 15:"))
 	assert.Contains(t, string(content), "rotation-panic-marker\n")
 	assert.Contains(t, string(content), "middleware/deleted_user_auth_test.go")
 }

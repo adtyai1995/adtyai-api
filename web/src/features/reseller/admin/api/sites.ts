@@ -154,9 +154,13 @@ export async function getSite(id: number): Promise<{
   return requireServerSuccess(res.data).data
 }
 
-export async function disableSiteDomain(id: number): Promise<void> {
+export async function disableSiteDomain(
+  id: number,
+  proofToken: string
+): Promise<void> {
   const res = await api.delete<ApiResponse<unknown>>(
-    `${BASE}/sites/domains/${id}`
+    `${BASE}/sites/domains/${id}`,
+    securityProofConfig(proofToken)
   )
   requireServerSuccess(res.data)
 }
@@ -249,11 +253,12 @@ export async function adjustSite(
 
 export async function resumeSiteSettlement(
   id: number,
+  body: { hold_code: string; reason: string },
   proofToken?: string
 ): Promise<AdminSite> {
   const res = await api.post<ApiResponse<AdminSite>>(
     `${BASE}/sites/${id}/settlement/resume`,
-    undefined,
+    body,
     proofToken ? securityProofConfig(proofToken) : undefined
   )
   return requireServerSuccess(res.data).data
@@ -275,11 +280,15 @@ export async function setSiteStatus(
 /** Takes the site's public notice down (site adjust permission); the rest of the brand stays. */
 export async function clearSiteNotice(
   id: number,
-  reason: string
+  reason: string,
+  proofToken: string
 ): Promise<{ site_id: number; cleared: boolean }> {
   const res = await api.delete<
     ApiResponse<{ site_id: number; cleared: boolean }>
-  >(`${BASE}/sites/${id}/notice`, { data: { reason } })
+  >(`${BASE}/sites/${id}/notice`, {
+    ...securityProofConfig(proofToken),
+    data: { reason },
+  })
   return requireServerSuccess(res.data).data
 }
 

@@ -18,7 +18,7 @@ type GeneralSetting struct {
 	DocsLink            string `json:"docs_link"`
 	PingIntervalEnabled bool   `json:"ping_interval_enabled"`
 	PingIntervalSeconds int    `json:"ping_interval_seconds"`
-	// 当前站点额度展示类型：USD / CNY / TOKENS
+	// Current quota display is fixed USD; legacy values are normalized on load.
 	QuotaDisplayType string `json:"quota_display_type"`
 	// 自定义货币符号，用于 CUSTOM 展示类型
 	CustomCurrencySymbol string `json:"custom_currency_symbol"`
@@ -55,10 +55,11 @@ func GetGeneralSetting() *GeneralSetting {
 	common.OptionMapRWMutex.RLock()
 	snap := generalSetting
 	common.OptionMapRWMutex.RUnlock()
+	snap.QuotaDisplayType = QuotaDisplayTypeUSD
 	return &snap
 }
 
-// IsCurrencyDisplay 是否以货币形式展示（美元或人民币）
+// IsCurrencyDisplay reports the fixed USD currency presentation.
 func IsCurrencyDisplay() bool {
 	return GetGeneralSetting().QuotaDisplayType != QuotaDisplayTypeTokens
 }

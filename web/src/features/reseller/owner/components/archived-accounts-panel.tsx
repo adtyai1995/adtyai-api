@@ -222,9 +222,10 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
     useOwnerWithdrawalRecipient(rules.data?.networks)
   const fee = (network && rules.data?.usdt_network_fees?.[network]) || '0'
   const feeUnits = parseUsdUnits(fee, { allowNegative: false })
-  // Wallets use eight decimals; a USDT payout rounds half up to six.
-  const payoutUnits =
-    feeUnits === null ? 0n : ((balanceUnits - feeUnits + 50n) / 100n) * 100n
+  // Wallets use eight decimals. A final full refund pays the net rounded UP to six decimals
+  // (the platform funds the sub-micro difference), so the owner is never short-paid.
+  const netUnits = feeUnits === null ? 0n : balanceUnits - feeUnits
+  const payoutUnits = netUnits > 0n ? ((netUnits + 99n) / 100n) * 100n : 0n
   const payout =
     rules.data?.configured && network && payoutUnits > 0n
       ? formatUsdUnits(payoutUnits)
@@ -235,8 +236,8 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
       const alternativeFee = parseUsdUnits(
         rules.data?.usdt_network_fees?.[alternative] || '0'
       )
-      // Half a micro-USDT is the smallest net amount that rounds to a positive payout.
-      return alternativeFee !== null && balanceUnits - alternativeFee >= 50n
+      // Any positive net amount rounds up to a payable micro-USDT.
+      return alternativeFee !== null && balanceUnits - alternativeFee > 0n
     })
   const trimmedAddress = accountNo.trim()
   const addressValid =

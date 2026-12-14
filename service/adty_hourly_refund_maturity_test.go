@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -42,6 +43,114 @@ func TestHourlySpreadRefundMaturityMigrationPG18(t *testing.T) {
 	require.True(t, saved.SpreadRefundableUSD.IsZero())
 	require.True(t, db.Migrator().HasIndex(&event, "RootOperationKey"))
 	require.Error(t, db.Create(&event).Error)
+}
+
+func TestPG18ProviderSpreadReversalKeepsOtherSaleMaturity(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.AdtySiteEarningEvent{}, &model.BillingOperation{}))
+	_, site := createR37SiteWithOwner(t, db, "provider_spread_original")
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+		Update("balance", decimal.Zero).Error)
+	hour := time.Now().Truncate(time.Hour).Add(-3 * time.Hour)
+	posted := hour.Add(65 * time.Minute)
+	db.Config.NowFunc = func() time.Time { return posted }
+	for i, key := range []string{"provider-spread-a", "provider-spread-b"} {
+		require.NoError(t, db.Create(&model.AdtySiteEarningEvent{OperationKey: key, RootOperationKey: "shared-provider-root",
+			SiteId: site.Id, SiteOwnerUserId: site.OwnerUserId, UserId: 92, Quota: 100_000_000,
+			Markup: 2, CostFactor: 1, Day: hour.Format(time.DateOnly), CreatedAt: hour.Add(time.Duration(i+1) * time.Minute).Unix()}).Error)
+		_, err := settleAdtySiteHourStep1(site.Id, hour.Format("2006-01-02T15"), hour.Add(time.Hour).Unix(), posted.Unix())
+		require.NoError(t, err)
+		posted = posted.Add(time.Minute)
+	}
+	var a, b model.AdtySiteEarningEvent
+	require.NoError(t, db.First(&a, "operation_key = ?", "provider-spread-a").Error)
+	require.NoError(t, db.First(&b, "operation_key = ?", "provider-spread-b").Error)
+	require.NotEqual(t, a.SpreadUnlockAt, b.SpreadUnlockAt)
+	require.Equal(t, "100", a.SpreadRefundableUSD.String())
+	require.Equal(t, "100", b.SpreadRefundableUSD.String())
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).
+		Update("frozen_usd", decimal.NewFromInt(190)).Error)
+	for range 2 {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			var wallet model.AdtySiteWallet
+			if err := model.AdtyLockForUpdate(tx).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&wallet).Error; err != nil {
+				return err
+			}
+			deducted, carry, err := applyOriginalSpreadRefundTx(tx, &wallet, &a, decimal.NewFromInt(40), 1)
+			require.Equal(t, "10", deducted.String())
+			require.Equal(t, "30", carry.String())
+			return err
+		}))
+	}
+	var wallet model.AdtySiteWallet
+	require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&wallet).Error)
+	amounts := map[int64]string{}
+	for _, maturity := range wallet.SpreadMaturities {
+		amounts[maturity.UnlockAt] = maturity.AmountUSD.String()
+	}
+	require.Equal(t, "190", wallet.Balance.String())
+	require.Equal(t, "90", amounts[a.SpreadUnlockAt], "the actual ten-dollar debit retains A's original maturity")
+	require.Equal(t, "100", amounts[b.SpreadUnlockAt], "same-root B's independent maturity must stay intact")
+	require.NoError(t, db.First(&a, "operation_key = ?", a.OperationKey).Error)
+	require.Equal(t, "60", a.SpreadRefundableUSD.String())
+	require.NotNil(t, a.PartnerAccounting.Data.ExternalReversal)
+	require.Equal(t, "40", a.PartnerAccounting.Data.ExternalReversal.SpreadReversedUSD.String(), "cash and carry advance the original responsibility only once")
+	var debt model.AdtyCommissionOffset
+	require.NoError(t, db.Where("scope = ? AND owner_key = ?", model.AdtyCommissionOffsetScopeSiteEarning, fmt.Sprintf("site:%d", site.Id)).First(&debt).Error)
+	require.Equal(t, "30", debt.PendingNegativeUSD.String(), "replaying the receipt cannot add the same carry twice")
+	for range 2 {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			deducted, carry, err := applyOriginalSpreadRefundTx(tx, &wallet, &b, decimal.NewFromInt(40), 2)
+			require.True(t, deducted.IsZero())
+			require.Equal(t, "40", carry.String())
+			return err
+		}))
+	}
+	require.NoError(t, db.First(&b, "operation_key = ?", b.OperationKey).Error)
+	require.Equal(t, "60", b.SpreadRefundableUSD.String())
+	require.NoError(t, db.First(&debt, debt.Id).Error)
+	require.Equal(t, "70", debt.PendingNegativeUSD.String(), "a zero-cash reversal still needs a durable receipt")
+}
+
+func TestPG18ProviderSpreadReversalLeavesUnprovenSourcesForReview(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			require.NoError(t, db.AutoMigrate(&model.AdtySiteEarningEvent{}, &model.BillingOperation{}))
+			_, site := createR37SiteWithOwner(t, db, "spread_unproven")
+			hour := time.Now().In(model.AdtyBusinessLocation(db)).Truncate(time.Hour).Add(-3 * time.Hour)
+			original := model.AdtySiteEarningEvent{OperationKey: "spread-unproven", SiteId: site.Id,
+				SiteOwnerUserId: site.OwnerUserId, UserId: 92, Quota: 100_000_000, Markup: 2, CostFactor: 1,
+				Day: hour.Format(time.DateOnly), CreatedAt: hour.Add(time.Minute).Unix()}
+			if legacy {
+				original.Projected, original.SettledAt = true, hour.Add(time.Hour).Unix()
+			}
+			require.NoError(t, db.Create(&original).Error)
+			if !legacy {
+				_, err := settleAdtySiteHourStep1(site.Id, hour.Format("2006-01-02T15"), hour.Add(time.Hour).Unix(), hour.Add(65*time.Minute).Unix())
+				require.NoError(t, err)
+				require.NoError(t, db.First(&original, "operation_key = ?", original.OperationKey).Error)
+				_, err = ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletEarnings, decimal.NewFromInt(-40), AdtySiteWalletChange{
+					Type: "earning_to_margin", OperatorID: site.OwnerUserId, IdempotencyKey: "unproven-margin-source"})
+				require.NoError(t, err)
+			}
+			var before model.AdtySiteWallet
+			require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).First(&before).Error)
+			err := db.Transaction(func(tx *gorm.DB) error {
+				_, _, err := applyOriginalSpreadRefundTx(tx, &before, &original, decimal.NewFromInt(40), 61)
+				return err
+			})
+			require.ErrorIs(t, err, errReferralRefundNeedsReview, "unproven zero or transferred original spread cannot become a cash deduction or debt")
+			var after model.AdtySiteWallet
+			require.NoError(t, db.First(&after, before.Id).Error)
+			require.Equal(t, before.Balance.String(), after.Balance.String())
+			var offsets, receipts int64
+			require.NoError(t, db.Model(&model.AdtyCommissionOffset{}).Where("scope = ? AND owner_key = ? AND pending_negative_usd > 0", model.AdtyCommissionOffsetScopeSiteEarning, fmt.Sprintf("site:%d", site.Id)).Count(&offsets).Error)
+			require.Zero(t, offsets)
+			require.NoError(t, db.Model(&model.AdtySiteWalletLedger{}).Where("type = ?", "external_reversal").Count(&receipts).Error)
+			require.Zero(t, receipts)
+		})
+	}
 }
 
 func checkHourlySpreadRefundMaturity(t *testing.T, db *gorm.DB) {

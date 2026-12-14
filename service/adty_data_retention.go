@@ -101,7 +101,7 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 			AutoCleanable:   true,
 			AllowedActions:  []string{model.DataRetentionActionDelete},
 			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "When Root sets a period, the official task may delete expired or revoked sessions, expired access tokens, login logs, and login/security audit rows older than that period. The USER_SESSION_REVOKED_RETENTION_DAYS environment setting remains an operational default for the existing session cleaner and is not treated as a signed Root period.",
+			Notes:           "When Root sets a period, the official task may delete expired or revoked sessions, expired access tokens, login logs, and login/security audit rows older than that period. Unconfigured login history is not automatically deleted. Expired one-time authentication flows are cleaned separately.",
 		},
 		{
 			Category:        model.DataRetentionCategoryAPIUsageLogs,
@@ -153,7 +153,8 @@ func dataRetentionCatalog() []dataRetentionCategorySpec {
 			AutoCleanable:   true,
 			AllowedActions:  []string{model.DataRetentionActionDelete},
 			DefaultBehavior: "no_automatic_deletion",
-			Notes:           "Unconfigured audit facts are not auto-deleted. When Root sets a period, later runs may delete operation and access-token audit rows, and finished email, Telegram and watcher delivery records, older than that period. A config change never deletes history by itself.",
+			Notes:           "Unconfigured audit facts are not auto-deleted. A configured period must retain at least 180 days. Later runs may delete older operation and access-token audit rows, and finished email, Telegram and watcher delivery records. A config change never deletes history by itself.",
+			MinDays:         180,
 		},
 		{
 			Category:        model.DataRetentionCategoryTaskArtifacts,
@@ -806,15 +807,8 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 		if ticket.Status != model.AdtyTicketResolved && ticket.Status != model.AdtyTicketClosed {
 			return nil
 		}
-		var closedAt int64
-		if err := tx.Raw(`
-			SELECT COALESCE(
-			  (SELECT MAX(e.created_at) FROM adty_ticket_messages e
-			    WHERE e.ticket_id = ? AND e.message_type = 'system_event' AND e.action = ? AND e.detail IN (?, ?)),
-			  NULLIF(?, 0),
-			  ?
-			)
-		`, ticket.Id, "status", model.AdtyTicketResolved, model.AdtyTicketClosed, ticket.UpdatedAt, ticket.CreatedAt).Scan(&closedAt).Error; err != nil {
+		closedAt, err := adtySupportTicketClosedAt(tx, ticket)
+		if err != nil {
 			return err
 		}
 		if closedAt >= cutoff {
@@ -868,6 +862,39 @@ func deleteOneExpiredSupportTicket(ctx context.Context, ticketID int64, cutoff i
 		return false, false, txErr
 	}
 	return deleted, false, nil
+}
+
+func adtySupportTicketClosedAt(db *gorm.DB, ticket model.AdtyTicket) (int64, error) {
+	var closedAt int64
+	err := db.Raw(`
+		SELECT COALESCE(
+		  (SELECT MAX(e.created_at) FROM adty_ticket_messages e
+		    WHERE e.ticket_id = ? AND e.message_type = 'system_event' AND e.action = ? AND e.detail IN (?, ?)),
+		  NULLIF(?, 0),
+		  ?
+		)
+	`, ticket.Id, "status", model.AdtyTicketResolved, model.AdtyTicketClosed, ticket.UpdatedAt, ticket.CreatedAt).Scan(&closedAt).Error
+	return closedAt, err
+}
+
+func canReopenAdtySupportTicket(db *gorm.DB, ticket model.AdtyTicket, now time.Time) (bool, error) {
+	if ticket.Kind == model.AdtyTicketKindSiteReport || (ticket.Status != model.AdtyTicketClosed && ticket.Status != model.AdtyTicketResolved) {
+		return true, nil
+	}
+	policies, err := model.GetAdtyDataRetentionPoliciesWithDB(db)
+	if err != nil {
+		return false, err
+	}
+	policy := policies[model.DataRetentionCategorySupportTickets]
+	if policy.RetentionDays == nil || *policy.RetentionDays <= 0 {
+		return true, nil
+	}
+	closedAt, err := adtySupportTicketClosedAt(db, ticket)
+	if err != nil {
+		return false, err
+	}
+	cutoff := retentionCutoffUnix(now, effectiveRetentionDays(*policy.RetentionDays, 90))
+	return closedAt >= cutoff, nil
 }
 
 var adtyPendingTicketAttachmentCleanupOnce sync.Once

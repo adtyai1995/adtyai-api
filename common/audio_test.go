@@ -1130,3 +1130,81 @@ func TestGetAudioDuration_ContextCancellationAndDispatch(t *testing.T) {
 		assert.InDelta(t, float64(10*1152)/44100.0, dur, 1e-6)
 	})
 }
+
+// mp4Box returns one ISO BMFF box: 32-bit size, four-character type, payload.
+func mp4Box(boxType string, payload ...[]byte) []byte {
+	body := bytes.Join(payload, nil)
+	out := make([]byte, 8, 8+len(body))
+	binary.BigEndian.PutUint32(out[0:4], uint32(8+len(body)))
+	copy(out[4:8], boxType)
+	return append(out, body...)
+}
+
+func mp4U32(values ...uint32) []byte {
+	out := make([]byte, 4*len(values))
+	for i, v := range values {
+		binary.BigEndian.PutUint32(out[4*i:], v)
+	}
+	return out
+}
+
+// buildMinimalM4A builds the smallest file go-mp4's Probe accepts: one audio track whose
+// time-to-sample table is given as (sampleCount, sampleDelta) pairs. The headers declare
+// no duration, so the result can only come from the sample table.
+func buildMinimalM4A(timescale uint32, stts ...[2]uint32) []byte {
+	sttsPayload := mp4U32(0, uint32(len(stts)))
+	for _, e := range stts {
+		sttsPayload = append(sttsPayload, mp4U32(e[0], e[1])...)
+	}
+	tkhd := mp4Box("tkhd", make([]byte, 84))
+	mdhdPayload := make([]byte, 24)
+	binary.BigEndian.PutUint32(mdhdPayload[12:16], timescale)
+	mdhd := mp4Box("mdhd", mdhdPayload)
+	stbl := mp4Box("stbl",
+		mp4Box("stts", sttsPayload),
+		mp4Box("stsc", mp4U32(0, 1, 1, 1, 1)),
+		mp4Box("stco", mp4U32(0, 1, 0)),
+	)
+	trak := mp4Box("trak", tkhd, mp4Box("mdia", mdhd, mp4Box("minf", stbl)))
+	return bytes.Join([][]byte{
+		mp4Box("ftyp", []byte("M4A "), mp4U32(0), []byte("M4A ")),
+		mp4Box("moov", mp4Box("mvhd", make([]byte, 100)), trak),
+	}, nil)
+}
+
+func TestGetAudioDuration_M4A_SampleTableBudget(t *testing.T) {
+	t.Run("a normal sample table gives its duration", func(t *testing.T) {
+		data := buildMinimalM4A(1000, [2]uint32{10, 100}, [2]uint32{5, 200})
+		dur, err := GetAudioDuration(context.Background(), bytes.NewReader(data), ".m4a")
+		require.NoError(t, err)
+		assert.InDelta(t, 2.0, dur, 1e-9)
+	})
+
+	// A tiny file can declare billions of samples in one stts entry. The parser must refuse it
+	// from the table alone; letting it expand one object per sample exhausts the process.
+	t.Run("a declared sample count beyond the budget is refused without expanding it", func(t *testing.T) {
+		data := buildMinimalM4A(1000, [2]uint32{0xffffffff, 1})
+		require.Less(t, len(data), 1024)
+		_, err := GetAudioDuration(context.Background(), bytes.NewReader(data), ".m4a")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errM4ASampleBudgetExceeded)
+	})
+
+	t.Run("many entries cannot add up past the budget", func(t *testing.T) {
+		const entries = 8
+		pairs := make([][2]uint32, entries)
+		for i := range pairs {
+			pairs[i] = [2]uint32{maxM4ASamples / (entries - 1), 1}
+		}
+		data := buildMinimalM4A(1000, pairs...)
+		_, err := GetAudioDuration(context.Background(), bytes.NewReader(data), ".mp4")
+		assert.ErrorIs(t, err, errM4ASampleBudgetExceeded)
+	})
+
+	t.Run("a table exactly at the budget is still accepted", func(t *testing.T) {
+		data := buildMinimalM4A(1000, [2]uint32{maxM4ASamples, 1})
+		dur, err := GetAudioDuration(context.Background(), bytes.NewReader(data), ".m4a")
+		require.NoError(t, err)
+		assert.InDelta(t, float64(maxM4ASamples)/1000.0, dur, 1e-6)
+	})
+}

@@ -31,8 +31,9 @@ var (
 	adtyTranslationSiteUsageDB  *gorm.DB
 	adtyTranslationSiteCalls    map[int]int
 
-	adtyAmountToken         = regexp.MustCompile(`\d+(?:\.\d+)?`)
-	adtyURLToken            = regexp.MustCompile(`https?://[^\s,，。；;！!？?)"'<>]+`)
+	adtyAmountToken = regexp.MustCompile(`\d+(?:\.\d+)?`)
+	// Keep query and fragment punctuation inside links; leave trailing prose punctuation outside.
+	adtyURLToken            = regexp.MustCompile(`https?://[^\s，。；！？）)“”‘’"'<>]*[^\s，。；！？）)“”‘’"'<>.,;:!?]`)
 	adtyPlaceholderToken    = regexp.MustCompile(`\{\{[^}]+\}\}|\{[0-9]+\}|%[sd]`)
 	adtyOrderToken          = regexp.MustCompile(`[A-Za-z]{0,6}\d{6,}`)
 	adtyWordRunToken        = regexp.MustCompile(`[A-Za-z]+`)

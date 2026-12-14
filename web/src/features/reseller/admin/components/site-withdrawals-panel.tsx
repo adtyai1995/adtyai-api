@@ -46,12 +46,14 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { UsdtPayoutVerification } from '@/features/referral/shared/commission-withdrawal-dialogs'
 import { siteWithdrawalStatusLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsdUnits, parseUsdUnitsOrZero } from '@/lib/money-bigint'
 import { ROLE } from '@/lib/roles'
 import { usdtNetworkLabel } from '@/lib/withdrawal-shared'
 import { useAuthStore } from '@/stores/auth-store'
@@ -352,16 +354,27 @@ export function SiteWithdrawalsPanel() {
                 {
                   id: 'payout',
                   header: t('Payout'),
-                  cell: (row) => (
-                    <div className='flex flex-col tabular-nums'>
-                      <span>
-                        {row.payout_amount} {row.payout_currency}
-                      </span>
-                      <span className='text-muted-foreground text-xs'>
-                        {t('Exchange rate')} {row.rate}
-                      </span>
-                    </div>
-                  ),
+                  cell: (row) => {
+                    const supplement = parseUsdUnitsOrZero(
+                      row.platform_supplement_usd
+                    )
+                    return (
+                      <div className='flex flex-col tabular-nums'>
+                        <span>
+                          {row.payout_amount} {row.payout_currency}
+                        </span>
+                        <span className='text-muted-foreground text-xs'>
+                          {t('Exchange rate')} {row.rate}
+                        </span>
+                        {supplement > 0n && (
+                          <span className='text-muted-foreground text-xs'>
+                            {t('Platform supplement')}{' '}
+                            {formatUsdUnits(supplement)} USD
+                          </span>
+                        )}
+                      </div>
+                    )
+                  },
                 },
                 {
                   id: 'account',
@@ -576,6 +589,13 @@ export function SiteWithdrawalsPanel() {
         )}
         {action?.kind === 'paid' ? (
           <>
+            {action.row.method === 'usdt' && (
+              <UsdtPayoutVerification
+                network={action.row.network}
+                address={action.row.account_no}
+                payout={`${action.row.payout_amount} ${action.row.payout_currency}`}
+              />
+            )}
             <div className='space-y-2'>
               <Label htmlFor='site-withdraw-tx'>{t('Transaction hash')}</Label>
               <Input

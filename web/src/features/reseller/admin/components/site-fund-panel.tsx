@@ -65,6 +65,7 @@ import {
   siteAdminKeys,
 } from '../api'
 import type { SiteStatus } from '../types'
+import { ClosedSiteDebtPanel } from './closed-site-debt-panel'
 
 function fundAnomalyKindLabel(
   kind: string,
@@ -309,6 +310,11 @@ export function SiteFundPanel(props: {
     parsedDebitUnits > marginAvailableUnits
   return (
     <div className='flex flex-col gap-8'>
+      <ClosedSiteDebtPanel
+        key={props.siteId}
+        siteId={props.siteId}
+        siteStatus={props.siteStatus}
+      />
       <ContentSection title={t('Wallets')} actions={props.actions}>
         {wallets.isPending && <LoadingState />}
         {wallets.isError && (

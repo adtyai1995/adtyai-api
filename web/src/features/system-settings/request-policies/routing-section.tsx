@@ -49,7 +49,6 @@ import {
 } from '@/features/auth/secure-verification'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { handleServerError } from '@/lib/handle-server-error'
-import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
 import { SettingsAccordion } from '../components/settings-accordion'
 import { SettingsCard } from '../components/settings-card'
@@ -110,9 +109,6 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
 
   const save = async (submitted: RoutingPolicyFormValues) => {
     const next = routingPolicyOptions(submitted)
-    next.AutomaticRetryStatusCodes = parseHttpStatusCodeRules(
-      next.AutomaticRetryStatusCodes
-    ).normalized
     const delta = Object.fromEntries(
       Object.entries(next).filter(([key, value]) => {
         const previous = props.config.options[key]
@@ -121,9 +117,6 @@ function RoutingPolicyEditor(props: { config: PolicyConfig }) {
             JSON.stringify(JSON.parse(value)) !==
             JSON.stringify(JSON.parse(previous || '[]'))
           )
-        }
-        if (key === 'AutomaticRetryStatusCodes') {
-          return value !== parseHttpStatusCodeRules(previous).normalized
         }
         return value !== previous
       })

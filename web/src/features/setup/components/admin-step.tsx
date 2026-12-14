@@ -119,6 +119,28 @@ export function AdminStep(props: AdminStepProps) {
     <div className='grid gap-4 sm:grid-cols-2'>
       <FormField
         control={form.control}
+        name='setupToken'
+        render={({ field }) => (
+          <FormItem className='sm:col-span-2'>
+            <FormLabel>{t('Installation token')}</FormLabel>
+            <FormControl>
+              <PasswordInput
+                {...field}
+                value={field.value ?? ''}
+                autoComplete='off'
+              />
+            </FormControl>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Enter the installation token provided by the server administrator.'
+              )}
+            </p>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
         name='username'
         render={({ field }) => (
           <FormItem>

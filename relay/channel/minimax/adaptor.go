@@ -43,7 +43,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 
 	voiceID := request.Voice
 	speed := lo.FromPtrOr(request.Speed, 0.0)
-	outputFormat := request.ResponseFormat
+	codec := request.ResponseFormat
 
 	upstreamModel := info.UpstreamModelName
 	if upstreamModel == "" {
@@ -58,9 +58,9 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 			Speed:   speed,
 		},
 		AudioSetting: &AudioSetting{
-			Format: outputFormat,
+			Format: codec,
 		},
-		OutputFormat: outputFormat,
+		OutputFormat: "url",
 	}
 
 	// 同步扩展字段的厂商自定义metadata
@@ -77,16 +77,18 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 	minimaxRequest.Stream = false
 	minimaxRequest.StreamOptions = nil
+	if minimaxRequest.OutputFormat == "" {
+		minimaxRequest.OutputFormat = "url"
+	}
+	if minimaxRequest.OutputFormat != "url" && minimaxRequest.OutputFormat != "hex" {
+		return nil, types.NewErrorWithStatusCode(errors.New("minimax output_format must be url or hex"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 
 	jsonData, err := common.Marshal(minimaxRequest)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling minimax request: %w", err)
 	}
-	if outputFormat != "hex" {
-		outputFormat = "url"
-	}
-
-	c.Set("response_format", outputFormat)
+	c.Set("response_format", minimaxRequest.OutputFormat)
 
 	// Debug: log the request structure
 	// fmt.Printf("MiniMax TTS Request: %s\n", string(jsonData))

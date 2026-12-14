@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { memo, useMemo, useState } from 'react'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -33,62 +33,27 @@ import {
 } from '@/components/ui/sheet'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 
-import { safeJsonParse } from '../utils/json-parser'
+import type { GroupPricingRow } from './group-pricing-rows'
 import { GroupPricingTable } from './group-pricing-table'
 
 type GroupRatioVisualEditorProps = {
-  groupRatio: string
-  userUsableGroups: string
-  onChange: (field: string, value: string) => void
-}
-
-type RegistryEntry = {
-  name: string
-  ratio: number
-}
-
-function normalizeRatio(value: unknown): number {
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : 1
-}
-
-function parseRatioMap(value: string): Record<string, number> {
-  return safeJsonParse<Record<string, number>>(value, {
-    fallback: {},
-    silent: true,
-  })
-}
-
-function parseUsableMap(value: string): Record<string, string> {
-  return safeJsonParse<Record<string, string>>(value, {
-    fallback: {},
-    silent: true,
-  })
+  rows: GroupPricingRow[]
+  disabled: boolean
+  onChange: (rows: GroupPricingRow[]) => void
 }
 
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
-  groupRatio,
-  userUsableGroups,
+  rows,
+  disabled,
   onChange,
 }: GroupRatioVisualEditorProps) {
   const [detailGroup, setDetailGroup] = useState<string | null>(null)
 
-  const registry = useMemo<RegistryEntry[]>(() => {
-    const ratioMap = parseRatioMap(groupRatio)
-    const usableMap = parseUsableMap(userUsableGroups)
-    const names = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
-    names.delete('auto')
-    return [...names].map((name) => ({
-      name,
-      ratio: normalizeRatio(ratioMap[name]),
-    }))
-  }, [groupRatio, userUsableGroups])
-
   return (
     <div className='min-w-0'>
       <GroupPricingTable
-        groupRatio={groupRatio}
-        userUsableGroups={userUsableGroups}
+        rows={rows}
+        disabled={disabled}
         onChange={onChange}
         onShowDetail={setDetailGroup}
       />
@@ -98,8 +63,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         onOpenChange={(open) => {
           if (!open) setDetailGroup(null)
         }}
-        registry={registry}
-        userUsableGroups={userUsableGroups}
+        rows={rows}
       />
     </div>
   )
@@ -108,8 +72,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 type GroupDetailSheetProps = {
   groupName: string | null
   onOpenChange: (open: boolean) => void
-  registry: RegistryEntry[]
-  userUsableGroups: string
+  rows: GroupPricingRow[]
 }
 
 function GroupDetailSheet(props: GroupDetailSheetProps) {
@@ -117,17 +80,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
   const display = useGroupDisplay()
   const name = props.groupName
 
-  const detail = useMemo(() => {
-    if (!name) return null
-
-    const entry = props.registry.find((item) => item.name === name)
-    const usableMap = parseUsableMap(props.userUsableGroups)
-
-    return {
-      ratio: entry?.ratio,
-      description: String(usableMap[name] ?? ''),
-    }
-  }, [name, props.registry, props.userUsableGroups])
+  const detail = props.rows.find((row) => row.id === name)
 
   return (
     <Sheet open={name !== null} onOpenChange={props.onOpenChange}>
@@ -152,7 +105,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
               <dl className='space-y-1.5 text-sm'>
                 <div className='flex justify-between'>
                   <dt className='text-muted-foreground'>{t('Ratio')}</dt>
-                  <dd className='font-medium'>{detail.ratio ?? '-'}</dd>
+                  <dd className='font-medium'>{detail.ratio || '-'}</dd>
                 </div>
                 {detail.description && (
                   <div className='flex justify-between gap-4'>

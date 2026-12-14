@@ -2,6 +2,7 @@ package common
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,6 +17,31 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/tidwall/gjson"
 )
+
+// requestURLWithoutPlatformKey is the request URL kept in RelayInfo.RequestURLPath, which several
+// channel adaptors append to the upstream address and which is printed in logs. A client may
+// authenticate with ?key=<platform key> (Gemini style); TokenAuth has already moved it into the
+// Authorization header, so it must not travel on in the URL to a third party. Only parameters named
+// exactly "key" (after percent-decoding the name) are dropped; everything else is kept byte for byte.
+func requestURLWithoutPlatformKey(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		return u.String()
+	}
+	kept := make([]string, 0, strings.Count(u.RawQuery, "&")+1)
+	for part := range strings.SplitSeq(u.RawQuery, "&") {
+		name, _, _ := strings.Cut(part, "=")
+		if decoded, err := url.QueryUnescape(name); err == nil && decoded == "key" {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	clone := *u
+	clone.RawQuery = strings.Join(kept, "&")
+	return clone.String()
+}
 
 // 定义支持流式选项的通道类型
 var streamSupportedChannels = map[int]bool{
@@ -221,17 +247,13 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 
 		isFirstResponse: true,
 		RelayMode:       relayMode,
-		RequestURLPath:  c.Request.URL.String(),
+		RequestURLPath:  requestURLWithoutPlatformKey(c.Request.URL),
 		RequestHeaders:  cloneRequestHeaders(c),
 		IsStream:        isStream,
 		originIsStream:  common.GetPointer(isStream),
 
 		StartTime:         startTime,
 		FirstResponseTime: startTime.Add(-time.Second),
-		ThinkingContentInfo: ThinkingContentInfo{
-			IsFirstThinkingContent:  true,
-			SendLastThinkingContent: false,
-		},
 		TokenCountMeta: TokenCountMeta{
 			//promptTokens: common.GetContextKeyInt(c, constant.ContextKeyPromptTokens),
 			estimatePromptTokens: common.GetContextKeyInt(c, constant.ContextKeyEstimatedTokens),

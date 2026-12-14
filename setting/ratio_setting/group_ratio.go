@@ -2,6 +2,7 @@ package ratio_setting
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -19,17 +20,10 @@ var groupRatioMap = types.NewRWMap[string, float64]()
 var groupRatioDecimals = types.NewRWMap[string, decimal.Decimal]()
 var groupRatioStore = newRatioJSONMap(groupRatioMap, groupRatioDecimals)
 
-var defaultGroupGroupRatio = map[string]map[string]float64{}
-
-var groupGroupRatioMap = types.NewRWMap[string, map[string]float64]()
-var groupGroupRatioDecimals = types.NewRWMap[string, map[string]decimal.Decimal]()
-var groupGroupRatioStore = newNestedRatioJSONMap(groupGroupRatioMap, groupGroupRatioDecimals)
-
 var defaultGroupSpecialUsableGroup = map[string]map[string]string{}
 
 type GroupRatioSetting struct {
 	GroupRatio              *ratioJSONMap                           `json:"group_ratio"`
-	GroupGroupRatio         *nestedRatioJSONMap                     `json:"group_group_ratio"`
 	GroupSpecialUsableGroup *types.RWMap[string, map[string]string] `json:"group_special_usable_group"`
 }
 
@@ -40,14 +34,11 @@ func init() {
 	groupSpecialUsableGroup.AddAll(defaultGroupSpecialUsableGroup)
 
 	groupRatioMap.AddAll(defaultGroupRatio)
-	groupGroupRatioMap.AddAll(defaultGroupGroupRatio)
 	groupRatioStore.syncFromFloats()
-	groupGroupRatioStore.syncFromFloats()
 
 	groupRatioSetting = GroupRatioSetting{
 		GroupSpecialUsableGroup: groupSpecialUsableGroup,
 		GroupRatio:              groupRatioStore,
-		GroupGroupRatio:         groupGroupRatioStore,
 	}
 
 	config.GlobalConfig.Register("group_ratio_setting", &groupRatioSetting)
@@ -83,37 +74,20 @@ func GetGroupRatio(name string) float64 {
 	return ratio
 }
 
-func GroupGroupRatio2JSONString() string {
-	return groupGroupRatioMap.MarshalJSONString()
-}
-
-func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
-	return groupGroupRatioStore.loadJSON(jsonStr)
-}
-
 func CheckGroupRatio(jsonStr string) error {
+	if err := common.ValidateJSONNoDuplicateOrFoldedKeys([]byte(jsonStr), nil); err != nil {
+		return err
+	}
 	checkGroupRatio, err := parseDecimalObject(jsonStr)
 	if err != nil {
 		return err
 	}
 	for name, ratio := range checkGroupRatio {
+		if name == "" || name != strings.TrimSpace(name) {
+			return common.NewMessage("Invalid parameters")
+		}
 		if ratio.IsNegative() {
 			return errors.New("group ratio must be not less than 0: " + name)
-		}
-	}
-	return nil
-}
-
-func CheckGroupGroupRatio(jsonStr string) error {
-	nested, err := parseNestedDecimalObject(jsonStr)
-	if err != nil {
-		return err
-	}
-	for outer, inner := range nested {
-		for key, ratio := range inner {
-			if ratio.IsNegative() {
-				return errors.New("group ratio must be not less than 0: " + outer + "." + key)
-			}
 		}
 	}
 	return nil

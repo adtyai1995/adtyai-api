@@ -13,33 +13,52 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool) {
+// ValidateParamOverride validates every operation, including rules whose conditions
+// do not match the current request. Saving and executing use this same parser.
+func ValidateParamOverride(paramOverride map[string]any) error {
+	_, _, err := tryParseOperations(paramOverride)
+	return err
+}
+
+func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool, error) {
 	// 检查是否包含 "operations" 字段
 	opsValue, exists := paramOverride["operations"]
 	if !exists {
-		return nil, false
+		return nil, false, nil
 	}
 
 	var opMaps []map[string]any
 	switch ops := opsValue.(type) {
 	case []any:
 		opMaps = make([]map[string]any, 0, len(ops))
-		for _, op := range ops {
+		for i, op := range ops {
 			opMap, ok := op.(map[string]any)
 			if !ok {
-				return nil, false
+				return nil, true, fmt.Errorf("operations[%d] must be an object", i)
 			}
 			opMaps = append(opMaps, opMap)
 		}
 	case []map[string]any:
 		opMaps = ops
 	default:
-		return nil, false
+		return nil, true, fmt.Errorf("operations must be an array")
 	}
 
 	operations := make([]ParamOperation, 0, len(opMaps))
-	for _, opMap := range opMaps {
+	for i, opMap := range opMaps {
 		operation := ParamOperation{}
+		for _, key := range []string{"path", "mode", "from", "to", "logic"} {
+			if value, exists := opMap[key]; exists {
+				if _, ok := value.(string); !ok {
+					return nil, true, fmt.Errorf("operations[%d].%s must be a string", i, key)
+				}
+			}
+		}
+		if value, exists := opMap["keep_origin"]; exists {
+			if _, ok := value.(bool); !ok {
+				return nil, true, fmt.Errorf("operations[%d].keep_origin must be a boolean", i)
+			}
+		}
 
 		// 断言必要字段
 		if path, ok := opMap["path"].(string); ok {
@@ -48,7 +67,7 @@ func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool) {
 		if mode, ok := opMap["mode"].(string); ok {
 			operation.Mode = mode
 		} else {
-			return nil, false // mode 是必需的
+			return nil, true, fmt.Errorf("operations[%d].mode is required", i)
 		}
 
 		// 可选字段
@@ -74,14 +93,115 @@ func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool) {
 		if conditions, exists := opMap["conditions"]; exists {
 			parsedConditions, err := parseConditionOperations(conditions)
 			if err != nil {
-				return nil, false
+				return nil, true, fmt.Errorf("operations[%d].conditions: %w", i, err)
 			}
 			operation.Conditions = append(operation.Conditions, parsedConditions...)
 		}
 
+		if err := validateParamOperation(operation); err != nil {
+			return nil, true, fmt.Errorf("operations[%d]: %w", i, err)
+		}
 		operations = append(operations, operation)
 	}
-	return operations, true
+	return operations, true, nil
+}
+
+func validateParamOperation(op ParamOperation) error {
+	if op.Logic != "" && !strings.EqualFold(op.Logic, "AND") && !strings.EqualFold(op.Logic, "OR") {
+		return fmt.Errorf("logic must be AND or OR")
+	}
+	if isPathBasedOperation(op.Mode) && op.Mode != "prune_objects" && strings.TrimSpace(op.Path) == "" {
+		return fmt.Errorf("%s path is required", op.Mode)
+	}
+	switch op.Mode {
+	case "delete", "set", "prepend", "append", "trim_space", "to_lower", "to_upper":
+	case "move", "copy":
+		if strings.TrimSpace(op.From) == "" || strings.TrimSpace(op.To) == "" {
+			return fmt.Errorf("%s from/to is required", op.Mode)
+		}
+	case "trim_prefix", "trim_suffix", "ensure_prefix", "ensure_suffix":
+		if op.Value == nil || (strings.HasPrefix(op.Mode, "ensure_") && fmt.Sprint(op.Value) == "") {
+			return fmt.Errorf("%s value is required", op.Mode)
+		}
+	case "replace", "regex_replace":
+		if op.From == "" {
+			return fmt.Errorf("%s from is required", op.Mode)
+		}
+		if op.Mode == "regex_replace" {
+			if _, err := getParamOverrideRegex(op.From); err != nil {
+				return err
+			}
+		}
+	case "return_error":
+		_, err := parseParamOverrideReturnError(op.Value)
+		return err
+	case "prune_objects":
+		opts, err := parsePruneObjectsOptions(op.Value)
+		if err != nil {
+			return err
+		}
+		if opts.logic != "" && !strings.EqualFold(opts.logic, "AND") && !strings.EqualFold(opts.logic, "OR") {
+			return fmt.Errorf("prune_objects logic must be AND or OR")
+		}
+		return validateParamConditions(opts.conditions)
+	case "set_header":
+		return setHeaderOverrideInContext(map[string]any{}, op.Path, op.Value, false)
+	case "delete_header":
+		return deleteHeaderOverrideInContext(map[string]any{}, op.Path)
+	case "copy_header", "move_header":
+		from, to := strings.TrimSpace(op.From), strings.TrimSpace(op.To)
+		if from == "" {
+			from = strings.TrimSpace(op.Path)
+		}
+		if to == "" {
+			to = strings.TrimSpace(op.Path)
+		}
+		if from == "" || to == "" {
+			return fmt.Errorf("%s from/to is required", op.Mode)
+		}
+		if IsBlockedOverrideHeader(to) {
+			return fmt.Errorf("header %q is not allowed in header override", to)
+		}
+	case "pass_headers":
+		_, err := parseHeaderPassThroughNames(op.Value)
+		return err
+	case "sync_fields":
+		for _, spec := range []string{op.From, op.To} {
+			target, err := parseSyncTarget(spec)
+			if err != nil {
+				return err
+			}
+			if target.kind == "header" && IsBlockedOverrideHeader(target.key) {
+				return fmt.Errorf("header %q is not allowed in header override", target.key)
+			}
+		}
+	default:
+		return fmt.Errorf("unknown operation: %s", op.Mode)
+	}
+	return nil
+}
+
+func validateParamConditions(conditions []ConditionOperation) error {
+	for _, condition := range conditions {
+		switch strings.ToLower(condition.Mode) {
+		case "full", "prefix", "suffix", "contains":
+		case "regex":
+			pattern, ok := condition.Value.(string)
+			if !ok {
+				return fmt.Errorf("regex pattern must be a string")
+			}
+			if _, err := getParamOverrideRegex(pattern); err != nil {
+				return err
+			}
+		case "gt", "gte", "lt", "lte":
+			if _, ok := memoryValueToFloat64(condition.Value); !ok {
+				return fmt.Errorf("numeric comparison value must be a number")
+			}
+		default:
+			return fmt.Errorf("unsupported comparison mode: %s", condition.Mode)
+		}
+	}
+	return nil
 }
 
 func checkConditions(data []byte, contextJSON string, conditions []ConditionOperation, logic string) (bool, error) {
@@ -462,7 +582,7 @@ func parseConditionOperations(raw any) ([]ConditionOperation, error) {
 		if len(conditions) == 0 {
 			return nil, fmt.Errorf("conditions object must contain at least one key")
 		}
-		return conditions, nil
+		return conditions, validateParamConditions(conditions)
 	case []any:
 		items := typed
 		result := make([]ConditionOperation, 0, len(items))
@@ -480,6 +600,13 @@ func parseConditionOperations(raw any) ([]ConditionOperation, error) {
 				Path: path,
 				Mode: mode,
 			}
+			for _, key := range []string{"invert", "pass_missing_key"} {
+				if value, exists := itemMap[key]; exists {
+					if _, ok := value.(bool); !ok {
+						return nil, fmt.Errorf("condition %s must be a boolean", key)
+					}
+				}
+			}
 			if value, exists := itemMap["value"]; exists {
 				condition.Value = value
 			}
@@ -491,7 +618,7 @@ func parseConditionOperations(raw any) ([]ConditionOperation, error) {
 			}
 			result = append(result, condition)
 		}
-		return result, nil
+		return result, validateParamConditions(result)
 	default:
 		return nil, fmt.Errorf("conditions must be an array or object")
 	}

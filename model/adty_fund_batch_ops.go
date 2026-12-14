@@ -1,8 +1,12 @@
 package model
 
 import (
+	"cmp"
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"slices"
 	"sort"
 	"time"
 )
@@ -71,8 +75,9 @@ func adtyNotifyPrincipalSpentTx(tx *gorm.DB, userID int, operationKey string, pr
 
 // AdtyBonusSpend is one source's bonus lot reduction in a usage charge.
 type AdtyBonusSpend struct {
-	Source string
-	Quota  int64
+	Source            string
+	Quota             int64
+	OriginalOperation string
 }
 
 // AdtyAfterBonusSpentTx runs after bonus lots are consumed by real API usage
@@ -92,7 +97,7 @@ var AdtyAfterBonusReleasedTx func(tx *gorm.DB, userID int, releases []AdtyBonusS
 // originating site's Earnings/Margin wallets (R3-004).
 var AdtyAfterBonusRefundedTx func(tx *gorm.DB, userID int, operationKey string, refunds []AdtyBonusSpend) error
 
-func adtyNotifyBonusSpentTx(tx *gorm.DB, userID int, bonusBySource map[string]int64) error {
+func adtyNotifyBonusSpentTx(tx *gorm.DB, userID int, operationID string, bonusBySource map[string]int64) error {
 	if len(bonusBySource) == 0 || AdtyAfterBonusSpentTx == nil {
 		return nil
 	}
@@ -104,7 +109,7 @@ func adtyNotifyBonusSpentTx(tx *gorm.DB, userID int, bonusBySource map[string]in
 	spends := make([]AdtyBonusSpend, 0, len(sources))
 	for _, source := range sources {
 		if quota := bonusBySource[source]; quota > 0 {
-			spends = append(spends, AdtyBonusSpend{Source: source, Quota: quota})
+			spends = append(spends, AdtyBonusSpend{Source: source, Quota: quota, OriginalOperation: operationID})
 		}
 	}
 	if len(spends) == 0 {
@@ -134,19 +139,22 @@ func adtyNotifyBonusReleasedTx(tx *gorm.DB, userID int, bonusBySource map[string
 	return AdtyAfterBonusReleasedTx(tx, userID, releases)
 }
 
-func adtyNotifyBonusRefundedTx(tx *gorm.DB, userID int, operationKey string, bonusBySource map[string]int64) error {
-	if len(bonusBySource) == 0 || AdtyAfterBonusRefundedTx == nil {
+func adtyNotifyBonusRefundedTx(tx *gorm.DB, userID int, operationKey string, items []AdtyBonusSpend) error {
+	if len(items) == 0 || AdtyAfterBonusRefundedTx == nil {
 		return nil
 	}
-	sources := make([]string, 0, len(bonusBySource))
-	for source := range bonusBySource {
-		sources = append(sources, source)
-	}
-	sort.Strings(sources)
-	refunds := make([]AdtyBonusSpend, 0, len(sources))
-	for _, source := range sources {
-		if quota := bonusBySource[source]; quota > 0 {
-			refunds = append(refunds, AdtyBonusSpend{Source: source, Quota: quota})
+	slices.SortFunc(items, func(a, b AdtyBonusSpend) int {
+		return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.OriginalOperation, b.OriginalOperation))
+	})
+	refunds := make([]AdtyBonusSpend, 0, len(items))
+	for _, item := range items {
+		if item.Quota <= 0 {
+			continue
+		}
+		if n := len(refunds); n > 0 && refunds[n-1].Source == item.Source && refunds[n-1].OriginalOperation == item.OriginalOperation {
+			refunds[n-1].Quota += item.Quota
+		} else {
+			refunds = append(refunds, item)
 		}
 	}
 	if len(refunds) == 0 {
@@ -389,7 +397,7 @@ func consumeAdtyFundBatchesTx(tx *gorm.DB, userID int, amount, balanceBefore int
 	// Usage charges (notifyPrincipalSpent == true) realize gift_spend; quiet
 	// non-usage reductions release the unspent guarantee freeze (gift_release).
 	if notifyPrincipalSpent {
-		if err := adtyNotifyBonusSpentTx(tx, userID, bonusBySource); err != nil {
+		if err := adtyNotifyBonusSpentTx(tx, userID, operationKey, bonusBySource); err != nil {
 			return backed, err
 		}
 	} else {
@@ -509,4 +517,71 @@ func ReclaimAdtyFundBatchesBySourceTx(tx *gorm.DB, userID int, source string, pr
 		taken += take
 	}
 	return taken, nil
+}
+
+type AdtyExternalReversalBatchShare struct {
+	BatchID              int64
+	Kind                 string
+	SiteID               int
+	Taken                int64
+	Held                 int64
+	Expired              int64
+	PermanentBonusRevoke bool
+}
+
+// ReclaimAdtyExternalReversalLotsTx removes only free quota from the original
+// payment's source batches and returns the exact sites whose principal backing
+// must be reduced in this transaction. Release the returned permanent bonus
+// guarantee shares after applying the original revenue reversals.
+func ReclaimAdtyExternalReversalLotsTx(tx *gorm.DB, userID int, source string, principal, bonus int64) ([]AdtyExternalReversalBatchShare, error) {
+	if tx == nil || userID <= 0 || strings.TrimSpace(source) == "" || principal < 0 || bonus < 0 {
+		return nil, ErrAdtyExternalReversalInvalid
+	}
+	if err := adtyRequireFundBatchTable(tx); err != nil {
+		return nil, err
+	}
+	var rows []AdtyFundBatch
+	if err := AdtyLockForUpdate(tx).
+		Where("owner_type = ? AND owner_id = ? AND user_id = ? AND source = ? AND kind IN ? AND remaining > 0",
+			AdtyBalanceOwnerUser, int64(userID), userID, source,
+			[]string{AdtyFundBatchKindPrincipal, AdtyFundBatchKindBonus, AdtyFundBatchKindExpiringBonus}).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	heldByBatch, err := outstandingAdtyFundAllocationByBatchTx(tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	shares := make([]AdtyExternalReversalBatchShare, 0, len(rows))
+	nowUnix := common.GetTimestamp()
+	for i := range rows {
+		batch := &rows[i]
+		if isAdtyFundBatchExpiredAt(batch, nowUnix) {
+			continue
+		}
+		want := &principal
+		if batch.Kind != AdtyFundBatchKindPrincipal {
+			want = &bonus
+		}
+		free := batch.Remaining - heldByBatch[batch.Id]
+		if free < 0 {
+			return nil, ErrBillingOperationConflict
+		}
+		take := min(*want, free)
+		if take <= 0 {
+			continue
+		}
+		if err := deductAdtyFundBatchTx(tx, batch.Id, take); err != nil {
+			return nil, err
+		}
+		siteID, err := adtyResolveFundBatchSiteIDTx(tx, batch)
+		if err != nil {
+			return nil, err
+		}
+		shares = append(shares, AdtyExternalReversalBatchShare{BatchID: batch.Id, Kind: batch.Kind, SiteID: siteID,
+			Taken: take, Held: heldByBatch[batch.Id], Expired: batch.ExpiredQuota,
+			PermanentBonusRevoke: batch.Kind == AdtyFundBatchKindBonus && !batch.IsExpiringGift()})
+		*want -= take
+	}
+	return shares, nil
 }

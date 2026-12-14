@@ -32,6 +32,8 @@ type ModelRequest struct {
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
+		var retryParam *service.RetryParam
+		var selectErr *service.ChannelSelectError
 		defer func() {
 			if c.Writer.Status() >= 400 {
 				service.RecordRequestPolicyTermination(c, types.NewErrorWithStatusCode(errors.New("request rejected"), types.ErrorCodeInvalidRequest, c.Writer.Status(), types.ErrOptionWithSkipRetry()))
@@ -88,22 +90,32 @@ func Distribute() func(c *gin.Context) {
 		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-			var selectErr *service.ChannelSelectError
+			retryParam = &service.RetryParam{
+				Ctx:              c,
+				ModelName:        modelRequest.Model,
+				TokenGroup:       usingGroup,
+				RequestPath:      c.Request.URL.Path,
+				Retry:            common.GetPointer(0),
+				UseCostRetryPlan: true,
+			}
+			directEndpointSelection := false
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
 				if selected, ok := value.(taskPluginEndpointSelection); ok && selected.Model == modelRequest.Model && selected.Channel != nil && selected.Channel.Status == common.ChannelStatusEnabled {
 					if matches, _ := model.ChannelSatisfiesFilters(selected.Channel, modelRequest.Model, constraints.Filters); matches {
 						channel = selected.Channel
+						directEndpointSelection = true
 					}
 				}
 			}
 			if channel == nil {
-				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
-					Ctx:         c,
-					ModelName:   modelRequest.Model,
-					TokenGroup:  usingGroup,
-					RequestPath: c.Request.URL.Path,
-					Retry:       common.GetPointer(0),
-				})
+				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
+			} else if directEndpointSelection {
+				if err := retryParam.PrepareChannelRetryPlan(usingGroup); err != nil {
+					logger.LogError(c, common.LogText("prepare channel retry plan failed for group=%s model=%s: %s", usingGroup, modelRequest.Model, err.Error()))
+					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgRelayRetryGetChannelFailed, map[string]any{"Group": usingGroup, "Model": modelRequest.Model, "Error": "service temporarily unavailable"}), types.ErrorCodeGetChannelFailed)
+					return
+				}
+				retryParam.StartChannelRetries(channel.Id)
 			}
 			if selectErr != nil {
 				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
@@ -121,9 +133,28 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if pinned || shouldSelectChannel {
-			if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil {
-				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error())
-				return
+			for {
+				setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+				if setupErr == nil {
+					break
+				}
+				retry := service.RetryAfterChannelSetupFailure(c, channel, setupErr, retryParam)
+				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), setupErr, nil)
+				if !retry {
+					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), setupErr.GetErrorCode())
+					return
+				}
+				retryParam.IncreaseRetry()
+				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
+				if selectErr != nil || channel == nil {
+					if selectErr != nil && selectErr.MessageID != "" {
+						message := i18n.T(c, selectErr.MessageID, selectErr.Params)
+						abortWithOpenAiMessage(c, selectErr.StatusCode, message, selectErr.Code)
+					} else {
+						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, setupErr.Error(), setupErr.GetErrorCode())
+					}
+					return
+				}
 			}
 		} else {
 			c.Set("original_model", modelRequest.Model)

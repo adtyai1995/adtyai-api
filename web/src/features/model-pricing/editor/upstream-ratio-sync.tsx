@@ -87,6 +87,7 @@ import {
   describeSyncPrice,
   getSyncExpressionPricing,
   getUpstreamDisplayName,
+  isSyncPriceConfident,
   type PricingSourceSelection,
 } from './upstream-ratio-sync-helpers'
 import { UpstreamRatioSyncTable } from './upstream-ratio-sync-table'
@@ -420,6 +421,7 @@ export function UpstreamRatioSync(props?: {
       conflicts.push({
         model,
         channel: getUpstreamDisplayName(entry.source, t),
+        lowConfidence: !isSyncPriceConfident(differences[model], entry.source),
         current: describeSyncPrice(row.current, t, undefined, locale),
         newVal: describeSyncPrice(selected, t, undefined, locale),
         adjustment,

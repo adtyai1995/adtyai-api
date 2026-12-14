@@ -96,7 +96,9 @@ def normalize_dsn_identity(raw: str) -> tuple[str, str, str]:
     else:
         norm_host = raw_host
     norm_port = (fields.get("port") or "5432").strip()
-    norm_db = (fields.get("dbname") or fields.get("user") or "postgres").strip()
+    # libpq database/user values are identifiers, not display text. Quoted or
+    # percent-encoded whitespace is significant and can name another database.
+    norm_db = fields.get("dbname") or fields.get("user") or "postgres"
     return (norm_host, norm_port, norm_db)
 
 

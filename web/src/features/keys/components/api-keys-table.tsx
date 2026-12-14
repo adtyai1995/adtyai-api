@@ -273,18 +273,14 @@ export function ApiKeysTable() {
       refreshTrigger,
     ],
     enabled: Boolean(userId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
+      const page = { p: pagination.pageIndex + 1, size: pagination.pageSize }
       const result = shouldSearch
-        ? await searchApiKeys({
-            keyword: globalFilter,
-            token: tokenFilter,
-            p: pagination.pageIndex + 1,
-            size: pagination.pageSize,
-          })
-        : await getApiKeys({
-            p: pagination.pageIndex + 1,
-            size: pagination.pageSize,
-          })
+        ? await searchApiKeys(
+            { ...page, keyword: globalFilter, token: tokenFilter },
+            signal
+          )
+        : await getApiKeys(page, signal)
 
       if (!result.success) {
         throw createServerError(

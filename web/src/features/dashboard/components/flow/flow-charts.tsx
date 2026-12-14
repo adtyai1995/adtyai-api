@@ -43,6 +43,7 @@ import {
   flowDisplayState,
   requireSuccessfulFlowRows,
 } from '@/features/dashboard/lib/flow-selection'
+import { FLOW_MASK_TEXT } from '@/features/dashboard/lib/flow/types'
 import type {
   DashboardFilters,
   FlowLinkSelection,
@@ -202,6 +203,7 @@ export function FlowCharts(props: FlowChartsProps) {
         topNodeLimit,
         overflowMode,
         maskSensitive,
+        translate: t,
         colorPalette: chartPalette,
         deletedTokenLabel: (tokenId) => t('Deleted ({{id}})', { id: tokenId }),
         otherNodeLabel: (kind) => t(FLOW_OTHER_NODE_LABEL_KEYS[kind]),
@@ -224,14 +226,6 @@ export function FlowCharts(props: FlowChartsProps) {
     ]
   )
 
-  const userFilterOptions = useMemo(
-    () =>
-      flowData.filterOptions.users.map((item) => ({
-        label: `${item.label} · ${item.valueLabel}`,
-        value: item.value,
-      })),
-    [flowData.filterOptions.users]
-  )
   const nodeFilterStages = useMemo(
     () => visibleStages.filter((stage) => stage !== 'user'),
     [visibleStages]
@@ -243,10 +237,32 @@ export function FlowCharts(props: FlowChartsProps) {
   )
   const metricLabel = t(FLOW_METRIC_LABEL_KEYS[metric])
   const formatNodeMetricValue = useCallback(
-    (value: number) =>
-      metric === 'quota' ? formatQuota(value) : formatFlowMetricNumber(value),
-    [metric]
+    (value: number) => {
+      void currency
+      return metric === 'quota'
+        ? formatQuota(value)
+        : formatFlowMetricNumber(value)
+    },
+    [currency, metric]
   )
+  const userFilterOptions = useMemo(() => {
+    const options = flowData.filterOptions.users.map((item) => ({
+      label: `${item.label} · ${formatNodeMetricValue(item.valueRaw)}`,
+      value: item.value,
+    }))
+    if (maskSensitive) {
+      const present = new Set(options.map((item) => item.value))
+      for (const value of selectedUsers) {
+        if (!present.has(value)) options.push({ value, label: FLOW_MASK_TEXT })
+      }
+    }
+    return options
+  }, [
+    flowData.filterOptions.users,
+    formatNodeMetricValue,
+    maskSensitive,
+    selectedUsers,
+  ])
 
   const toggleFlowNodeFilter = useCallback((filter: FlowNodeFilter) => {
     if (filter.kind === 'user') {
@@ -395,6 +411,7 @@ export function FlowCharts(props: FlowChartsProps) {
   return (
     <div className='flex flex-col gap-3'>
       <FlowToolbar
+        maskSensitive={maskSensitive}
         metric={metric}
         onMetricChange={setMetric}
         topNodeLimit={topNodeLimit}

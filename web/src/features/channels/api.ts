@@ -21,6 +21,7 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import { getChannelOps } from '@/lib/channel-ops-api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import type { ChannelSource } from './constants'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -214,6 +215,22 @@ export async function batchDeleteChannels(
 ): Promise<{ success: boolean; message?: string; data?: number }> {
   const res = await api.post('/api/channel/batch', data, channelActionConfig())
   return res.data
+}
+
+export async function batchSetChannelSource(
+  ids: number[],
+  source: ChannelSource
+) {
+  const response = await api.post<{
+    success: boolean
+    message?: string
+    data: number
+  }>(
+    '/api/channel/batch/source',
+    { ids, channel_source: source },
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
 }
 
 /**

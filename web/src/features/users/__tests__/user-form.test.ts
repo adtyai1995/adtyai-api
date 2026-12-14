@@ -22,6 +22,7 @@ import {
   USER_FORM_DEFAULT_VALUES,
   transformFormDataToPayload,
   transformUserToFormDefaults,
+  userFormSchema,
 } from '../lib/user-form'
 import type { User } from '../types'
 
@@ -75,4 +76,31 @@ describe('user-form group handling', () => {
       remark: 'Updated note',
     })
   })
+})
+
+describe('user-form Unicode text limits', () => {
+  it.each([
+    ['display_name', 20],
+    ['remark', 255],
+  ] as const)(
+    'accepts %s at its Unicode limit and rejects one additional character',
+    (field, limit) => {
+      const values = { ...USER_FORM_DEFAULT_VALUES, username: 'alice' }
+      expect(
+        userFormSchema.safeParse({ ...values, [field]: '😀'.repeat(limit) })
+          .success
+      ).toBe(true)
+
+      const invalid = userFormSchema.safeParse({
+        ...values,
+        [field]: '😀'.repeat(limit + 1),
+      })
+      expect(invalid.success).toBe(false)
+      if (!invalid.success) {
+        expect(invalid.error.issues).toEqual(
+          expect.arrayContaining([expect.objectContaining({ path: [field] })])
+        )
+      }
+    }
+  )
 })

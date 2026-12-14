@@ -29,23 +29,23 @@ func CheckAdtyStartupSchema(db *gorm.DB) error {
 }
 
 // StartAdty 在设置载入之后调用：主节点写分组种子数据、写入官方术语表、清掉上游的占位键，再启动后台任务。
-func StartAdty() {
+func StartAdty() error {
 	// 必备表检查与主从无关：每个节点都会跑退款路径。
 	_ = CheckAdtyStartupSchema(model.DB)
 	if !common.IsMasterNode {
-		return
+		return nil
 	}
 	if err := model.SeedAdtyGroups(); err != nil {
-		common.SysError(common.LogText("seed adty groups: %s", err.Error()))
+		return err
 	}
 	if err := model.SyncActiveAdtyGroupsToOptions(); err != nil {
-		common.SysError(common.LogText("sync active adty groups to options: %s", err.Error()))
+		return err
+	}
+	if err := bootstrapAdtySettlementHolds(); err != nil {
+		return err
 	}
 	if err := SeedAdtyOfficialGlossary(); err != nil {
 		common.SysError(common.LogText("seed official glossary: %s", err.Error()))
-	}
-	if err := model.ClearAdtyPlaceholderGroupRatio(); err != nil {
-		common.SysError(common.LogText("clear placeholder group ratio: %s", err.Error()))
 	}
 	// 系统翻译（ISS-R4-0012）：Root 打开了翻译但协议或地址填不全时，启动日志里说清楚，
 	// 否则后台看起来一切正常，只是每一条动态译文都停在「英文未就绪」。
@@ -57,4 +57,5 @@ func StartAdty() {
 			task()
 		}
 	})
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -14,7 +15,7 @@ import (
 // Refunds can span a team cutoff, a rate change and several settlement runs.
 // Read pending events, the original postings and outstanding debt at one snapshot.
 func pendingReferralCommission(siteID, inviterID, ownerID int, invitees []int, rate decimal.Decimal) (decimal.Decimal, error) {
-	fraction, scale := referralEstimateRate(siteID, rate)
+	_, scale := referralEstimateRate(siteID, rate)
 	var total decimal.Decimal
 	opts := &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
 	if model.DB.Dialector.Name() != "postgres" {
@@ -73,28 +74,61 @@ func pendingReferralCommission(siteID, inviterID, ownerID int, invitees []int, r
 				ids := make([]int, 0, len(byUser))
 				for userID, events := range byUser {
 					ids = append(ids, userID)
-					var fresh []model.AdtyOperatingPrincipalEvent
+					var fresh []deliveredReferralEvent
 					if err := spends.Where("p.user_id = ?", userID).Order("p.id").Find(&fresh).Error; err != nil {
 						return err
 					}
-					batches, err := allocateReferralBatchesTx(tx, append(fresh, events...), referralEstimateBases{}.reverse)
+					pending := make([]model.AdtyOperatingPrincipalEvent, 0, len(fresh)+len(events))
+					clocks := make(map[int64]int64, len(fresh))
+					for _, row := range fresh {
+						pending = append(pending, row.AdtyOperatingPrincipalEvent)
+						clocks[row.Id] = row.DeliveryAt
+					}
+					for _, row := range refunds {
+						if row.UserId == userID {
+							clocks[row.Id] = absReferralDeliveryClock(row.DeliveryAt)
+						}
+					}
+					batches, err := allocateReferralBatchesTx(tx, append(pending, events...), referralEstimateBases{}.reverse)
 					if err != nil {
 						return err
 					}
-					refund, err := estimatePostedReferralRefundTx(tx, siteID, inviterID, ownerID, userID, batches, rate)
+					refund, err := estimatePostedReferralRefundTx(tx, siteID, inviterID, ownerID, userID, batches, rate, clocks)
 					if err != nil {
 						return err
 					}
-					total = total.Add(batches.charges.base.Mul(fraction).Round(scale)).Sub(refund)
+					byHour := make(map[int64]decimal.Decimal)
+					for _, group := range batches.timeline {
+						for _, charge := range group.spends {
+							hour := clocks[charge.Id] / 3_600_000_000
+							byHour[hour] = byHour[hour].Add(charge.AmountUSD)
+						}
+					}
+					for hour, amount := range byHour {
+						increment, err := estimateReferralChargeIncrementTx(tx, siteID, ownerID, userID, hour*3_600_000_000, amount, rate)
+						if err != nil {
+							return err
+						}
+						total = total.Add(increment)
+					}
+					total = total.Sub(refund)
 				}
 				totals = totals.Where("p.user_id NOT IN ?", ids)
 			}
-			var amounts []decimal.Decimal
-			if err := totals.Group("p.user_id").Pluck("SUM(p.amount_usd)", &amounts).Error; err != nil {
+			var amounts []struct {
+				UserId     int
+				DeliveryAt int64
+				AmountUSD  decimal.Decimal
+			}
+			if err := totals.Select("p.user_id, MIN(p.delivery_at) AS delivery_at, SUM(p.amount_usd) AS amount_usd").Group("p.user_id, (p.delivery_at / 3600000000)").Scan(&amounts).Error; err != nil {
 				return err
 			}
 			for _, amount := range amounts {
-				total = total.Add(amount.Mul(fraction).Round(scale))
+				increment, err := estimateReferralChargeIncrementTx(tx, siteID, ownerID, amount.UserId, amount.DeliveryAt, amount.AmountUSD, rate)
+				if err != nil {
+					return err
+				}
+				total = total.Add(increment)
 			}
 		}
 		if total.IsPositive() {
@@ -112,6 +146,48 @@ func pendingReferralCommission(siteID, inviterID, ownerID int, invitees []int, r
 		return decimal.Zero, err
 	}
 	return decimal.Max(decimal.Zero, total.Round(scale)), nil
+}
+
+// Match the posting's relationship, normalized rate, and delivery-hour base.
+// Zero-rounded eligible postings remain part of that base. Keep this read-only:
+// previews must not consume commission/refund allowance or mark events settled.
+func estimateReferralChargeIncrementTx(tx *gorm.DB, siteID, ownerID, inviteeID int, deliveredAt int64, amount, rate decimal.Decimal) (decimal.Decimal, error) {
+	prior, err := estimateReferralPriorBaseTx(tx, siteID, ownerID, inviteeID, deliveredAt, rate)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	fraction, scale := referralEstimateRate(siteID, rate)
+	return prior.Add(amount).Mul(fraction).Round(scale).Sub(prior.Mul(fraction).Round(scale)), nil
+}
+
+func estimateReferralPriorBaseTx(tx *gorm.DB, siteID, ownerID, inviteeID int, deliveredAt int64, rate decimal.Decimal) (decimal.Decimal, error) {
+	slot := time.UnixMicro(deliveredAt).In(common.BusinessLocation).Format("2006-01-02T15")
+	rate = rate.Round(6)
+	query := tx.Model(&model.ReferralCommission{}).
+		Where("invitee_user_id = ? AND rate = ? AND (status NOT IN ? OR offset_applied_usd > 0)", inviteeID, rate, []string{model.ReferralCommissionStatusVoid, model.ReferralCommissionStatusClawedBack})
+	column := "base_amount"
+	if siteID == 0 {
+		column = "settlement_base_amount"
+		query = query.Where("program_kind IN ('', ?) AND source_type = ? AND affiliate_id = ? AND (hour_slot = ? OR source_trade_no LIKE ?)", model.ReferralProgramMain, model.ReferralSourceConsume, ownerID, slot, fmt.Sprintf("consume:%s:u%d:%%", slot, inviteeID))
+	} else {
+		query = query.Where("program_kind = ? AND site_id = ? AND affiliate_user_id = ? AND hour_slot = ?", model.ReferralProgramSiteInvite, siteID, ownerID, slot)
+	}
+	var rows []decimal.Decimal
+	if err := query.Pluck(column, &rows).Error; err != nil {
+		return decimal.Zero, err
+	}
+	var prior decimal.Decimal
+	for _, row := range rows {
+		prior = prior.Add(row)
+	}
+	return prior, nil
+}
+
+func absReferralDeliveryClock(clock int64) int64 {
+	if clock < 0 {
+		return -clock
+	}
+	return clock
 }
 
 func referralEstimateRate(siteID int, rate decimal.Decimal) (decimal.Decimal, int32) {
@@ -135,15 +211,15 @@ func (seen referralEstimateBases) reverse(tx *gorm.DB, refund model.AdtyOperatin
 	if !found {
 		basis, err = loadReferralSpendBasisTx(tx, *spend)
 	}
-	if err != nil || !basis.Gross.IsPositive() {
+	if err != nil {
 		return "", decimal.Zero, err
 	}
-	delta, err := basis.refund(*spend, quota)
+	delta, err := basis.reverse(*spend, model.ReferralReversalSettledConsumeRefund, quota)
 	seen[spend.Id] = basis
 	return basis.TradeNo, delta, err
 }
 
-func estimatePostedReferralRefundTx(tx *gorm.DB, siteID, inviterID, ownerID, inviteeID int, batches *allocatedReferralBatches, liveRate decimal.Decimal) (decimal.Decimal, error) {
+func estimatePostedReferralRefundTx(tx *gorm.DB, siteID, inviterID, ownerID, inviteeID int, batches *allocatedReferralBatches, liveRate decimal.Decimal, clocks map[int64]int64) (decimal.Decimal, error) {
 	legacy := slices.ContainsFunc(batches.timeline, func(g referralTimelineGroup) bool { return len(g.refunds.ids) > 0 })
 	if !legacy && len(batches.exact.byTrade) == 0 {
 		return decimal.Zero, nil
@@ -165,18 +241,29 @@ func estimatePostedReferralRefundTx(tx *gorm.DB, siteID, inviterID, ownerID, inv
 	if err != nil {
 		return decimal.Zero, err
 	}
-	liveFraction, scale := referralEstimateRate(siteID, liveRate)
+	_, scale := referralEstimateRate(siteID, liveRate)
 	historicBalance := referralRefundCap(rows, siteID).Sub(prior)
 	refunded := decimal.Min(exact, decimal.Max(decimal.Zero, historicBalance))
 	var spent decimal.Decimal
+	spentByHour := make(map[int64]decimal.Decimal)
+	returnedByHour := make(map[int64]decimal.Decimal)
 	for _, group := range batches.timeline {
+		for _, spend := range group.spends {
+			spent = spent.Add(spend.AmountUSD)
+			hour := clocks[spend.Id] / 3_600_000_000
+			spentByHour[hour] = spentByHour[hour].Add(spend.AmountUSD)
+		}
 		if len(group.refunds.ids) == 0 {
 			continue
 		}
-		for _, spend := range group.spends {
-			spent = spent.Add(spend.AmountUSD)
+		var earned decimal.Decimal
+		for hour, amount := range spentByHour {
+			increment, err := estimateReferralChargeIncrementTx(tx, siteID, ownerID, inviteeID, hour*3_600_000_000, amount, liveRate)
+			if err != nil {
+				return decimal.Zero, err
+			}
+			earned = earned.Add(increment)
 		}
-		earned := spent.Mul(liveFraction).Round(scale)
 		available := historicBalance.Add(earned).Sub(refunded)
 		if !available.IsPositive() {
 			continue
@@ -190,9 +277,20 @@ func estimatePostedReferralRefundTx(tx *gorm.DB, siteID, inviterID, ownerID, inv
 			return decimal.Zero, err
 		}
 		fraction, _ := referralEstimateRate(siteID, rate)
+		var refundClock int64
+		for _, id := range group.refunds.ids {
+			refundClock = max(refundClock, clocks[id])
+		}
+		hour := refundClock / 3_600_000_000
+		priorBase, err := estimateReferralPriorBaseTx(tx, siteID, ownerID, inviteeID, refundClock, rate)
+		if err != nil {
+			return decimal.Zero, err
+		}
 		// Settlement computes an incremental posting on the same-rate base.
 		// Independently rounding a small return can drop a unit already earned.
-		unlinked := decimal.Min(available, group.refunds.commission(spent, fraction, scale).Neg())
+		base := priorBase.Add(spentByHour[hour]).Add(returnedByHour[hour])
+		unlinked := decimal.Min(available, group.refunds.commission(base, fraction, scale).Neg())
+		returnedByHour[hour] = returnedByHour[hour].Add(group.refunds.base)
 		if !unlinked.IsPositive() {
 			continue
 		}

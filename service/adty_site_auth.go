@@ -35,8 +35,26 @@ func AdtyCustomerMailError(err error) error {
 // per-subsite basic authentication settings.
 type AdtySiteAuthConfigView struct {
 	model.AdtySiteAuthConfig
-	MailConfigured bool `json:"mail_configured"`
+	MailConfigured     bool  `json:"mail_configured"`
+	AuthConfigRevision int64 `json:"auth_config_revision"`
 }
+
+type AdtySiteAuthConfigPatch struct {
+	ExpectedRevision              int64     `json:"expected_revision"`
+	PasswordLoginEnabled          *bool     `json:"password_login_enabled,omitempty"`
+	RegisterEnabled               *bool     `json:"register_enabled,omitempty"`
+	PasswordRegisterEnabled       *bool     `json:"password_register_enabled,omitempty"`
+	EmailVerificationEnabled      *bool     `json:"email_verification_enabled,omitempty"`
+	EmailDomainRestrictionEnabled *bool     `json:"email_domain_restriction_enabled,omitempty"`
+	EmailAliasRestrictionEnabled  *bool     `json:"email_alias_restriction_enabled,omitempty"`
+	EmailDomainWhitelist          *[]string `json:"email_domain_whitelist,omitempty"`
+}
+
+type AdtySiteAuthConfigConflict struct {
+	Current *AdtySiteAuthConfigView
+}
+
+func (*AdtySiteAuthConfigConflict) Error() string { return "These settings have changed" }
 
 // DefaultAdtySiteAuthConfig returns the safe baseline basic authentication
 // policy for subsites. Email verification defaults to off because subsites do
@@ -174,6 +192,7 @@ func GetAdtySiteAuthConfig(ownerUserID int) (*AdtySiteAuthConfigView, error) {
 	return &AdtySiteAuthConfigView{
 		AdtySiteAuthConfig: AdtySiteAuthConfigFor(site),
 		MailConfigured:     mailErr == nil,
+		AuthConfigRevision: max(int64(1), site.AuthConfigRevision),
 	}, nil
 }
 
@@ -181,6 +200,39 @@ func GetAdtySiteAuthConfig(ownerUserID int) (*AdtySiteAuthConfigView, error) {
 // configuration. Enabling email verification requires the subsite to have its own
 // SMTP or Resend mail configuration saved first.
 func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, clientIP ...string) (*AdtySiteAuthConfigView, error) {
+	return saveAdtySiteAuthConfig(ownerUserID, 0, func(model.AdtySiteAuthConfig) model.AdtySiteAuthConfig { return input }, clientIP...)
+}
+
+// HTTP writes require a versioned patch. The full-config helper is retained for
+// internal provisioning; it is not an unversioned management endpoint.
+func SaveAdtySiteAuthConfigPatch(ownerUserID int, input AdtySiteAuthConfigPatch, clientIP ...string) (*AdtySiteAuthConfigView, error) {
+	if input.ExpectedRevision <= 0 {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	return saveAdtySiteAuthConfig(ownerUserID, input.ExpectedRevision, func(current model.AdtySiteAuthConfig) model.AdtySiteAuthConfig {
+		for _, field := range []struct {
+			value  *bool
+			target *bool
+		}{
+			{input.PasswordLoginEnabled, &current.PasswordLoginEnabled},
+			{input.RegisterEnabled, &current.RegisterEnabled},
+			{input.PasswordRegisterEnabled, &current.PasswordRegisterEnabled},
+			{input.EmailVerificationEnabled, &current.EmailVerificationEnabled},
+			{input.EmailDomainRestrictionEnabled, &current.EmailDomainRestrictionEnabled},
+			{input.EmailAliasRestrictionEnabled, &current.EmailAliasRestrictionEnabled},
+		} {
+			if field.value != nil {
+				*field.target = *field.value
+			}
+		}
+		if input.EmailDomainWhitelist != nil {
+			current.EmailDomainWhitelist = *input.EmailDomainWhitelist
+		}
+		return current
+	}, clientIP...)
+}
+
+func saveAdtySiteAuthConfig(ownerUserID int, expectedRevision int64, apply func(model.AdtySiteAuthConfig) model.AdtySiteAuthConfig, clientIP ...string) (*AdtySiteAuthConfigView, error) {
 	site, err := AdtyOwnerSite(ownerUserID)
 	if err != nil {
 		return nil, err
@@ -188,31 +240,9 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, cli
 	if site.Status != model.AdtySiteStatusActive {
 		return nil, ErrAdtySiteClosing
 	}
-	whitelist, err := normalizeAdtySiteEmailDomainWhitelist(input.EmailDomainWhitelist)
-	if err != nil {
-		return nil, err
-	}
-	if input.EmailDomainRestrictionEnabled && len(whitelist) == 0 {
-		return nil, common.NewMessage("Cannot enable the email domain restriction. Enter the allowed email domains first.")
-	}
-	if !input.PasswordLoginEnabled {
-		return nil, common.NewMessage("Password login cannot be disabled because no alternative sign-in method is configured")
-	}
-	nextCfg := model.AdtySiteAuthConfig{
-		PasswordLoginEnabled:          true,
-		RegisterEnabled:               input.RegisterEnabled,
-		PasswordRegisterEnabled:       input.PasswordRegisterEnabled,
-		EmailVerificationEnabled:      input.EmailVerificationEnabled,
-		EmailDomainRestrictionEnabled: input.EmailDomainRestrictionEnabled,
-		EmailAliasRestrictionEnabled:  input.EmailAliasRestrictionEnabled,
-		EmailDomainWhitelist:          whitelist,
-	}
-	raw, err := common.Marshal(nextCfg)
-	if err != nil {
-		return nil, err
-	}
-
 	var mailConfigured bool
+	var nextCfg model.AdtySiteAuthConfig
+	var revision int64
 	var auditEvent *model.AuditLog
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		var locked model.AdtySite
@@ -227,12 +257,38 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, cli
 			return mailErr
 		}
 		mailConfigured = mailErr == nil
+		oldCfg := AdtySiteAuthConfigFor(&locked)
+		revision = max(int64(1), locked.AuthConfigRevision)
+		if expectedRevision > 0 && expectedRevision != revision {
+			return &AdtySiteAuthConfigConflict{Current: &AdtySiteAuthConfigView{
+				AdtySiteAuthConfig: oldCfg, MailConfigured: mailConfigured, AuthConfigRevision: revision,
+			}}
+		}
+		nextCfg = apply(oldCfg)
+		whitelist, err := normalizeAdtySiteEmailDomainWhitelist(nextCfg.EmailDomainWhitelist)
+		if err != nil {
+			return err
+		}
+		nextCfg.EmailDomainWhitelist = whitelist
+		if nextCfg.EmailDomainRestrictionEnabled && len(whitelist) == 0 {
+			return common.NewMessage("Cannot enable the email domain restriction. Enter the allowed email domains first.")
+		}
+		if !nextCfg.PasswordLoginEnabled {
+			return common.NewMessage("Password login cannot be disabled because no alternative sign-in method is configured")
+		}
 		if nextCfg.EmailVerificationEnabled && !mailConfigured {
 			return common.NewMessage("Configure your site's email sending (SMTP or Resend) before enabling email verification")
 		}
 
-		oldCfg := AdtySiteAuthConfigFor(&locked)
-		if err := tx.Model(&locked).Update("auth_config", string(raw)).Error; err != nil {
+		raw, err := common.Marshal(nextCfg)
+		if err != nil {
+			return err
+		}
+		if revision == 1<<63-1 {
+			return common.NewMessage("Invalid parameters")
+		}
+		revision++
+		if err := tx.Model(&locked).Updates(map[string]any{"auth_config": string(raw), "auth_config_revision": revision}).Error; err != nil {
 			return err
 		}
 		var auditErr error
@@ -246,7 +302,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, cli
 			"",
 			"",
 			firstAdtyAuditIP(clientIP...),
-			map[string]any{"site_audit_action": "auth_config_update"},
+			map[string]any{"site_audit_action": "auth_config_update", "auth_config_revision": revision},
 			oldCfg,
 			nextCfg,
 			model.AuditResultSuccess,
@@ -263,6 +319,7 @@ func SaveAdtySiteAuthConfig(ownerUserID int, input model.AdtySiteAuthConfig, cli
 	return &AdtySiteAuthConfigView{
 		AdtySiteAuthConfig: nextCfg,
 		MailConfigured:     mailConfigured,
+		AuthConfigRevision: revision,
 	}, nil
 }
 

@@ -29,6 +29,8 @@ type AdtySite struct {
 	TierMaxMarkup              *decimal.Decimal        `json:"-" gorm:"type:decimal(10,4);->"`
 	MarketingPolicy            AdtySiteMarketingPolicy `json:"-" gorm:"embedded"`
 	MarketingPolicyInitialized bool                    `json:"-"`
+	InviteFundingStartedAtUS   int64                   `json:"-" gorm:"not null;default:0"`
+	InviteFundingPaused        bool                    `json:"-" gorm:"not null;default:false"`
 	Id                         int                     `json:"id"`
 	OwnerUserId                int                     `json:"owner_user_id" gorm:"index"`
 	OwnershipVersion           int64                   `json:"ownership_version" gorm:"not null;default:0"`
@@ -52,6 +54,7 @@ type AdtySite struct {
 	AllowedGroups              string           `json:"allowed_groups" gorm:"type:text"`
 	Brand                      string           `json:"brand" gorm:"type:text"`
 	AuthConfig                 string           `json:"-" gorm:"type:text"`
+	AuthConfigRevision         int64            `json:"-" gorm:"not null;default:1"`
 	HomePageContent            string           `json:"home_page_content" gorm:"type:text"`
 	LegalDocs                  string           `json:"-" gorm:"type:text"`
 	SeoIndex                   bool             `json:"seo_index"`
@@ -73,15 +76,17 @@ type AdtySite struct {
 	CloseReason      string `json:"close_reason" gorm:"type:text"`
 	ClosedAt         int64  `json:"closed_at"`
 	// 老站长推荐开新分站（R-49）：纯随机脱敏推荐码 + 单层推荐分站关系（不穿透二级）。
-	PartnerCode        *string          `json:"partner_code,omitempty" gorm:"uniqueIndex;type:varchar(24)"`
-	ReferrerSiteId     int              `json:"referrer_site_id" gorm:"index;not null;default:0"`
-	ReferrerRate       *decimal.Decimal `json:"referrer_rate" gorm:"type:decimal(10,6)"`
-	ReferrerBoundAt    int64            `json:"referrer_bound_at" gorm:"not null;default:0"`
-	ReferrerLateBound  bool             `json:"referrer_late_bound" gorm:"not null"`
-	ReferrerStoppedAt  int64            `json:"referrer_stopped_at" gorm:"not null;default:0"`
-	ReferrerStopReason string           `json:"referrer_stop_reason" gorm:"type:text"`
+	PartnerCode              *string                                     `json:"partner_code,omitempty" gorm:"uniqueIndex;type:varchar(24)"`
+	ReferrerSiteId           int                                         `json:"referrer_site_id" gorm:"index;not null;default:0"`
+	ReferrerRate             *decimal.Decimal                            `json:"referrer_rate" gorm:"type:decimal(10,6)"`
+	ReferrerInheritanceBasis AdtyJSONObject[AdtyPartnerInheritanceBasis] `json:"-" gorm:"column:referrer_inheritance_basis"`
+	ReferrerBoundAt          int64                                       `json:"referrer_bound_at" gorm:"not null;default:0"`
+	ReferrerLateBound        bool                                        `json:"referrer_late_bound" gorm:"not null"`
+	ReferrerStoppedAt        int64                                       `json:"referrer_stopped_at" gorm:"not null;default:0"`
+	ReferrerStopReason       string                                      `json:"referrer_stop_reason" gorm:"type:text"`
 	// 日结算对不上消费日志时暂停正收益，等管理员核对后恢复。负收益照常结算。
-	SettleHoldReason string `json:"settle_hold_reason" gorm:"type:text"`
+	SettleHoldReason string                            `json:"settle_hold_reason" gorm:"type:text"`
+	SettleHolds      AdtyJSONObject[map[string]string] `json:"-" gorm:"column:settle_holds"`
 	// 收益钩子写库失败的次数。只记数，不重试；日结算对账会拦住漏记的正收益。
 	EarningHookFailures int64                                      `json:"earning_hook_failures"`
 	MailConfig          AdtyJSONObject[AdtySiteMailConfigStored]   `json:"-" gorm:"column:mail_config"`
@@ -95,6 +100,21 @@ type AdtySite struct {
 }
 
 func (AdtySite) TableName() string { return "adty_sites" }
+
+const (
+	AdtyPartnerRateSourceTier          = "tier"
+	AdtyPartnerRateSourceGlobal        = "global_default"
+	AdtyPartnerRateSourceOverride      = "site_override"
+	AdtyPartnerInheritanceTierDisabled = "tier_disabled"
+)
+
+// AdtyPartnerInheritanceBasis preserves the source used by an existing
+// referral when disabling its assigned tier changes the site's level.
+type AdtyPartnerInheritanceBasis struct {
+	Source   string `json:"source"`
+	TierCode string `json:"tier_code,omitempty"`
+	Reason   string `json:"reason"`
+}
 
 // AdtySiteAuthConfig stores per-subsite Basic Authentication rules.
 // Subsites default to password login/registration enabled and email verification
@@ -118,7 +138,7 @@ func (s *AdtySite) BeforeCreate(tx *gorm.DB) error {
 
 type AdtySiteMarketingPolicy struct {
 	WithdrawRevision         int64                  `json:"revision" gorm:"column:invite_withdraw_revision;not null;default:0"`
-	PendingCoverageCap       *decimal.Decimal       `json:"pending_coverage_cap" gorm:"type:decimal(20,8)"`
+	PendingCoverageCap       *decimal.Decimal       `json:"-" gorm:"type:decimal(20,8)"`
 	CancelWindowMinutes      *int64                 `json:"cancel_window_minutes" gorm:"column:invite_cancel_window_minutes"`
 	ObservationDays          *int64                 `json:"observation_days"`
 	CookieTTLDays            *int64                 `json:"cookie_ttl_days" gorm:"column:invite_cookie_ttl_days"`
@@ -249,10 +269,10 @@ func AdtyLiveSiteCustomer(db *gorm.DB) *gorm.DB {
 	return db.Where("archived_at = 0 AND status <> ?", AdtySiteCustomerArchived)
 }
 
-// AdtySitePrice 是站长定价（11.4 / A.10）：同一站内按「客户 + 分组」取最具体的一条，
-// 并在同一客户/分组层级上允许单模型独立加价。Model 为空是该层级对所有模型的默认；
-// 非空则只覆盖那个模型。已有行的空模型保持全站/该层级默认。
+// Only explicitly enabled group rows participate in retail pricing. The
+// ungrouped default predates group pricing and does not require this flag.
 type AdtySitePrice struct {
+	GroupEnabled  bool            `json:"-" gorm:"not null;default:false"`
 	Id            int             `json:"id"`
 	SiteId        int             `json:"site_id" gorm:"uniqueIndex:idx_site_price_model"`
 	UserId        int             `json:"user_id" gorm:"uniqueIndex:idx_site_price_model"`                                     // 0 = 全站默认
@@ -315,7 +335,7 @@ func UpsertAdtySitePriceScopeVersionTx(tx *gorm.DB, siteID, userID int, version 
 	if userID == 0 {
 		q := tx.Model(&AdtySite{}).Where("id = ?", siteID)
 		if monotonicOnly {
-			q = q.Where("price_version < ?", version)
+			q = q.Where("COALESCE(price_version, 0) < ?", version)
 		}
 		return q.Update("price_version", version).Error
 	}
@@ -429,7 +449,7 @@ func AdtySiteTables() []any {
 		&AdtySiteTier{}, &AdtySiteWallet{}, &AdtySiteWalletLedger{}, &AdtyWithdrawal{}, &AdtySiteStaff{},
 		&AdtySiteSettlementSheet{},
 		&ReferralAffiliate{}, &ReferralBinding{}, &AdtyEdgeCert{},
-		&AdtyPartnerLead{}, &ReferralCommission{}, &AdtyOperatingPrincipalEvent{}, &AdtyCommissionOffset{}}
+		&AdtyPartnerLead{}, &ReferralCommission{}, &AdtyOperatingPrincipalEvent{}, &AdtyCommissionOffset{}, &AdtySiteDebtRepayment{}}
 }
 
 // AdtySetUsersSiteTx 把 fromSite 的客户全部改到 toSite（0 是主站），同事务撤销旧Key。

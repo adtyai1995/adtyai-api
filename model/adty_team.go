@@ -31,6 +31,7 @@ type AdtyTeam struct {
 	LeaderUserId      int             `json:"leader_user_id" gorm:"index"`
 	Name              string          `json:"name" gorm:"type:varchar(64);not null"`
 	Discount          decimal.Decimal `json:"discount" gorm:"type:decimal(10,4);not null"`
+	PricingVersion    int64           `json:"pricing_version" gorm:"not null;default:0"`
 	Status            string          `json:"status" gorm:"type:varchar(16);index;not null"`
 	SharedQuota       int64           `json:"shared_quota"`
 	CreatedAt         int64           `json:"created_at" gorm:"autoCreateTime"`

@@ -50,6 +50,7 @@ import { SyncSourceHeader } from './upstream-price-cells'
 import { useUpstreamRatioSyncColumns } from './upstream-ratio-sync-columns'
 import {
   getSyncPriceKind,
+  isSyncPriceConfident,
   sameSyncPrice,
   SyncPriceContext,
   type PricingSourceSelection,
@@ -129,6 +130,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
             .filter(
               (row) =>
                 row.prices.upstreams[source] &&
+                isSyncPriceConfident(row.differences, source) &&
                 (showUnchanged ||
                   !sameSyncPrice(
                     row.prices.current,

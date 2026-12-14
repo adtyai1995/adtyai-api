@@ -45,11 +45,12 @@ import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_STATUS_VARIANTS,
 } from '@/features/referral/lib/labels'
+import { UsdtPayoutVerification } from '@/features/referral/shared/commission-withdrawal-dialogs'
 import { CommissionWithdrawalPayeeCell } from '@/features/referral/shared/commission-withdrawal-payee-cell'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatTimestamp } from '@/lib/format'
+import { formatTimestamp, getCachedNumberFormat } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { formatUsd } from '@/lib/money-bigint'
@@ -210,6 +211,17 @@ export function WithdrawalPanel(props: {
     payMissingEvidence = txnNo.trim() === ''
   } else if (paying?.account_type === 'alipay') {
     payMissingEvidence = txnNo.trim() === '' && proofUrl.trim() === ''
+  }
+  let payDescription = ''
+  if (paying?.account_type === 'usdt') {
+    const amount = getCachedNumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 8,
+      useGrouping: false,
+    }).format(paying.net_amount)
+    payDescription = `${amount} USDT`
+  } else if (paying) {
+    payDescription = payoutText(paying, formatUsd(paying.amount, locale))
   }
 
   if (query.isError && !query.data) {
@@ -462,18 +474,7 @@ export function WithdrawalPanel(props: {
           }
         }}
         title={t('Mark as paid')}
-        description={
-          paying
-            ? payoutText(
-                paying,
-                formatUsd(
-                  paying.amount,
-                  locale,
-                  paying.account_type === 'usdt' ? 6 : 2
-                )
-              )
-            : ''
-        }
+        description={payDescription}
         footer={
           <Button
             variant='brand'
@@ -491,6 +492,13 @@ export function WithdrawalPanel(props: {
         }
       >
         <div className='space-y-4'>
+          {paying?.account_type === 'usdt' && (
+            <UsdtPayoutVerification
+              network={paying.account_network}
+              address={paying.account_no}
+              payout={payDescription}
+            />
+          )}
           {paying?.account_type === 'alipay' && (
             <div className='bg-muted/40 flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3'>
               <div className='flex min-w-0 flex-1 flex-col gap-1 text-sm'>

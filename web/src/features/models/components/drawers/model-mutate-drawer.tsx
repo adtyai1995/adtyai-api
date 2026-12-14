@@ -87,6 +87,7 @@ import {
   transformFormDataToModelPayload,
   type ModelFormValues,
 } from '../../lib/model-form'
+import { canSaveModelMetadata } from '../../lib/model-permissions'
 import type { Model } from '../../types'
 import { ModelConnections } from '../model-connections'
 
@@ -109,7 +110,7 @@ export function ModelMutateDrawer(props: {
       : props.currentRow
   const isEditing = Boolean(currentRow?.id)
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canSave = canAdmin(
+  const canEditMetadata = canAdmin(
     currentUser,
     isEditing ? ADTY_PERMISSIONS.MODEL_WRITE : ADTY_PERMISSIONS.MODEL_CREATE
   )
@@ -154,6 +155,16 @@ export function ModelMutateDrawer(props: {
     enabled: props.open && isEditing,
   })
   const savedModel = modelQuery.data ?? currentRow
+  const metadataDraft = {
+    model_name: form.watch('model_name'),
+    name_rule: form.watch('name_rule') ?? 0,
+    status: form.watch('status') ? 1 : 0,
+  }
+  const canSave = canSaveModelMetadata(currentUser, savedModel, metadataDraft)
+  const canHide = canSaveModelMetadata(currentUser, savedModel, {
+    ...metadataDraft,
+    status: 0,
+  })
 
   useEffect(() => {
     if (!props.open) return
@@ -197,12 +208,10 @@ export function ModelMutateDrawer(props: {
     onMutate: () => form.clearErrors('root.server'),
     mutationFn: async (values: ModelFormValues) => {
       if (
-        !canAdmin(
-          useAuthStore.getState().auth.user,
-          currentRow?.id
-            ? ADTY_PERMISSIONS.MODEL_WRITE
-            : ADTY_PERMISSIONS.MODEL_CREATE
-        )
+        !canSaveModelMetadata(useAuthStore.getState().auth.user, savedModel, {
+          ...values,
+          status: values.status ? 1 : 0,
+        })
       ) {
         throw new Error(t('No permission to perform this action'))
       }
@@ -617,6 +626,9 @@ export function ModelMutateDrawer(props: {
                               <Switch
                                 checked={field.value}
                                 onCheckedChange={field.onChange}
+                                disabled={
+                                  !canEditMetadata || (field.value && !canHide)
+                                }
                               />
                             </FormControl>
                           </FormItem>

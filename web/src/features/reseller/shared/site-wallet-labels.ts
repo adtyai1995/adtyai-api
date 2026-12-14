@@ -97,6 +97,10 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
       return t('Principal adjustment debit')
     case 'principal_site_close_migrate':
       return t('Site-close principal migration')
+    case 'site_close_negative_settle':
+      return t('Site-close negative balance settlement')
+    case 'principal_account_delete_forfeit':
+      return t('Account deletion principal forfeiture')
     case 'principal_refund':
       return t('Operating principal returned')
     case 'site_earning_settlement':

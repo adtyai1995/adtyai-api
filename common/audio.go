@@ -27,13 +27,18 @@ const (
 	oggSyncChunkSize      = 32 * 1024
 	maxAACReadBytes       = 64 << 20 // 64 MiB cap for AAC ADTS frame parsing
 	maxOggVorbisPages     = 500000
+	// maxM4ASamples caps the samples one M4A/MP4 file may declare across all tracks in its stts
+	// tables. go-mp4's Probe allocates one object per declared sample, so the declared count, not the
+	// request size, decides memory use: about 6 hours of AAC or 9 hours of 30 fps video fits.
+	maxM4ASamples = 1000000
 )
 
 var (
-	errAudioReadLimitExceeded = errors.New("audio read limit exceeded")
-	oggPageMagic              = []byte("OggS")
-	vorbisIdentHead           = []byte("\x01vorbis")
-	aacSampleRates            = [16]int{
+	errAudioReadLimitExceeded  = errors.New("audio read limit exceeded")
+	errM4ASampleBudgetExceeded = errors.New("m4a/mp4 declares too many samples")
+	oggPageMagic               = []byte("OggS")
+	vorbisIdentHead            = []byte("\x01vorbis")
+	aacSampleRates             = [16]int{
 		96000, 88200, 64000, 48000,
 		44100, 32000, 24000, 22050,
 		16000, 12000, 11025, 8000,
@@ -1432,8 +1437,40 @@ func getFLACDuration(ctx context.Context, r io.ReadSeeker) (float64, error) {
 	return duration, nil
 }
 
+// checkM4ASampleBudget refuses a file whose stts tables declare more samples than maxM4ASamples
+// in total. It reads only the tables (eight bytes per entry, so bounded by the file size) and
+// adds the declared counts with a 64-bit total, never creating a per-sample object.
+func checkM4ASampleBudget(r io.ReadSeeker) error {
+	boxes, err := mp4.ExtractBoxWithPayload(r, nil, mp4.BoxPath{
+		mp4.BoxTypeMoov(), mp4.BoxTypeTrak(), mp4.BoxTypeMdia(), mp4.BoxTypeMinf(), mp4.BoxTypeStbl(), mp4.BoxTypeStts(),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to read m4a/mp4 sample table: %w", err)
+	}
+	var declared uint64
+	for _, box := range boxes {
+		stts, ok := box.Payload.(*mp4.Stts)
+		if !ok {
+			continue
+		}
+		for _, entry := range stts.Entries {
+			declared += uint64(entry.SampleCount)
+			if declared > maxM4ASamples {
+				return errM4ASampleBudgetExceeded
+			}
+		}
+	}
+	return nil
+}
+
 // getM4ADuration 解析 M4A/MP4 文件的 'mvhd'、轨道 'mdhd' 与样本表以防伪造零时长。
 func getM4ADuration(r io.ReadSeeker) (float64, error) {
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("failed to seek m4a/mp4 file: %w", err)
+	}
+	if err := checkM4ASampleBudget(r); err != nil {
+		return 0, err
+	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("failed to seek m4a/mp4 file: %w", err)
 	}

@@ -181,7 +181,7 @@ export function SiteReferralAdmin(props: {
         context: { action: 'referral.config', target: props.siteId ?? 0 },
         title: t('Confirm it is you'),
         description: t(
-          'Resuming pending commission coverage requires a fresh verification.'
+          'Funding historical pending commissions requires a fresh verification.'
         ),
       })
       if (!proof?.proof_token) return false
@@ -190,7 +190,7 @@ export function SiteReferralAdmin(props: {
     },
     onSuccess: (submitted) => {
       if (!submitted) return
-      toast.success(t('Pending commission coverage resumed'))
+      toast.success(t('Historical commission coverage checked'))
       void queryClient.invalidateQueries({ queryKey: siteOwnerKeys.all })
       void invalidateSidebarBadges(queryClient)
     },
@@ -254,7 +254,7 @@ export function SiteReferralAdmin(props: {
             disabled={resumeCoverage.isPending}
             onClick={() => resumeCoverage.mutate()}
           >
-            {t('Cover pending commissions')}
+            {t('Cover historical commissions')}
             {pendingCoverageCount > 0 && ` (${pendingCoverageCount})`}
           </Button>
         </div>

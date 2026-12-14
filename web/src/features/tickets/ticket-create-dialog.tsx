@@ -81,10 +81,14 @@ export function TicketCreateDialog(props: {
     Boolean(props.relatedKind || props.related)
   )
 
-  const requestRef = props.relatedKind === 'request' ? props.related.trim() : ''
+  const body = props.body.trim()
+  const relatedRef = props.related.trim()
+  const bodyTooLong = [...body].length > 10_000
+  const refTooLong = new TextEncoder().encode(relatedRef).length > 64
+  const requestRef = props.relatedKind === 'request' ? relatedRef : ''
   const requestAudience = useAuthQuery({
     queryKey: ['ticket-request-audience', props.userId, requestRef],
-    enabled: props.open && Boolean(requestRef && props.userId),
+    enabled: props.open && !refTooLong && Boolean(requestRef && props.userId),
     retry: false,
     queryFn: async ({ signal }) => {
       const { data } = await api.get('/api/adty/tickets/request-audience', {
@@ -110,18 +114,19 @@ export function TicketCreateDialog(props: {
       resolvedAudience,
       'related',
       props.relatedKind,
-      props.related.trim(),
+      relatedRef,
     ],
     enabled:
       props.open &&
-      Boolean(props.relatedKind && props.related.trim() && resolvedAudience),
+      !refTooLong &&
+      Boolean(props.relatedKind && relatedRef && resolvedAudience),
     retry: false,
     queryFn: async ({ signal }) => {
       const { data } = await api.get('/api/adty/tickets', {
         params: {
           scope: resolvedAudience,
           related_kind: props.relatedKind,
-          related_ref: props.related.trim(),
+          related_ref: relatedRef,
         },
         signal,
       })
@@ -138,8 +143,9 @@ export function TicketCreateDialog(props: {
   const canSubmit =
     !props.pending &&
     props.title.trim() !== '' &&
-    props.body.trim() !== '' &&
-    !(props.relatedKind && !props.related.trim()) &&
+    body !== '' &&
+    !bodyTooLong &&
+    !(props.relatedKind && (!relatedRef || refTooLong)) &&
     Boolean(resolvedAudience)
 
   return (
@@ -278,6 +284,8 @@ export function TicketCreateDialog(props: {
           <Label htmlFor='ticket-body'>{t('Description')}</Label>
           <Textarea
             id='ticket-body'
+            aria-invalid={bodyTooLong}
+            aria-describedby={bodyTooLong ? 'ticket-body-error' : undefined}
             rows={4}
             placeholder={t(
               'Provide details, steps to reproduce, error messages, or request timestamps.'
@@ -285,6 +293,11 @@ export function TicketCreateDialog(props: {
             value={props.body}
             onChange={(event) => props.onBodyChange(event.target.value)}
           />
+          {bodyTooLong && (
+            <p id='ticket-body-error' className='text-destructive text-xs'>
+              {t('Description must be at most 10000 characters')}
+            </p>
+          )}
         </div>
 
         <div className='border-border rounded-xl border'>
@@ -356,12 +369,24 @@ export function TicketCreateDialog(props: {
                     </Label>
                     <Input
                       id='ticket-related-ref'
+                      aria-invalid={refTooLong}
+                      aria-describedby={
+                        refTooLong ? 'ticket-ref-error' : undefined
+                      }
                       aria-label={t('Business reference')}
                       value={props.related}
                       onChange={(event) =>
                         props.onRelatedChange(event.target.value)
                       }
                     />
+                    {refTooLong && (
+                      <p
+                        id='ticket-ref-error'
+                        className='text-destructive text-xs'
+                      >
+                        {t('Business reference must be at most 64 UTF-8 bytes')}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

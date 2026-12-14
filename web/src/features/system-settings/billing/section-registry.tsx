@@ -49,11 +49,6 @@ const GroupPricingSection = lazy(() =>
   }))
 )
 
-const getGroupDefaults = (settings: BillingSettings) => ({
-  GroupRatio: settings.GroupRatio,
-  UserUsableGroups: settings.UserUsableGroups,
-})
-
 const BILLING_SECTIONS = [
   {
     id: 'quota',
@@ -103,9 +98,7 @@ const BILLING_SECTIONS = [
   {
     id: 'group-pricing',
     titleKey: 'Group Pricing',
-    build: (settings: BillingSettings) => (
-      <GroupPricingSection groupDefaults={getGroupDefaults(settings)} />
-    ),
+    build: () => <GroupPricingSection />,
   },
   {
     id: 'payment',

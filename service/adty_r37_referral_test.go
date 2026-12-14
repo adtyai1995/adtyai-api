@@ -23,6 +23,7 @@ func setupR37TestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 
 	tables := []any{
+		&model.BillingOperation{},
 		&model.Option{},
 		&model.User{},
 		&model.Log{},
@@ -120,6 +121,17 @@ func createR37SiteCustomer(t *testing.T, db *gorm.DB, siteID int, username strin
 	}
 	require.NoError(t, db.Create(&cust).Error)
 	return u
+}
+
+// Seed the pre-cutover configuration for historical hourly consumption.
+func seedR37LegacySiteMarketing(t *testing.T, db *gorm.DB, siteID int, rate string, observationDays int64) {
+	t.Helper()
+	require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
+		SiteId: siteID, Enabled: true, Rate: decimal.RequireFromString(rate),
+	}))
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", siteID).Updates(map[string]any{
+		"observation_days": observationDays, "pending_coverage_cap": decimal.NewFromInt(500),
+	}).Error)
 }
 
 func TestR37SubsiteReferralRulesAndAuditLogs(t *testing.T) {
@@ -246,12 +258,7 @@ func TestR37SubsiteAffiliateRateOverrideAndAudit(t *testing.T) {
 	inviter := createR37SiteCustomer(t, db, site.Id, "inviter_rate")
 	invitee := createR37SiteCustomer(t, db, site.Id, "invitee_rate")
 
-	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(site.Id, owner.Id, AdtySiteMarketingUpdate{
-		Rate:               strPtr("0.10"),
-		PendingCoverageCap: strPtr("500"),
-		ObservationDays:    strPtr("7"),
-		Enabled:            boolPtr(true),
-	}, "127.0.0.1", "test"))
+	seedR37LegacySiteMarketing(t, db, site.Id, "0.10", 7)
 
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviter.Id, invitee.Id, "ip_rate_1"))
 
@@ -373,12 +380,7 @@ func TestR37SubsiteAffiliateDisableAndRestoreEnforcement(t *testing.T) {
 	inviteeBound := createR37SiteCustomer(t, db, site.Id, "invitee_dis_1")
 	inviteeNew := createR37SiteCustomer(t, db, site.Id, "invitee_dis_2")
 
-	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(site.Id, owner.Id, AdtySiteMarketingUpdate{
-		Rate:               strPtr("0.12"),
-		PendingCoverageCap: strPtr("500"),
-		ObservationDays:    strPtr("7"),
-		Enabled:            boolPtr(true),
-	}, "127.0.0.1", "test"))
+	seedR37LegacySiteMarketing(t, db, site.Id, "0.12", 7)
 
 	// Bind inviteeBound before disabling.
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviter.Id, inviteeBound.Id, "ip_dis_1"))
@@ -686,20 +688,15 @@ func TestR37SubsiteAffiliateWithdrawalFreezeAndRestoreEnforcement(t *testing.T) 
 
 func TestR37SubsiteSelfInviteWindowEnforcement(t *testing.T) {
 	db := setupR37TestDB(t)
-	owner, site := createR37SiteWithOwner(t, db, "self_inv")
+	_, site := createR37SiteWithOwner(t, db, "self_inv")
 	inviterRecent := createR37SiteCustomer(t, db, site.Id, "inviter_self_recent")
 	inviterOld := createR37SiteCustomer(t, db, site.Id, "inviter_self_old")
 	inviteeSameIP := createR37SiteCustomer(t, db, site.Id, "invitee_same_ip")
 	inviteeSameDev := createR37SiteCustomer(t, db, site.Id, "invitee_same_dev")
 	inviteeExpiredWin := createR37SiteCustomer(t, db, site.Id, "invitee_expired_win")
 
-	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(site.Id, owner.Id, AdtySiteMarketingUpdate{
-		Rate:                 strPtr("0.10"),
-		PendingCoverageCap:   strPtr("500"),
-		ObservationDays:      strPtr("7"),
-		SelfInviteWindowDays: strPtr("7"),
-		Enabled:              boolPtr(true),
-	}, "127.0.0.1", "test"))
+	seedR37LegacySiteMarketing(t, db, site.Id, "0.10", 7)
+	require.NoError(t, db.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("invite_self_invite_window_days", 7).Error)
 
 	now := time.Now().Unix()
 	// Fingerprint within the 7-day window.
@@ -873,12 +870,7 @@ func TestR37ZeroDayObservationRespectsAffiliateSettlementFreeze(t *testing.T) {
 	invitee1 := createR37SiteCustomer(t, db, site.Id, "invitee_0d_1")
 	invitee2 := createR37SiteCustomer(t, db, site.Id, "invitee_0d_2")
 
-	require.NoError(t, SaveAdtyOwnerSiteMarketingWithAudit(site.Id, owner.Id, AdtySiteMarketingUpdate{
-		Rate:               strPtr("0.10"),
-		PendingCoverageCap: strPtr("500"),
-		ObservationDays:    strPtr("0"),
-		Enabled:            boolPtr(true),
-	}, "127.0.0.1", "test"))
+	seedR37LegacySiteMarketing(t, db, site.Id, "0.10", 0)
 
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterFrozen.Id, invitee1.Id, "ip_0d_1"))
 	require.NoError(t, BindSiteInviteFromIP(site.Id, inviterNormal.Id, invitee2.Id, "ip_0d_2"))

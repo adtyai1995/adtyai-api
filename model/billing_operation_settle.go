@@ -28,6 +28,7 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 	var tierCollector *AdtyPostCommitTierRefreshCollector
 	err := db.Transaction(func(tx *gorm.DB) error {
 		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
+		tx, teamRefundSources := withAdtyTeamRefundSources(tx)
 		decisionTask, _, lockErr := LockTaskBillingReviewTx(tx, TaskBillingTarget{OperationKey: key})
 		if lockErr != nil {
 			return lockErr
@@ -620,6 +621,9 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 				return err
 			}
 			var partnerExcludedQuota int64
+			if teamPaid {
+				reversedShares = *teamRefundSources
+			}
 			if len(reversedShares) > 0 {
 				partnerExcludedQuota, err = adtyPartnerExcludedQuotaForReversalsTx(tx, reversedShares, earningQuota, teamPaid)
 			} else {
@@ -631,6 +635,9 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 			event := AdtySiteEarningEvent{OperationKey: row.OperationKey, SiteId: row.SiteId, SiteOwnerUserId: row.SiteOwnerUserId, UserId: row.UserId,
 				Quota: earningQuota, PartnerExcludedQuota: partnerExcludedQuota, Markup: row.SiteMarkup, CostFactor: row.SiteCostFactor, Day: time.Now().In(bizLoc).Format("2006-01-02"),
 				RootOperationKey: row.EarningRootKey, RiskFlag: row.EarningRiskFlag, ReviewStatus: row.EarningReviewStatus}
+			if err := setAdtyPartnerRefundSourcesTx(tx, &event, reversedShares, teamPaid); err != nil {
+				return err
+			}
 			var customers []AdtySiteCustomer
 			if err := lockForUpdate(tx).Where("user_id = ?", row.UserId).Limit(1).Find(&customers).Error; err != nil {
 				return err
@@ -652,6 +659,11 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 		row.State = BillingSettled
 		if refunding {
 			row.State = BillingRefunded
+		}
+		if AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task") {
+			if err := AdtyFinalizeSiteInviteFundingTx(tx, &row); err != nil {
+				return err
+			}
 		}
 		if err := tx.Save(&row).Error; err != nil {
 			return err

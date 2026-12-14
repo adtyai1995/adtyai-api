@@ -24,6 +24,61 @@ func TestSiteMarginRefundSpreadMaturity(t *testing.T) {
 	})
 }
 
+func TestSiteMarginRefundConfirmsExactFinalBalancePG18(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, model.SaveOptionsTx(db, map[string]string{adtySiteWithdrawMinKey: "1", adtySiteWithdrawFeeKey: "0"}))
+	root := model.User{Username: "refund_root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	owner := model.User{Username: "refund_owner", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	require.NoError(t, db.Create(&owner).Error)
+	site := model.AdtySite{OwnerUserId: owner.Id, Status: model.AdtySiteStatusActive, Subdomain: "exact-margin"}
+	require.NoError(t, db.Create(&site).Error)
+	balance := decimal.RequireFromString("10.00000002")
+	payout := decimal.RequireFromString("10.000001")
+	_, err := ApplyAdtySiteWalletChange(site.Id, model.AdtySiteWalletMargin, balance, AdtySiteWalletChange{Type: "margin_root_credit", IdempotencyKey: "initial-deposit"})
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&site).Updates(map[string]any{"status": model.AdtySiteStatusClosed, "closed_at": time.Now().Unix()}).Error)
+	input := AdtySiteWithdrawInput{SiteID: site.Id, OwnerID: owner.Id, Method: "usdt", Network: "TRC20",
+		AccountNo: "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE", IdempotencyKey: "final-margin", ExpectedPayout: &payout, ExpectedFee: &decimal.Zero}
+
+	for _, unconfirmed := range []decimal.Decimal{decimal.RequireFromString("10.00000001"), decimal.Zero} {
+		input.AmountUSD = unconfirmed
+		_, err = CreateAdtySiteMarginRefund(input)
+		assert.Error(t, err, "confirmed original balance %s", unconfirmed)
+		var orders int64
+		require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Where("site_id = ? AND domain = ?", site.Id, model.AdtyWithdrawalDomainSiteOwnerMarginRefund).Count(&orders).Error)
+		assert.Zero(t, orders)
+		var margin model.AdtySiteWallet
+		require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&margin).Error)
+		assert.True(t, margin.FrozenUSD.IsZero())
+	}
+
+	input.AmountUSD = balance
+	order, err := CreateAdtySiteMarginRefund(input)
+	require.NoError(t, err)
+	assert.Equal(t, "10.00000002", order.AmountUSD.String())
+	assert.Equal(t, "10.000001", order.PayoutAmount)
+	assert.Equal(t, "0.00000098", order.PlatformSupplementUSD.String())
+	input.AmountUSD = decimal.Zero
+	replay, err := CreateAdtySiteMarginRefund(input)
+	require.NoError(t, err)
+	assert.Equal(t, order.Id, replay.Id)
+	assert.Equal(t, "10.00000002", replay.AmountUSD.String())
+	assert.Equal(t, order.PayoutAmount, replay.PayoutAmount)
+	assert.Equal(t, "0.00000098", replay.PlatformSupplementUSD.String())
+
+	_, _, err = MarkAdtySiteWithdrawalPayingWithAudit(order.Id, root.Id, 0)
+	require.NoError(t, err)
+	var attempts []byte
+	require.NoError(t, db.Model(&model.AdtyWithdrawal{}).Select("payout_attempts").Where("id = ?", order.Id).Row().Scan(&attempts))
+	var snapshots []map[string]any
+	require.NoError(t, common.Unmarshal(attempts, &snapshots))
+	require.Len(t, snapshots, 1)
+	assert.Equal(t, "10.00000002", snapshots[0]["amount_usd"])
+	assert.Equal(t, "10.000001", snapshots[0]["payout_amount"])
+	assert.Equal(t, "0.00000098", snapshots[0]["platform_supplement_usd"])
+}
+
 func TestSiteMarginSpreadMigrationPG18(t *testing.T) {
 	db := openIsolatedServicePG18DB(t)
 	margin := model.AdtySiteWallet{SiteId: 42, Kind: model.AdtySiteWalletMargin, Balance: decimal.NewFromInt(17)}
@@ -31,11 +86,27 @@ func TestSiteMarginSpreadMigrationPG18(t *testing.T) {
 	ledger := model.AdtySiteWalletLedger{SiteId: margin.SiteId, WalletId: margin.Id, WalletKind: margin.Kind,
 		Type: "earning_to_margin", Delta: margin.Balance, IdempotencyKey: "old-transfer:margin"}
 	require.NoError(t, db.Create(&ledger).Error)
+	// Rows written before the platform-supplement columns existed must survive the upgrade unchanged.
+	require.NoError(t, db.AutoMigrate(&model.AdtyWithdrawal{}))
+	legacyKey := "legacy-final"
+	legacyWithdrawal := model.AdtyWithdrawal{Domain: model.AdtyWithdrawalDomainSiteOwner, SiteId: margin.SiteId,
+		AmountUSD: decimal.RequireFromString("5.00000049"), PayoutAmount: "5", Status: model.AdtyWithdrawalStatusPending, IdempotencyKey: &legacyKey}
+	require.NoError(t, db.Create(&legacyWithdrawal).Error)
+	require.NoError(t, db.Migrator().DropColumn(&legacyWithdrawal, "PlatformSupplementUSD"))
+	require.NoError(t, db.Migrator().DropColumn(&ledger, "PlatformSupplementUSD"))
 	require.NoError(t, db.Migrator().DropColumn(&margin, "SpreadMaturities"))
 	require.NoError(t, db.Migrator().DropColumn(&ledger, "SpreadMaturities"))
 	for range 2 {
-		require.NoError(t, db.AutoMigrate(&model.AdtySiteWallet{}, &model.AdtySiteWalletLedger{}))
+		require.NoError(t, db.AutoMigrate(&model.AdtySiteWallet{}, &model.AdtySiteWalletLedger{}, &model.AdtyWithdrawal{}))
 	}
+	var upgradedWithdrawal model.AdtyWithdrawal
+	require.NoError(t, db.First(&upgradedWithdrawal, legacyWithdrawal.Id).Error)
+	assert.Equal(t, "5.00000049", upgradedWithdrawal.AmountUSD.String())
+	assert.Equal(t, "5", upgradedWithdrawal.PayoutAmount)
+	assert.True(t, upgradedWithdrawal.PlatformSupplementUSD.IsZero())
+	var upgradedLedger model.AdtySiteWalletLedger
+	require.NoError(t, db.First(&upgradedLedger, ledger.Id).Error)
+	assert.True(t, upgradedLedger.PlatformSupplementUSD.IsZero())
 	var existingMargin model.AdtySiteWallet
 	require.NoError(t, db.First(&existingMargin, margin.Id).Error)
 	assert.Equal(t, "17", existingMargin.Balance.String())

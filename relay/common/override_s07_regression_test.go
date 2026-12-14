@@ -1,16 +1,112 @@
 package common
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	appcommon "github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestParamOverrideRejectsMalformedOperationsBeforeAnyMutation(t *testing.T) {
+	for _, invalid := range []any{
+		nil, "not an array", []any{"not an object"},
+		[]any{map[string]any{"path": "secret"}},
+		[]any{map[string]any{"path": "secret", "mode": 3}},
+		[]any{map[string]any{"path": "secret", "mode": ""}},
+		[]any{map[string]any{"path": "secret", "mode": "unknown"}},
+		[]any{map[string]any{"path": "secret", "mode": "delete", "conditions": true}},
+		[]any{map[string]any{"path": "secret", "mode": "delete", "conditions": []any{map[string]any{"path": "model", "mode": "unknown", "value": "m"}}}},
+	} {
+		config := map[string]any{"model": "changed", "operations": invalid}
+		if ops, ok := invalid.([]any); ok {
+			config["operations"] = append([]any{map[string]any{"mode": "set_header", "path": "X-Changed", "value": "changed"}, map[string]any{"mode": "delete", "path": "secret"}, map[string]any{"mode": "return_error", "value": "blocked"}}, ops...)
+		}
+		ctx := map[string]any{}
+		out, err := ApplyParamOverride([]byte(`{"model":"m","secret":"private"}`), config, ctx)
+		assert.Error(t, err, "invalid operations must never become legacy fields: %v", invalid)
+		assert.True(t, out == nil, "rejected configuration must not produce a body")
+		assert.Empty(t, ctx, "validate the complete configuration before header/body side effects")
+	}
+}
+
+func TestParamOverrideLegacyAndWildcardOperationOrder(t *testing.T) {
+	legacy, err := ApplyParamOverride([]byte(`{"model":"m","n":1}`), map[string]any{"n": 2, "literal.key": "v"}, nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"model":"m","n":2,"literal.key":"v"}`, string(legacy))
+	for _, tc := range []struct{ name, body, config, want string }{
+		{"array order and conditions", `{"messages":[{"content":" first "},{"content":" last "}],"n":1}`, `{"n":2,"operations":[{"mode":"trim_space","path":"messages.*.content"},{"mode":"to_upper","path":"messages.*.content"},{"mode":"append","path":"messages.*.content","value":"!","conditions":{"messages.0.content":"FIRST"}},{"mode":"set","path":"messages.-1.extra","value":false}]}`, `{"messages":[{"content":"FIRST!"},{"content":"LAST!","extra":false}],"n":2}`},
+		{"object literals and missing final field", `{"items":{"b":{"text":" B "},"a.b":{"text":" A "},"star*":{"text":" C "}}}`, `{"operations":[{"mode":"trim_space","path":"items.*.text"},{"mode":"set","path":"items.*.enabled","value":false},{"mode":"set","path":"items.*.text","value":"kept","keep_origin":true}]}`, `{"items":{"b":{"text":"B","enabled":false},"a.b":{"text":"A","enabled":false},"star*":{"text":"C","enabled":false}}}`},
+		{"delete array members together", `{"values":["a","b","c"],"next":[]}`, `{"operations":[{"mode":"delete","path":"values.*"},{"mode":"append","path":"values","value":"after"}]}`, `{"values":["after"],"next":[]}`},
+		{"missing prune and empty matches stay absent", `{"items":[{},{}],"empty":{}}`, `{"operations":[{"mode":"prune_objects","path":"items.*.missing","value":"drop"},{"mode":"set","path":"empty.*.value","value":1}]}`, `{"items":[{},{}],"empty":{}}`},
+		{"append prepend merge and prune", `{"items":[{"value":[{"type":"drop"},{"type":"keep"}]},{"value":[{"type":"drop"}]}]}`, `{"operations":[{"mode":"append","path":"items.*.value","value":[{"type":"last"}]},{"mode":"prepend","path":"items.*.value","value":{"type":"first"}},{"mode":"prune_objects","path":"items.*.value","value":"drop"}]}`, `{"items":[{"value":[{"type":"first"},{"type":"keep"},{"type":"last"}]},{"value":[{"type":"first"},{"type":"last"}]}]}`},
+		{"object merge and nested negative indices", `{"items":[{"value":{"keep":1,"replace":null},"parts":["a","b"]},{"value":{"keep":2},"parts":["c"]}]}`, `{"operations":[{"mode":"append","path":"items.*.value","value":{"keep":3,"replace":false},"keep_origin":true},{"mode":"to_upper","path":"items.*.parts.-1"}]}`, `{"items":[{"value":{"keep":1,"replace":false},"parts":["a","B"]},{"value":{"keep":2,"replace":false},"parts":["C"]}]}`},
+		{"string operations and escaped segments", `{"items":{"a.b":{"text*":"[A]"},"b":{"text*":"[B]"}}}`, `{"operations":[{"mode":"trim_prefix","path":"items.*.text\\*","value":"["},{"mode":"trim_suffix","path":"items.*.text\\*","value":"]"},{"mode":"to_lower","path":"items.*.text\\*"},{"mode":"ensure_prefix","path":"items.*.text\\*","value":"pre-"},{"mode":"ensure_suffix","path":"items.*.text\\*","value":"-end"},{"mode":"replace","path":"items.*.text\\*","from":"pre-","to":"start-"},{"mode":"regex_replace","path":"items.*.text\\*","from":"-[ab]-","to":"-x-"}]}`, `{"items":{"a.b":{"text*":"start-x-end"},"b":{"text*":"start-x-end"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config map[string]any
+			require.NoError(t, appcommon.UnmarshalJsonStr(tc.config, &config))
+			out, err := ApplyParamOverride([]byte(tc.body), config, nil)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, string(out))
+		})
+	}
+	// Unrelated numeric values and object order survive a wildcard mutation.
+	out, err := ApplyParamOverride([]byte(`{"payload":{"z":9007199254740993,"a":0},"items":["a","b"]}`), map[string]any{"operations": []any{map[string]any{"mode": "to_upper", "path": "items.*"}}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, `{"z":9007199254740993,"a":0}`, gjson.GetBytes(out, "payload").Raw)
+}
+
+func TestParamOverrideExpansionRespectsRequestBodyLimit(t *testing.T) {
+	old := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = old })
+	for _, config := range []map[string]any{
+		{"padding": strings.Repeat("x", 1<<20)},
+		{"operations": []any{map[string]any{"mode": "set", "path": "items.*.padding", "value": strings.Repeat("x", 600<<10)}}},
+	} {
+		out, err := ApplyParamOverride([]byte(`{"items":[{},{}]}`), config, nil)
+		assert.ErrorIs(t, err, appcommon.ErrRequestBodyTooLarge)
+		assert.True(t, out == nil, "oversized override must not produce a body")
+	}
+	body, closer, err := NewOutboundJSONBody([]byte(strings.Repeat("x", (1<<20)+1)))
+	if closer != nil {
+		require.NoError(t, closer.Close())
+	}
+	assert.ErrorIs(t, err, appcommon.ErrRequestBodyTooLarge)
+	assert.Nil(t, body)
+	exact := []byte(`{"items":["` + strings.Repeat("x", (1<<20)-len(`{"items":[""]}`)) + `"]}`)
+	out, err := ApplyParamOverride(exact, map[string]any{"operations": []any{map[string]any{"mode": "to_upper", "path": "items.*"}}}, nil)
+	require.NoError(t, err)
+	assert.Len(t, out, 1<<20, "the existing cap is inclusive")
+}
+
+func BenchmarkParamOverrideWildcard(b *testing.B) {
+	for _, count := range []int{16, 64, 256} {
+		b.Run(fmt.Sprintf("matches=%d", count), func(b *testing.B) {
+			body := []byte(`{"padding":"` + strings.Repeat("x", 1<<20) + `","items":[` + strings.TrimSuffix(strings.Repeat(`{"value":"a"},`, count), ",") + `]}`)
+			config := map[string]any{"operations": []any{map[string]any{"mode": "set", "path": "items.*.value", "value": "b"}}}
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for b.Loop() {
+				_, err := ApplyParamOverride(body, config, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func TestProcessNegativeIndex_MultiLevelAndHyphenatedFieldNames(t *testing.T) {
 	payload := []byte(`{
@@ -164,5 +260,36 @@ func TestGenRelayInfo_InitializesConversionChainForCompactionAndAlphaSearch(t *t
 	}
 	if len(alphaInfo.RequestConversionChain) == 0 || alphaInfo.RequestConversionChain[0] != types.RelayFormatOpenAIAlphaSearch {
 		t.Fatalf("expected RequestConversionChain initialized for alpha search, got %#v", alphaInfo.RequestConversionChain)
+	}
+}
+
+// A client may authenticate Gemini-style with ?key=<platform key>. TokenAuth moves it into the
+// Authorization header, but the URL still carried it into RequestURLPath, which several channel
+// adaptors append to the upstream address: the customer's platform key would reach a third party's
+// access logs and could be used there to spend the customer's balance.
+func TestGenRelayInfo_RequestURLPathNeverCarriesThePlatformKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"key among other parameters", "/v1beta/models/gemini-x:generateContent?alt=sse&key=sk-platform&x=1", "/v1beta/models/gemini-x:generateContent?alt=sse&x=1"},
+		{"key only", "/v1beta/models/gemini-x:generateContent?key=sk-platform", "/v1beta/models/gemini-x:generateContent"},
+		{"key repeated and escaped name", "/v1beta/models/gemini-x:generateContent?key=sk-a&%6bey=sk-b&alt=sse&key", "/v1beta/models/gemini-x:generateContent?alt=sse"},
+		{"no key keeps the query byte for byte", "/v1/chat/completions?api-version=2024-02-01&a=b%20c", "/v1/chat/completions?api-version=2024-02-01&a=b%20c"},
+		{"similar names are not credentials", "/v1/models?keyword=k&mykey=1&Key=2", "/v1/models?keyword=k&mykey=1&Key=2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.url, nil)
+			info, err := GenRelayInfo(c, types.RelayFormatOpenAIResponsesCompaction, &dto.OpenAIResponsesCompactionRequest{Model: "gpt-4.1"}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.RequestURLPath)
+			assert.NotContains(t, info.RequestURLPath, "sk-")
+			assert.NotContains(t, info.ToString(), "sk-")
+			assert.NotContains(t, GetFullRequestURL("https://upstream.example", info.RequestURLPath, 0), "sk-")
+		})
 	}
 }

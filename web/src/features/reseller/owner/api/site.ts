@@ -24,7 +24,7 @@ import type {
   OwnerSite,
   OwnerSiteTierProgress,
   PricingResult,
-  SiteAuthConfig,
+  SiteAuthConfigUpdate,
   SiteAuthConfigView,
   SiteBrand,
   SiteDomain,
@@ -256,7 +256,7 @@ export async function getOwnerSiteAuthConfig(): Promise<SiteAuthConfigView> {
 
 /** Proof: action `auth.config`, target = site id. */
 export async function saveOwnerSiteAuthConfig(
-  body: SiteAuthConfig,
+  body: SiteAuthConfigUpdate,
   proof?: string
 ): Promise<SiteAuthConfigView> {
   const res = await api.put<ApiResponse<SiteAuthConfigView>>(

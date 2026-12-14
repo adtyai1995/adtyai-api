@@ -122,13 +122,13 @@ function BillingConditionValueInput(props: {
   onChange: (value: string) => void
   label?: string
   invalid?: boolean
-  normalizeNumberDrafts?: boolean
+  useNumberDraftInput?: boolean
   probe?: VisualComparison['probe']
 }) {
   const { t, i18n } = useTranslation()
   if (
     props.probe === 'weekday' &&
-    !props.normalizeNumberDrafts &&
+    !props.useNumberDraftInput &&
     (props.value === '' || /^[0-6]$/.test(props.value))
   ) {
     const formatter = new Intl.DateTimeFormat(
@@ -163,12 +163,14 @@ function BillingConditionValueInput(props: {
       </Select>
     )
   }
-  if (props.normalizeNumberDrafts) {
+  if (props.useNumberDraftInput) {
     return (
       <DraftNumberInput
         aria-label={props.label ?? t('Condition value')}
+        aria-invalid={props.invalid || undefined}
+        inputMode='numeric'
         value={props.value}
-        onValueChange={(value) => props.onChange(String(value))}
+        onDraftChange={props.onChange}
         className='w-24'
       />
     )
@@ -193,7 +195,7 @@ export function BillingTimeRangeFields(props: {
   endOperator?: ReactNode
   invalidStart?: boolean
   invalidEnd?: boolean
-  normalizeNumberDrafts?: boolean
+  useNumberDraftInput?: boolean
   probe?: VisualComparison['probe']
   onChange: (start: string, end: string) => void
 }) {
@@ -204,7 +206,7 @@ export function BillingTimeRangeFields(props: {
       <BillingConditionValueInput
         label={props.probe === 'weekday' ? t('Start weekday') : t('Start')}
         probe={props.probe}
-        normalizeNumberDrafts={props.normalizeNumberDrafts}
+        useNumberDraftInput={props.useNumberDraftInput}
         invalid={props.invalidStart}
         value={props.start}
         onChange={(start) => props.onChange(start, props.end)}
@@ -214,7 +216,7 @@ export function BillingTimeRangeFields(props: {
       <BillingConditionValueInput
         label={props.probe === 'weekday' ? t('End weekday') : t('End')}
         probe={props.probe}
-        normalizeNumberDrafts={props.normalizeNumberDrafts}
+        useNumberDraftInput={props.useNumberDraftInput}
         invalid={props.invalidEnd}
         value={props.end}
         onChange={(end) => props.onChange(props.start, end)}

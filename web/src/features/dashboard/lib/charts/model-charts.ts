@@ -23,16 +23,17 @@ import type {
 } from '@/features/dashboard/types'
 import { chartPaletteRange, readChartPalette } from '@/lib/chart-theme'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { formatShanghaiUnix, SHANGHAI_UTC_OFFSET_MINUTES } from '@/lib/dayjs'
 import { formatInteger } from '@/lib/format'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 import type { ISpec } from '@/lib/vchart-core'
 
 import {
-  findMaxCreatedAt,
   makeTooltipDimensionUpdateContent,
   renderQuotaCompat,
   resolveChartHoverStroke,
   type ChartTFunction,
+  availableSeriesLabel,
 } from './shared'
 
 const MAX_AREA_MODELS = 15
@@ -141,34 +142,38 @@ export function processChartData(
 
   const { config } = getCurrencyDisplay()
   const quotaPerUnit = config.quotaPerUnit
+  // Weekly labels start at each row's Shanghai day, as before.
+  const bucketSeconds = timeGranularity === 'hour' ? 3600 : 86400
+  const shanghaiOffsetSeconds = SHANGHAI_UTC_OFFSET_MINUTES * 60
 
   // Aggregate all metrics by time and model
   const timeModelMap = new Map<
-    string,
+    number,
     Map<string, { quota: number; count: number; tokens: number }>
   >()
   const modelTotalsMap = new Map<
     string,
     { quota: number; count: number; tokens: number }
   >()
-  const timeTimestamps = new Map<string, number>()
-
+  const unnamedModel = availableSeriesLabel(
+    tt('Unknown Model'),
+    data.map((row) => row.model_name)
+  )
   for (const item of data) {
     const timestamp = Number(item.created_at)
-    const timeKey = formatChartTime(timestamp, timeGranularity)
-    timeTimestamps.set(
-      timeKey,
-      Math.min(timeTimestamps.get(timeKey) ?? timestamp, timestamp)
-    )
-    const model = item.model_name || 'Unknown'
+    const bucket =
+      Math.floor((timestamp + shanghaiOffsetSeconds) / bucketSeconds) *
+        bucketSeconds -
+      shanghaiOffsetSeconds
+    const model = item.model_name || unnamedModel
     const quota = Number(item.quota) || 0
     const count = Number(item.count) || 0
     const tokens = Number(item.token_used) || 0
 
-    let modelMap = timeModelMap.get(timeKey)
+    let modelMap = timeModelMap.get(bucket)
     if (!modelMap) {
       modelMap = new Map()
-      timeModelMap.set(timeKey, modelMap)
+      timeModelMap.set(bucket, modelMap)
     }
     const existing = modelMap.get(model) || { quota: 0, count: 0, tokens: 0 }
     modelMap.set(model, {
@@ -189,9 +194,31 @@ export function processChartData(
     })
   }
 
-  const sortedTimes = [...timeTimestamps]
-    .sort((a, b) => a[1] - b[1])
-    .map(([time]) => time)
+  const timeBuckets = new Set(timeModelMap.keys())
+  if (timeBuckets.size < MAX_CHART_TREND_POINTS) {
+    const lastBucket = Math.max(...timeBuckets)
+    const intervalSeconds =
+      timeGranularity === 'week' ? 7 * bucketSeconds : bucketSeconds
+    for (let index = 1; index < MAX_CHART_TREND_POINTS; index += 1) {
+      timeBuckets.add(lastBucket - index * intervalSeconds)
+    }
+  }
+
+  const sortedBuckets = [...timeBuckets].sort((a, b) => a - b)
+  const firstYear = formatShanghaiUnix(sortedBuckets[0], 'YYYY')
+  const lastYear = formatShanghaiUnix(
+    sortedBuckets.at(-1) ?? sortedBuckets[0],
+    'YYYY'
+  )
+  const chartTimes = sortedBuckets.map((bucket) => {
+    const label = formatChartTime(bucket, timeGranularity)
+    const time =
+      firstYear === lastYear
+        ? label
+        : `${formatShanghaiUnix(bucket, 'YYYY')}-${label}`
+    return { bucket, time }
+  })
+
   const sortedModels = [...modelTotalsMap.keys()].sort()
   const modelColorDomain = [...new Set([...sortedModels, otherLabel])]
   const modelColorRange = chartPaletteRange(modelColorDomain.length, palette)
@@ -203,24 +230,6 @@ export function processChartData(
     domain: modelColorDomain,
     range: modelColorRange,
   }
-
-  const fillTimePoints = (times: string[]) => {
-    if (times.length >= MAX_CHART_TREND_POINTS) return times
-    const lastTime = findMaxCreatedAt(data)
-    let intervalSec = 3600
-    if (timeGranularity === 'week') {
-      intervalSec = 604800
-    } else if (timeGranularity === 'day') {
-      intervalSec = 86400
-    }
-    return Array.from({ length: MAX_CHART_TREND_POINTS }, (_, i) =>
-      formatChartTime(
-        lastTime - (MAX_CHART_TREND_POINTS - 1 - i) * intervalSec,
-        timeGranularity
-      )
-    )
-  }
-  const chartTimes = fillTimePoints(sortedTimes)
 
   const totalTimes = [...modelTotalsMap.values()].reduce(
     (sum, x) => sum + (Number(x.count) || 0),
@@ -246,9 +255,10 @@ export function processChartData(
     TimeSum: number
   }> = []
 
-  for (const time of chartTimes) {
+  for (const { bucket, time } of chartTimes) {
+    const modelMap = timeModelMap.get(bucket)
     let timeData = sortedModels.map((model) => {
-      const stats = timeModelMap.get(time)?.get(model)
+      const stats = modelMap?.get(model)
       const rawQuota = Number(stats?.quota) || 0
       const usd = rawQuota ? rawQuota / quotaPerUnit : 0
       const usage = usd ? Number(usd.toFixed(4)) : 0
@@ -278,9 +288,9 @@ export function processChartData(
   )
 
   const areaValues: typeof lineValues = []
-  for (const time of chartTimes) {
+  for (const { bucket, time } of chartTimes) {
     const buckets = new Map<string, { rawQuota: number; usage: number }>()
-    const modelMap = timeModelMap.get(time)
+    const modelMap = timeModelMap.get(bucket)
     let timeSum = 0
     for (const model of sortedModels) {
       const stats = modelMap?.get(model)
@@ -324,9 +334,10 @@ export function processChartData(
     Model: string
     Count: number
   }> = []
-  for (const time of chartTimes) {
+  for (const { bucket, time } of chartTimes) {
+    const modelMap = timeModelMap.get(bucket)
     const timeData = topTrendModels.map((model) => {
-      const stats = timeModelMap.get(time)?.get(model)
+      const stats = modelMap?.get(model)
       return {
         Time: time,
         Model: model,
@@ -335,7 +346,7 @@ export function processChartData(
     })
     if (otherTrendModels.length > 0) {
       const otherCount = otherTrendModels.reduce((sum, model) => {
-        const stats = timeModelMap.get(time)?.get(model)
+        const stats = modelMap?.get(model)
         return sum + (Number(stats?.count) || 0)
       }, 0)
       timeData.push({

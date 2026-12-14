@@ -161,7 +161,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **谁有推广链接**：主站用户注册时自动成为推广员（8 位邀请码，直接是已通过）。分站客户不能成为推广员：打开推广页也不会建推广员和邀请码（`service/referral.go` 的 `EnsureAffiliate` 直接拒绝），所以主站用户不会通过分站客户的链接给分站客户计佣。
 - **比例（选项 A 实时生效）**：全局 `adty_referral_setting.default_rate`（百分数，10 表示 10%，没有默认值）；单个推广员可以单设（由管理员在推广管理后台直接调整，传空就回到全局）。每小时结算时按**结算当时生效的比例**计算（管理员中途改比例后，下一小时结算起立即按新比例生效）。
 - **计佣基数与公式**：仅统计被邀请人在主站到达不可逆已结算终态后消耗的**实付个人在线充值本金**（含 `manual_credit` 补单；严格排除充值赠金、过期赠金、兑换码、佣金转余额、管理员手动调额、团队余额与自邀绑定）。每小时佣金 = 当小时净实付本金消费美元 × 生效比例 ÷ 100（8 位小数），永久计佣。客户站内充值退款已退役；异步任务失败不生成返佣，跨小时模型消费结算冲正或 Root 核实的外部支付商拒付按原单消费分摊比例扣回并写入 `adty_commission_offsets` 自动抵扣后续正收益。
-- **绑定**：打开 `/r/<邀请码>` 或任意页面带 `?ref=<邀请码>`，写一个签名 cookie `adty_ref`，有效期 `cookie_ttl_days`（默认 30 天），以最后一次点击为准；注册时绑定，绑定后不能改。拒绝自己邀请自己和互相邀请。部署时必须固定 `CRYPTO_SECRET` 或 `SESSION_SECRET`，否则重启后 cookie 全部失效。
+- **绑定**：打开 `/r/<邀请码>` 或任意页面带 `?ref=<邀请码>`，写一个签名 cookie `adty_ref`，有效期 `cookie_ttl_days`（默认 30 天），以最后一次点击为准；注册时绑定，绑定后不能改。拒绝自己邀请自己和互相邀请。部署时必须分别固定 `CRYPTO_SECRET` 和 `SESSION_SECRET`，各至少 32 字符且互不相同；保持所有节点一致并按独立密钥包流程备份，否则生产启动会拒绝或旧凭据会失效。
 - **每小时结算、冻结期释放与风控暂扣（`risk_held`）**：主节点每小时整点自动运行统一小时结算引擎。当 `ReferralSetting.FreezeDays > 0`（默认 7 天，可配 0–90 天）时，正常结出的佣金先落库为 `pending` 并记入 `pending_usd` 冻结中余额（`settle_at = now + freeze_days * 86400`），冻结期内发生跨小时冲正/退费仍计入扣回抵扣，到期后由整点 `RunReferralSettlementOnce` 自动释放为 `available` 可用余额；当 `FreezeDays = 0` 时整点入账即刻可用（转入余额与外部提现自动扣减未结待抵扣负额）。若推广员处于风控停止结算状态（`settlement_enabled = false`），每小时仍照常落库状态为 `risk_held`（计入待审挂账，不可提现），管理员核查后可在后台「佣金明细」中执行**释放**（`POST /api/user/admin/referral/commissions/:id/release`）或**作废**（`POST .../void`）。
 - **提现**（`/referral` 页的提现抽屉；仅支持 `balance`、`usdt`、`alipay` 三种方式，已移除微信提现，外部提现方式与 USDT 链受 `withdraw_methods` / `withdraw_usdt_networks` 配置控制）：
   - **转入余额（`balance`）**：冻结期满释放为可用后（0 天冻结期时入账即可用）免费、免审、立即到账（主站受 `scale=2` 精度约束实际最低 `$0.01`），额度 = 金额 × QuotaPerUnit（向下取整），写余额流水 `commission_transfer`。
@@ -182,18 +182,24 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 ## 分站邀请佣金
 
-**做什么（按终态消费每小时结算 + 可配置冻结期，默认 7 天）**：分站客户邀请本站客户实际消费其**实付在线充值本金**到达不可逆终态后，邀请人拿到一级佣金；每小时整点紧随分站差价入账后自动批量结算，完成站长资金覆盖后按 `AdtySiteMarketingPolicy.ObservationDays`（默认 7 天，可配 0–90 天）进入 `covered` 冻结期，到期经 `ReleaseAdtySiteInviteCommissions` 释放为可用（设 0 天时覆盖后即刻可用；外部打款仍无 72 小时异议冷却），账户、规则和提现都跟主站 `referral_*`、站长收益提现分开。
+**做什么（受理时保障、按终态消费每小时结算）**：分站客户邀请本站客户，成功交付且最终计费后的实际合格个人实付本金消费产生一级佣金。返佣账户、规则和提现跟主站 `referral_*`、站长收益提现分开，冻结期默认 7 天、可配 0–90 天。
+
+> **2026-12-09 已批准改造目标，当前实施中**：PG18.1 定向资金回归已覆盖准入、切换、资金占用/释放、逐单退款、历史 cap 及注销保护；完整计费路径、前端验收和本轮全量门禁未完成，不能视作完整上线。实际启用时须记录切换时点，切换前的佣金和在途请求按原契约清账。
 
 **规则**：
 
-- **成立、比例与冻结期**：站长在本站设置一级返佣比例（0–30%）、待覆盖阈值（USD）及冻结天数 `observation_days`（默认 7 天，可配 0–90 天）后即可开启。按结算当时生效比例（选项 A）计算；计佣基数仅统计到达不可逆终态的实付个人在线充值本金消耗（排除赠金、兑换码、手动调额、佣金转余额与团队余额）。先冻结本站收益钱包；收益不够时在 Root 已授权的保证金周期 90% 额度内冻结垫付；两边都不够保持 `pending_coverage` 待覆盖（不能转余额或提现）。覆盖完成后若 `observation_days > 0` 则进入 `covered` 冻结态并在 `available_at` 到期后由整点 `ReleaseAdtySiteInviteCommissions` 释放为 `available` 可用（`observation_days = 0` 时覆盖后即刻可用；转入站内余额与外部提现均自动扣除未结待抵扣负额）。风控停结的推广员产生 `risk_held` 挂账，站长可在「推广管理」执行**释放**（`POST /api/adty/site/referral/commissions/:id/release`，放行须重新进入分站资金覆盖队列）或**作废**（`POST .../void`）。
+- **开启与恢复**：设置一级返佣比例（0–30%）和冻结天数 `observation_days`（默认 7 天，可配 0–90 天）；普通设置移除待覆盖阈值输入。服务端核验「收益经营可用额 + Root 已授权的保证金真实周期可用额」大于零。收益先扣既有冻结、保障预留及跨桶待抵负额，未满24小时的已入账差价可经营；保证金须同时满足原90%周期与10%保留额约束，未授权保证金不计入。
+- **新请求受理时预留**：固化邀请双方、归属、资格条件及返佣比例/版本，优先预留收益经营可用额，不足再预留已授权的保证金周期可用额。承诺必须足额保障，重试不得重复占用；不得等未来收益到账后再补新请求的资金缺口。最终只按成功交付且计费完成的真实合格个人实付本金及受理比例结算，余量或失败请求的预留按原来源释放；排除赠金、兑换码、手动调额、佣金转余额及团队余额，既有团队截止和最终交付守卫不变。
+- **资金不足暂停**：无法足额保障的新请求不新增返佣承诺，但正常付费模型调用继续按原计费守卫运行。独立记录资金不足暂停，与主动关闭、推广员风控及站点结算暂停区分；补资、预留释放或收益到账后不自动恢复，须站长手动恢复并重新核验。后续调率、关闭或暂停不改已受理请求的原条件性权益。
+- **冻结期与风控**：整点按真实合格本金把预留转为相应佣金保障，`observation_days = 0` 时转 `available`，大于零时进入 `covered` 并保存 `available_at`，到期经 `ReleaseAdtySiteInviteCommissions` 释放，转余额/提现仍扣待抵负额。`risk_held` 保留原保障；站长通过 `POST /api/adty/site/referral/commissions/:id/release|void` 放行/作废，放行须核验保障且不得重复冻结，作废按原来源释放。
+- **切换与历史待覆盖**：实际启用时持久化切换时点和请求归属，不按整点执行时间或当前开关重新归类。切换前已有佣金、`risk_held`、`pending_coverage` 和已受理在途权益保留原资格、比例、冻结期及资金来源。历史队列仍在差价结算后按收益优先、授权保证金补位、FIFO补盖，旧 `cap = nil` 继续表示无上限，不能当零或使队列停滞；旧有限值也不能抹除已成立权益。新机制不再产生无保障待覆盖欠账。
 - **转站内余额**：冻结期满释放为可用后（0 天冻结期时覆盖即用），同事务实扣站长对应冻结款、等额转入分站 `operating` 钱包，并按 1 USD = 500000 给邀请人发放 `principal` 批次（来源标记 `comm-cvt`，不参与次生推广返佣）。
 - **现金提现（无 72 小时冷却期）**：冻结期满释放后可转入余额或申请外部打款（由站长决定是否开启支付宝或 USDT）。只提交申请不释放冻结；待审驳回、申请人在撤销时限内取消、审核通过后打款失败，站长保障冻结均继续保留。**营业中分站站长线下打款并上传打款凭证（`TxID` 或凭证图）标记已打款后，即按原冻结来源释放对应冻结回站长收益或保证金钱包**（不设 72 小时异议冷却期）；若推广员反馈未到账，通过客服工单由平台人工核查凭证，核实站长违规未付的由 Root 追责并从保证金处理。站点关闭后，存量分站客户邀请佣金提现由具备主站推广读取、审核与打款权限的主站推广财务席位（含 Root）承接审核与线下代付（`/api/user/admin/referral/closed-site-withdrawals`），代付时实扣原站长对应冻结抵偿平台（不退还站长）。
 - **拆开用**：转余额的部分实扣冻结，营业中站长线下打款并上传凭证确认的部分释放冻结，关站后主站代付的部分实扣冻结抵偿平台，各路径按金额分别记账。
 - **冲正、拒付与待抵扣**：客户站内充值退款已退役；异步任务失败不生成返佣；跨小时模型消费结算冲正或 Root 核实的外部支付商拒付按原单消费分摊比例扣回并计入 `adty_commission_offsets` 自动抵扣该邀请人的后续正佣金。
 - **未设参数**：USDT 提现需要最低额和已启用的链，手续费按链设置，留空或填 0 即免费。支付宝另需人民币汇率。
 
-**后台**：站长在站长中心「推广管理」（`/site-owner/commissions`）设置本站规则（开启且售价倍率为 `1.0x` 时展示资金提示），筛选/放行/作废 `risk_held` 佣金，审核本站客户的提现申请。客户在推广页（`/referral`）查看当小时实时预估并申请提现/转余额。
+**后台目标**：站长中心「推广管理」（`/site-owner/commissions`）展示可用返佣资金、保障预留和开启/主动关闭/资金不足暂停状态，资金不足时提供补资与手动恢复指引；存量待覆盖保留清账入口。站长仍可筛选/放行/作废 `risk_held` 佣金并审核本站客户提现；客户在推广页（`/referral`）查看本人账务、预估并申请提现/转余额。客户主动充值退款仍退役，不增加自动对外出款。
 
 **表和接口**：`adty_site_invite_commissions`、`adty_site_invite_withdrawals`、`adty_site_invite_withdrawal_items`、`adty_principal_consume_events`、`adty_commission_offsets`。新增站长风控释放/作废接口 `POST /api/adty/site/referral/commissions/:id/release|void`。
 
@@ -242,25 +248,27 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **开站协议（已退役）**：开站不再需要签署开站协议，`/api/adty/legal/site-agreement` 与 `adty_legal_setting.site_agreement*` 写入均已下线。
 - 开成 active 时停掉这个人的邀请返佣（见「推广返佣」）。
 
-### 定价：d 和 k
+### 定价：供货倍率 d、零售倍率 k 与团队倍率 t
 
-全站定价按 `[R-32]` 收口为单一全站售价倍率（范围 `1.0x–10.0x`，最多四位小数），已退役按分组、按模型与按客户的细粒度加价覆盖、低于供货价的 `k < 1` 售价以及 `billing_display_multiplier` 模型缩放系数。全站定价使用持久作用域版本，保存时核对版本号并在业务事务内追加不可变修订；站长可在定价页分页查询本站修订记录（操作人、时间和前后值），无恢复写入口。全局供货倍率涨价通知只在校验和配置 SQL 提交成功后发送（ISS-R1-0096、0162、0167、0169；局部回归不代表正式验收）。
+站长零售定价保留持久化默认倍率，并允许按活动计费分组覆盖；默认与覆盖均为 `1.0x–10.0x`、最多四位小数，未设置的分组继承默认值。旧模型/客户级零售覆盖及 `billing_display_multiplier` 不重新启用。团队定价独立保留团队默认值，并允许按计费分组覆盖；主站团队仍为 `0<t≤1`，分站团队为 `1≤t≤10`，最多四位小数。接口使用持久版本和事务内审计；站长定价历史保留操作人与实际前后值。实际生效涨价（包括删除较低覆盖后回到更高默认价）须先通过邮件配置校验，再于事务提交后通知客户。
 
-分站价格只有一条公式，不是「客户付主站价 × k、平台收主站价 × d」两套独立价格（`service/adty_site_markup.go`）：
+分站普通客户的供货和零售倍率按以下顺序计算（`service/adty_site_markup.go`）：
 
 ```
 供货价 = 分组倍率 × d
 售价   = 供货价 × (1 + 加价比例) = 分组倍率 × d × k
 ```
 
-「分组倍率」是上游按分组算出的基础倍率（主站价 = 基础价 × 分组倍率）。存储字段仍叫 k、按**倍率**保存：**1 表示不加价**，1.2 表示加价 20%；计费时加价比例 = k − 1。现行全站倍率限定为 `1.0x–10.0x`（低于 `1.0` 或高于 `10.0` 均由服务端直接拒绝 `ErrAdtySiteSingleMultiplierOnly`），不再允许低于供货价出售；历史遗留记录中可能保留旧的 `k < 1` 流水。
+「分组倍率」是上游按分组算出的基础倍率（主站价 = 基础价 × 分组倍率）。存储字段仍叫 k、按**倍率**保存：**1 表示不加价**，1.2 表示加价 20%；计费时加价比例 = k − 1。默认和分组零售倍率均限定为 `1.0x–10.0x`（低于 `1.0` 或高于 `10.0` 均由服务端直接拒绝 `ErrAdtySiteSingleMultiplierOnly`），不再允许低于供货价出售；历史遗留记录中可能保留旧的 `k < 1` 流水。
 
 - **d（供货折扣）**：由已启用分站等级或单站覆写决定，正数即可，**可以大于 1**。取值：单站覆写 d → 站点所属已启用分站等级的供货折扣（已退役的全局 `cost_factor` / `min_cost_factor` / 月度分档不再参与新配置写入）。管理员用 `PUT /api/adty/admin/sites/:id` 改单站 d。
-- **k（站长全站售价倍率）**：由站长在站长中心 → 定价页统一设置单一全站倍率，范围 `1.0x–10.0x`，精确到四位小数，乘以供货价得到全站客户售价；传分组、模型或客户级覆盖及越界倍率一律拒绝（`service/adty_site_markup.go`）。
-- **已退役的细粒度加价**：旧版按分组、按模型与按客户单独覆盖 `adty_site_prices` 以及 `billing_display_multiplier` 模型缩放已随 `[R-32]` 退役，计费与价格页只读取单一全站倍率行（`user_id=0, group="", model=""`），不再写入或生效细粒度覆盖。
-- **改价**：全站售价倍率提交后，各节点对新请求立即采用新价；已受理的流式请求和异步任务按原快照结算。升级前已通知的待生效调整按原计划执行，重新保存该项会覆盖旧计划。active 站和遗留的 paused 站可改价，保存时核对版本号。
-- **团队协议价**：主站团队最终价 = 主站当前分组售价 × 主站团队折扣（`0 < discount <= 1`，最多 4 位小数，无供货价下限）；分站团队基准为供货价，最终价 = `max(供货价, 供货价 × 分站团队倍率)`，分站团队倍率限定为 `1.0x–10.0x`、低于下限时直接拒绝（`ErrAdtySubsiteTeamDiscountBelowFloor`，见 `service/adty_site_markup.go`）。
-- **扣费与显示**：d、k 只乘进分组倍率，文本、按次、阶梯、图片、任务、Realtime 全走同一入口；两个值只记在日志的 `admin_info`，客户看不到。价格页和分组列表按分站售价显示。
+- **k（站长零售倍率）**：站长在站长中心 → 定价页设置默认值，并可按计费分组设置 `1.0x–10.0x` 的分组覆盖（精确到四位小数）；每组未覆盖时继承默认值。客户级与模型级覆盖不再参与定价。
+- **历史记录升级**：数据库升级会先单调回填旧行版本，并将此前未明确启用的分组零售行写入事务审计后退役；重复启动不会把这些历史行重新视为覆盖。旧客户/模型零售行继续保留其原始记录，但不参加当前定价。
+- **改价**：默认或分组零售倍率提交后，各节点对新请求立即采用新价；已受理的流式请求和异步任务按原快照结算。升级前已通知的待生效调整按原计划执行，重新保存该项会覆盖旧计划。到期任务在站点锁内重新检查生效时间，提交激活审计并更新价格版本，不重复发送已经发过的涨价通知。仅 `active` 站可改价。保存时核对版本，发生冲突时重新加载再提交。
+- **团队协议价**：主站团队最终价 = 主站当前分组售价 × 该组团队覆盖或团队默认折扣（`0 < t <= 1`，最多 4 位小数，无供货价下限）；分站团队最终价 = `max(G×d, G×d×t)`，其中 `t` 为该组覆盖或团队默认供货支付倍率（`1.0x–10.0x`）。分站团队不叠加普通客户零售 `k`；低于供货价的设置直接拒绝。
+- **扣费与显示**：计费、模型价格、`/api/user/groups` 和 uptime 使用相同的站点/团队定价解析规则。普通成员默认显示个人 Key 价格，可按需比较团队价格；独立团队员工显示并使用团队 Key 价格。团队 Key 的分组由绑定 Token 决定，而非 `users.group`。接受时冻结实际零售倍率、供货倍率、团队默认/覆盖修订号及最终倍率；任务、结算与退款沿用快照。`stored_markup_k` 继续保存原有收益拆分口径，零售 `k` 另行记录。首次预扣在锁定 Key 后核对报价中的 `payer_kind`、`payer_team_id` 和 `billing_group`，发生变化时整笔回滚，重新发起请求后按新的绑定计价。
+- **客户报价**：个人与团队的供货倍率均取数据库中的当前值。同一请求内使用相同的供货倍率。团队报价无效时，普通成员仍能看到个人价，接口通过 `team_price_unavailable` 标示团队价不可用。独立员工始终只使用团队报价。密钥列表、编辑器和团队概览显示对应的有效倍率。
+- **分组迁移**：分别比较源分组迁入和目标分组原有个人 Key 的有效售价，包含基础分组倍率和零售覆盖变化。涨价时在事务内校验受影响分站的邮件配置，提交后通知客户。
 
 **算例**（主站基础价 $0.40，分组倍率 1）：
 
@@ -294,9 +302,9 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 **站长自用功能已全面退役（返回 404）**：站长账号为纯管理端账号，不再具备自用消费或 API 能力。原站长自用在线充值（`owner_self_use_topup`）、站长自用 API Key、可用收益转本人自用余额以及站长本人消费兑换码均已退役移除（返回 404，涉及 `/api/adty/site/wallets/self-use`、`/api/adty/site/wallets/earning-to-personal`、`/api/adty/site/self-use/keys|transfers|usage` 等写入口）。历史已产生的自用订单、流水与日结单列项仅保留只读兼容展示。
 
-站长中心（`/site-owner/<分区>`，侧边栏只对站长显示；原合并「收益」页已拆分为独立菜单）：概览（`/site-owner/overview`，展示待结算/可提现/已提现与保证金钱包余额 `79bf8ba2`、近 30 天与趋势，以及当前等级与双条件升级进度卡 `SiteTierProgressCard` / `GET /api/adty/site/tier-progress`；继续保持 `GetAdtyOwnerStats` 不返回 `topup_usd`、`GetAdtyOwnerWallets` 隐藏 `operating` 钱包）；客户（`/site-owner/customers`，列表、精确查找、详情：请求记录、充值、密钥、举报；不再提供按客户单独定价）；团队（`/site-owner/teams`）；订单管理（`/site-owner/orders`）；定价（`/site-owner/pricing`，单一全站售价倍率 `1.0x–10.0x` 与修订历史）；充值赠送（`/site-owner/bonus`）；推广管理（`/site-owner/commissions`）；推荐开站（`/site-owner/partner`）；收益明细（`/site-owner/earnings`，含 CSV 导出，邮箱一律打码）；收益提现（`/site-owner/withdrawals`，USDT 提现）；日结单（`/site-owner/settlements`）；站长钱包（`/site-owner/wallets`，收益钱包、保证金钱包、保证金充值码核销、收益转保证金、在线充值保证金与钱包流水）；兑换码（`/site-owner/vouchers`，仅签发 `site_customer` 兑换码；仅 Root 签发的 `site_margin` 称为「保证金充值码」）；公告（`/site-owner/notices`）；员工账号（`/site-owner/staff`）；工单管理（`/site-owner/tickets`）；基本身份验证（`/site-owner/auth`，独立配置本站密码登录、注册开关、邮箱验证、域名与别名限制及白名单，存于 `adty_sites.auth_config`，接口 `GET`/`PUT /api/adty/site/auth-config`，默认关闭邮箱验证且须先配置本站 SMTP/Resend 后才可开启，与主站全局配置完全隔离）；邮件配置（`/site-owner/mail`，仅支持自定义 SMTP 与自有 Resend API，未配置前本站业务发信直接报错）；站点设置（`/site-owner/settings`，品牌和 Logo、自定义域名、独立多语言条款、SEO 开关）；站长操作手册（`/site-owner/manual`）；历史站点账号（`/site-owner/history`，有归档站点时显示）。
+站长中心（`/site-owner/<分区>`，侧边栏只对站长显示；原合并「收益」页已拆分为独立菜单）：概览（`/site-owner/overview`，展示待结算/可提现/已提现与保证金钱包余额 `79bf8ba2`、近 30 天与趋势，以及当前等级与双条件升级进度卡 `SiteTierProgressCard` / `GET /api/adty/site/tier-progress`；继续保持 `GetAdtyOwnerStats` 不返回 `topup_usd`、`GetAdtyOwnerWallets` 隐藏 `operating` 钱包）；客户（`/site-owner/customers`，列表、精确查找、详情：请求记录、充值、密钥、举报；不再提供按客户单独定价）；团队（`/site-owner/teams`）；订单管理（`/site-owner/orders`）；定价（`/site-owner/pricing`，默认零售倍率、按分组覆盖与继承预览、修订历史）；充值赠送（`/site-owner/bonus`）；推广管理（`/site-owner/commissions`）；推荐开站（`/site-owner/partner`）；收益明细（`/site-owner/earnings`，含 CSV 导出，邮箱一律打码）；收益提现（`/site-owner/withdrawals`，USDT 提现）；日结单（`/site-owner/settlements`）；站长钱包（`/site-owner/wallets`，收益钱包、保证金钱包、保证金充值码核销、收益转保证金、在线充值保证金与钱包流水）；兑换码（`/site-owner/vouchers`，仅签发 `site_customer` 兑换码；仅 Root 签发的 `site_margin` 称为「保证金充值码」）；公告（`/site-owner/notices`）；员工账号（`/site-owner/staff`）；工单管理（`/site-owner/tickets`）；基本身份验证（`/site-owner/auth`，独立配置本站密码登录、注册开关、邮箱验证、域名与别名限制及白名单，存于 `adty_sites.auth_config`，接口 `GET`/`PUT /api/adty/site/auth-config`，默认关闭邮箱验证且须先配置本站 SMTP/Resend 后才可开启，与主站全局配置完全隔离）；邮件配置（`/site-owner/mail`，仅支持自定义 SMTP 与自有 Resend API，未配置前本站业务发信直接报错）；站点设置（`/site-owner/settings`，品牌和 Logo、自定义域名、独立多语言条款、SEO 开关）；站长操作手册（`/site-owner/manual`）；历史站点账号（`/site-owner/history`，有归档站点时显示）。
 
-改全站售价倍率、改充值赠送、签发/冻结/作废兑换码、USDT 提现、修改基本身份验证（`auth.config`）、修改邮件配置、删自定义域名（及清理历史发件域名），都要重新验证身份（二次验证支持 2FA/TOTP、邮箱验证码或密码；Passkey / WebAuthn 前后端及 `go-webauthn` 已彻底移除；验证一次只能用一次，绑定具体操作和对象）。
+改默认或分组零售倍率、改充值赠送、签发/冻结/作废兑换码、USDT 提现、修改基本身份验证（`auth.config`）、修改邮件配置、删自定义域名（及清理历史发件域名），都要重新验证身份（二次验证支持 2FA/TOTP、邮箱验证码或密码；Passkey / WebAuthn 前后端及 `go-webauthn` 已彻底移除；验证一次只能用一次，绑定具体操作和对象）。
 
 品牌图片：Logo 和独立 Favicon 均接受 PNG、JPEG、WebP，不超过 200 KB，存在 `/data/uploads/site-assets`；新上传拒绝 SVG。站长可保存站名、最多 80 字符的网站标题、公告、客服联系方式、钱包公告、兑换码购买链接与可选外部文档链接 `docs_url`（按纯文本显示；外链仅接受 `https://` 且禁止指向平台或主站域）；分站仅替换站名、标题、Logo 与 Favicon，不覆盖平台配色或主题色（历史 `theme_color` / `tagline` 字段已退役并由服务端剥离）。标题留空沿用站名；Favicon 留空回退 Logo，再回退平台图标；`docs_url` 留空时分站使用本站同域 `/docs/` 白标文档（支持源站 `ADTY_DOCS_DIR` 宿主机热覆盖与 `docs-site/` 随镜像内置 `/app/docs` 的 VitePress 产物，兼容海外源站与大陆边缘缓存，`ADTY_DOCS_DIR=off` 回退内置 React 文档页），填写 `docs_url` 后分站 `/api/status` 的 `docs_link`、界面文档入口及 `/docs` 访问均覆盖跳转至站长外链（且不泄露主站文档地址）。保存按当前站长归属更新，公开配置按 Host 隔离。
 
@@ -321,10 +329,11 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - Cloudflare Token 和 widget secret 在 options 中以 AES-256-GCM 加密；只有部署固定的 `CRYPTO_SECRET` 能解密，数据库备份不包含该 key。历史明文首次读取时在行锁内升级，重复加载保持密文不变。错误 key 或损坏密文会清空本节点此域的运行密钥并记录不含秘密的错误，其余安全设置仍可加载。Root 可替换/清空密钥；空串保存保持旧值，任何角色均不能从接口读到原值或密文。
 - **阿里云解析按用途分流（`[R-39]`）**：平台自动化开启后，平台默认网站域名（`role=site`）在阿里云写入 `default -> edge.adtyaicf.top` 与可选 `internal -> cn.adtyaicf.top`；平台默认 API 域名（`role=base_url`）仅写入 `default -> edge.adtyaicf.top`，不走大陆边缘节点；同步时自动清理历史 `oversea` 与多余托管 CNAME，验证 TXT 保持 `default` 线路（见 `service/adty_site_domain_manage.go`、`service/adty_cloudflare_reconcile.go`）。
 - **中国大陆首页边缘加速与进程内 ACME**：
+  - 正式 `production`、测试 `staging` 按 `(cert_name, environment)` 分别保存最近完整材料，切换不会覆盖备用环境。签发、重试、域名状态及清单只使用当前环境；域名表中不带环境的证书列仅作缓存，查询从当前环境证书投影。删除或撤销域名归属会清理全部环境。清单新增 `certificate_environment` 并纳入版本摘要；Edge 跨环境切换先撤旧证书，目标缺材料时仅使用通过防环校验的 Cloudflare 透传，否则拒绝握手。跨环境失败不能恢复旧环境 TLS，安全配置亦无法加载时停止 Nginx；同环境保留原回滚。升级时固定证书环境，先更新全部 API 并逐台核对完整清单，再逐台更新 Edge。新 Edge 会拒绝无环境字段的旧清单；切回时在源站选择原环境并等待完整清单和握手校验，不手工恢复运行目录。
   - 支持自建香港轻量 VPS 边缘节点（唯一边缘仓库为 `adtyai1995/adtyai-edge`，生产统一锁定不可变容器镜像 `ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`，严禁 `:latest`；容器启用 `read_only: true` + 目录分离——内置只读资产存于 `/etc/nginx/adty-edge-ro`、运行时同步目录独立挂载 `tmpfs /run/adty-edge`、`/var/cache/nginx` 使用非持久磁盘卷而非 `tmpfs`，无 `certbot`、无持久化数据卷，更换机器数分钟即上线；`deploy/adty/edge/` 仅保留部署指引与 `sysctl-bbr.conf`，环境变量模板以 `adtyai-edge` 仓库 `.env.example` 为唯一真相源；Nginx `stream` SNI 代理 + 静态资源缓存 + 每分钟拉取配置并 `nginx -t` 回滚，部署步骤见 `docs/adty/deploy.md` 第 12 节）。仅加速网站域名（主站可选网站域名如 `www.adtyai.com` 与分站 `role=site`），未知 Host 与 API 域名（主站 `api.adtyai.com` 与分站 `role=base_url`）由边缘拒绝并继续走 Cloudflare。
   - 源站主节点进程内通过 ACME DNS-01（`*.acme.adtyaicf.top` 别名委托，复用 Cloudflare API Token 且需补充 `Zone:DNS:Edit` 权限）自动签发与续期平台泛域名证书（`*.adtyai-fz.top`）、可选主站网站域名证书（开启 `edge_main_site_enabled` 并填写 `edge_main_site_host` 如 `www.adtyai.com`，别名 `main.acme.adtyaicf.top`，支持可选 `edge_main_site_origin_sni` 覆盖回源 TLS SNI）及配置了委托的站长自定义网站域名证书；私钥用 `CRYPTO_SECRET` 经 `SealAdtyPurposeSecret` AES-GCM 加密存库（表：`adty_edge_certs` 及 `adty_site_domains` 的 `edge_acme_alias` / `edge_cert_status` / `edge_cert_error` / `edge_cert_not_after` 四列；ACME 账户与低频容灾控制面 `edge_state.probe` / `edge_state.dns_sync` 存放在 `options` 表的 `adty_store.edge_acme_account.*` 与 `adty_store.edge_state.*` 低频 JSON 键中不增新表，高频 `last_manifest_pull` 迁 Redis 或 60s 节流，见 `model/adty_edge_cert.go`、`service/adty_edge_cert.go`、`service/adty_cloudflare_dns.go`）。
   - 站长端（`[R-48]` 精简）：仅当 Root 开启 `edge_mainland_enabled` 时，`GET /api/adty/site/self` 才下发 `domain_mainland_target` 与 `edge_acme_alias_suffix`；自定义网站域名卡片内以**默认折叠**的「中国大陆首页加速（可选）」面板展示两步指引——第 1 步在默认线路添加 `_acme-challenge.<host> CNAME <edge_acme_alias>.<suffix>`（在 `pending` 与 `active` 状态均可提前展开并点击「立即检测证书」并行预签边缘证书，但未 `active` 前不进入边缘清单；未配置时仅静默显示「未配置」，不报红字错误），仅当**域名已 `active` 且 `edge_cert_status == ready`** 后才揭示第 2 步大陆线路 `CNAME` 指向 `domain_mainland_target`。
-  - 运维接口：边缘拉取清单 `GET /api/adty/internal/edge/manifest`（`X-Adty-Edge-Token` 校验 `ADTY_EDGE_TOKEN`、拒绝携带 `CF-Ray` 经 Cloudflare 回源的请求、ETag/304，并按节点 IP 独立记录最近拉取时间，见 `controller/adty_edge.go`、`service/adty_edge_manifest.go`）；Root 专属接口 `/api/adty/admin/reseller/edge/{status,failover,sync-dns,probe,cert/retry}`，支持多节点 `edge_node_ips`（兼容单 IP `edge_node_ip`）自动对账大陆加速目标 `cn.adtyaicf.top` 多条灰云 A 记录（TTL 60s）与一键切 Cloudflare 橙云 `CNAME` 代理（指向 `fallback_origin` 即 `origin.adtyaicf.top` 或缺省 `cname_target` 即 `edge.adtyaicf.top`，`proxied=true`；采用安全切换防中间解析空白并先改 CF 再落库防脑裂；**缺失合法回源目标时拒绝切换、保持现态并触发高优告警，绝不退化生成指向已宕机香港节点 IP 的橙云 A 记录**）。主节点每分钟并发 HTTPS SNI 健康探测全部节点，开启 `edge_auto_failover` 后单节点连续 3 次失败自动摘除、全部节点故障时自动切 Cloudflare 橙云 `CNAME` 兜底（不覆盖管理员手动回切锁定）；**节点恢复加回与 Cloudflare 兜底自动切回均强制执行防震荡冷却窗（须连续 5–10 分钟稳定健康且距上次自动切换至少 15 分钟冷却期）**；**当 Redis 不可用时，探活模块立即降级为只读监控态，严禁自动切回已摘除的故障香港节点**（见 `service/adty_edge_dns.go`、`service/adty_edge_probe.go`）。
+  - 运维接口：边缘拉取清单 `GET /api/adty/internal/edge/manifest`（`X-Adty-Edge-Token` 校验 `ADTY_EDGE_TOKEN`、拒绝携带 `CF-Ray` 经 Cloudflare 回源的请求、ETag/304，并按节点 IP 独立记录最近拉取时间，见 `controller/adty_edge.go`、`service/adty_edge_manifest.go`）；Root 专属接口 `/api/adty/admin/reseller/edge/{status,failover,sync-dns,probe,cert/retry}`，支持多节点 `edge_node_ips`（兼容单 IP `edge_node_ip`）自动对账大陆加速目标 `cn.adtyaicf.top` 多条灰云 A 记录（TTL 60s）与一键切 Cloudflare 橙云 `CNAME` 代理（指向 `fallback_origin` 即 `origin.adtyaicf.top` 或缺省 `cname_target` 即 `edge.adtyaicf.top`，`proxied=true`；采用安全切换防中间解析空白并先改 CF 再落库防脑裂；**缺失合法回源目标时拒绝切换、保持现态并触发高优告警，绝不退化生成指向已宕机香港节点 IP 的橙云 A 记录**）。主节点每分钟并发 HTTPS SNI 健康探测全部节点，开启 `edge_auto_failover` 后单节点连续 3 次失败自动摘除、全部节点故障时自动切 Cloudflare 橙云 `CNAME` 兜底（不覆盖管理员手动回切锁定）；**节点连续 2 次探活成功后恢复加回，Cloudflare 兜底自动切回也须等待健康节点恢复，且继续遵守管理员手动回切锁定**。连续稳定健康 5–10 分钟、15 分钟切换冷却窗及 Redis 故障只读降级属于上线后演进项，当前未实现，不能据此安排验收或依赖其防抖行为（见 `service/adty_edge_dns.go`、`service/adty_edge_probe.go`）。
 - **两种 role 与强制成对绑定（`[R-37] #3`）**：每个自定义域名带 `role`，每站每种 role **最多绑定 1 个自定义域名**（即至多 1 个网站域名 `role=site` + 1 个 API 域名 `role=base_url`；超出同 role 槽位上限拒绝 `ErrAdtyCustomDomainRoleLimit`）。前端通过 `POST /api/adty/site/domains/pair {site_hostname, api_hostname}` 在同一事务内**强制成对同时绑定**网站域名与 API 域名（两者均必填且不可相同，见 `controller/adty_reseller.go`、`service/adty_cloudflare_saas.go`、`model/adty_site_domain.go`）；单域名接口 `POST /api/adty/site/domains {hostname, role}` 保留后端兼容并同样执行每 role 最多 1 个的槽位上限：
   - `role=site`（默认）承接网站、登录、充值、支付返回和账户接口。模型调用在转发与预扣前返回 403。
   - `role=base_url`：API 地址，承接全部模型中转（`/v1`、`/v1beta`、`/mj`）以及本站客户端页面与探活/元信息接口（`/api/status`、`/api/ready`、`/api/uptime/status`、`/api/ratio_config`、`/api/pricing`、`/api/adty/groups/display`、`/api/adty/site`），同时禁止平台管理接口（返回 403）且不参与搜索引擎收录；关站后全部路径返回 403。
@@ -386,6 +395,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - 总览、风控复核和举报、经营数据均已接入实际接口；站点列表显示本月充值、营业额和收益，排序由后端执行。
 - 站点明细提供自定义域名停用/删除操作。域名生命周期使用数据库锁，并在恢复外部创建操作时核验站点、域名和 generation 所有权。
 - 站长可以申请关站，后台和站长中心展示关站中状态；关站中的站点仍可进入站长中心处理已有业务。
+- 正式关闭且收益、保证金均扣尽后，Root 可在站点资金页凭真实线下偿付凭证、原因和幂等编号逐笔清偿原尾账（`GET/POST /api/adty/admin/sites/:id/debt-repayments`，仅浏览器会话，写入须二次验证）。清偿保留原欠款累计和流水，不向钱包加额、不清结算暂停；全部欠款清零后才解决对应关站负额异常。结果未知时按原编号查询或重试，浏览器仅保存编号与请求摘要，凭证和原因不落本地存储。
 - 平台级分站客户条款（`site_customer_terms`）已退役：分站不再强制校验平台级客户条款版本，`POST /api/adty/site/terms/accept` 固定返回 410。
 - `customer_usage` 客户列表字段是累计用量；请求记录按客户查询，经营数据另按模型和日期统计。
 
@@ -410,7 +420,8 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 - 每个分组有系统生成的固定 ID（`g` 加 4 位随机字符）。正式显示名和说明只有简体中文和英文，稳定 ID 不翻译。旧的其他语言字段可以留存，但不作为正式语言。用户、密钥、渠道里存的都是 ID，后台改显示名不影响他们；前台到处只显示显示名，不露 ID。
 - **分组排序（`e4dcf4d7` / `ee7c3fb5`）**：后台分组管理列表按创建时间由新到旧展示；各类选组控件（渠道、密钥、定价、探活等）按当前语言下的分组显示名执行自然排序（例如「分组 2」排在「分组 10」之前）。
-- 改法：在后台原来的分组倍率表上编辑显示名（系统设置 → 计费）。上游的 JSON 编辑模式关掉了，保存时校验：出现未知的分组 ID、或者删掉了还在用的分组，都会被拒绝。
+- 在「系统设置 → 计费 → 分组定价」修改基础倍率。倍率不能为空，改为 `0` 会让该分组的个人和团队 Key 免费，保存前需确认。分组 ID 不能含首尾空格、重复或指向未知分组，倍率表必须包含所有活动分组。
+- 调用管理接口时，从同一次 `GET /api/option/` 读取 `GroupRatio` 和 `GroupRatioVersion`。向 `PUT /api/option/` 提交 `key: "GroupRatio"`、完整倍率表的 JSON 字符串 `value` 和 `expected_version`（读取的 `GroupRatioVersion`）。成功响应的 `version` 是新版本。缺少版本或版本过期时返回 HTTP 409。先核对草稿，再重新加载最新配置并应用改动，不要直接用新版本重发旧表。
 - 迁移和删除：可以把一个分组的用户、密钥、渠道整体迁到另一个分组（`POST /api/adty/admin/groups/:id/migrate`）；也可直接删除任意未删除分组（含 `default`，`DELETE /api/adty/admin/groups/:id`），只要系统里还剩下至少 1 个其他未删除分组。
 - 接口：公开 `GET /api/adty/groups/display`（已删除分组的名字也返回给登录用户）；后台 `GET`、`POST /api/adty/admin/groups`、`PUT /api/adty/admin/groups/:id`，都只有超级管理员。
 
@@ -510,8 +521,9 @@ Telegram 通知解绑分别用 `DELETE /api/adty/telegram/me` 和 `DELETE /api/a
 
 **渠道配置生效、无缝故障转移、供货成本倍率与智谱 GLM（`f88fec2b` / `d5bf38c2` / `e4dcf4d7` / `b2fbeeac`）**：
 - **配置失效与热重载**：删除、禁用、模型或凭据变更提交后，旧渠道快照立即失效；重载失败时，路由、指定渠道、轮询信息和高级配置改查数据库，读取失败则拒绝使用该渠道。普通定时同步失败仍保留未被撤销的有效快照。并发中的旧重载不能覆盖后来提交的配置；多 Key 轮询在回退及恢复后继续推进。插件批量解绑、上游模型批量应用、凭据自动刷新只完成部分写入后失败时，已提交的部分也会刷新。数据库写入已成功的删除操作不会因缓存重载失败误报为未提交。
-- **无缝故障转移、最大权重切渠与 30s 短期冷却（`f88fec2b`）**：内置 `codex` / `claude` 会话亲和规则采用 `prefer` 优先模式（跨渠道切换时自动剥离上游粘性头 `X-Codex-Turn-State`）；同步中转默认重试状态码扩展为 `100-199,300-599`（其中 `504`/`524` 最多跨渠道切换 2 次，异步付费任务继续严守 `IsAmbiguousTimeoutStatusCode` 禁止盲目重提），单次请求硬排除已失败渠道并在当前最高可用优先级层级内优先按**最大权重**选择健康渠道；支持后台可配的 **30 秒**短期失败冷却（`failure_cooldown_seconds`，设 `0` 关闭；本地拒绝、客户端主动取消与上游 `400 Bad Request` 不触发全局冷却，候选全冷却时兜底放行，任一成功响应立即清除冷却）。
-- **渠道供货成本倍率与移除定时自动测活（`d5bf38c2`）**：渠道表新增内部上游采购成本倍率 `channels.supply_cost_multiplier`（非负数、最多 3 位小数），仅供平台内部成本核算，严禁影响客户售价、分站供货价、站长差价或推荐分润；全面移除后台定时自动渠道测活任务，仅保留管理员手动触发的批量测活（并发 `1–32`），且探活目标严格限定为本分组实际分配的模型。
+- **渠道来源、供货成本选路与三轮故障转移**：每个渠道必须明确填写来源 `official_pool`（官方 / 自有号池）或 `upstream_relay`（上游中转站），并由管理员手工填写供货成本倍率 `supply_cost_multiplier`（非负、最多 3 位小数）；不按来源免填，也不自动默认或回填成本；旧渠道缺少来源或成本时暂停选路，管理员补录后恢复。成本倍率不改变客户售价、分站供货价或分润。选路先调用 `official_pool`，再调用 `upstream_relay`；每类内部按成本倍率升序，同倍率渠道仅在请求开始时随机打散一次并在该请求的重试中保持顺序。上游同步请求失败后最多进行 3 轮重试：第 1 轮跳过最初失败的渠道，第 2、3 轮重新包含该渠道；已手动禁用、自动停用或在请求过程中变为禁用的渠道会跳过，且不计为实际上游尝试。余额不足且状态码不是 HTTP 429 时停止重试，HTTP 429 仍继续。请求内轮换不受此前尝试形成的短期冷却阻挡；客户端取消、本地/计费前置错误、固定渠道、严格会话亲和和已向客户端输出响应内容时仍不切换渠道。异步付费任务仍禁止对不确定是否已受理的提交盲目重提。渠道选路不再使用权重和优先级。支持后台可配的 **30 秒**短期失败冷却（`failure_cooldown_seconds`，设 `0` 关闭；本地拒绝、客户端主动取消与上游 `400 Bad Request` 不触发冷却，候选全冷却时新请求兜底放行，任一成功响应立即清除冷却）。
+- **渠道初始化与异步重试边界**：选中后没有可用密钥等渠道自身初始化错误，也按策略切换备用渠道；该渠道从本请求候选与剩余队列删除并进入失败冷却，重建队列也不会恢复它。控制器沿用分发阶段最后选中的渠道和队列游标。异步任务提交只遍历首轮剩余候选，同一渠道不重复提交，即使分发阶段已部分消费同步三轮队列也不进入后两轮；实际提交仍受全局 `RetryTimes`、已受理和歧义超时等停止条件约束，初始化失败不消耗实际提交的重试预算。
+- **移除定时自动测活（`d5bf38c2`）**：全面移除后台定时自动渠道测活任务，仅保留管理员手动触发的批量测活（并发 `1–32`），且探活目标严格限定为本分组实际分配的模型。
 - **智谱 GLM 渠道接入（`e4dcf4d7` / `b2fbeeac`）**：新增 `ChannelTypeZhipu`（type `64`，默认地址 `https://open.bigmodel.cn/api/paas/v4`），完整支持默认/自定义地址中转、Coding Plan 预设（`ChannelSpecialBases`：`glm-coding-plan`、`glm-coding-plan-international`、`kimi-coding-plan`、`doubao-coding-plan`）及渠道管理页上游模型自动发现；现行渠道目录共 23 前端 / 27 后端注册类型（`constant/channel.go`）。
 
 ## 统一用户查询

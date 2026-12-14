@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -26,6 +27,7 @@ const (
 var (
 	ErrAdtySiteReferralUnset     = errors.New("site commission policy is not configured")
 	ErrAdtySiteReferralRateLimit = common.NewMessage("Subsite referral commission rate cannot exceed 30%")
+	ErrAdtySiteReferralNoFunding = common.NewMessage("Add available referral funding before enabling commissions")
 	adtySiteMaxReferralRate      = decimal.RequireFromString("0.30")
 )
 
@@ -49,6 +51,24 @@ type AdtySiteReferralView struct {
 	RateConfigured       bool     `json:"rate_configured"`
 	Rate                 string   `json:"rate,omitempty"`
 	Enabled              bool     `json:"enabled"`
+	AvailableEarningsUSD string   `json:"available_earnings_usd"`
+	AvailableMarginUSD   string   `json:"available_margin_usd"`
+	AvailableFundingUSD  string   `json:"available_funding_usd"`
+	ReservedFundingUSD   string   `json:"reserved_funding_usd"`
+	FundingStatus        string   `json:"funding_status"`
+	FundingPauseReason   string   `json:"funding_pause_reason"`
+}
+
+// Site settlement holds remain a separate guard, including when the owner has
+// turned off the program and is deciding whether it can be enabled again.
+func siteInviteFundingPauseReason(site *model.AdtySite) string {
+	if site.HasAdtySettlementHold() {
+		return "settlement_hold"
+	}
+	if site.InviteFundingPaused {
+		return "insufficient_funding"
+	}
+	return ""
 }
 
 type AdtySiteMarketingUpdate struct {
@@ -56,7 +76,7 @@ type AdtySiteMarketingUpdate struct {
 	USDTNetworkFees          *common.USDTNetworkFees `json:"usdt_network_fees"`
 	Rate                     *string                 `json:"rate"`
 	Enabled                  *bool                   `json:"enabled"`
-	PendingCoverageCap       *string                 `json:"pending_coverage_cap"`
+	PendingCoverageCap       *string                 `json:"-"`
 	CancelWindowMinutes      *string                 `json:"cancel_window_minutes"`
 	ObservationDays          *string                 `json:"observation_days"`
 	CookieTTLDays            *string                 `json:"cookie_ttl_days"`
@@ -104,8 +124,12 @@ func parseSiteMarketingDecimal(raw string) (decimal.Decimal, error) {
 }
 
 func verifyOwnerSiteReadable(siteID, ownerID int) (*model.AdtySite, error) {
+	return readOwnerSiteReferralSite(model.DB, siteID, ownerID)
+}
+
+func readOwnerSiteReferralSite(db *gorm.DB, siteID, ownerID int) (*model.AdtySite, error) {
 	var site model.AdtySite
-	if err := model.DB.First(&site, siteID).Error; err != nil {
+	if err := db.First(&site, siteID).Error; err != nil {
 		return nil, err
 	}
 	if site.OwnerUserId != ownerID {
@@ -187,6 +211,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 	var lockedSite model.AdtySite
 	var notifyTitleZh, notifyTitleEn, notifyBodyZh, notifyBodyEn string
 	var shouldNotify bool
+	var fundingCutoverAtUS int64
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		sitePtr, err := verifyOwnerSiteWritableTx(tx, siteID, ownerID)
 		if err != nil {
@@ -321,10 +346,16 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 			if err != nil {
 				return common.NewMessage("Invalid parameters")
 			}
+			if err := fees.ValidateChanges(site.MarketingPolicy.InviteNetworkFees()); err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
 			policy.USDTNetworkFees = fees
 		} else if policy.USDTNetworkFees == nil && input.FeeUSD != nil {
 			// A legacy form can initialize a site before it has a network fee schedule.
 			policy.USDTNetworkFees = policy.InviteNetworkFees()
+			if err := policy.USDTNetworkFees.ValidateChanges(site.MarketingPolicy.InviteNetworkFees()); err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
 		} else if policy.USDTNetworkFees == nil {
 			policy.USDTNetworkFees = site.MarketingPolicy.InviteNetworkFees()
 		}
@@ -404,9 +435,34 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 		if input.Enabled != nil {
 			rate.Enabled = *input.Enabled
 		}
-		if (input.Enabled != nil || input.Rate != nil || input.PendingCoverageCap != nil || input.ObservationDays != nil) && rate.Enabled &&
-			((!rateFound && input.Rate == nil) || policy.PendingCoverageCap == nil || !policy.PendingCoverageCap.IsPositive()) {
-			return common.NewMessage("Set an invite rate and pending coverage cap before enabling commissions")
+		var newSnap any = input
+		if input.Enabled != nil && *input.Enabled {
+			if site.InviteFundingStartedAtUS == 0 {
+				fundingCutoverAtUS = time.Now().UTC().UnixMicro()
+				updates["invite_funding_started_at_us"] = fundingCutoverAtUS
+				oldSnap["funding_started_at_us"] = int64(0)
+			}
+			if !rateFound && input.Rate == nil {
+				return common.NewMessage("Set an invite rate before enabling commissions")
+			}
+			if site.HasAdtySettlementHold() {
+				return ErrAdtySiteSettlementHeld
+			}
+			funding, err := loadAdtySiteReferralFunding(tx, siteID, true)
+			if err != nil {
+				return err
+			}
+			if !funding.AvailableFundingUSD.IsPositive() {
+				return ErrAdtySiteReferralNoFunding
+			}
+			if site.InviteFundingPaused {
+				updates["invite_funding_paused"] = false
+				oldSnap["funding_paused"] = true
+				newSnap = struct {
+					AdtySiteMarketingUpdate
+					FundingPaused bool `json:"funding_paused"`
+				}{AdtySiteMarketingUpdate: input, FundingPaused: false}
+			}
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(&site).Updates(updates).Error; err != nil {
@@ -419,6 +475,13 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 				if err := model.SaveAdtySiteReferralRateTx(tx, rate); err != nil {
 					return err
 				}
+			}
+		}
+		if fundingCutoverAtUS > 0 {
+			newSnap = map[string]any{
+				"settings":              newSnap,
+				"funding_started_at_us": fundingCutoverAtUS,
+				"funding_paused":        false,
 			}
 		}
 		programDisabled := oldEnabled && !rate.Enabled
@@ -465,7 +528,7 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 				}
 			}
 		}
-		return recordSiteReferralAuditTx(tx, siteID, "settings_update", 0, ownerID, "", ip, ua, oldSnap, input)
+		return recordSiteReferralAuditTx(tx, siteID, "settings_update", 0, ownerID, "", ip, ua, oldSnap, newSnap)
 	})
 	if err != nil {
 		return err
@@ -519,7 +582,32 @@ func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMark
 var ErrSiteMarketingOwnerOnly = common.NewMessage("Site marketing rules are managed by the site owner")
 
 func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error) {
-	site, err := verifyOwnerSiteReadable(siteID, ownerID)
+	var site *model.AdtySite
+	var funding adtySiteReferralFunding
+	var reserved decimal.Decimal
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		site, err = readOwnerSiteReferralSite(tx, siteID, ownerID)
+		if err != nil {
+			return err
+		}
+		funding, err = loadAdtySiteReferralFunding(tx, siteID, false)
+		if err != nil || site.InviteFundingStartedAtUS == 0 {
+			return err
+		}
+		hasBillingOperations, err := model.AdtyTableExists(tx, &model.BillingOperation{})
+		if err != nil || !hasBillingOperations {
+			return err
+		}
+		// A posted commitment is carried by the commission's own holds.
+		// Count neither those funds twice nor money already released on refund.
+		return tx.Model(&model.BillingOperation{}).
+			Where("site_id = ? AND kind = ?", siteID, "request").
+			Where("state NOT IN ?", []string{model.BillingRefunded, model.BillingCanceled}).
+			Where("site_invite_funding IS NOT NULL AND COALESCE(site_invite_funding ->> 'reason', '') = '' AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'").
+			Select("COALESCE(SUM(CAST(site_invite_funding ->> 'earnings_usd' AS NUMERIC) + CAST(site_invite_funding ->> 'margin_usd' AS NUMERIC)), 0)").
+			Scan(&reserved).Error
+	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return AdtySiteReferralView{}, err
 	}
@@ -532,15 +620,25 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 		AdtySiteMarketingPolicy: policy,
 		WithdrawMethods:         methods,
 		WithdrawUSDTNetworks:    networks,
+		AvailableEarningsUSD:    funding.AvailableEarningsUSD.String(),
+		AvailableMarginUSD:      funding.AvailableMarginUSD.String(),
+		AvailableFundingUSD:     funding.AvailableFundingUSD.String(),
+		ReservedFundingUSD:      reserved.String(),
+		FundingStatus:           "disabled",
+		FundingPauseReason:      siteInviteFundingPauseReason(site),
 	}
-	row, rateFound, err := model.GetAdtySiteReferralRate(model.DB, siteID)
-	if err != nil {
-		return view, err
-	}
-	if rateFound {
+	if row := site.ReferralRateConfig.Data; row != nil {
 		view.RateConfigured = true
 		view.Rate = row.Rate.String()
 		view.Enabled = row.Enabled
+	}
+	if view.Enabled {
+		view.FundingStatus = "ready"
+		if view.FundingPauseReason != "" {
+			view.FundingStatus = "paused"
+		}
+	} else if view.FundingPauseReason == "insufficient_funding" {
+		view.FundingPauseReason = ""
 	}
 	return view, nil
 }
@@ -578,32 +676,18 @@ func SaveAdtyOwnerSiteTeamDiscount(siteID, ownerID int, teamID int64, raw string
 	if err := validateAdtyTeamDiscountForSite(siteID, value); err != nil {
 		return err
 	}
-	var event model.AuditLog
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		if _, err := verifyOwnerSiteActiveTx(tx, siteID, ownerID); err != nil {
-			return err
-		}
-		var team model.AdtyTeam
-		if err := model.AdtyLockForUpdate(tx).First(&team, teamID).Error; err != nil {
-			return err
-		}
-		if team.SiteId != siteID || team.Status != model.AdtyTeamStatusActive {
-			return common.NewMessage("No permission to perform this action")
-		}
-		before := team.Discount.String()
-		if err := tx.Model(&team).Update("discount", value).Error; err != nil {
-			return err
-		}
-		event, err = appendAdtyTeamAuditTx(tx, ownerID, siteID, "team", strconv.FormatInt(teamID, 10), "adty.team.discount.update",
-			map[string]any{"team_id": teamID, "before": before},
-			map[string]any{"team_id": teamID, "before": before, "after": value.String()})
-		return err
-	})
-	if err != nil {
+	var team model.AdtyTeam
+	if err := model.DB.Select("id", "pricing_version").Where("id = ?", teamID).First(&team).Error; err != nil {
 		return err
 	}
-	deliverAdtyCommittedAudit(event)
-	return nil
+	_, err = SaveAdtyTeamPricing(AdtyTeamPricingInput{
+		TeamID:          teamID,
+		ActorID:         ownerID,
+		SiteID:          siteID,
+		DefaultPayRatio: &value,
+		ExpectedVersion: team.PricingVersion,
+	})
+	return err
 }
 
 // ListAdtySiteInvites returns the owner's direct site invites. It does not create any.

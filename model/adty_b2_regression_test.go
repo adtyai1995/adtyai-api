@@ -425,3 +425,18 @@ func TestAdtyBusinessLocationFixedShanghai(t *testing.T) {
 	assert.Equal(t, "Asia/Shanghai", locStrict.String())
 	assert.Equal(t, "2026-06-16 00:30:00", probe.In(loc).Format("2006-01-02 15:04:05"))
 }
+
+func TestTicketNumberUsesShanghaiYear(t *testing.T) {
+	previousLocal := time.Local
+	time.Local = time.FixedZone("test-server", -5*3600)
+	t.Cleanup(func() { time.Local = previousLocal })
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2026, 12, 31, 15, 59, 59, 0, time.UTC), "TK2026-000042"},
+		{time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC), "TK2027-000042"},
+	} {
+		assert.Equal(t, tc.want, FormatAdtyTicketNo(42, tc.at.Unix()))
+	}
+}

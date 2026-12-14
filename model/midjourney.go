@@ -209,6 +209,24 @@ func GetAllUnFinishTasks() []*Midjourney {
 	return tasksToMidjourneys(rows)
 }
 
+// NextUnfinishedMidjourneyPollPage uses its own persistent cursor and bounded
+// sweep, so blocked older tasks and new arrivals cannot starve a later task.
+func NextUnfinishedMidjourneyPollPage(ctx context.Context, limit int) ([]*Midjourney, error) {
+	rows, err := nextUnfinishedTaskPollPage(ctx, limit, AdtyStoreOptionPrefix+"midjourney_poll.cursor", func(tx *gorm.DB) *gorm.DB {
+		return taskWithoutBillingReviewScope(tx.Model(&Task{})).
+			Where("platform = ? AND progress != ? AND status NOT IN ? AND billing_initial_pending = ?",
+				constant.TaskPlatformMidjourney, "100%", []string{"SUCCESS", "FAILURE"}, false)
+	})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]*Midjourney, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, taskToMidjourney(*row))
+	}
+	return result, nil
+}
+
 // HasUnfinishedMidjourneyTasks reports whether at least one Midjourney task is
 // still in progress. It is a cheap existence check (LIMIT 1) used to decide
 // whether the midjourney_poll system task needs to run; when no task is pending

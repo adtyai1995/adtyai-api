@@ -37,6 +37,8 @@ function keyForm(
     type: 1,
     key: 'test-key',
     models: 'gpt-5',
+    channel_source: 'official_pool',
+    supply_cost_multiplier: 0.7,
     ...overrides,
   }
 }

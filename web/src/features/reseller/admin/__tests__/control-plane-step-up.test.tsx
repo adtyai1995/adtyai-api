@@ -24,25 +24,29 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CloseSiteDialog } from '../components/close-site-dialog'
 import { OpenSiteDialog } from '../components/open-site-dialog'
+import { ReviewsPanel } from '../components/reviews-panel'
 import { SettingsPanel } from '../components/settings-panel'
 import { SiteBasicBrandForm } from '../components/site-basic-brand-form'
+import { SiteBusinessStatsCard } from '../components/site-detail-business-cards'
 import { SiteDetailPage } from '../components/site-detail-page'
 import { SiteMarginPoliciesCard } from '../components/site-detail-pricing-cards'
 import { SiteTierControl } from '../components/site-tier-control'
 import { SiteTiersPanel } from '../components/site-tiers-panel'
 import { SitesPanel } from '../components/sites-panel'
 import { WithdrawRulesPanel } from '../components/withdraw-rules-panel'
-import type { AdminSite, ResellerSettings } from '../types'
+import type { AdminSite, ResellerSettings, SiteStatsResponse } from '../types'
 
 const {
   requestVerificationMock,
@@ -307,7 +311,138 @@ describe('Root reseller control-plane step-up verifications', () => {
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
     useAuthStore.getState().auth.reset()
+  })
+
+  function mockFlaggedCustomerRequests() {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/adty/admin/sites/flagged-customers') {
+        return {
+          data: {
+            success: true,
+            data: {
+              total: 1,
+              items: [
+                {
+                  user_id: 73,
+                  username: 'flagged_customer',
+                  site_id: 42,
+                  risk_flag: 'self_use',
+                  risk_reason: '',
+                  reviewed: false,
+                  skipped_usd: '12.50',
+                },
+              ],
+            },
+          },
+        }
+      }
+      if (url === '/api/adty/admin/sites/reports') {
+        return { data: { success: true, data: { total: 0, items: [] } } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    return vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { user_id: 73, reviewed: true } },
+    })
+  }
+
+  it('warns that reviewing a flagged customer releases previously withheld earnings as well as future earnings', async () => {
+    mockFlaggedCustomerRequests()
+    renderWithQuery(<ReviewsPanel />)
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review this customer' })
+    )
+
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Review this customer',
+    })
+    expect(dialog.textContent).toMatch(/73 \/ flagged_customer/)
+    expect(dialog.textContent).toMatch(/release previously withheld earnings/i)
+    expect(dialog.textContent).toMatch(/future earnings/i)
+  })
+
+  it('cancels flagged customer review without a write and confirms with convert_skipped still enabled', async () => {
+    const post = mockFlaggedCustomerRequests()
+    renderWithQuery(<ReviewsPanel />)
+    const review = await screen.findByRole('button', {
+      name: 'Review this customer',
+    })
+
+    fireEvent.click(review)
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Review this customer',
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(post).not.toHaveBeenCalled()
+
+    fireEvent.click(review)
+    const reopened = await screen.findByRole('alertdialog', {
+      name: 'Review this customer',
+    })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        '/api/adty/admin/sites/customers/73/review',
+        { convert_skipped: true }
+      )
+    )
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('shows site usage breakdown and unmatched totals in USD instead of quota units', () => {
+    const data = {
+      stats: {
+        from: '2026-12-01',
+        to: '2026-12-01',
+        total: {
+          day: '2026-12-01',
+          revenue_usd: '1.00',
+          platform_usd: '0.50',
+          earning_usd: '0.50',
+          topup_usd: '0',
+        },
+        series: [],
+      },
+      breakdown: {
+        by_model: [
+          { key: 'gpt-test', quota: 500000, requests: 2, usd: '1.00' },
+        ],
+        by_group: [],
+        by_payer: [],
+        unverified: { requests: 0, quota: 0 },
+        unknown_site: { requests: 1, quota: 1 },
+      },
+      monthly: [],
+    } satisfies SiteStatsResponse
+
+    renderWithQuery(
+      <SiteBusinessStatsCard
+        data={data}
+        isPending={false}
+        isError={false}
+        onRetry={vi.fn()}
+      />
+    )
+
+    const modelTable = screen.getByRole('table', { name: 'Model' })
+    expect(
+      within(modelTable).getByRole('columnheader', { name: 'Usage (USD)' })
+    ).toBeTruthy()
+    const modelRow = within(modelTable).getByRole('row', {
+      name: /gpt-test/,
+    })
+    expect(within(modelRow).getByText('$1')).toBeTruthy()
+    expect(within(modelRow).queryByText('500000')).toBeNull()
+    expect(
+      screen.getByText(
+        'Unknown site across all consumption logs · Requests 1 · Usage (USD) $0.000002'
+      )
+    ).toBeTruthy()
+    expect(screen.queryByText(/Usage (USD) 1000000/)).toBeNull()
   })
 
   it('requires adty.admin.site_create with bound fields (excluding password) in OpenSiteDialog and preserves form on cancel', async () => {
@@ -437,6 +572,115 @@ describe('Root reseller control-plane step-up verifications', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('allows an emergency close during the notice period after verification', async () => {
+    const closing = {
+      ...baseSite,
+      status: 'closing' as const,
+      close_execute_at: Math.floor(Date.now() / 1000) + 10 * 86_400,
+    }
+    renderWithQuery(
+      <CloseSiteDialog
+        open
+        site={closing}
+        domains={[]}
+        onOpenChange={vi.fn()}
+      />
+    )
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Close now without the notice period',
+      })
+    )
+    const close = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Close site',
+    })
+    expect(close.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Reason'), {
+      target: { value: 'Urgent policy violation' },
+    })
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'proof-close-now',
+    })
+    setSiteStatusMock.mockResolvedValueOnce({ ...closing, status: 'closed' })
+    fireEvent.click(close)
+
+    await waitFor(() =>
+      expect(setSiteStatusMock).toHaveBeenCalledWith(
+        42,
+        {
+          status: 'closed',
+          transfer_to: 0,
+          claw_back: false,
+          immediate: true,
+          reason: 'Urgent policy violation',
+        },
+        'proof-close-now'
+      )
+    )
+    expect(requestVerificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'adty.admin.site.lifecycle',
+        context: { site_id: 42, action: 'close' },
+      })
+    )
+  })
+
+  it('requires seven days before verifying a normal closure reschedule', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-08T04:00:00Z'))
+    try {
+      const closeExecuteAt = Math.floor(
+        Date.parse('2026-12-20T04:00:00Z') / 1000
+      )
+      renderWithQuery(
+        <CloseSiteDialog
+          open
+          site={{
+            ...baseSite,
+            status: 'closing',
+            close_execute_at: closeExecuteAt,
+          }}
+          domains={[]}
+          onOpenChange={vi.fn()}
+        />
+      )
+      fireEvent.change(screen.getByLabelText('Reason'), {
+        target: { value: 'Reschedule maintenance' },
+      })
+      const deadline = screen.getByLabelText('Closes on')
+      const save = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Reschedule closure',
+      })
+      fireEvent.change(deadline, { target: { value: '2026-12-15T11:59' } })
+      expect(save.disabled).toBe(true)
+      expect(requestVerificationMock).not.toHaveBeenCalled()
+
+      fireEvent.change(deadline, { target: { value: '2026-12-15T12:00' } })
+      expect(save.disabled).toBe(false)
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'proof-reschedule',
+      })
+      setSiteStatusMock.mockResolvedValueOnce({
+        ...baseSite,
+        status: 'closing',
+      })
+      fireEvent.click(save)
+      await waitFor(() =>
+        expect(setSiteStatusMock).toHaveBeenCalledWith(
+          42,
+          expect.objectContaining({
+            immediate: false,
+            execute_at: Math.floor(Date.parse('2026-12-15T04:00:00Z') / 1000),
+            expected_execute_at: closeExecuteAt,
+          }),
+          'proof-reschedule'
+        )
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('requires adty.admin.site.lifecycle delete in SitesPanel and preserves reason on cancel', async () => {
     renderWithQuery(<SitesPanel onOpenSite={vi.fn()} />)
 
@@ -525,6 +769,61 @@ describe('Root reseller control-plane step-up verifications', () => {
       )
     })
   })
+
+  it.each([
+    {
+      section: 'domains' as const,
+      key: 'max_custom_domains_per_site' as const,
+      label: 'Custom domains per site',
+      initial: 2,
+    },
+    {
+      section: 'supply' as const,
+      key: 'markup_increase_delay_hours' as const,
+      label: 'Supply price increase delay (hours, 0 = immediate)',
+      initial: 24,
+    },
+  ])(
+    'requires an explicit zero to save $key as zero',
+    async ({ section, key, label, initial }) => {
+      getResellerSettingsMock.mockResolvedValue({
+        ...baseSettings,
+        [key]: initial,
+      })
+      renderWithQuery(
+        <SettingsPanel section={section} canWrite canWriteSecrets />
+      )
+
+      fireEvent.click(await screen.findByText('Advanced settings'))
+      const input = screen.getByLabelText(label) as HTMLInputElement
+      const save = screen.getByRole('button', {
+        name: 'Save',
+      }) as HTMLButtonElement
+      expect(input.value).toBe(String(initial))
+      fireEvent.change(input, { target: { value: '' } })
+      expect(save.disabled).toBe(true)
+      fireEvent.click(save)
+      expect(requestVerificationMock).not.toHaveBeenCalled()
+      expect(saveResellerSettingsMock).not.toHaveBeenCalled()
+
+      fireEvent.change(input, { target: { value: '0' } })
+      expect(save.disabled).toBe(false)
+      requestVerificationMock.mockResolvedValueOnce({
+        proof_token: 'proof-rule-zero',
+      })
+      saveResellerSettingsMock.mockResolvedValueOnce({
+        ...baseSettings,
+        [key]: 0,
+      })
+      fireEvent.click(save)
+      await waitFor(() => {
+        expect(saveResellerSettingsMock).toHaveBeenCalledWith(
+          expect.objectContaining({ [key]: 0 }),
+          'proof-rule-zero'
+        )
+      })
+    }
+  )
 
   it('requires adty.admin.reseller.settings update in SettingsPanel and preserves draft on cancel', async () => {
     renderWithQuery(<SettingsPanel section='supply' canWrite canWriteSecrets />)
@@ -841,6 +1140,10 @@ describe('Root reseller control-plane step-up verifications', () => {
         settle_hold_reason: reason,
       })
       fireEvent.click(screen.getByRole('button', { name: 'Resume settlement' }))
+      fireEvent.change(screen.getByLabelText('Reason'), {
+        target: { value: 'verified previous mismatch' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
       await waitFor(() => {
         if (reason) {
           expect(toast.error).toHaveBeenCalledWith(
@@ -852,6 +1155,54 @@ describe('Root reseller control-plane step-up verifications', () => {
       })
     }
   )
+
+  it('shows every hold and binds release to the selected cause', async () => {
+    renderWithQuery(
+      <SiteBasicBrandForm
+        site={{
+          ...baseSite,
+          settle_hold_reason: 'operating_shortfall',
+          settle_holds: {
+            operating_shortfall: 'operating_shortfall',
+            earning_needs_review: 'legacy task earnings require finance review',
+          },
+        }}
+      />
+    )
+    expect(screen.getByText('Earnings require finance review')).toBeTruthy()
+    expect(
+      screen.getAllByRole('button', { name: 'Resume settlement' })
+    ).toHaveLength(1)
+    requestVerificationMock.mockResolvedValueOnce({
+      proof_token: 'release-operating-proof',
+    })
+    resumeSiteSettlementMock.mockResolvedValueOnce({
+      ...baseSite,
+      settle_hold_reason: 'legacy task earnings require finance review',
+      settle_holds: {
+        earning_needs_review: 'legacy task earnings require finance review',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Resume settlement' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => {
+      expect(resumeSiteSettlementMock).toHaveBeenCalledWith(
+        42,
+        { hold_code: 'operating_shortfall', reason: '' },
+        'release-operating-proof'
+      )
+      expect(requestVerificationMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          context: {
+            site_id: 42,
+            action: 'settlement_resume',
+            hold_code: 'operating_shortfall',
+            reason: '',
+          },
+        })
+      )
+    })
+  })
 
   it('requires adty.admin.site.lifecycle review in SiteBasicBrandForm and aborts on cancel', async () => {
     renderWithQuery(

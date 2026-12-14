@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -294,7 +295,7 @@ func validateMultipartTaskRequest(c *gin.Context, info *RelayInfo, action string
 			}
 			if intVal, err := strconv.Atoi(values[0]); err == nil {
 				req.Metadata[key] = intVal
-			} else if floatVal, err := strconv.ParseFloat(values[0], 64); err == nil {
+			} else if floatVal, err := strconv.ParseFloat(values[0], 64); err == nil && !math.IsNaN(floatVal) && !math.IsInf(floatVal, 0) {
 				req.Metadata[key] = floatVal
 			} else {
 				req.Metadata[key] = values[0]

@@ -187,10 +187,12 @@ func sanitizePendingAdtyTopUpView(c *gin.Context, view *model.PaymentOrderView, 
 			checkoutBlocked = true
 		}
 	} else if view.Ext.IsOwnerBusiness() {
+		// Same states the service accepts for an owner margin top-up: active, or in the close notice
+		// period. A closed site, another owner, or a changed owner still loses the checkout details.
 		var site model.AdtySite
 		if view.Ext.SiteId <= 0 ||
 			model.DB.First(&site, view.Ext.SiteId).Error != nil ||
-			site.Status != model.AdtySiteStatusActive ||
+			(site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing) ||
 			site.OwnerUserId != userID ||
 			(view.Ext.SiteOwnerUserId > 0 && site.OwnerUserId != view.Ext.SiteOwnerUserId) {
 			view.Ext.PayURL = ""

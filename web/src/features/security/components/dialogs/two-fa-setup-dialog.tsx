@@ -195,6 +195,13 @@ export function TwoFASetupDialog(props: TwoFASetupDialogProps) {
             {/* Step 2: Verify */}
             {step === 2 && (
               <div className='space-y-4'>
+                <Alert>
+                  <AlertDescription>
+                    {t(
+                      'Enabling two-factor authentication revokes all existing personal access tokens. Scripts using them will stop until you create and configure replacement tokens.'
+                    )}
+                  </AlertDescription>
+                </Alert>
                 <div className='space-y-2'>
                   <Label htmlFor='code'>{t('Verification Code')}</Label>
                   <Input

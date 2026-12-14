@@ -227,6 +227,7 @@ var auditContentTemplates = map[string]string{
 	"adty.telegram.unbind":                        "Unbound Telegram notification (${purpose})",
 	"adty.translation.save":                       "Updated translation settings (${mode})",
 	"adty.translation.retry":                      "Retried translation job ${object_key}",
+	"adty.translation.run":                        "Ran translation for ${object_key}",
 	"adty.translation.complete":                   "Completed translation job ${object_key}",
 	"adty.translation.edit":                       "Edited translation entry ${object_key}",
 	"adty.translation.glossary.save":              "Saved translation glossary entry",
@@ -581,8 +582,16 @@ func deliverCommittedAudits(c *gin.Context, events []model.AuditLog) {
 // recordUserSecurityAudit 记录普通用户自己的安全敏感操作（如 2FA/密码/邮箱绑定变更）。
 // 这类日志没有管理员操作者，不写 admin_info；同时不依赖 AdminAuth/RootAuth 的兜底。
 func recordUserSecurityAudit(c *gin.Context, userId int, action string, params map[string]any) {
-	if c == nil {
+	entry, err := prepareUserSecurityAudit(c, userId, action, params)
+	if err != nil {
 		return
+	}
+	persistAndDeliverAuditEvent(c, entry)
+}
+
+func prepareUserSecurityAudit(c *gin.Context, userId int, action string, params map[string]any) (model.AuditLog, error) {
+	if c == nil {
+		return model.AuditLog{}, model.ErrOfficialAuditIncomplete
 	}
 	if params == nil {
 		params = map[string]any{}
@@ -631,10 +640,10 @@ func recordUserSecurityAudit(c *gin.Context, userId int, action string, params m
 		},
 	})
 	if err != nil {
-		return
+		return model.AuditLog{}, err
 	}
 	rememberPreparedAuditEvent(c, entry.EventId)
-	persistAndDeliverAuditEvent(c, entry)
+	return entry, nil
 }
 
 func tokenAuditParams(c *gin.Context) model.AuditFields {

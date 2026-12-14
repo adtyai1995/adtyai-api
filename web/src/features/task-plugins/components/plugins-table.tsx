@@ -21,6 +21,7 @@ import type { ColumnDef, ColumnFiltersState } from '@tanstack/react-table'
 import { Eye, MoreHorizontal, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTablePage, useDataTable } from '@/components/data-table'
@@ -119,8 +120,18 @@ export function PluginsTable(props: PluginsTableProps) {
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,
       })
-      if (variables.enabled && outcome.notice?.pricing_issues?.length) {
-        toastPluginChange(t('Plugin enabled'), outcome.notice.pricing_issues)
+      const issues = outcome.notice?.pricing_issues
+      if (outcome.notice?.recovery_required) {
+        const message = t(
+          'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+        )
+        if (issues?.length) {
+          toastPluginChange(message, issues)
+        } else {
+          toast.warning(message)
+        }
+      } else if (variables.enabled && issues?.length) {
+        toastPluginChange(t('Plugin enabled'), issues)
       }
       setStatusConfirmation(null)
       setStatusTarget(null)
@@ -171,10 +182,18 @@ export function PluginsTable(props: PluginsTableProps) {
       setDeleteTarget(null)
       setBlockedAction(null)
       setBlockedUsage(null)
-      toastPluginChange(
-        t('Plugin version deleted'),
-        outcome.notice?.pricing_issues
-      )
+      const issues = outcome.notice?.pricing_issues
+      const pending = outcome.notice?.recovery_required
+      const message = pending
+        ? t(
+            'Plugin changes were saved, but runtime synchronization is pending. Refresh again shortly.'
+          )
+        : t('Plugin version deleted')
+      if (pending && !issues?.length) {
+        toast.warning(message)
+      } else {
+        toastPluginChange(message, issues)
+      }
       queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
       queryClient.invalidateQueries({
         queryKey: MODEL_PRICING_ISSUES_QUERY_KEY,

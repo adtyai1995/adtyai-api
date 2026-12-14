@@ -63,6 +63,7 @@ func SetUpLogger(server *gin.Engine) {
 			// Redact Telegram webhook path secret before writing access logs (R10-038).
 			const tgWebhookPrefix = "/api/adty/telegram/webhook/"
 			const payResultPrefix = "/pay/result/"
+			const teamRegisterPrefix = "/team-register/"
 			if strings.HasPrefix(escapedPath, tgWebhookPrefix) {
 				rest := strings.TrimPrefix(escapedPath, tgWebhookPrefix)
 				if purpose, _, hasSecret := strings.Cut(rest, "/"); hasSecret {
@@ -70,6 +71,8 @@ func SetUpLogger(server *gin.Engine) {
 				}
 			} else if strings.HasPrefix(escapedPath, payResultPrefix) && len(escapedPath) > len(payResultPrefix) {
 				path = payResultPrefix + "[REDACTED]"
+			} else if strings.HasPrefix(escapedPath, teamRegisterPrefix) && len(escapedPath) > len(teamRegisterPrefix) {
+				path = teamRegisterPrefix + "[REDACTED]"
 			} else if strings.HasPrefix(escapedPath, "/api/oauth/") || strings.HasPrefix(escapedPath, "/oauth/") {
 				// OAuth callbacks carry one-time codes and state in the query string.
 				// Redact the log value only; the handler still needs the original query.
@@ -81,7 +84,7 @@ func SetUpLogger(server *gin.Engine) {
 			requestID = accessLogCRLFReplacer.Replace(requestID)
 			tag = accessLogCRLFReplacer.Replace(tag)
 			return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
-				param.TimeStamp.Format("2006/01/02 - 15:04:05"),
+				param.TimeStamp.In(common.BusinessLocation).Format("2006/01/02 - 15:04:05"),
 				tag,
 				requestID,
 				param.StatusCode,

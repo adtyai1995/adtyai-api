@@ -54,6 +54,7 @@ import {
   resolveVisibleStages,
   rowMetrics,
   SENSITIVE_FLOW_KINDS,
+  FLOW_MASK_TEXT,
   stableColorMap,
   type FlowGraphOptions,
   type FlowHighlightSets,
@@ -66,7 +67,6 @@ import {
 // Fully masks a label. Nodes stay distinct because the Sankey identifies them
 // by `key` (the node id), not by this display text, so identical masked labels
 // never merge.
-const FLOW_MASK_TEXT = '\u2022\u2022\u2022\u2022'
 
 function addNode(
   map: Map<string, DashboardFlowNode>,
@@ -367,6 +367,7 @@ export function buildDashboardFlowData(
   const role = options.role ?? DEFAULT_FLOW_ROLE
   const palette = options.colorPalette
   const ctx = {
+    translate: options.translate,
     deletedTokenLabel: options.deletedTokenLabel,
   }
   const stages = resolveVisibleStages(role, options.visibleStages)
@@ -378,6 +379,22 @@ export function buildDashboardFlowData(
     ctx
   )
 
+  const users = buildUserFilterOptions(rows, metric, palette, ctx)
+  const nodes = buildNodeFilterOptions(
+    userFilteredRows,
+    metric,
+    role,
+    options.visibleStages,
+    palette,
+    ctx,
+    options.selectedNodes
+  )
+  if (options.maskSensitive) {
+    for (const user of users) user.label = FLOW_MASK_TEXT
+    for (const node of nodes) {
+      if (SENSITIVE_FLOW_KINDS.has(node.kind)) node.label = FLOW_MASK_TEXT
+    }
+  }
   return {
     summary: buildSummary(filteredRows),
     flow: buildFlowGraph(
@@ -396,17 +413,6 @@ export function buildDashboardFlowData(
         maskSensitive: options.maskSensitive,
       }
     ),
-    filterOptions: {
-      users: buildUserFilterOptions(rows, metric, palette),
-      nodes: buildNodeFilterOptions(
-        userFilteredRows,
-        metric,
-        role,
-        options.visibleStages,
-        palette,
-        ctx,
-        options.selectedNodes
-      ),
-    },
+    filterOptions: { users, nodes },
   }
 }

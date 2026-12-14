@@ -397,11 +397,25 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 	} else {
-		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
-		for ; retry.GetRetry() <= common.GetRetryTimes(); retry.IncreaseRetry() {
+		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0), UseCostRetryPlan: true}
+		for ; ; retry.IncreaseRetry() {
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
 			if apiErr != nil {
+				if channel != nil {
+					if info != nil && (info.LastError == nil || !types.IsChannelError(apiErr)) {
+						info.LastError = apiErr
+					}
+					willRetry := service.RetryAfterChannelSetupFailure(c, channel, apiErr, retry)
+					service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, "", channel.GetAutoBan()), apiErr, info)
+					if willRetry {
+						continue
+					}
+					if info != nil && info.LastError != nil {
+						return info.LastError
+					}
+					return apiErr
+				}
 				if retry.GetRetry() > 0 && info != nil && info.LastError != nil && (apiErr.GetErrorCode() == types.ErrorCodeGetChannelFailed || apiErr.GetErrorCode() == types.ErrorCodeModelNotFound) {
 					policy.AddEvent(service.PolicyEvent{
 						Status:    info.LastError.StatusCode,
@@ -455,7 +469,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				info.LastError = apiErr
 				service.MarkChannelFailedForRequest(c, channel.Id)
 				service.RecordChannelFailureCooldown(c, channel.Id, apiErr)
-				decision := service.DecideRelayRetry(c, apiErr, common.GetRetryTimes()-retry.GetRetry())
+				decision := service.DecideRelayRetry(c, apiErr, retry.HasAvailableChannelRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
 				if decision.Action == "retry" {
@@ -1132,7 +1146,7 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		return nil, types.NewErrorWithStatusCode(errors.New(message), code, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
 	}
 	if err := service.SetupContextForSelectedChannel(c, channel, modelName); err != nil {
-		return nil, err
+		return channel, err
 	}
 	return channel, nil
 }

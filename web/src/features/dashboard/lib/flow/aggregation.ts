@@ -235,7 +235,8 @@ export function applyTopNodeLimit(
 export function buildUserFilterOptions(
   rows: FlowQuotaDataItem[],
   metric: FlowMetric = 'quota',
-  palette?: readonly string[]
+  palette: readonly string[] | undefined,
+  ctx: FlowPathContext
 ): FlowFilterOptions['users'] {
   const users = new Map<
     string,
@@ -251,7 +252,7 @@ export function buildUserFilterOptions(
   )
 
   for (const row of rows) {
-    const user = userNode(row)
+    const user = userNode(row, ctx)
     if (!row.user_id && !row.username) continue
     const metrics = rowMetrics(row)
     const value = metricValue(metrics, metric)

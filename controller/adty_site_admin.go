@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
-	"github.com/QuantumNous/new-api/setting/adty_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -36,14 +35,16 @@ func parseOptionalDecimal(raw *string) (*decimal.Decimal, error) {
 // adtySiteAdminView 是后台列表和明细里的一行：站点加站长、客户数、本月数字和生效的 d。
 type adtySiteAdminView struct {
 	model.AdtySite
-	OwnerUsername               string `json:"owner_username"`
-	Host                        string `json:"host"`
-	ApiHost                     string `json:"api_host,omitempty"`
-	Customers                   int64  `json:"customers"`
-	EffectiveCostFactor         string `json:"effective_cost_factor"` // 当前生效的 d（单站 > 档位 > 全局，不低于下限）
-	EffectiveReferrerRate       string `json:"effective_referrer_rate,omitempty"`
-	EffectiveReferrerRateSource string `json:"effective_referrer_rate_source,omitempty"`
-	ReferrerSiteSubdomain       string `json:"referrer_site_subdomain,omitempty"`
+	SettleHolds                 map[string]string                  `json:"settle_holds"`
+	OwnerUsername               string                             `json:"owner_username"`
+	Host                        string                             `json:"host"`
+	ApiHost                     string                             `json:"api_host,omitempty"`
+	Customers                   int64                              `json:"customers"`
+	EffectiveCostFactor         string                             `json:"effective_cost_factor"` // 当前生效的 d（单站 > 档位 > 全局，不低于下限）
+	EffectiveReferrerRate       string                             `json:"effective_referrer_rate,omitempty"`
+	EffectiveReferrerRateSource string                             `json:"effective_referrer_rate_source,omitempty"`
+	ReferrerInheritanceBasis    *model.AdtyPartnerInheritanceBasis `json:"referrer_inheritance_basis,omitempty"`
+	ReferrerSiteSubdomain       string                             `json:"referrer_site_subdomain,omitempty"`
 	service.AdtySiteMonthTotals
 }
 
@@ -119,7 +120,7 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 	if err != nil {
 		return nil, err
 	}
-	tierPartnerRates := map[string]decimal.Decimal{}
+	tierPartnerRates := map[string]*model.AdtySiteTier{}
 	hasTierTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySiteTier{})
 	if tblErr != nil {
 		return nil, tblErr
@@ -128,7 +129,7 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 		tierCodes := make([]string, 0, len(sites))
 		tierCodeSeen := map[string]struct{}{}
 		for _, s := range sites {
-			code := strings.TrimSpace(s.TierCode)
+			code := service.AdtyPartnerRateTierCode(&s)
 			if code != "" && s.ReferrerSiteId > 0 {
 				if _, ok := tierCodeSeen[code]; !ok {
 					tierCodeSeen[code] = struct{}{}
@@ -137,24 +138,18 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 			}
 		}
 		if len(tierCodes) > 0 {
-			var tierRows []struct {
-				Code                string
-				PartnerReferralRate *decimal.Decimal
-			}
+			var tierRows []model.AdtySiteTier
 			if err := model.DB.Model(&model.AdtySiteTier{}).
 				Select("code, partner_referral_rate").
-				Where("code IN ? AND enabled = ?", tierCodes, true).
+				Where("code IN ?", tierCodes).
 				Scan(&tierRows).Error; err != nil {
 				return nil, err
 			}
-			for _, tr := range tierRows {
-				if tr.PartnerReferralRate != nil {
-					tierPartnerRates[tr.Code] = *tr.PartnerReferralRate
-				}
+			for i := range tierRows {
+				tierPartnerRates[tierRows[i].Code] = &tierRows[i]
 			}
 		}
 	}
-	defaultPartnerRate := decimal.NewFromFloat(service.AdtyPartnerDefaultRateFloat()).Round(6)
 	views := make([]adtySiteAdminView, 0, len(sites))
 	for _, site := range sites {
 		// R2-044: Prefer live active API host from AdtySiteAPIBaseURL first,
@@ -168,22 +163,20 @@ func buildSiteAdminViews(sites []model.AdtySite) ([]adtySiteAdminView, error) {
 		if apiHost == "" {
 			apiHost = apiHosts[site.Id]
 		}
-		view := adtySiteAdminView{AdtySite: site, OwnerUsername: names[site.OwnerUserId], Host: service.AdtySiteDisplayHost(&site),
+		view := adtySiteAdminView{AdtySite: site, SettleHolds: site.AdtySettlementHolds(), OwnerUsername: names[site.OwnerUserId], Host: service.AdtySiteDisplayHost(&site),
 			ApiHost: apiHost, Customers: counts[site.Id], ReferrerSiteSubdomain: referrerSubdomains[site.ReferrerSiteId], AdtySiteMonthTotals: totals[site.Id]}
 		if d, ok := service.AdtySiteCostFactor(&site); ok {
 			view.EffectiveCostFactor = d.String()
 		}
 		if site.ReferrerSiteId > 0 {
-			if site.ReferrerRate != nil {
-				view.EffectiveReferrerRate = site.ReferrerRate.String()
-				view.EffectiveReferrerRateSource = "site_override"
-			} else if tierRate, ok := tierPartnerRates[strings.TrimSpace(site.TierCode)]; ok {
-				view.EffectiveReferrerRate = tierRate.String()
-				view.EffectiveReferrerRateSource = "tier"
-			} else {
-				view.EffectiveReferrerRate = defaultPartnerRate.String()
-				view.EffectiveReferrerRateSource = "global_default"
+			code := service.AdtyPartnerRateTierCode(&site)
+			rate, source, err := service.ResolveAdtyPartnerRatePercent(&site, tierPartnerRates[code])
+			if err != nil {
+				return nil, err
 			}
+			view.EffectiveReferrerRate = rate.String()
+			view.EffectiveReferrerRateSource = source
+			view.ReferrerInheritanceBasis = site.ReferrerInheritanceBasis.Data
 		}
 		views = append(views, view)
 	}
@@ -491,28 +484,12 @@ func GetAdtyAdminSite(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	resellerCfg := adty_setting.GetResellerSetting()
-	var wildcardCerts map[string]model.AdtyEdgeCert
-	if resellerCfg.EdgeMainlandEnabled {
-		var rows []model.AdtyEdgeCert
-		if err := model.DB.Where("kind = ?", model.AdtyEdgeCertKindWildcard).Find(&rows).Error; err == nil {
-			wildcardCerts = make(map[string]model.AdtyEdgeCert, len(rows))
-			for _, cert := range rows {
-				wildcardCerts[strings.ToLower(strings.TrimSpace(cert.CertName))] = cert
-			}
-		}
+	if err := service.ProjectAdtyDomainEdgeCertificates(c.Request.Context(), domains); err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	for i := range domains {
 		domains[i].CloseAction = service.AdtyDomainCloseAction(domains[i])
-		if domains[i].ManagedBy == "platform" && domains[i].Role == model.AdtySiteDomainRoleSite && len(wildcardCerts) > 0 {
-			if _, rest, ok := strings.Cut(strings.ToLower(strings.TrimSpace(domains[i].Hostname)), "."); ok {
-				if cert, exists := wildcardCerts["*."+rest]; exists {
-					domains[i].EdgeCertStatus = cert.Status
-					domains[i].EdgeCertError = cert.LastError
-					domains[i].EdgeCertNotAfter = cert.NotAfter
-				}
-			}
-		}
 	}
 	common.ApiSuccess(c, gin.H{"site": views[0], "audits": auditItems, "domains": domains, "sender_domains": []any{}})
 }

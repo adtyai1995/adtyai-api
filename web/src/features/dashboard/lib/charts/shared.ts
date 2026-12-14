@@ -16,12 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { QuotaDataItem } from '@/features/dashboard/types'
 import { chartPaletteRange } from '@/lib/chart-theme'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { resolveThemeColor } from '@/lib/theme-color'
 
 export type ChartTFunction = (key: string) => string
+
+// VChart groups by the displayed series name. Reserve a distinct label for
+// missing values even if a real series uses the localized fallback name.
+export function availableSeriesLabel(
+  label: string,
+  names: (string | undefined)[]
+) {
+  const used = new Set(names)
+  let candidate = label
+  for (let index = 2; used.has(candidate); index++) {
+    candidate = `${label} (${index})`
+  }
+  return candidate
+}
 
 type TooltipLineItem = {
   key: string
@@ -56,17 +69,6 @@ export function renderQuotaCompat(rawQuota: number, digits = 4): string {
     return meta.symbol + Math.pow(10, -digits).toFixed(digits)
   }
   return meta.symbol + fixed
-}
-
-export function findMaxCreatedAt(data: readonly QuotaDataItem[]): number {
-  let maxVal = 0
-  for (let i = 0; i < data.length; i += 1) {
-    const ts = Number(data[i].created_at) || 0
-    if (ts > maxVal) {
-      maxVal = ts
-    }
-  }
-  return maxVal
 }
 
 export function makeTooltipDimensionUpdateContent(params: {

@@ -76,6 +76,8 @@ export function ApiInfoPanel() {
       }
       description={t('Configured routes and latency checks')}
       loading={loading}
+      error={siteQuery.isError && !apiBaseUrl ? t('Failed to load data') : null}
+      onRetry={() => void siteQuery.refetch()}
       empty={!list.length}
       emptyMessage={t('API address is not configured yet')}
       height='h-72'

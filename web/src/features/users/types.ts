@@ -41,7 +41,6 @@ const userSchema = z.object({
   username: z.string(),
   display_name: z.string(),
   password: z.string().optional(),
-  telegram_id: z.string().optional(),
   email: z.string().optional(),
   quota: z.number(),
   live_quota: z.number().optional(),
@@ -70,6 +69,9 @@ export interface ApiResponse<T = unknown> {
   success: boolean
   message?: string
   data?: T
+  committed?: boolean
+  recovery_required?: boolean
+  post_commit_warnings?: string[]
 }
 
 export type UserSortBy =

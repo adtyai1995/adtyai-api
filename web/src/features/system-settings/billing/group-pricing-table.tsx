@@ -26,7 +26,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -64,17 +64,12 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import {
-  buildGroupPricingRows,
-  groupPricingSignature,
-  serializeGroupPricingRows,
-  type GroupPricingRow,
-} from './group-pricing-rows'
+import { validGroupRatio, type GroupPricingRow } from './group-pricing-rows'
 
 type GroupPricingTableProps = {
-  groupRatio: string
-  userUsableGroups: string
-  onChange: (field: string, value: string) => void
+  rows: GroupPricingRow[]
+  disabled: boolean
+  onChange: (rows: GroupPricingRow[]) => void
   onShowDetail: (name: string) => void
 }
 
@@ -103,52 +98,23 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
     for (const group of adminGroups) map.set(group.id, group)
     return map
   }, [adminGroups])
-  const adminIds = useMemo(() => adminGroups.map((g) => g.id), [adminGroups])
-
-  const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(props.groupRatio, props.userUsableGroups, adminIds)
-  )
-
-  // Rebuild when the saved settings or the group list change, but keep rows
-  // that already match them so unsaved edits are not thrown away.
-  useEffect(() => {
-    const target = buildGroupPricingRows(
-      props.groupRatio,
-      props.userUsableGroups,
-      adminIds
+  const rows = useMemo(() => {
+    const byId = new Map(props.rows.map((row) => [row.id, row]))
+    const ordered = adminGroups.map(
+      ({ id }) => byId.get(id) ?? { id, ratio: '1', description: '' }
     )
-    setRows((current) => {
-      const same =
-        groupPricingSignature(current, props.userUsableGroups) ===
-          groupPricingSignature(target, props.userUsableGroups) &&
-        current.length === target.length
-      return same ? current : target
-    })
-  }, [props.groupRatio, props.userUsableGroups, adminIds])
+    return [...ordered, ...props.rows.filter((row) => !adminById.has(row.id))]
+  }, [adminGroups, adminById, props.rows])
 
-  const { onChange, userUsableGroups } = props
-  const emitRows = useCallback(
-    (nextRows: GroupPricingRow[]) => {
-      setRows(nextRows)
-      const serialized = serializeGroupPricingRows(nextRows, userUsableGroups)
-      onChange('GroupRatio', serialized.GroupRatio)
-      onChange('UserUsableGroups', serialized.UserUsableGroups)
-    },
-    [onChange, userUsableGroups]
-  )
-
-  const updateRow = useCallback(
-    (
-      id: string,
-      field: Exclude<keyof GroupPricingRow, 'id'>,
-      value: string
-    ) => {
-      emitRows(
-        rows.map((row) => (row.id === id ? { ...row, [field]: value } : row))
-      )
-    },
-    [emitRows, rows]
-  )
+  function updateRow(
+    id: string,
+    field: 'ratio' | 'description',
+    value: string
+  ) {
+    props.onChange(
+      rows.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+    )
+  }
 
   const verification = useSecureVerification()
 
@@ -169,11 +135,8 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
     onSuccess: async (created) => {
       if (!created) return
       setSearch('')
-      emitRows([
-        { id: created.id, ratio: '1', description: '' },
-        ...rows.filter((row) => row.id !== created.id),
-      ])
       await Promise.all([
+        queryClient.resetQueries({ queryKey: ['pricing'] }),
         queryClient.invalidateQueries({ queryKey: adminGroupsQueryKey }),
         queryClient.invalidateQueries({ queryKey: groupDisplayQueryKey }),
         queryClient.invalidateQueries({ queryKey: ['system-options'] }),
@@ -207,7 +170,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
         queryClient.invalidateQueries({ queryKey: ['system-options'] }),
         queryClient.invalidateQueries({ queryKey: ['groups'] }),
         queryClient.invalidateQueries({ queryKey: ['user-groups'] }),
-        queryClient.invalidateQueries({ queryKey: ['pricing'] }),
+        queryClient.resetQueries({ queryKey: ['pricing'] }),
         queryClient.invalidateQueries({ queryKey: ['channels'] }),
       ])
       toast.success(t('Group deleted'))
@@ -258,7 +221,9 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
           variant='brand'
           onClick={() => createMutation.mutate()}
           size='sm'
-          disabled={createMutation.isPending || adminQuery.isError}
+          disabled={
+            props.disabled || createMutation.isPending || adminQuery.isError
+          }
         >
           <Plus className='mr-2 h-4 w-4' />
           {t('Add group')}
@@ -353,6 +318,8 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
                     step={0.0001}
                     className='w-24 min-w-24 tabular-nums'
                     value={row.ratio}
+                    disabled={props.disabled}
+                    aria-invalid={!validGroupRatio(row.ratio)}
                     aria-label={t('Ratio')}
                     onChange={(event) =>
                       updateRow(row.id, 'ratio', event.target.value)
@@ -368,6 +335,7 @@ export function GroupPricingTable(props: GroupPricingTableProps) {
                   <Input
                     className='min-w-44'
                     value={row.description}
+                    disabled={props.disabled}
                     aria-label={t('Group description')}
                     placeholder={t('Group description')}
                     onChange={(event) =>

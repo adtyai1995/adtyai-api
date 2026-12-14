@@ -11,6 +11,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRequestInputsRequireLiteralPaths(t *testing.T) {
+	for _, source := range []string{
+		`tier("base", p * (param("dur" + "ation") == 10 ? 2 : 1))`,
+		`tier("base", p * (header("X-" + "Tier") == "vip" ? 2 : 1))`,
+		`tier("base", p * (param(header("X-Path")) == 10 ? 2 : 1))`,
+		`false ? tier("skip", p * (param("a" + "b") == 1 ? 2 : 1)) : tier("base", p)`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			require.Error(t, ValidateExpr(source), "request input paths must be statically freezable, including unreachable branches")
+		})
+	}
+	const source = `tier("base", p * (param("duration") == 10 && header("X-Tier") == "vip" ? 2 : 1))`
+	require.NoError(t, ValidateExpr(source))
+	headers, params, err := FreezeRequestInputs(source, "", RequestInput{
+		Body:    []byte(`{"duration":10,"prompt":"do not persist"}`),
+		Headers: map[string]string{"X-Tier": "vip", "X-Unused": "do not persist"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-tier": "vip"}, headers)
+	require.Equal(t, map[string]any{"duration": float64(10)}, params)
+}
+
 type testEmbeddedMeta struct {
 	Promoted string `json:"promoted"`
 }

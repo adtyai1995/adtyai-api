@@ -109,11 +109,6 @@ type TaskAdaptor struct {
 	// requestBodyText is the decoded requestBody as JSON text, which hooks
 	// of a plugin that preserves JSON order receive instead.
 	requestBodyText json.RawMessage
-	// keepReservation is set when the client of a native route already holds
-	// the relayed events of a submission whose stream stopped before the
-	// upstream finished it, or whose result the plugin could not read: the
-	// task then settles at the reserved quota.
-	keepReservation bool
 }
 
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }

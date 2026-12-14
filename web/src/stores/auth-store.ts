@@ -39,7 +39,6 @@ export interface AuthUser {
   quota?: number
   used_quota?: number
   request_count?: number
-  telegram_id?: string
   language?: string
   setting?: Record<string, unknown> | string
   sidebar_modules?: string

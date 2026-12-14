@@ -81,6 +81,11 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 	} else if blocked {
 		return ErrUserDeleteInFlightBilling
 	}
+	if blocked, err := HasPendingSiteInviteFundingForInviterTx(tx, userId); err != nil {
+		return err
+	} else if blocked {
+		return ErrUserDeleteInFlightBilling
+	}
 	// R9-P1-07: Block deletion while unsettled operating/consume principal events
 	// remain for this user so forfeiture cannot drift operating wallet balances or
 	// swallow earned referral commissions prior to hourly settlement.
@@ -666,6 +671,58 @@ func userDeleteHasRows(tx *gorm.DB, model any, query string, args ...any) (bool,
 	return adtyRowExists(tx.Model(model).Where(query, args...))
 }
 
+const pendingSiteInviteFundingPredicate = `kind = ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
+	AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'
+	AND (
+		(COALESCE(site_invite_funding ->> 'version', '0') = ? AND COALESCE(site_invite_funding ->> 'reason', '') = ''
+			AND CAST(COALESCE(site_invite_funding ->> 'earnings_usd', '0') AS NUMERIC) + CAST(COALESCE(site_invite_funding ->> 'margin_usd', '0') AS NUMERIC) > 0)
+		OR (COALESCE(site_invite_funding ->> 'version', '0') = ?
+			AND COALESCE(site_invite_funding ->> 'terms_captured', 'false') = 'true'
+			AND COALESCE(site_invite_funding ->> 'eligible', 'false') = 'true')
+	)`
+
+func pendingSiteInviteFundingArgs() []any {
+	return []any{
+		"request", []string{BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead, BillingSettled},
+		fmt.Sprint(SiteInviteFundingV1), fmt.Sprint(SiteInviteFundingLegacy),
+	}
+}
+
+// HasPendingSiteInviteFundingForInviterTx keeps an inviter from being deleted
+// while a funded request or a captured legacy entitlement is unposted.
+func HasPendingSiteInviteFundingForInviterTx(tx *gorm.DB, inviterID int) (bool, error) {
+	if tx == nil || inviterID <= 0 {
+		return false, nil
+	}
+	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
+	if err != nil || !hasTable {
+		return false, err
+	}
+	args := pendingSiteInviteFundingArgs()
+	return adtyRowExists(tx.Model(&BillingOperation{}).
+		Where(pendingSiteInviteFundingPredicate, args...).
+		Where("site_invite_funding ->> 'inviter_id' = ?", fmt.Sprint(inviterID)))
+}
+
+// PendingSiteInviteFundingSitesTx returns the site locks needed before user
+// deletion rechecks unposted inviter commitments inside its write transaction.
+func PendingSiteInviteFundingSitesTx(tx *gorm.DB, inviterID int) ([]int, error) {
+	if tx == nil || inviterID <= 0 {
+		return nil, nil
+	}
+	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
+	if err != nil || !hasTable {
+		return nil, err
+	}
+	args := pendingSiteInviteFundingArgs()
+	var siteIDs []int
+	err = tx.Model(&BillingOperation{}).
+		Where(pendingSiteInviteFundingPredicate, args...).
+		Where("site_invite_funding ->> 'inviter_id' = ?", fmt.Sprint(inviterID)).
+		Distinct("site_id").Order("site_id ASC").Pluck("site_id", &siteIDs).Error
+	return siteIDs, err
+}
+
 func revokeLiveAPIKeysWithTx(tx *gorm.DB, userId int) error {
 	if tx == nil || userId <= 0 {
 		return nil
@@ -702,7 +759,7 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 	// 0. Closed sites must not have an active settlement hold (e.g. operating_shortfall).
 	var heldSites int64
 	if err := tx.Model(&AdtySite{}).
-		Where("id IN ? AND settle_hold_reason <> ''", closedSiteIDs).
+		Where("id IN ? AND "+AdtySettlementHeldSQL(""), closedSiteIDs).
 		Count(&heldSites).Error; err != nil {
 		return err
 	}
@@ -1170,20 +1227,35 @@ var AdtyForfeitUserAssetsHook func(tx *gorm.DB, userId int) error
 // account with nothing to forfeit deletes as usual. The refusal comes from the
 // same read that decides the forfeiture, so a concurrent credit cannot slip in
 // between the check and the write-off.
-func forfeitUserAssetsForAdminDeleteTx(tx *gorm.DB, userId int, actorRole int) error {
+func forfeitUserAssetsForAdminDeleteTx(tx *gorm.DB, userId int, actorID int, actorRole int) error {
 	mayForfeit := actorRole <= 0 || actorRole == common.RoleRootUser
-	err := forfeitUserAssetsOnDeleteTx(tx, userId, mayForfeit)
+	err := forfeitUserAssetsOnDeleteByTx(tx, userId, mayForfeit, &forfeitActor{ID: actorID, Role: actorRole})
 	if !mayForfeit && errors.Is(err, ErrUserDeleteAssetsRequireWaiver) {
 		return ErrUserDeleteAssetsRequireRoot
 	}
 	return err
 }
 
-// forfeitUserAssetsOnDeleteTx enforces explicit waiver confirmation when the user
+// forfeitActor names who wrote a deleted account's remaining assets off. A nil
+// actor means the user did it themselves by confirming the waiver.
+type forfeitActor struct {
+	ID   int
+	Role int
+}
+
+// forfeitUserAssetsOnDeleteTx is the user's own deletion: the waiver they
+// confirmed is what authorises the write-off.
+func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) error {
+	return forfeitUserAssetsOnDeleteByTx(tx, userId, waiveAssets, nil)
+}
+
+// forfeitUserAssetsOnDeleteByTx enforces explicit waiver confirmation when the user
 // still has personal balance or any-state referral/site-invite commissions, then
 // atomically zeroes balances/batches, voids commissions (releasing upstream holds),
-// and writes an audit record.
-func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) error {
+// and writes an audit record. The balance ledger entry and the audit record name
+// the actor: the user for their own deletion, otherwise the administrator who
+// deleted the account, so a write-off by Root is never recorded as the user's waiver.
+func forfeitUserAssetsOnDeleteByTx(tx *gorm.DB, userId int, waiveAssets bool, actor *forfeitActor) error {
 	balQ, commMap, negTotal, err := inspectUserForfeitableAssetsTx(tx, userId)
 	if err != nil {
 		return err
@@ -1222,6 +1294,10 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 	if liveQuota > 0 {
 		if hasLedger, lErr := AdtyTableExists(tx, &AdtyBalanceLedger{}); lErr == nil && hasLedger {
 			idem := fmt.Sprintf("account-delete-forfeit:%d", userId)
+			operatorID, ledgerReason := userId, "user confirmed forfeiture on account deletion"
+			if actor != nil {
+				operatorID, ledgerReason = actor.ID, "forfeited by an administrator on account deletion"
+			}
 			entry := &AdtyBalanceLedger{
 				UserId:         userId,
 				DeltaQuota:     -liveQuota,
@@ -1230,8 +1306,8 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 				Type:           AdtyLedgerTypeManualAdjust,
 				RefType:        "account_delete_forfeit",
 				RefId:          strconv.Itoa(userId),
-				Reason:         "user confirmed forfeiture on account deletion",
-				OperatorId:     userId,
+				Reason:         ledgerReason,
+				OperatorId:     operatorID,
 				IdempotencyKey: &idem,
 			}
 			if err := InsertAdtyLedgerTx(tx, entry); err != nil {
@@ -1302,16 +1378,29 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 		for st, amt := range commMap {
 			commSnap[st] = amt.Round(8).String()
 		}
+		auditActorID, auditUsername, auditRole := userId, user.Username, user.Role
+		auditReason, auditContent := "user_self_delete_waiver", "Forfeited remaining personal balance and commissions on account deletion"
+		if actor != nil {
+			auditActorID, auditUsername, auditRole = actor.ID, "", actor.Role
+			auditReason = "system_delete_forfeit"
+			auditContent = "Forfeited remaining personal balance and commissions when the account was deleted by an administrator"
+			if actor.ID > 0 {
+				auditReason = "admin_delete_forfeit"
+				if err := tx.Unscoped().Model(&User{}).Where("id = ?", actor.ID).Limit(1).Pluck("username", &auditUsername).Error; err != nil {
+					return err
+				}
+			}
+		}
 		audit, aErr := PrepareOfficialAuditLog(nil, OfficialAuditWrite{
-			UserId:     userId,
-			Username:   user.Username,
-			ActorRole:  user.Role,
+			UserId:     auditActorID,
+			Username:   auditUsername,
+			ActorRole:  auditRole,
 			SiteID:     OfficialAuditSiteIDPointer(user.SiteId),
 			ObjectType: "user",
 			ObjectID:   strconv.Itoa(userId),
 			Action:     "user.account_delete.asset_forfeit",
 			Category:   AuditCategorySecurity,
-			Content:    "Forfeited remaining personal balance and commissions on account deletion",
+			Content:    auditContent,
 			Before: map[string]any{
 				"personal_balance_quota": balQ,
 				"commissions_by_status":  commSnap,
@@ -1321,7 +1410,7 @@ func forfeitUserAssetsOnDeleteTx(tx *gorm.DB, userId int, waiveAssets bool) erro
 				"personal_balance_quota": 0,
 				"forfeited":              true,
 			},
-			Reason:  "user_self_delete_waiver",
+			Reason:  auditReason,
 			Result:  AuditResultSuccess,
 			Success: true,
 		})

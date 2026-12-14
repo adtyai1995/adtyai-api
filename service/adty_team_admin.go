@@ -37,8 +37,9 @@ type AdtyTeamAdminRow struct {
 // Members and keys stay managed by the team leader.
 type AdtyTeamAdminDetail struct {
 	AdtyTeamAdminRow
-	Members []AdtyTeamMemberView `json:"members"`
-	Keys    []AdtyTeamKeyView    `json:"keys"`
+	Pricing *AdtyTeamPricingResult `json:"pricing"`
+	Members []AdtyTeamMemberView   `json:"members"`
+	Keys    []AdtyTeamKeyView      `json:"keys"`
 }
 
 func adtyTeamListQuery(filter AdtyTeamListFilter) *gorm.DB {
@@ -74,11 +75,11 @@ func ListAdtyTeamsForAdmin(filter AdtyTeamListFilter, offset, limit int) ([]Adty
 	if err := adtyTeamListQuery(filter).Order("id DESC").Offset(offset).Limit(limit).Find(&teams).Error; err != nil {
 		return nil, 0, err
 	}
-	rows, err := adtyTeamAdminRows(teams)
+	rows, err := adtyTeamAdminRows(model.DB, teams)
 	return rows, total, err
 }
 
-func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
+func adtyTeamAdminRows(tx *gorm.DB, teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 	rows := make([]AdtyTeamAdminRow, 0, len(teams))
 	if len(teams) == 0 {
 		return rows, nil
@@ -91,13 +92,13 @@ func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 		siteIDs = append(siteIDs, team.SiteId, team.SourceSiteId)
 		leaderIDs = append(leaderIDs, team.LeaderUserId)
 	}
-	siteNames, err := AdtySiteNames(siteIDs)
+	siteNames, err := adtySiteNamesTx(tx, siteIDs)
 	if err != nil {
 		return nil, err
 	}
 	leaderNames := map[int]string{}
 	var leaders []model.User
-	if err := model.DB.Unscoped().Select("id", "username").Where("id IN ?", leaderIDs).Find(&leaders).Error; err != nil {
+	if err := tx.Unscoped().Select("id", "username").Where("id IN ?", leaderIDs).Find(&leaders).Error; err != nil {
 		return nil, err
 	}
 	for _, user := range leaders {
@@ -109,7 +110,7 @@ func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 	}
 	members := map[int64]int64{}
 	var memberCounts []countRow
-	if err := model.DB.Model(&model.AdtyTeamMember{}).Select("team_id, COUNT(*) AS total").
+	if err := tx.Model(&model.AdtyTeamMember{}).Select("team_id, COUNT(*) AS total").
 		Where("team_id IN ? AND status = ?", teamIDs, model.AdtyTeamMemberActive).
 		Group("team_id").Scan(&memberCounts).Error; err != nil {
 		return nil, err
@@ -119,7 +120,7 @@ func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 	}
 	keys := map[int64]int64{}
 	var activeTokens []model.Token
-	if err := model.DB.Unscoped().
+	if err := tx.Unscoped().
 		Select("id", "user_id", "team_id", "team_key_status", "status", "deleted_at", "expired_time", "remain_quota", "unlimited_quota", "quota_pending", "used_quota").
 		Where("team_id IN ? AND team_key_status = ?", teamIDs, model.AdtyTeamMemberActive).
 		Find(&activeTokens).Error; err != nil {
@@ -149,8 +150,12 @@ func adtyTeamAdminRows(teams []model.AdtyTeam) ([]AdtyTeamAdminRow, error) {
 // loadAdtyTeamInScope reads a team. A non-nil siteScope limits the caller to
 // teams currently on that site; any other team reads as not found.
 func loadAdtyTeamInScope(teamID int64, siteScope *int) (*model.AdtyTeam, error) {
+	return loadAdtyTeamInScopeTx(model.DB, teamID, siteScope)
+}
+
+func loadAdtyTeamInScopeTx(tx *gorm.DB, teamID int64, siteScope *int) (*model.AdtyTeam, error) {
 	var team model.AdtyTeam
-	q := model.DB.Where("id = ?", teamID)
+	q := tx.Where("id = ?", teamID)
 	if siteScope != nil {
 		q = q.Where("site_id = ?", *siteScope)
 	}
@@ -166,20 +171,34 @@ func loadAdtyTeamInScope(teamID int64, siteScope *int) (*model.AdtyTeam, error) 
 
 // GetAdtyTeamAdminDetail returns a team with every member and key binding.
 func GetAdtyTeamAdminDetail(teamID int64, siteScope *int) (*AdtyTeamAdminDetail, error) {
-	team, err := loadAdtyTeamInScope(teamID, siteScope)
+	var detail *AdtyTeamAdminDetail
+	err := readPricingSnapshot(func(tx *gorm.DB) error {
+		var err error
+		detail, err = getAdtyTeamAdminDetailTx(tx, teamID, siteScope)
+		return err
+	})
+	return detail, err
+}
+
+func getAdtyTeamAdminDetailTx(tx *gorm.DB, teamID int64, siteScope *int) (*AdtyTeamAdminDetail, error) {
+	team, err := loadAdtyTeamInScopeTx(tx, teamID, siteScope)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := adtyTeamAdminRows([]model.AdtyTeam{*team})
+	rows, err := adtyTeamAdminRows(tx, []model.AdtyTeam{*team})
 	if err != nil {
 		return nil, err
 	}
 	page := &AdtyTeamMine{TeamId: team.Id, Members: []AdtyTeamMemberView{}, Keys: []AdtyTeamKeyView{}}
 	// The leader view lists every member and key of the team.
-	if err := fillAdtyTeamPage(page, model.AdtyTeamMember{UserId: team.LeaderUserId, Role: model.AdtyTeamRoleLeader}); err != nil {
+	if err := fillAdtyTeamPage(tx, page, model.AdtyTeamMember{UserId: team.LeaderUserId, Role: model.AdtyTeamRoleLeader}); err != nil {
 		return nil, err
 	}
-	return &AdtyTeamAdminDetail{AdtyTeamAdminRow: rows[0], Members: page.Members, Keys: page.Keys}, nil
+	pricing, err := loadAdtyTeamPricingView(tx, team)
+	if err != nil {
+		return nil, err
+	}
+	return &AdtyTeamAdminDetail{AdtyTeamAdminRow: rows[0], Pricing: pricing, Members: page.Members, Keys: page.Keys}, nil
 }
 
 // ListAdtyTeamLedgerForAdmin returns one page of the team's shared-balance ledger, newest first.
@@ -211,37 +230,23 @@ func SaveAdtyMainTeamAgreementPriceWithAudit(teamID int64, raw string, actorID i
 	if actorID <= 0 {
 		return "", ErrAdtyTeamForbidden
 	}
-	var event *model.AuditLog
-	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		var team model.AdtyTeam
-		if err := model.AdtyLockForUpdate(tx).First(&team, teamID).Error; err != nil {
-			return err
-		}
-		if team.Status != model.AdtyTeamStatusActive {
-			return ErrAdtyTeamForbidden
-		}
-		if err := validateAdtyTeamDiscountForSite(team.SiteId, value); err != nil {
-			return err
-		}
-		before := team.Discount.String()
-		if err := tx.Model(&team).Update("discount", value).Error; err != nil {
-			return err
-		}
-		event, err = appendAdtyOfficialAuditTx(tx, actorID, team.SiteId, "team", strconv.FormatInt(teamID, 10), "adty.team.discount.update", "", "",
-			map[string]any{"team_id": teamID, "site_id": team.SiteId, "before": before},
-			map[string]any{"team_id": teamID, "site_id": team.SiteId, "before": before, "after": value.String()},
-			model.AuditResultSuccess)
-		return err
+	var team model.AdtyTeam
+	if err := model.DB.Select("id", "pricing_version").Where("id = ?", teamID).First(&team).Error; err != nil {
+		return "", err
+	}
+	result, err := SaveAdtyTeamPricing(AdtyTeamPricingInput{
+		TeamID:          teamID,
+		ActorID:         actorID,
+		DefaultPayRatio: &value,
+		ExpectedVersion: team.PricingVersion,
 	})
 	if err != nil {
 		return "", err
 	}
-	eventID := ""
-	if event != nil && event.EventId != "" {
-		eventID = event.EventId
-		deliverAdtyCommittedAudit(*event)
+	if result == nil {
+		return "", nil
 	}
-	return eventID, nil
+	return result.AuditEventID, nil
 }
 
 // adtyTeamDefaultPayRatio is "no discount": the team pays the ordinary price.

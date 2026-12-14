@@ -39,8 +39,6 @@ func TestRound5P0_02_P1_01_P2_09_OptionBypassSecurityBoundaryAndAuthzCatalog(t *
 	// R5-P1-01: Billing/financial boundary options must require step-up proof.
 	for _, k := range []string{
 		"GroupRatio",
-		"GroupGroupRatio",
-		"TopupGroupRatio",
 		"adty_group_model_allow",
 		"QuotaForNewUser",
 		"PreConsumedQuota",
@@ -51,6 +49,16 @@ func TestRound5P0_02_P1_01_P2_09_OptionBypassSecurityBoundaryAndAuthzCatalog(t *
 		"grok.violation_deduction_amount",
 	} {
 		assert.True(t, service.IsSecurityBoundaryOptionKey(k), "expected %s to require step-up", k)
+	}
+	for _, key := range []string{"TopupGroupRatio", "GroupGroupRatio", "group_ratio_setting.group_group_ratio"} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/option/", bytes.NewBufferString(`{"key":"`+key+`","value":"{}"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		controller.UpdateOption(c)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	}
 
 	// R5-P2-09: Root-only adty_site:create and adty_site:settings must not appear in authz catalog.

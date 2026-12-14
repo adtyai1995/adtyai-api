@@ -16,8 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState, type ReactNode } from 'react'
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -27,6 +31,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -56,7 +61,8 @@ import {
   TEAM_DISCOUNT_MAX,
   validTeamDiscount,
 } from '@/features/teams/registration/discount'
-import { useAuthQuery } from '@/hooks/use-auth-query'
+import { setAuthQueryData, useAuthQuery } from '@/hooks/use-auth-query'
+import { toContentLang } from '@/lib/adty-lang'
 import { financialDisplayText } from '@/lib/finance-display'
 import {
   formatQuota,
@@ -64,16 +70,19 @@ import {
   formatTimestampToDate,
 } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
+import { compareGroupNames } from '@/lib/group-name-order'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 
 import {
   getAdminTeam,
   listAdminTeamLedger,
-  saveTeamDiscount,
+  saveTeamPricing,
   TEAM_ADMIN_PAGE_SIZE,
   teamAdminKeys,
   type TeamAdminDetail,
   type TeamAdminScope,
+  type TeamPricing,
 } from '../api'
 import {
   KEY_STATUS_LABELS,
@@ -86,7 +95,7 @@ import {
 
 /**
  * Read-only team detail for Root or the site owner. Members and keys stay
- * managed by the team leader; only the agreement discount is editable here.
+ * managed by the team leader; only the team pricing is editable here.
  */
 export function TeamDetailSheet(props: {
   scope: TeamAdminScope
@@ -97,24 +106,49 @@ export function TeamDetailSheet(props: {
   const { t } = useTranslation()
   const client = useQueryClient()
   const verification = useSecureVerification()
-  const [discountDraft, setDiscountDraft] = useState('')
+  const [drafts, setDrafts] = useState(
+    () => new Map<number, TeamPricingDraft>()
+  )
+  const draft = props.teamId == null ? undefined : drafts.get(props.teamId)
+  const mutationKey = ['adty-team-pricing-save', props.scope, props.teamId]
+  const saving = useIsMutating({ mutationKey, exact: true }) > 0
+  function setDraft(value: TeamPricingDraft) {
+    setDrafts((current) => new Map(current).set(value.teamId, value))
+  }
+  function discardDraft(id: number, version: number) {
+    setDrafts((current) => {
+      if (current.get(id)?.expectedVersion !== version) return current
+      const next = new Map(current)
+      next.delete(id)
+      return next
+    })
+  }
   const open = props.teamId != null
-
-  useEffect(() => {
-    setDiscountDraft('')
-  }, [props.teamId])
 
   const detail = useAuthQuery({
     queryKey: teamAdminKeys.detail(props.scope, props.teamId ?? 0),
-    queryFn: () => getAdminTeam(props.scope, props.teamId ?? 0),
+    queryFn: (context) =>
+      getAdminTeam(props.scope, props.teamId ?? 0, context.signal),
     enabled: open,
+    meta: { errorToast: false },
   })
-  const team = detail.data
+  const team =
+    !detail.isError && detail.data?.id === props.teamId
+      ? detail.data
+      : undefined
 
-  const saveDiscount = useMutation({
-    mutationFn: async (input: { teamId: number; discount: string }) => {
+  const savePricing = useMutation({
+    mutationKey,
+    mutationFn: async (input: {
+      scope: TeamAdminScope
+      teamId: number
+      siteId: number
+      defaultPayRatio: string
+      groupPayRatios: Record<string, string>
+      expectedVersion: number
+    }) => {
       const proof =
-        props.scope === 'root'
+        input.scope === 'root'
           ? await verification.requestVerification({
               scope: 'adty.admin.pricing_policy',
               context: {
@@ -123,36 +157,68 @@ export function TeamDetailSheet(props: {
               },
               title: t('Confirm it is you'),
               description: t(
-                'Updating a team agreement price requires a fresh verification.'
+                'Updating team pricing requires a fresh verification.'
               ),
             })
           : await verification.requestVerification({
               scope: 'site.owner.manage',
-              context: {
-                action: 'team.discount',
-                target: input.teamId,
-              },
+              context: { action: 'team.discount', target: input.teamId },
               title: t('Confirm it is you'),
               description: t(
-                'Updating a team discount requires a fresh verification.'
+                'Updating team pricing requires a fresh verification.'
               ),
             })
       if (!proof?.proof_token) return false
-      await saveTeamDiscount(
-        props.scope,
+      const pricing = await saveTeamPricing(
+        input.scope,
         input.teamId,
-        input.discount,
+        {
+          default_pay_ratio: input.defaultPayRatio,
+          group_pay_ratios: input.groupPayRatios,
+          expected_version: input.expectedVersion,
+        },
         proof.proof_token
       )
-      return true
+      return { ...input, pricing }
     },
-    onSuccess: (saved) => {
+    onSuccess: (result) => {
+      const saved = result && typeof result !== 'boolean' ? result : null
       if (!saved) return
-      setDiscountDraft('')
-      toast.success(t('Saved'))
-      void client.invalidateQueries({ queryKey: teamAdminKeys.all })
+      if (
+        saved.pricing.site_id !== saved.siteId ||
+        saved.pricing.team_id !== saved.teamId
+      ) {
+        handleServerError(new Error(t('Failed to load team pricing')))
+        return
+      }
+      setAuthQueryData<TeamAdminDetail>(
+        client,
+        teamAdminKeys.detail(saved.scope, saved.teamId),
+        (current) =>
+          current?.pricing.version === saved.expectedVersion
+            ? {
+                ...current,
+                discount: saved.pricing.default_pay_ratio,
+                pricing: saved.pricing,
+              }
+            : current
+      )
+      discardDraft(saved.teamId, saved.expectedVersion)
+      void client.invalidateQueries({
+        queryKey: teamAdminKeys.lists(saved.scope),
+      })
+      if (props.teamId === saved.teamId && props.scope === saved.scope) {
+        toast.success(t('Saved'))
+      }
     },
-    onError: (error) => handleServerError(error),
+    onError: (error, input) => {
+      handleServerError(error)
+      if (getServerErrorStatus(error) === 409) {
+        void client.invalidateQueries({
+          queryKey: teamAdminKeys.detail(input.scope, input.teamId),
+        })
+      }
+    },
   })
 
   return (
@@ -164,18 +230,21 @@ export function TeamDetailSheet(props: {
           props.onOpenChange(nextOpen)
         }}
       >
-        <SheetContent className={sideDrawerContentClassName('sm:max-w-3xl')}>
+        <SheetContent
+          keepMounted={verification.isActive}
+          className={sideDrawerContentClassName('sm:max-w-3xl')}
+        >
           <SheetHeader>
             <SheetTitle>
               {team ? `${team.name} #${team.id}` : t('Team details')}
             </SheetTitle>
             <SheetDescription>
               {t(
-                'Members and team keys are managed by the team leader. This page is read-only except for the discount.'
+                'Members and team keys are managed by the team leader. This page is read-only except for team pricing.'
               )}
             </SheetDescription>
           </SheetHeader>
-          <div className='flex flex-col gap-5 px-4 pb-6'>
+          <div className='flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pb-6'>
             {detail.isPending && open && <LoadingState />}
             {detail.isError && (
               <ErrorState onRetry={() => void detail.refetch()} />
@@ -183,15 +252,39 @@ export function TeamDetailSheet(props: {
             {team && (
               <>
                 <TeamSummary team={team} />
-                <TeamDiscountEditor
+                <TeamPricingEditor
                   key={team.id}
                   team={team}
+                  draft={draft}
                   closing={props.closing}
-                  draft={discountDraft}
-                  isSaving={saveDiscount.isPending}
-                  onDraftChange={setDiscountDraft}
-                  onSave={(trimmed) =>
-                    saveDiscount.mutate({ teamId: team.id, discount: trimmed })
+                  readOnly={detail.isError}
+                  isSaving={saving}
+                  onDraftChange={(value) =>
+                    setDraft({
+                      ...(draft ?? createTeamPricingDraft(team.pricing)),
+                      defaultRatio: value,
+                    })
+                  }
+                  onDraftReset={() => {
+                    if (draft) discardDraft(team.id, draft.expectedVersion)
+                  }}
+                  onGroupDraftChange={(id, value) => {
+                    const current =
+                      draft ?? createTeamPricingDraft(team.pricing)
+                    setDraft({
+                      ...current,
+                      groupRatios: { ...current.groupRatios, [id]: value },
+                    })
+                  }}
+                  onSave={(input) =>
+                    savePricing.mutate({
+                      scope: props.scope,
+                      teamId: team.id,
+                      siteId: team.site_id,
+                      defaultPayRatio: input.defaultPayRatio,
+                      groupPayRatios: input.groupPayRatios,
+                      expectedVersion: team.pricing.version,
+                    })
                   }
                 />
                 <Tabs defaultValue='members'>
@@ -273,37 +366,182 @@ function TeamSummary(props: { team: TeamAdminDetail }) {
   )
 }
 
-function TeamDiscountEditor(props: {
+type TeamPricingDraft = {
+  teamId: number
+  expectedVersion: number
+  groupIds: string[]
+  defaultRatio: string
+  groupRatios: Record<string, string>
+}
+
+function createTeamPricingDraft(pricing: TeamPricing): TeamPricingDraft {
+  return {
+    teamId: pricing.team_id,
+    expectedVersion: pricing.version,
+    groupIds: pricing.pricing_groups.map((group) => group.id).sort(),
+    defaultRatio: pricing.default_pay_ratio,
+    groupRatios: { ...pricing.group_pay_ratios },
+  }
+}
+
+// The group base can have more fractional digits than the editable rate.
+// Keep the full product so a small positive quote never looks free.
+function teamPricePreview(...factors: string[]): string | null {
+  let product = 1n
+  let scale = 0
+  for (const factor of factors) {
+    const value = factor.trim()
+    if (!/^(?:\d+|\d*\.\d+)$/.test(value)) return null
+    const [whole, fraction = ''] = value.split('.')
+    product *= BigInt(whole + fraction)
+    scale += fraction.length
+  }
+  if (scale === 0) return product.toString()
+  const digits = product.toString().padStart(scale + 1, '0')
+  const fraction = digits.slice(-scale).replace(/0+$/, '')
+  const whole = digits.slice(0, -scale)
+  return fraction ? `${whole}.${fraction}` : whole
+}
+
+function TeamPricingEditor(props: {
   team: TeamAdminDetail
+  draft?: TeamPricingDraft
   closing?: boolean
-  draft: string
+  readOnly?: boolean
   isSaving: boolean
   onDraftChange: (value: string) => void
-  onSave: (discount: string) => void
+  onDraftReset: () => void
+  onGroupDraftChange: (id: string, value: string) => void
+  onSave: (input: {
+    defaultPayRatio: string
+    groupPayRatios: Record<string, string>
+  }) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { team } = props
-  const isSubsite = team.site_id > 0
-  // Both Root (for main-site and subsite teams) and site owners (for their own site teams) can edit active teams.
-  const editable = team.status === 'active' && !props.closing
-  const trimmed = props.draft.trim()
+  const pricing = team.pricing
+  const isSubsite = pricing.site_id > 0
+  const contentLanguage = toContentLang(i18n.resolvedLanguage || i18n.language)
+  const groups = pricing.pricing_groups
+    .map((group) => ({
+      ...group,
+      name:
+        group.names[contentLanguage]?.trim() ||
+        group.names.en?.trim() ||
+        group.id,
+    }))
+    .sort((a, b) => compareGroupNames(a.name, b.name))
+  const draft = props.draft ?? createTeamPricingDraft(pricing)
+  const savedGroups = pricing.group_pay_ratios
+  const currentGroupIds = groups.map((group) => group.id).sort()
+  const isDraftStale =
+    draft.expectedVersion !== pricing.version ||
+    draft.groupIds.length !== currentGroupIds.length ||
+    draft.groupIds.some((id, index) => id !== currentGroupIds[index])
+  const trimmed = draft.defaultRatio.trim()
   const valid = validTeamDiscount(trimmed, isSubsite)
   const showError = trimmed !== '' && !valid
+  const groupValidity = groups.every((group) => {
+    const value = (draft.groupRatios[group.id] ?? '').trim()
+    return value === '' || validTeamDiscount(value, isSubsite)
+  })
+  const hasChanges =
+    trimmed !== pricing.default_pay_ratio ||
+    groups.some(
+      (group) =>
+        (draft.groupRatios[group.id] ?? '').trim() !==
+        (savedGroups[group.id] ?? '')
+    )
+  const siteActive = pricing.site_status === 'active'
+  const canEditFields =
+    team.status === 'active' && !props.closing && !props.readOnly && siteActive
+  const editable = canEditFields && !isDraftStale
+  const siteCostFactor = isSubsite ? pricing.cost_factor : '1'
+  const supplyAvailable = Number(siteCostFactor) > 0
+  const defaultPreview =
+    valid && supplyAvailable
+      ? teamPricePreview(
+          '1',
+          ...(isSubsite ? [siteCostFactor, trimmed] : [trimmed])
+        )
+      : null
+  let defaultPreviewText = '—'
+  if (defaultPreview !== null) {
+    if (isSubsite) {
+      defaultPreviewText = t(
+        'Base {{base}} × supply {{supply}} × team {{team}} = {{effective}}x',
+        {
+          base: '1',
+          supply: siteCostFactor,
+          team: trimmed,
+          effective: defaultPreview,
+        }
+      )
+    } else {
+      defaultPreviewText = t('Base {{base}} × team {{team}} = {{effective}}x', {
+        base: '1',
+        team: trimmed,
+        effective: defaultPreview,
+      })
+    }
+  }
+  const saveInput = () => {
+    const groupPayRatios: Record<string, string> = {}
+    for (const group of groups) {
+      const value = (draft.groupRatios[group.id] ?? '').trim()
+      const previous = savedGroups[group.id] ?? ''
+      if (value === previous) continue
+      groupPayRatios[group.id] = value === '' ? '0' : value
+    }
+    props.onSave({ defaultPayRatio: trimmed, groupPayRatios })
+  }
   return (
     <section className='flex flex-col gap-2'>
       <h3 className='text-sm font-medium'>
-        {isSubsite ? t('Supply Price Multiplier') : t('Team Discount Ratio')}
+        {isSubsite
+          ? t('Team supply price multipliers')
+          : t('Team discount ratios')}
       </h3>
       <p className='text-muted-foreground text-sm tabular-nums'>
         {isSubsite
-          ? t('Current supply price multiplier: {{value}}x', {
-              value: team.discount,
+          ? t('Default supply price multiplier: {{value}}x', {
+              value: pricing.default_pay_ratio,
             })
-          : t('Current team discount ratio: {{value}}', {
-              value: team.discount,
+          : t('Default team discount ratio: {{value}}', {
+              value: pricing.default_pay_ratio,
             })}
       </p>
-      {editable && (
+      {isSubsite && !siteActive && (
+        <Alert
+          variant={
+            pricing.site_status === 'closing' ? 'default' : 'destructive'
+          }
+        >
+          <AlertDescription>
+            {pricing.site_status === 'closing'
+              ? t('Prices cannot be changed while the site is closing')
+              : t('Site is not active')}
+          </AlertDescription>
+        </Alert>
+      )}
+      {isDraftStale && (
+        <Alert variant='destructive'>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              {t('Team pricing changed elsewhere. Reload before saving.')}
+            </span>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={props.isSaving}
+              onClick={props.onDraftReset}
+            >
+              {t('Discard changes')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {canEditFields && (
         <>
           <p className='text-muted-foreground text-sm'>
             {isSubsite
@@ -327,20 +565,27 @@ function TeamDiscountEditor(props: {
                 type='number'
                 min={isSubsite ? SUBSITE_TEAM_MULTIPLIER_MIN : undefined}
                 max={isSubsite ? TEAM_DISCOUNT_MAX : MAIN_TEAM_DISCOUNT_MAX}
-                step='0.01'
-                value={props.draft}
+                step='any'
+                value={trimmed}
+                disabled={!editable || props.isSaving}
                 inputMode='decimal'
                 autoComplete='off'
                 aria-invalid={showError}
-                placeholder={team.discount}
+                placeholder={pricing.default_pay_ratio}
                 onChange={(event) => props.onDraftChange(event.target.value)}
               />
             </div>
             <Button
               type='button'
               variant='outline'
-              disabled={props.isSaving || !valid}
-              onClick={() => props.onSave(trimmed)}
+              disabled={
+                props.isSaving ||
+                !valid ||
+                !groupValidity ||
+                !hasChanges ||
+                isDraftStale
+              }
+              onClick={saveInput}
             >
               {t('Save')}
             </Button>
@@ -355,18 +600,99 @@ function TeamDiscountEditor(props: {
                     'Team discount ratio must be greater than 0 and at most 1.0 (up to 4 decimal places).'
                   )}
             </p>
-          ) : (
-            <p className='text-muted-foreground text-xs'>
-              {isSubsite
-                ? t(
-                    '1.0 means charge at the main-site supply price; 1.5 means 1.5× supply price.'
-                  )
-                : t(
-                    '0.8 means 80% of the main-site group price; 1 means full price.'
-                  )}
-            </p>
-          )}
+          ) : null}
         </>
+      )}
+      <div className='mt-1 flex flex-col gap-2' aria-live='polite'>
+        <p className='text-muted-foreground text-xs font-medium'>
+          {t('Default multiplier preview at base group ratio 1.0')}
+        </p>
+        <p className='text-sm tabular-nums'>{defaultPreviewText}</p>
+      </div>
+      {groups.length > 0 ? (
+        <div className='mt-2 flex flex-col gap-2'>
+          <p className='text-muted-foreground text-xs'>
+            {t('Billing-group overrides; leave blank to inherit the default.')}
+          </p>
+          <div className='grid gap-3 sm:grid-cols-2'>
+            {groups.map((group) => {
+              const id = group.id
+              const value = draft.groupRatios[id] ?? ''
+              const groupValid =
+                value.trim() === '' ||
+                validTeamDiscount(value.trim(), isSubsite)
+              const effectiveTeamRatio = value.trim() || trimmed
+              const effectiveGroupPrice =
+                groupValid && valid && supplyAvailable
+                  ? teamPricePreview(
+                      group.base_ratio,
+                      ...(isSubsite
+                        ? [siteCostFactor, effectiveTeamRatio]
+                        : [effectiveTeamRatio])
+                    )
+                  : null
+              return (
+                <div
+                  key={id}
+                  className='border-border flex flex-col gap-1 rounded-lg border p-3'
+                >
+                  <Label htmlFor={`team-admin-group-${team.id}-${id}`}>
+                    {group.name}
+                  </Label>
+                  <p className='text-muted-foreground text-xs tabular-nums'>
+                    {t('Base group multiplier: {{value}}x', {
+                      value: group.base_ratio,
+                    })}
+                  </p>
+                  <p className='text-muted-foreground text-xs tabular-nums'>
+                    {value.trim()
+                      ? t('Override {{value}}x', { value: value.trim() })
+                      : t('Inherit default: {{value}}x', {
+                          value: trimmed,
+                        })}
+                  </p>
+                  <Input
+                    id={`team-admin-group-${team.id}-${id}`}
+                    type='number'
+                    min={isSubsite ? SUBSITE_TEAM_MULTIPLIER_MIN : undefined}
+                    max={isSubsite ? TEAM_DISCOUNT_MAX : MAIN_TEAM_DISCOUNT_MAX}
+                    step='any'
+                    inputMode='decimal'
+                    autoComplete='off'
+                    placeholder={draft.defaultRatio}
+                    value={value}
+                    aria-invalid={!groupValid}
+                    disabled={!editable || props.isSaving}
+                    onChange={(event) =>
+                      props.onGroupDraftChange(id, event.target.value)
+                    }
+                  />
+                  {!groupValid && (
+                    <p role='alert' className='text-destructive text-xs'>
+                      {isSubsite
+                        ? t(
+                            'Supply price multiplier must be between 1.0 and 10.0 (up to 4 decimal places).'
+                          )
+                        : t(
+                            'Team discount ratio must be greater than 0 and at most 1.0 (up to 4 decimal places).'
+                          )}
+                    </p>
+                  )}
+                  <p className='text-muted-foreground text-xs tabular-nums'>
+                    {t('Effective team multiplier: {{value}}x', {
+                      value: effectiveGroupPrice ?? '—',
+                    })}
+                  </p>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ) : (
+        <EmptyState
+          className='min-h-24'
+          title={t('No active billing groups')}
+        />
       )}
     </section>
   )

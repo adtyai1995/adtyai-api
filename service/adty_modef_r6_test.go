@@ -24,6 +24,7 @@ func openModeFR6TestDB(t *testing.T) *gorm.DB {
 		common.OptionMapRWMutex.Unlock()
 	})
 	return setupB2ServiceTestDB(t,
+		&model.BillingOperation{},
 		&model.Option{},
 		&model.User{},
 		&model.AdtySite{},

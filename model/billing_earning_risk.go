@@ -10,8 +10,13 @@ const (
 	AdtyEarningNeedsReview      = "needs_review"
 	AdtyEarningOriginalReleased = "released"
 	AdtyEarningOriginalSkipped  = "skipped"
+	AdtyEarningTaskUnearned     = "task_unearned"
 	AdtyEarningReviewHoldReason = "legacy task earnings require finance review"
 )
+
+func AdtyEarningIsSkipped(status string) bool {
+	return status == AdtyEarningOriginalSkipped || status == AdtyEarningTaskUnearned
+}
 
 // A historical task without its original operation has no reliable earning
 // disposition. A synthetic root records only that disposition, never money.
@@ -123,8 +128,8 @@ func markAdtyEarningReviewHold(siteId int) {
 		if err := tx.Model(&AdtySiteEarningEvent{}).Where("site_id = ? AND review_status = ?", siteId, AdtyEarningNeedsReview).Count(&unresolved).Error; err != nil {
 			return err
 		}
-		if unresolved > 0 && site.SettleHoldReason == "" {
-			return tx.Model(&site).Update("settle_hold_reason", AdtyEarningReviewHoldReason).Error
+		if unresolved > 0 {
+			return SetAdtySettlementHoldTx(tx, &site, AdtyHoldEarningReview, AdtyEarningReviewHoldReason)
 		}
 		return nil
 	})

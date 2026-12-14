@@ -65,12 +65,11 @@ import {
 } from '../lib'
 import type { Channel } from '../types'
 import {
+  ChannelSourceCell,
   SupplyCostCell,
   UsedQuotaCell,
-  PriorityCell,
   SENSITIVE_MASK,
   UpstreamUpdateTags,
-  WeightCell,
 } from './channel-column-cells'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
@@ -256,7 +255,7 @@ export function useChannelsColumns(
             </div>
           )
         },
-        size: 190,
+        size: 160,
         minSize: 135,
       },
 
@@ -348,7 +347,7 @@ export function useChannelsColumns(
           }
           return value.includes(String(row.getValue(id)))
         },
-        size: 155,
+        size: 130,
         enableSorting: false,
       },
 
@@ -538,7 +537,7 @@ export function useChannelsColumns(
           const groupArray = parseGroupsList(group)
           return groupArray.some((g) => value.includes(g))
         },
-        size: 150,
+        size: 124,
         enableSorting: false,
       },
 
@@ -566,37 +565,26 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
-      // Priority column
       {
-        accessorKey: 'priority',
-        header: t('Priority'),
-        meta: { mobileHidden: true },
-        cell: ({ row }) => <PriorityCell channel={row.original} />,
-        size: 100,
-      },
-
-      // Weight column
-      {
-        accessorKey: 'weight',
-        header: t('Weight'),
-        meta: { mobileHidden: true },
-        cell: ({ row }) => <WeightCell channel={row.original} />,
-        size: 90,
+        accessorKey: 'channel_source',
+        header: t('Channel source'),
+        cell: ({ row }) => <ChannelSourceCell channel={row.original} />,
+        size: 144,
         enableSorting: false,
       },
 
       {
         accessorKey: 'supply_cost_multiplier',
-        header: t('Supply cost'),
+        header: t('Supply cost multiplier'),
         cell: ({ row }) => <SupplyCostCell channel={row.original} />,
-        size: 105,
-        enableSorting: false,
+        size: 158,
+        enableSorting: true,
       },
       {
         accessorKey: 'used_quota',
         header: t('Used'),
         cell: ({ row }) => <UsedQuotaCell channel={row.original} />,
-        size: 100,
+        size: 90,
         enableSorting: false,
       },
 

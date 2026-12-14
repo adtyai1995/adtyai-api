@@ -119,7 +119,7 @@ func HasActiveManualRefundOccupancyTx(tx *gorm.DB, tradeNo string) (bool, error)
 		return false, nil
 	}
 	var rows []AdtyManualRefund
-	if err := AdtyLockForUpdate(tx).Where("trade_no = ?", tradeNo).Find(&rows).Error; err != nil {
+	if err := AdtyLockForUpdate(tx).Where("trade_no = ?", tradeNo).Order("id ASC").Find(&rows).Error; err != nil {
 		return false, err
 	}
 	held, unknown := adtySumManualRefundOccupancy(rows)

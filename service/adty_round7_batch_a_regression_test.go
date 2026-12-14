@@ -346,7 +346,7 @@ func TestRound7P1_02_ClosedSiteInviteRiskHeldAndPendingCoverageClosure(t *testin
 	assert.True(t, afterRH.CoveredUSD.Equal(decimal.NewFromInt(95)))
 
 	// Verify closed-site margin > 0.9T does not falsely flag margin_anomaly.
-	anoms, err := detectExistingAdtyFundAnomalies(986)
+	anoms, err := detectExistingAdtyFundAnomalies(model.DB, 986)
 	require.NoError(t, err)
 	for _, a := range anoms {
 		assert.NotEqual(t, AdtyAnomalyMargin, a.Kind)

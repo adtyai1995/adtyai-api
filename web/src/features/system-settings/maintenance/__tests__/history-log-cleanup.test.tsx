@@ -17,21 +17,34 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LogCleanupTask } from '../../types'
 import { HistoryLogCleanup } from '../history-log-cleanup'
 
-const { getCurrentLogCleanupTaskMock, getSystemTaskMock } = vi.hoisted(() => ({
+const {
+  getCurrentLogCleanupTaskMock,
+  getSystemTaskMock,
+  startLogCleanupTaskMock,
+} = vi.hoisted(() => ({
   getCurrentLogCleanupTaskMock: vi.fn(),
   getSystemTaskMock: vi.fn(),
+  startLogCleanupTaskMock: vi.fn(),
 }))
 
 vi.mock('../../api', () => ({
   getCurrentLogCleanupTask: () => getCurrentLogCleanupTaskMock(),
   getSystemTask: (...args: unknown[]) => getSystemTaskMock(...args),
-  startLogCleanupTask: vi.fn(),
+  startLogCleanupTask: (timestamp: number) =>
+    startLogCleanupTaskMock(timestamp),
   cancelSystemTask: vi.fn(),
 }))
 
@@ -67,18 +80,75 @@ describe('HistoryLogCleanup visibility-aware non-overlapping polling (P3-8)', ()
 
   beforeEach(() => {
     vi.useFakeTimers()
+    getCurrentLogCleanupTaskMock
+      .mockReset()
+      .mockResolvedValue({ success: true, data: null })
+    getSystemTaskMock.mockReset()
+    startLogCleanupTaskMock.mockReset().mockResolvedValue({
+      success: true,
+      data: {
+        ...runningTask,
+        status: 'succeeded',
+        result: { deleted_count: 0 },
+      },
+    })
     visibilityState = 'visible'
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       get: () => visibilityState,
     })
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: () => false,
+    }))
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    )
   })
 
   afterEach(() => {
     cleanup()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
     vi.clearAllMocks()
   })
+
+  it.each([
+    ['90 days', '2026-02-19T12:00:00Z'],
+    ['180 days', '2025-11-21T12:00:00Z'],
+  ])(
+    'submits exactly %s of elapsed time when the browser crosses daylight saving',
+    async (label, cutoff) => {
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-05-20T12:00:00Z'))
+
+      await act(async () => {
+        render(<HistoryLogCleanup />)
+      })
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      fireEvent.click(screen.getByRole('button', { name: 'Clean logs' }))
+      await screen.findByRole('alertdialog', { name: 'Confirm log cleanup' })
+      fireEvent.click(screen.getByRole('button', { name: 'Delete logs' }))
+
+      await waitFor(() =>
+        expect(startLogCleanupTaskMock).toHaveBeenCalledWith(
+          Date.parse(cutoff) / 1000
+        )
+      )
+    }
+  )
 
   it('pauses polling while hidden, resumes on visible, and prevents overlapping requests', async () => {
     getCurrentLogCleanupTaskMock.mockResolvedValue({

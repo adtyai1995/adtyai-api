@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"gorm.io/gorm"
 	"math/rand"
@@ -23,6 +24,22 @@ import (
 // resurrection of concurrently disabled keys).
 var channelPollingCursors sync.Map // map[int]*atomic.Int64
 
+// ValidateParamOverride is shared by management APIs and model writes so invalid
+// operation configurations are refused before a transaction or channel row lock.
+func (channel *Channel) ValidateParamOverride() error {
+	if channel.ParamOverride == nil || strings.TrimSpace(*channel.ParamOverride) == "" {
+		return nil
+	}
+	var config map[string]any
+	if err := common.UnmarshalJsonStr(*channel.ParamOverride, &config); err != nil || config == nil {
+		return common.NewMessage("Parameter override must be valid JSON format")
+	}
+	if err := relaycommon.ValidateParamOverride(config); err != nil {
+		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
+	}
+	return nil
+}
+
 func channelPollingCursor(channelID int, seed int) *atomic.Int64 {
 	if v, ok := channelPollingCursors.Load(channelID); ok {
 		return v.(*atomic.Int64)
@@ -34,29 +51,28 @@ func channelPollingCursor(channelID int, seed int) *atomic.Int64 {
 }
 
 type Channel struct {
-	Id                   int      `json:"id"`
-	Type                 int      `json:"type" gorm:"default:0"`
-	Key                  string   `json:"key" gorm:"not null"`
-	OpenAIOrganization   *string  `json:"openai_organization"`
-	TestModel            *string  `json:"test_model"`
-	Status               int      `json:"status" gorm:"default:1"`
-	Name                 string   `json:"name" gorm:"index"`
-	Weight               *uint    `json:"weight" gorm:"default:0"`
-	CreatedTime          int64    `json:"created_time" gorm:"bigint"`
-	TestTime             int64    `json:"test_time" gorm:"bigint"`
-	ResponseTime         int      `json:"response_time"` // in milliseconds
-	BaseURL              *string  `json:"base_url" gorm:"column:base_url;default:''"`
-	Other                string   `json:"other"`
-	Balance              float64  `json:"balance" gorm:"type:decimal(20,8);not null;default:0"` // in USD
-	BalanceUpdatedTime   int64    `json:"balance_updated_time" gorm:"bigint"`
-	Models               string   `json:"models"`
-	Group                string   `json:"group" gorm:"type:varchar(64);default:''"`
-	SupplyCostMultiplier *float64 `json:"supply_cost_multiplier" gorm:"type:numeric"`
-	UsedQuota            int64    `json:"used_quota" gorm:"bigint;default:0"`
-	ModelMapping         *string  `json:"model_mapping" gorm:"type:text"`
+	Id                   int           `json:"id"`
+	Type                 int           `json:"type" gorm:"default:0"`
+	Key                  string        `json:"key" gorm:"not null"`
+	OpenAIOrganization   *string       `json:"openai_organization"`
+	TestModel            *string       `json:"test_model"`
+	Status               int           `json:"status" gorm:"default:1"`
+	Name                 string        `json:"name" gorm:"index"`
+	CreatedTime          int64         `json:"created_time" gorm:"bigint"`
+	TestTime             int64         `json:"test_time" gorm:"bigint"`
+	ResponseTime         int           `json:"response_time"` // in milliseconds
+	BaseURL              *string       `json:"base_url" gorm:"column:base_url;default:''"`
+	Other                string        `json:"other"`
+	Balance              float64       `json:"balance" gorm:"type:decimal(20,8);not null;default:0"` // in USD
+	BalanceUpdatedTime   int64         `json:"balance_updated_time" gorm:"bigint"`
+	Models               string        `json:"models"`
+	Group                string        `json:"group" gorm:"type:varchar(64);default:''"`
+	ChannelSource        ChannelSource `json:"channel_source" gorm:"type:varchar(32)"`
+	SupplyCostMultiplier *float64      `json:"supply_cost_multiplier" gorm:"type:numeric"`
+	UsedQuota            int64         `json:"used_quota" gorm:"bigint;default:0"`
+	ModelMapping         *string       `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
 	StatusCodeMapping *string `json:"status_code_mapping" gorm:"type:varchar(1024);default:''"`
-	Priority          *int64  `json:"priority" gorm:"bigint;default:0"`
 	AutoBan           *int    `json:"auto_ban" gorm:"default:1"`
 	OtherInfo         string  `json:"other_info"`
 	Tag               *string `json:"tag" gorm:"index"`
@@ -74,7 +90,18 @@ type Channel struct {
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
+
+	// multiKeyBase is the key list and key states this object was loaded with. GetChannelById sets it
+	// when it reads the keys; SaveMultiKeyManagement refuses to write over a row that no longer matches.
+	multiKeyBase *multiKeyManagementBase
 }
+
+type ChannelSource string
+
+const (
+	ChannelSourceOfficialPool  ChannelSource = "official_pool"
+	ChannelSourceUpstreamRelay ChannelSource = "upstream_relay"
+)
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
 
@@ -285,20 +312,6 @@ func (channel *Channel) GetAutoBan() bool {
 		return false
 	}
 	return *channel.AutoBan == 1
-}
-
-func (channel *Channel) GetPriority() int64 {
-	if channel.Priority == nil {
-		return 0
-	}
-	return *channel.Priority
-}
-
-func (channel *Channel) GetWeight() int {
-	if channel.Weight == nil {
-		return 0
-	}
-	return int(*channel.Weight)
 }
 
 func (channel *Channel) GetBaseURL() string {

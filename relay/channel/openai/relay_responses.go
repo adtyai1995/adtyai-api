@@ -109,7 +109,6 @@ type bufferedResponsesStreamResult struct {
 	finalResponse     *dto.OpenAIResponsesResponse
 	terminalRaw       []byte
 	terminalEventType string
-	synthesizedFinal  bool
 	hadOutput         bool
 	countedItemTools  bool
 	imageCounter      *relaycommon.ImageGenerationCallCounter
@@ -125,7 +124,7 @@ func bufferedResponsesIdleTimeout() time.Duration {
 // collectBufferedResponsesStream drains an upstream Responses SSE stream into a
 // single terminal OpenAIResponsesResponse, shared by native non-streaming
 // /v1/responses and cross-protocol Chat/Claude/Gemini-via-Responses handlers.
-func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, includeObjectField bool) (*bufferedResponsesStreamResult, *types.NewAPIError) {
+func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*bufferedResponsesStreamResult, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(fmt.Errorf("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
@@ -264,30 +263,21 @@ func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 		return nil, types.NewOpenAIError(errors.New("empty upstream responses stream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
-	synthesizedFinal := false
 	if finalResponse == nil {
-		synthesizedFinal = true
-		finalResponse = &dto.OpenAIResponsesResponse{
-			ID:        helper.GetResponseID(c),
-			CreatedAt: dto.IntValue(time.Now().Unix()),
-			Model:     info.GetUpstreamModelName(),
-			Status:    []byte(`"completed"`),
+		err := errors.New("upstream responses stream ended without a terminal response")
+		if info != nil && info.StreamStatus != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, err)
+			info.StreamStatus.MarkFailed("missing_response_terminal", "upstream_error", http.StatusBadGateway)
 		}
-		if includeObjectField {
-			finalResponse.Object = "response"
-		}
+		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 	hadOutput := len(finalResponse.Output) > 0
 	accumulator.SupplementResponseOutput(finalResponse)
-	if synthesizedFinal && len(finalResponse.Output) == 0 {
-		return nil, types.NewOpenAIError(errors.New("empty upstream responses stream"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
-	}
 
 	return &bufferedResponsesStreamResult{
 		finalResponse:     finalResponse,
 		terminalRaw:       terminalRaw,
 		terminalEventType: terminalEventType,
-		synthesizedFinal:  synthesizedFinal,
 		hadOutput:         hadOutput,
 		countedItemTools:  countedItemTools,
 		imageCounter:      imageCounter,
@@ -344,7 +334,7 @@ func writeBufferedJSONResponse(c *gin.Context, resp *http.Response, responseBody
 // c.Request.Context().Done(), it preserves detached non-stream draining when a
 // client disconnects mid-flight.
 func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	collected, apiErr := collectBufferedResponsesStream(c, info, resp, true)
+	collected, apiErr := collectBufferedResponsesStream(c, info, resp)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -369,12 +359,8 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		}
 	}
 
-	if collected.synthesizedFinal && finalResponse.Usage == nil {
-		finalResponse.Usage = relayconvert.UsageFromChatUsage(usage)
-	}
-
 	var responseBody []byte
-	if !collected.synthesizedFinal && len(collected.terminalRaw) > 0 {
+	if len(collected.terminalRaw) > 0 {
 		if rawResp := gjson.GetBytes(collected.terminalRaw, "response"); rawResp.IsObject() {
 			responseBody = []byte(rawResp.Raw)
 			if collected.terminalEventType == "response.incomplete" && !gjson.GetBytes(responseBody, "status").Exists() {

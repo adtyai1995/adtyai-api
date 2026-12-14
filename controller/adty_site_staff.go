@@ -296,13 +296,6 @@ func GetAdtyStaffSelf(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"staff": sanitizeAdtyStaffView(service.AdtyStaffViewOf(*staff)), "site_name": service.AdtySiteDisplayHost(site)})
 }
 
-func PostAdtyStaffCustomerPasswordReset(c *gin.Context) {
-	if _, _, ok := adtyStaffRequest(c, ""); !ok {
-		return
-	}
-	common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyStaffCustomerPasswordReset)
-}
-
 func PostAdtyStaffCustomerDisable(c *gin.Context) {
 	manageAdtyStaffCustomer(c, service.AdtyStaffActionCustomerDisable, "customers.disable")
 }

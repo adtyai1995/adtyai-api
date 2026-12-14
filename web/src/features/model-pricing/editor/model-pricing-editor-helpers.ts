@@ -22,8 +22,6 @@ import type {
   ModelRatioData,
 } from '@/features/model-pricing/model-pricing-core'
 
-export const DEFAULT_TOKEN_BILLING_EXPR = 'tier("base", p * 0 + c * 0)'
-
 export const EMPTY_MODEL_PRICING_FORM_VALUES: ModelPricingFormValues = {
   name: '',
   price: '',
@@ -39,7 +37,7 @@ export const EMPTY_MODEL_PRICING_FORM_VALUES: ModelPricingFormValues = {
 export function resolveInitialBillingExpr(
   editData?: ModelRatioData | null
 ): string {
-  return editData?.billingExpr || DEFAULT_TOKEN_BILLING_EXPR
+  return editData?.billingExpr || ''
 }
 
 export function buildModelPricingSubmitData({

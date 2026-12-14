@@ -35,8 +35,10 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
 import { useGroupDisplay } from '@/hooks/use-group-display'
+import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../../data/schema'
 import { logTokenName, parseLogOther, renderLogContent } from '../../lib/format'
@@ -198,6 +200,8 @@ export function CommonLogChannelCell(props: { log: UsageLog }) {
 export function CommonLogUserCell(props: { log: UsageLog }) {
   const { sensitiveVisible, setSelectedUserId, setUserInfoDialogOpen } =
     useUsageLogsContext()
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canReadUser = canAdmin(currentUser, ADTY_PERMISSIONS.USER_READ)
   const { log } = props
 
   if (!log.username) return null
@@ -206,8 +210,17 @@ export function CommonLogUserCell(props: { log: UsageLog }) {
     <button
       type='button'
       className='flex items-center gap-1.5 text-left'
+      disabled={!canReadUser}
       onClick={(e) => {
         e.stopPropagation()
+        if (
+          !canAdmin(
+            useAuthStore.getState().auth.user,
+            ADTY_PERMISSIONS.USER_READ
+          )
+        ) {
+          return
+        }
         setSelectedUserId(log.user_id)
         setUserInfoDialogOpen(true)
       }}

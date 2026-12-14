@@ -169,11 +169,11 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 		// referral_commissions -> adty_accounts to follow canonical global lock order #1 -> #8.
 		var lockedCNYRate decimal.Decimal
 		var lockedCNYUpdatedAt int64
+		var lockedCNYRateErr error
 		if input.AccountType == model.ReferralWithdrawToAlipay {
-			var rateErr error
-			lockedCNYRate, lockedCNYUpdatedAt, rateErr = currentWithdrawCNYRateTx(tx, true)
-			if rateErr != nil {
-				return rateErr
+			lockedCNYRate, lockedCNYUpdatedAt, lockedCNYRateErr = currentWithdrawCNYRateTx(tx, true)
+			if lockedCNYRateErr != nil && !errors.Is(lockedCNYRateErr, ErrReferralRateUnset) {
+				return lockedCNYRateErr
 			}
 		}
 		// R3-08: Acquire users(UserId) BEFORE referral affiliate/commission/account locks
@@ -236,6 +236,9 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 			result = &existingRow
 			return nil
 		}
+		if lockedCNYRateErr != nil {
+			return lockedCNYRateErr
+		}
 		if !affiliate.WithdrawalEnabled || affiliate.Status != model.ReferralAffiliateStatusApproved {
 			return ErrReferralWithdrawBlocked
 		}
@@ -265,6 +268,9 @@ func (s *ReferralService) CreateWithdrawal(input ReferralWithdrawalCreateInput) 
 				return err
 			}
 			fee := cfg.EffectiveUSDTNetworkFees().Fee(validNetwork)
+			if !fee.Equal(fee.Truncate(6)) {
+				return common.NewMessage("USDT network fee can have at most 6 decimal places")
+			}
 			net := decimal.Max(amount.Sub(fee).Round(6), decimal.Zero)
 			if input.ExpectedUSDTFee == nil || !input.ExpectedUSDTFee.Equal(fee) || input.ExpectedUSDTNet == nil || !input.ExpectedUSDTNet.Equal(net) {
 				return &ReferralUSDTFeeChanged{Network: validNetwork, Fee: fee.String(), Net: net.String()}

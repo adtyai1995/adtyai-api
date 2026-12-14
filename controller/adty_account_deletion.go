@@ -181,7 +181,7 @@ func decodeAccountDeletionRequestBody(c *gin.Context) accountDeletionRequestBody
 	return body
 }
 
-func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody) bool {
+func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody, authorization *model.AuthFlowAuthorization) bool {
 	mode, twoFA, err := resolveAccountDeletionVerificationMode(c, account)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
@@ -201,7 +201,9 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 				return false
 			}
 		}
-		if twoFA != nil && twoFA.IsEnabled {
+		verifiedTwoFA := authorization != nil && authorization.UserID == account.Id &&
+			authorization.Scope == service.VerificationScopeAccountDelete && authorization.Method == service.VerificationMethodTwoFA
+		if twoFA != nil && twoFA.IsEnabled && !verifiedTwoFA {
 			if err := service.VerifyTwoFactorCode(twoFA, strings.TrimSpace(body.TwoFACode)); err != nil {
 				common.ApiErrorT(c, "Two-factor verification failed")
 				return false

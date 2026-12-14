@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Info } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -25,7 +24,7 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { SettingsSection } from '@/components/settings/settings-section'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -46,12 +45,18 @@ import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import {
+  formatUsdUnits,
+  isPositiveDecimalUsd,
+  parseUsdUnits,
+} from '@/lib/money-bigint'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import {
   USDT_NETWORKS,
   canonicalWithdrawMethods,
   canonicalWithdrawNetworks,
+  usdtNetworkLabel,
   type CashWithdrawMethod,
   type UsdtNetwork,
 } from '@/lib/withdrawal-shared'
@@ -59,6 +64,7 @@ import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
 import {
   getOwnerSiteReferral,
+  resumeOwnerSiteReferral,
   saveOwnerSiteReferral,
   type SiteMarketingUpdate,
   type SiteReferralView,
@@ -92,7 +98,6 @@ const SITE_RULE_KEYS: SiteRuleKey[] = [
 
 type SiteSettingsDraft = Record<UsdtNetwork, string> & {
   rate_percent: string
-  pending_coverage_cap: string
   min_usd: string
   cny_rate: string
   cookie_ttl_days: string
@@ -103,12 +108,26 @@ type SiteSettingsDraft = Record<UsdtNetwork, string> & {
   batch_register_window_hours: string
 }
 
+type SiteFeeDrafts = Partial<Record<UsdtNetwork, string>>
+
+function equalNetworkFee(left: string, right: string): boolean {
+  const leftUnits = parseUsdUnits(left.trim() || '0')
+  const rightUnits = parseUsdUnits(right.trim() || '0')
+  return left === right || (leftUnits !== null && leftUnits === rightUnits)
+}
+
+function formatFundingAmount(amount: string | undefined): string {
+  const units = parseUsdUnits(amount)
+  return units === null
+    ? '—'
+    : `$${formatUsdUnits(units, { minFractionDigits: 2 })}`
+}
+
 function toDraft(policy: SiteReferralView): SiteSettingsDraft {
   return {
     rate_percent: policy.rate_configured
       ? decimalRateToPercentString(policy.rate)
       : '',
-    pending_coverage_cap: String(policy.pending_coverage_cap ?? ''),
     min_usd: String(policy.min_usd ?? ''),
     TRC20: policy.usdt_network_fees?.TRC20 ?? '',
     BEP20: policy.usdt_network_fees?.BEP20 ?? '',
@@ -166,12 +185,6 @@ function buildSiteReferralUpdate(
       payload.rate = percentStringToDecimalRate(draft.rate_percent)
     }
   }
-  if (
-    draft.pending_coverage_cap.trim() !== baseline.pending_coverage_cap.trim()
-  ) {
-    payload.pending_coverage_cap = draft.pending_coverage_cap.trim()
-  }
-
   let withdrawalTouched = false
   if (draft.min_usd.trim() !== baseline.min_usd.trim()) {
     payload.min_usd = draft.min_usd.trim()
@@ -223,6 +236,8 @@ export function SiteReferralPanel(props: {
   const [enabled, setEnabled] = useState(false)
   const [methods, setMethods] = useState<CashWithdrawMethod[]>([])
   const [networks, setNetworks] = useState<UsdtNetwork[]>([])
+  const [feeConflicts, setFeeConflicts] = useState<UsdtNetwork[]>([])
+  const feeBaselines = useRef<SiteFeeDrafts>({})
   const draftRevision = useRef<number | undefined>(undefined)
   const rememberRevision = () => {
     draftRevision.current ??= saved?.revision
@@ -235,6 +250,8 @@ export function SiteReferralPanel(props: {
     setEnabled(next.enabled === true)
     setMethods(canonicalWithdrawMethods(next.withdraw_methods))
     setNetworks(canonicalWithdrawNetworks(next.withdraw_usdt_networks))
+    setFeeConflicts([])
+    feeBaselines.current = {}
     resetOnNextSaved.current = false
     draftRevision.current = undefined
     previousSaved.current = next
@@ -298,16 +315,24 @@ export function SiteReferralPanel(props: {
 
   useDraftNavigation(isDirty)
 
+  const verifySettingsChange = (description: string) =>
+    verification.requestVerification({
+      scope: 'site.owner.manage',
+      context: { action: 'referral.config', target: props.siteId ?? 0 },
+      title: t('Confirm it is you'),
+      description,
+    })
+
   const save = useMutation({
-    mutationFn: async (payload: SiteMarketingUpdate) => {
-      const proof = await verification.requestVerification({
-        scope: 'site.owner.manage',
-        context: { action: 'referral.config', target: props.siteId ?? 0 },
-        title: t('Confirm it is you'),
-        description: t(
-          'Updating subsite referral settings requires a fresh verification.'
-        ),
-      })
+    mutationFn: async ({
+      payload,
+    }: {
+      payload: SiteMarketingUpdate
+      feeBaselines: SiteFeeDrafts
+    }) => {
+      const proof = await verifySettingsChange(
+        t('Updating subsite referral settings requires a fresh verification.')
+      )
       if (!proof?.proof_token) return false
       await saveOwnerSiteReferral(payload, proof.proof_token)
       return true
@@ -333,19 +358,55 @@ export function SiteReferralPanel(props: {
         .catch(() => {})
       toast.success(t('Saved successfully'))
     },
-    onError: async (error) => {
+    onError: async (error, submission) => {
       handleServerError(error)
       if (getServerErrorStatus(error) === 409) {
         const latest = await query.refetch()
-        if (latest.isSuccess) resetDraft(latest.data)
+        if (!latest.isSuccess) return
+        setFeeConflicts(
+          USDT_NETWORKS.filter((network) => {
+            const original = submission.feeBaselines[network]
+            const submitted = submission.payload.usdt_network_fees?.[network]
+            const committed = latest.data.usdt_network_fees?.[network] ?? ''
+            return (
+              original !== undefined &&
+              submitted !== undefined &&
+              !equalNetworkFee(original, committed) &&
+              !equalNetworkFee(submitted, committed)
+            )
+          })
+        )
+        draftRevision.current = latest.data.revision
       }
     },
   })
 
-  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
+  const resume = useMutation({
+    mutationFn: async () => {
+      const proof = await verifySettingsChange(
+        t('Resuming new referral commissions requires a fresh verification.')
+      )
+      if (!proof?.proof_token) return false
+      await resumeOwnerSiteReferral(proof.proof_token)
+      return true
+    },
+    onSuccess: async (submitted) => {
+      if (!submitted) return
+      await client.invalidateQueries({ queryKey: siteOwnerKeys.all })
+      toast.success(t('New referral commissions resumed'))
+    },
+    onError: (error) => {
+      handleServerError(error)
+      void query.refetch()
+    },
+  })
+
+  if (query.isError && !saved) {
+    return <ErrorState onRetry={() => void query.refetch()} />
+  }
   if (!saved || !draft) return <LoadingState />
 
-  const disabled = Boolean(props.closing) || save.isPending
+  const disabled = Boolean(props.closing) || save.isPending || resume.isPending
   const set = (key: keyof SiteSettingsDraft, value: string) => {
     rememberRevision()
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
@@ -355,8 +416,23 @@ export function SiteReferralPanel(props: {
   const rateMissing = rateTrimmed === ''
   const rateCleared = Boolean(saved.rate_configured) && rateMissing
   const rateInvalid = !rateMissing && !validSiteReferralRatePercent(rateTrimmed)
-  const capMissing = draft.pending_coverage_cap.trim() === ''
-  const missingEnablePrerequisites = rateMissing || capMissing
+  const hasFunding = isPositiveDecimalUsd(saved.available_funding_usd ?? '')
+  const settlementHeld = saved.funding_pause_reason === 'settlement_hold'
+  const fundingPaused =
+    saved.enabled === true && saved.funding_status === 'paused'
+  const cannotEnable =
+    rateMissing || rateInvalid || !hasFunding || settlementHeld
+  const fundingBadge: { label: string; variant: StatusVariant } = {
+    label: t('Disabled'),
+    variant: 'neutral',
+  }
+  if (fundingPaused) {
+    fundingBadge.label = t('Paused')
+    fundingBadge.variant = 'warning'
+  } else if (saved.enabled) {
+    fundingBadge.label = t('Enabled')
+    fundingBadge.variant = 'success'
+  }
 
   const usdtEnabled = methods.includes('usdt')
   const alipayEnabled = methods.includes('alipay')
@@ -375,14 +451,32 @@ export function SiteReferralPanel(props: {
     minMissingError = t('Must be greater than 0')
   }
 
-  const fees = Object.fromEntries(
-    USDT_NETWORKS.map((network) => [network, draft[network]])
+  const committedFees = toDraft(saved)
+  const conflicts = feeConflicts.filter(
+    (network) => !equalNetworkFee(draft[network], committedFees[network])
   )
-  const invalidFee = Object.values(fees).some(
-    (value) =>
+  const fees = Object.fromEntries(
+    USDT_NETWORKS.map((network) => [
+      network,
+      conflicts.includes(network) ? committedFees[network] : draft[network],
+    ])
+  )
+  const resolveFeeConflict = (network: UsdtNetwork, useDraft: boolean) => {
+    if (useDraft) {
+      feeBaselines.current[network] = committedFees[network]
+    } else {
+      delete feeBaselines.current[network]
+      set(network, committedFees[network])
+    }
+    setFeeConflicts((current) => current.filter((item) => item !== network))
+  }
+  const invalidFee = USDT_NETWORKS.some((network) => {
+    const value = draft[network]
+    return (
       value.trim() !== '' &&
       !/^([0-9]{1,12}(\.[0-9]{0,8})?|\.[0-9]{1,8})$/.test(value.trim())
-  )
+    )
+  })
   const cnyVal = Number(draft.cny_rate)
   const cnyMissingError =
     alipayEnabled &&
@@ -423,10 +517,20 @@ export function SiteReferralPanel(props: {
     ? Number(draft.observation_days.trim())
     : Math.max(saved.observation_days ?? DEFAULT_SITE_OBSERVATION_DAYS, 0)
   let enableDescription = ''
-  if (missingEnablePrerequisites) {
+  if (settlementHeld) {
     enableDescription = t(
-      'Set the default commission rate and pending coverage cap before enabling.'
+      'Resolve the site settlement hold before starting new referral commissions.'
     )
+  } else if (!hasFunding) {
+    enableDescription = t(
+      'New referral commissions need available earnings or authorized margin.'
+    )
+  } else if (fundingPaused) {
+    enableDescription = t(
+      'Funding is available. Resume to start earning new commissions again.'
+    )
+  } else if (rateMissing) {
+    enableDescription = t('Set the default commission rate before enabling.')
   } else if (observationDaysNum > 0) {
     enableDescription = t(
       'Settled hourly on the hour, frozen for {{days}} days before auto-releasing to withdrawable balance.',
@@ -445,8 +549,11 @@ export function SiteReferralPanel(props: {
     minMissingError ||
     invalidFee ||
     cnyMissingError ||
-    hasRuleError
+    hasRuleError ||
+    (enabled && !saved.enabled && cannotEnable)
   )
+  const canSave =
+    !disabled && !hasValidationError && conflicts.length === 0 && isDirty
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
     rememberRevision()
@@ -495,7 +602,7 @@ export function SiteReferralPanel(props: {
         className='flex max-w-3xl flex-col gap-6'
         onSubmit={(event) => {
           event.preventDefault()
-          if (disabled || hasValidationError || !isDirty) return
+          if (!canSave) return
           const payload = buildSiteReferralUpdate(
             saved,
             draft,
@@ -505,8 +612,11 @@ export function SiteReferralPanel(props: {
           )
           if (Object.keys(payload).length === 0) return
           save.mutate({
-            ...payload,
-            expected_revision: draftRevision.current ?? saved.revision,
+            payload: {
+              ...payload,
+              expected_revision: draftRevision.current ?? saved.revision,
+            },
+            feeBaselines: { ...feeBaselines.current },
           })
         }}
       >
@@ -516,26 +626,80 @@ export function SiteReferralPanel(props: {
               <Label htmlFor='site-referral-enabled'>
                 {t('Referral program')}
               </Label>
-              <span className='text-muted-foreground text-xs'>
+              <span
+                id='site-referral-enabled-description'
+                className='text-muted-foreground text-sm'
+              >
                 {enableDescription}
               </span>
             </div>
             <Switch
               id='site-referral-enabled'
+              aria-describedby='site-referral-enabled-description'
               checked={enabled}
-              disabled={disabled || (missingEnablePrerequisites && !enabled)}
+              disabled={
+                disabled || (!enabled && !saved.enabled && cannotEnable)
+              }
               onCheckedChange={setEnabled}
             />
           </div>
-          {enabled && (
-            <Alert>
-              <Info aria-hidden='true' />
-              <AlertDescription>
-                {t(
-                  'If your site multiplier is 1.0x (no spread), invite commissions will draw from your available earnings or Root-authorized margin cycle.'
-                )}
-              </AlertDescription>
-            </Alert>
+          {saved.funding_status !== undefined && (
+            <div className='bg-muted flex flex-col gap-3 rounded-xl p-4'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <h3 className='text-sm font-semibold'>
+                  {t('Referral funding')}
+                </h3>
+                <StatusBadge copyable={false} {...fundingBadge} />
+              </div>
+              <dl className='grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4'>
+                <div>
+                  <dt className='text-muted-foreground text-sm'>
+                    {t('Available for commissions')}
+                  </dt>
+                  <dd className='font-semibold break-all tabular-nums'>
+                    {formatFundingAmount(saved.available_funding_usd)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className='text-muted-foreground text-sm'>
+                    {t('Available earnings')}
+                  </dt>
+                  <dd className='break-all tabular-nums'>
+                    {formatFundingAmount(saved.available_earnings_usd)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className='text-muted-foreground text-sm'>
+                    {t('Available authorized margin')}
+                  </dt>
+                  <dd className='break-all tabular-nums'>
+                    {formatFundingAmount(saved.available_margin_usd)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className='text-muted-foreground text-sm'>
+                    {t('Reserved for commissions')}
+                  </dt>
+                  <dd className='break-all tabular-nums'>
+                    {formatFundingAmount(saved.reserved_funding_usd)}
+                  </dd>
+                </div>
+              </dl>
+              {fundingPaused && (
+                <div>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    disabled={
+                      disabled || !enabled || !hasFunding || settlementHeld
+                    }
+                    onClick={() => resume.mutate()}
+                  >
+                    {t('Resume new commissions')}
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -543,7 +707,7 @@ export function SiteReferralPanel(props: {
           <legend className='text-[15px] leading-snug font-semibold tracking-tight'>
             {t('Money (no built-in values)')}
           </legend>
-          <div className='grid gap-4 sm:grid-cols-3'>
+          <div className='grid gap-4 sm:grid-cols-2'>
             <div className='space-y-2'>
               <Label htmlFor='site-policy-rate'>
                 {t('Default commission rate (%)')}
@@ -579,27 +743,6 @@ export function SiteReferralPanel(props: {
                 <p className='text-muted-foreground text-xs'>
                   {t('Up to 30% for subsite invitations.')}
                 </p>
-              )}
-            </div>
-
-            <div className='space-y-2'>
-              <Label htmlFor='site-policy-pending_coverage_cap'>
-                {t('Pending coverage cap (USD)')}
-              </Label>
-              <Input
-                id='site-policy-pending_coverage_cap'
-                disabled={disabled}
-                type='number'
-                min={0}
-                step='0.01'
-                value={draft.pending_coverage_cap}
-                placeholder={t('Not set')}
-                onChange={(event) =>
-                  set('pending_coverage_cap', event.target.value)
-                }
-              />
-              {capMissing && (
-                <p className='text-warning text-xs'>{t('Not set')}</p>
               )}
             </div>
 
@@ -656,8 +799,21 @@ export function SiteReferralPanel(props: {
               setNetworks(next)
             }}
             onFeesChange={(next) => {
-              rememberRevision()
-              setDraft((current) => current && { ...current, ...next })
+              for (const network of USDT_NETWORKS) {
+                if (next[network] === fees[network]) continue
+                if (equalNetworkFee(next[network], committedFees[network])) {
+                  delete feeBaselines.current[network]
+                } else if (
+                  conflicts.includes(network) ||
+                  equalNetworkFee(draft[network], committedFees[network])
+                ) {
+                  feeBaselines.current[network] = committedFees[network]
+                }
+                set(network, next[network])
+                setFeeConflicts((current) =>
+                  current.filter((item) => item !== network)
+                )
+              }
             }}
             onCnyRateChange={(value) => set('cny_rate', value)}
           />
@@ -666,6 +822,40 @@ export function SiteReferralPanel(props: {
               {t('Invalid parameters')}
             </p>
           )}
+          {conflicts.map((network) => (
+            <div key={network} className='space-y-2'>
+              <p role='alert' className='text-sm'>
+                {t(
+                  'The saved {{network}} fee changed to {{saved}} USDT. Your draft is {{draft}} USDT.',
+                  {
+                    network: usdtNetworkLabel(network),
+                    saved: committedFees[network] || '0',
+                    draft: draft[network] || '0',
+                  }
+                )}
+              </p>
+              <div className='flex gap-2'>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={disabled}
+                  onClick={() => resolveFeeConflict(network, true)}
+                >
+                  {t('Use my fee')}
+                </Button>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='ghost'
+                  disabled={disabled}
+                  onClick={() => resolveFeeConflict(network, false)}
+                >
+                  {t('Keep saved fee')}
+                </Button>
+              </div>
+            </div>
+          ))}
         </div>
 
         <div className='border-border border-t pt-5'>
@@ -688,11 +878,7 @@ export function SiteReferralPanel(props: {
         </div>
 
         <div>
-          <Button
-            variant='brand'
-            type='submit'
-            disabled={disabled || hasValidationError || !isDirty}
-          >
+          <Button variant='brand' type='submit' disabled={!canSave}>
             {t('Save Changes')}
           </Button>
         </div>

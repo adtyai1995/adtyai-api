@@ -20,9 +20,12 @@ import { useTranslation } from 'react-i18next'
 
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { StatusBadge } from '@/components/status-badge'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { toIntlLocale } from '@/i18n/languages'
+import { getCurrencyDisplay } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
+
+import { formatUserQuota } from '../lib/quota'
 
 type UserQuotaCellProps = {
   remaining: number
@@ -30,18 +33,15 @@ type UserQuotaCellProps = {
 }
 
 export function UserQuotaCell(props: UserQuotaCellProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   useSystemConfigStore((state) => state.config.currency)
 
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.symbol
   const hasQuota = props.remaining !== 0 || props.used !== 0
-  const formattedRemaining = formatQuotaWithCurrency(props.remaining, {
-    showSymbol: false,
-  })
-  const formattedUsed = formatQuotaWithCurrency(props.used, {
-    showSymbol: false,
-  })
+  const formattedRemaining = formatUserQuota(props.remaining, locale, false)
+  const formattedUsed = formatUserQuota(props.used, locale, false)
 
   return (
     <QuotaDetailsPopover

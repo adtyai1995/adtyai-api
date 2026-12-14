@@ -666,3 +666,117 @@ func TestPrepareTopUpGiftOnCreditExactExpireBoundary(t *testing.T) {
 		assert.Equal(t, int64(1_000_000), granted, "PaidAt < ExpireAt must preserve on-time bonus")
 	})
 }
+
+func TestPG18GiftGuaranteeCheckUsesFulfilledPromise(t *testing.T) {
+	db := openIsolatedServicePG18DB(t)
+	order := model.PaymentOrder{TradeNo: "gift-small-shrunk", SiteId: 1, UserId: 1, FaceUSD: decimal.RequireFromString("0.0001"), BonusUSD: decimal.RequireFromString("0.000009"), CreditQuota: 54, Status: common.TopUpStatusSuccess, GiftFulfillmentStatus: model.AdtyGiftFulfillmentFulfilled}
+	require.NoError(t, db.Create(&order).Error)
+	require.NoError(t, db.Create(&model.AdtyGiftFulfillment{TradeNo: order.TradeNo, SiteId: 1, UserId: 1, Status: model.AdtyGiftFulfillmentFulfilled, BonusUSD: decimal.RequireFromString("0.00000810"), BonusQuota: 4}).Error)
+	required, err := currentRequiredGiftGuaranteeUSD(db, &order, order.Status, giftBatchRemainingInfo{Original: 4, Remaining: 4}, true)
+	require.NoError(t, err)
+	assert.Equal(t, "0.0000081", required.String(), "an exact, fully funded fulfillment must not create a false guarantee shortfall")
+}
+
+func TestPG18GiftRefundOnlyReleasesItsOriginalCycleUse(t *testing.T) {
+	for _, tc := range []struct {
+		name, source    string
+		legacy, partial bool
+	}{
+		{name: "old cycle", source: "old-cycle-task"},
+		{name: "current cycle", source: "new-cycle-task"},
+		{name: "old cycle partial refunds", source: "old-cycle-task", partial: true},
+		{name: "current cycle partial refunds", source: "new-cycle-task", partial: true},
+		{name: "unattributed historical spend", source: "old-cycle-task", legacy: true},
+		{name: "unattributed current spend stays conservative", source: "new-cycle-task", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openIsolatedServicePG18DB(t)
+			var version int
+			require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+			require.GreaterOrEqual(t, version, 180000)
+			require.Less(t, version, 190000)
+			t.Logf("PostgreSQL server_version_num=%d", version)
+			oldSpend, oldRefund := model.AdtyAfterBonusSpentTx, model.AdtyAfterBonusRefundedTx
+			model.AdtyAfterBonusSpentTx, model.AdtyAfterBonusRefundedTx = applySiteGiftSpendOnBonusTx, reverseSiteGiftSpendOnBonusTx
+			t.Cleanup(func() { model.AdtyAfterBonusSpentTx, model.AdtyAfterBonusRefundedTx = oldSpend, oldRefund })
+			owner, site := createR37SiteWithOwner(t, db, "gift_cycle_source")
+			require.NoError(t, db.Model(&owner).Update("role", common.RoleCommonUser).Error)
+			user := model.User{Username: "gift_cycle_customer", SiteId: site.Id, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 5_000_000}
+			require.NoError(t, db.Create(&user).Error)
+			require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletEarnings).Update("balance", 0).Error)
+			require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).Updates(map[string]any{
+				"balance": 100, "required_balance": 100, "cycle_tier_usd": 100, "cycle_number": 1,
+			}).Error)
+			order := model.PaymentOrder{TradeNo: "gift-cycle-order", UserId: user.Id, SiteId: site.Id, SiteOwnerUserId: owner.Id, Business: model.AdtyBusinessWalletTopup, Status: common.TopUpStatusSuccess, FaceUSD: decimal.NewFromInt(100), BonusUSD: decimal.NewFromInt(10), CreditQuota: 55_000_000}
+			require.NoError(t, db.Create(&order).Error)
+			require.NoError(t, db.Create(&model.AdtyFundBatch{UserId: user.Id, SiteId: &site.Id, Kind: model.AdtyFundBatchKindBonus, GiftCategory: model.AdtyGiftCategoryPermanent, Source: order.TradeNo, Original: 5_000_000, Remaining: 5_000_000, Status: model.AdtyFundBatchStatusActive}).Error)
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				_, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, decimal.Zero, AdtySiteWalletChange{Type: "gift_reserve", RefType: "topup", RefID: order.TradeNo, IdempotencyKey: "gift-cycle-reserve", HoldDelta: decimal.NewFromInt(10)})
+				return err
+			}))
+			settle := func(operation string, balanceBefore int64) {
+				t.Helper()
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					if err := model.AllocateAdtyFundAllocationsTx(tx, user.Id, operation, 2_500_000, balanceBefore); err != nil {
+						return err
+					}
+					_, err := model.SettleAdtyFundAllocationsTx(tx, user.Id, operation, 2_500_000, balanceBefore)
+					return err
+				}))
+			}
+			settle("old-cycle-task", 5_000_000)
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				_, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletMargin, decimal.NewFromInt(10), AdtySiteWalletChange{Type: "margin_topup", RefType: "test", RefID: "cycle-two", IdempotencyKey: "gift-cycle-topup", OpenMarginCycle: true, OperatorID: owner.Id})
+				return err
+			}))
+			settle("new-cycle-task", 2_500_000)
+			if tc.legacy {
+				// Recreate the pre-upgrade schema without inventing attribution for
+				// historical immutable rows; migration must restore empty defaults.
+				require.NoError(t, db.Migrator().DropColumn(&model.AdtySiteWalletLedger{}, "GiftOperationID"))
+				require.NoError(t, db.Migrator().DropColumn(&model.AdtySiteWalletLedger{}, "GiftQuotaDelta"))
+			}
+			var ledgerCount int64
+			require.NoError(t, db.Model(&model.AdtySiteWalletLedger{}).Count(&ledgerCount).Error)
+			require.NoError(t, db.AutoMigrate(&model.AdtySiteWalletLedger{}))
+			require.NoError(t, db.AutoMigrate(&model.AdtySiteWalletLedger{}))
+			var migratedCount int64
+			require.NoError(t, db.Model(&model.AdtySiteWalletLedger{}).Count(&migratedCount).Error)
+			assert.Equal(t, ledgerCount, migratedCount, "repeated migration preserves immutable ledger rows")
+			var before model.AdtySiteWallet
+			require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&before).Error)
+			require.EqualValues(t, 2, before.CycleNumber)
+			require.Equal(t, "5", before.CycleUsedUSD.String())
+			if tc.partial {
+				require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+					return model.ReverseSettledAdtyFundAllocationsTx(tx, user.Id, tc.source, "refund-first-half", 1_250_000)
+				}))
+				var middle model.AdtySiteWallet
+				require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&middle).Error)
+				assert.Equal(t, "2.5", middle.FrozenUSD.String())
+				wantUsed := "5"
+				if tc.source == "new-cycle-task" {
+					wantUsed = "2.5"
+				}
+				assert.Equal(t, wantUsed, middle.CycleUsedUSD.String())
+			}
+			lastQuota := int64(2_500_000)
+			if tc.partial {
+				lastQuota /= 2
+			}
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				return model.ReverseSettledAdtyFundAllocationsTx(tx, user.Id, tc.source, "refund-task", lastQuota)
+			}))
+			var after model.AdtySiteWallet
+			require.NoError(t, db.Where("site_id = ? AND kind = ?", site.Id, model.AdtySiteWalletMargin).First(&after).Error)
+			assert.Equal(t, "5", after.FrozenUSD.String(), "the refunded source's guarantee must be restored")
+			wantUsed, wantRoom := "5", "80"
+			if tc.source == "new-cycle-task" && !tc.legacy {
+				wantUsed, wantRoom = "0", "85"
+			}
+			assert.Equal(t, wantUsed, after.CycleUsedUSD.String(), "refund may only reverse cycle use recorded for that original task")
+			room := AdtyMarginNewDraw(AdtyMarginDrawInput{TierUSD: after.CycleTierUSD, Balance: after.Balance, Used: after.CycleUsedUSD, Frozen: after.FrozenUSD})
+			assert.Equal(t, wantRoom, room.String(), "an old-cycle refund must not enlarge this cycle's new funding allowance")
+		})
+	}
+}

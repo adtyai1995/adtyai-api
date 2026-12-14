@@ -30,14 +30,14 @@ func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	jinaResp.Usage.PromptTokens = max(jinaResp.Usage.PromptTokens, 0)
 	jinaResp.Usage.CompletionTokens = max(jinaResp.Usage.CompletionTokens, 0)
 	jinaResp.Usage.TotalTokens = max(jinaResp.Usage.TotalTokens, 0)
-	if jinaResp.Usage.TotalTokens <= 0 && jinaResp.Usage.PromptTokens <= 0 {
+	if jinaResp.Usage.TotalTokens <= 0 && jinaResp.Usage.PromptTokens <= 0 && jinaResp.Usage.CompletionTokens <= 0 {
 		est := info.GetEstimatePromptTokens()
 		jinaResp.Usage.PromptTokens = est
 		jinaResp.Usage.TotalTokens = est
-	} else if jinaResp.Usage.TotalTokens > 0 {
+	} else if jinaResp.Usage.PromptTokens <= 0 && jinaResp.Usage.CompletionTokens <= 0 {
 		jinaResp.Usage.PromptTokens = jinaResp.Usage.TotalTokens
-	} else {
-		jinaResp.Usage.TotalTokens = jinaResp.Usage.PromptTokens
+	} else if jinaResp.Usage.TotalTokens <= 0 {
+		jinaResp.Usage.TotalTokens = jinaResp.Usage.PromptTokens + jinaResp.Usage.CompletionTokens
 	}
 
 	c.Writer.Header().Set("Content-Type", "application/json")

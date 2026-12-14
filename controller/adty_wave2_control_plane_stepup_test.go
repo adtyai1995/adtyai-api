@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,6 +179,116 @@ func assertSecurityCode(t *testing.T, rec *httptest.ResponseRecorder, expectedCo
 	assert.Equal(t, expectedCode, resp.Code)
 }
 
+func setupModelPricingDeleteTest(t *testing.T) (*gorm.DB, epayAdminRootAuth) {
+	t.Helper()
+	db, auth := setupWave2ControlPlaneTestDB(t)
+	if os.Getenv("ADTY_TEST_PG18_DSN") != "" {
+		previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+		db = setupTopUpAdminTestDB(t, true)
+		// Initialize model's dialect columns through the ordinary non-migrating
+		// shared-log startup path; setting only the database type is insufficient.
+		t.Setenv("LOG_SQL_DSN", "")
+		initColumns := func() {
+			previousMaster := common.IsMasterNode
+			common.IsMasterNode = false
+			defer func() { common.IsMasterNode = previousMaster }()
+			require.NoError(t, model.InitLogDB())
+		}
+		initColumns()
+		t.Cleanup(func() { common.SetDatabaseTypes(previousMain, previousLog); initColumns() })
+		require.NoError(t, db.AutoMigrate(&model.Option{}, &model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.TaskPlugin{}))
+		auth = seedEpayAdminRootAuth(t, db)
+	}
+	return db, auth
+}
+
+func TestModelPricingDeletionRequiresBrowserProof(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		for _, pat := range []bool{false, true} {
+			t.Run(fmt.Sprintf("bulk=%v/pat=%v", bulk, pat), func(t *testing.T) {
+				db, auth := setupModelPricingDeleteTest(t)
+				item := model.Model{ModelName: "synthetic-proof-delete", Status: 1}
+				require.NoError(t, db.Create(&item).Error)
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				if bulk {
+					body, err := common.Marshal(map[string]any{"model_ids": []int{item.Id}, "remove_pricing": true})
+					require.NoError(t, err)
+					c.Request = httptest.NewRequest(http.MethodPost, "/api/models/delete", strings.NewReader(string(body)))
+				} else {
+					c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(item.Id)}}
+					c.Request = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/models/%d?remove_pricing=true", item.Id), nil)
+				}
+				auth.apply(c, "")
+				c.Set("use_access_token", pat)
+				if bulk {
+					BatchDeleteModelMeta(c)
+				} else {
+					DeleteModelMeta(c)
+				}
+				code := "SECURITY_PROOF_REQUIRED"
+				if pat {
+					code = "AUTH_SESSION_REQUIRED"
+				}
+				assertSecurityCode(t, rec, code)
+				var count int64
+				require.NoError(t, db.Model(&model.Model{}).Where("id = ?", item.Id).Count(&count).Error)
+				assert.EqualValues(t, 1, count, "missing browser proof must leave model metadata and pricing intact")
+			})
+		}
+	}
+}
+
+func TestModelPricingDeletionBindsSelectionAndChannelRemoval(t *testing.T) {
+	db, auth := setupModelPricingDeleteTest(t)
+	items := []model.Model{{ModelName: "synthetic-delete-first", Status: 1}, {ModelName: "synthetic-delete-second", Status: 1}, {ModelName: "synthetic-delete-survivor", Status: 1}}
+	require.NoError(t, db.Create(&items).Error)
+	proof := auth.issueProof(t, service.AdtyModelPricingDeleteOperation([]int{items[1].Id, items[0].Id, items[0].Id}, false))
+	request := func(ids []int, channels bool) *httptest.ResponseRecorder {
+		body, err := common.Marshal(map[string]any{"model_ids": ids, "remove_from_channels": channels, "remove_pricing": true})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/models/delete", strings.NewReader(string(body)))
+		auth.apply(c, proof)
+		BatchDeleteModelMeta(c)
+		return rec
+	}
+	assertSecurityCode(t, request([]int{items[0].Id, items[2].Id}, false), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	assertSecurityCode(t, request([]int{items[0].Id, items[1].Id}, true), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	valid := request([]int{items[0].Id, items[1].Id}, false)
+	assert.Equal(t, http.StatusOK, valid.Code, valid.Body.String())
+	var response struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(valid.Body.Bytes(), &response))
+	assert.True(t, response.Success, valid.Body.String())
+	assertSecurityCode(t, request([]int{items[0].Id, items[1].Id}, false), "SECURITY_PROOF_CONSUMED")
+	var survivors []model.Model
+	require.NoError(t, db.Find(&survivors).Error)
+	require.Len(t, survivors, 1)
+	assert.Equal(t, items[2].Id, survivors[0].Id)
+	// A metadata-only PAT action still follows its existing permission path.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(items[2].Id)}}
+	c.Request = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/models/%d", items[2].Id), nil)
+	auth.apply(c, "")
+	c.Set("use_access_token", true)
+	DeleteModelMeta(c)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	for _, invalid := range []string{
+		`{"action":"model_pricing_delete","model_ids":[],"remove_from_channels":false}`,
+		`{"action":"model_pricing_delete","model_ids":[-1],"remove_from_channels":false}`,
+		`{"action":"model_pricing_delete","model_ids":[1]}`,
+		`{"action":"model_pricing","model_ids":[1],"remove_from_channels":false}`,
+	} {
+		_, err := service.BindVerificationOperation(service.VerificationOperation{Scope: service.VerificationScopeAdtyAdminPricingPolicy, Context: []byte(invalid)})
+		assert.Error(t, err, invalid)
+	}
+}
+
 func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 	db, rootAuth := setupWave2ControlPlaneTestDB(t)
 
@@ -307,6 +420,103 @@ func TestWave2ControlPlaneStepUp_TaskPluginWrite(t *testing.T) {
 		active, err := model.GetTaskPluginVersion("wave2plug", "")
 		require.NoError(t, err)
 		assert.Equal(t, "1.0.0", active.Version)
+	}
+}
+
+func TestPG18TaskPluginReportsCommittedWhenRuntimeSyncFails(t *testing.T) {
+	const key, originalVersion, nextVersion = "sync-failure-test", "1.0.0", "2.0.0"
+	const path = "/api/plugin/task"
+	source := wave2MinimalTaskPluginJS(key, nextVersion)
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	for _, tc := range []struct {
+		name, method, path string
+		operation          service.VerificationOperation
+		body               any
+		handler            gin.HandlerFunc
+	}{
+		{
+			name: "upload", method: http.MethodPost, path: path,
+			operation: service.TaskPluginUploadOperation("create", hash),
+			body:      map[string]string{"source": source},
+			handler:   UploadTaskPlugin,
+		},
+		{
+			name: "activate", method: http.MethodPost, path: path + "/" + key + "/activate",
+			operation: service.TaskPluginVersionOperation("activate", key, nextVersion),
+			body:      map[string]string{"version": nextVersion},
+			handler:   ActivateTaskPlugin,
+		},
+		{
+			name: "delete", method: http.MethodDelete, path: path + "/" + key + "/versions/" + originalVersion,
+			operation: service.TaskPluginVersionOperation("delete_version", key, originalVersion),
+			handler:   DeleteTaskPluginVersion,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, rootAuth, registry := setupPG18TaskPluginLifecycle(t)
+			if tc.name != "upload" {
+				for _, version := range []string{originalVersion, nextVersion} {
+					material := wave2MinimalTaskPluginJS(key, version)
+					require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{
+						Key: key, Version: version, APIVersion: 1, Enabled: true,
+						Source: model.LongText(material), SourceHash: fmt.Sprintf("%x", sha256.Sum256([]byte(material))),
+					}))
+				}
+				require.NoError(t, syncTaskPluginsOnceContext(context.Background()))
+				live, ok := registry.Get(key)
+				require.True(t, ok)
+				require.Equal(t, originalVersion, live.Meta.Version)
+			}
+			before := registry.Generation()
+			snapshotReads := 0
+			const callback = "test:task_plugin_snapshot_unavailable"
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Schema != nil && tx.Statement.Schema.Table == "task_plugins" &&
+					slices.Contains(tx.Statement.Omits, "source") && slices.Contains(tx.Statement.Omits, "icon") {
+					snapshotReads++
+					_ = tx.AddError(errors.New("plugin runtime snapshot read unavailable"))
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+
+			var requestBody []byte
+			if tc.body != nil {
+				var err error
+				requestBody, err = common.Marshal(tc.body)
+				require.NoError(t, err)
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(tc.method, tc.path, strings.NewReader(string(requestBody)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Params = gin.Params{{Key: "key", Value: key}, {Key: "version", Value: originalVersion}}
+			rootAuth.apply(c, rootAuth.issueProof(t, tc.operation))
+			tc.handler(c)
+
+			require.Positive(t, snapshotReads, "the runtime sync query must have failed")
+			assert.Same(t, before, registry.Generation(), "the running generation cannot reflect an unread snapshot")
+			active, err := model.GetTaskPluginVersion(key, "")
+			require.NoError(t, err)
+			assert.Equal(t, nextVersion, active.Version, "the database change was committed")
+			assert.Equal(t, hash, active.SourceHash)
+			if tc.name == "delete" {
+				_, err = model.GetTaskPluginVersion(key, originalVersion)
+				assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			}
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var result struct {
+				Success            bool     `json:"success"`
+				Committed          bool     `json:"committed"`
+				RecoveryRequired   bool     `json:"recovery_required"`
+				PostCommitWarnings []string `json:"post_commit_warnings"`
+			}
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+			assert.True(t, result.Success, rec.Body.String())
+			assert.True(t, result.Committed, rec.Body.String())
+			assert.True(t, result.RecoveryRequired, rec.Body.String())
+			assert.NotEmpty(t, result.PostCommitWarnings, rec.Body.String())
+		})
 	}
 }
 

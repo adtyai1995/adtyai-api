@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -333,14 +334,18 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 	if cfg.Concurrency < 1 || cfg.DailyQuota < 1 {
 		return "", ErrAdtyTranslationInvalid
 	}
-	if common.RedisEnabled && common.RDB != nil {
-		release, err := acquireAdtyTranslationSlot(common.RDB, cfg.Concurrency, adtyTranslationTimeout(cfg.TimeoutSec)+30*time.Second)
-		if err == nil {
-			if release == nil {
-				return "", ErrAdtyTranslationInvalid
-			}
-			defer release()
+	if common.RedisEnabled {
+		if common.RDB == nil {
+			return "", ErrAdtyTranslationInvalid
 		}
+		release, err := acquireAdtyTranslationSlot(common.RDB, cfg.Concurrency, adtyTranslationTimeout(cfg.TimeoutSec)+30*time.Second)
+		if err != nil {
+			return "", fmt.Errorf("reserve shared translation concurrency: %w", err)
+		}
+		if release == nil {
+			return "", ErrAdtyTranslationInvalid
+		}
+		defer release()
 	}
 	adtyTranslationFlight.Lock()
 	if adtyTranslationInflight >= cfg.Concurrency {
@@ -373,6 +378,9 @@ func callAdtyTranslatorWithOptions(modelName, text string, allowDisabled bool, s
 }
 
 func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error {
+	if common.RedisEnabled && common.RDB == nil {
+		return ErrAdtyTranslationInvalid
+	}
 	now := time.Now()
 	if day == "" {
 		day = model.AdtyTranslationDay(now)
@@ -420,14 +428,15 @@ func reserveAdtyTranslationCallForSite(day string, dailyQuota, siteID int) error
 				_ = common.RDB.Expire(ctx, redisSiteKey, 48*time.Hour).Err()
 			}
 			cancel()
-			if rErr == nil {
-				redisSiteIncremented = true
-				if int(rCount) > siteQuota || used >= siteQuota {
-					decrSiteKey()
-					return ErrAdtyTranslationQuota
-				}
-				used = max(used, int(rCount)-1)
+			if rErr != nil {
+				return fmt.Errorf("reserve shared translation site quota: %w", rErr)
 			}
+			redisSiteIncremented = true
+			if int(rCount) > siteQuota || used >= siteQuota {
+				decrSiteKey()
+				return ErrAdtyTranslationQuota
+			}
+			used = max(used, int(rCount)-1)
 		}
 		if used >= siteQuota {
 			decrSiteKey()
@@ -711,13 +720,12 @@ func adtyTranslationKeepsFactsWithDB(db *gorm.DB, source, english string) bool {
 		return false
 	}
 
-	numSource := adtyStripProtectedSpans(cleanSource, adtyOrderToken)
-	numEnglish := adtyStripProtectedSpans(cleanEnglish, adtyOrderToken)
-
-	if !adtyEqualTokenCounts(adtyExtractNumberPercentTokens(numSource), adtyExtractNumberPercentTokens(numEnglish)) {
+	// Long amounts also match the historical order-number pattern. Keep them
+	// in the numeric/currency checks so a sign or percent cannot disappear.
+	if !adtyEqualTokenCounts(adtyExtractNumberPercentTokens(cleanSource), adtyExtractNumberPercentTokens(cleanEnglish)) {
 		return false
 	}
-	if !adtyEqualTokenCounts(adtyExtractCurrencyTokens(numSource), adtyExtractCurrencyTokens(numEnglish)) {
+	if !adtyEqualTokenCounts(adtyExtractCurrencyTokens(cleanSource), adtyExtractCurrencyTokens(cleanEnglish)) {
 		return false
 	}
 

@@ -286,7 +286,7 @@ func CleanupLogFiles(c *gin.Context) {
 			toDelete = append(toDelete, f)
 		}
 	case "by_days":
-		cutoff := time.Now().AddDate(0, 0, -value)
+		cutoff := time.Now().In(common.BusinessLocation).AddDate(0, 0, -value)
 		for _, f := range files {
 			if f.ModTime.Before(cutoff) {
 				fullPath := filepath.Join(*common.LogDir, f.Name)

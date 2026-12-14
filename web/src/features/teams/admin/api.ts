@@ -16,8 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { t } from 'i18next'
+
 import { api, securityProofConfig, type ApiResponse } from '@/lib/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import type { TeamLedgerRow } from '../workspace/team-types'
 
@@ -46,6 +51,27 @@ export type TeamAdminRow = {
   active_keys: number
 }
 
+export type TeamPricing = {
+  team_id: number
+  site_id: number
+  site_status: string
+  cost_factor: string
+  pricing_groups: Array<{
+    id: string
+    names: Record<string, string>
+    base_ratio: string
+  }>
+  default_pay_ratio: string
+  group_pay_ratios: Record<string, string>
+  version: number
+}
+
+export type TeamPricingPatch = {
+  default_pay_ratio?: string
+  group_pay_ratios: Record<string, string>
+  expected_version: number
+}
+
 type TeamAdminMember = {
   user_id: number
   username: string
@@ -66,6 +92,7 @@ type TeamAdminKey = {
 export type TeamAdminDetail = TeamAdminRow & {
   members: TeamAdminMember[]
   keys: TeamAdminKey[]
+  pricing: TeamPricing
 }
 
 type Page<T> = { items: T[]; total: number }
@@ -78,8 +105,9 @@ function teamsBase(scope: TeamAdminScope) {
 
 export const teamAdminKeys = {
   all: ['adty-team-admin'] as const,
+  lists: (scope: TeamAdminScope) => ['adty-team-admin', scope, 'list'] as const,
   list: (scope: TeamAdminScope, params: Record<string, unknown>) =>
-    ['adty-team-admin', scope, 'list', params] as const,
+    [...teamAdminKeys.lists(scope), params] as const,
   detail: (scope: TeamAdminScope, id: number) =>
     ['adty-team-admin', scope, 'detail', id] as const,
   ledger: (scope: TeamAdminScope, id: number, page: number) =>
@@ -110,14 +138,34 @@ export async function listAdminTeams(
   return requireServerSuccess(res.data).data
 }
 
+// An absent target catalog is a failed read, not a team with zero groups.
+function requireTeamPricing(pricing: TeamPricing, teamId: number): TeamPricing {
+  if (
+    pricing?.team_id !== teamId ||
+    !Array.isArray(pricing.pricing_groups) ||
+    !pricing.group_pay_ratios ||
+    !Number.isSafeInteger(pricing.version)
+  ) {
+    throw createServerError(null, t('Failed to load team pricing'))
+  }
+  return pricing
+}
+
 export async function getAdminTeam(
   scope: TeamAdminScope,
-  id: number
+  id: number,
+  signal?: AbortSignal
 ): Promise<TeamAdminDetail> {
   const res = await api.get<ApiResponse<TeamAdminDetail>>(
-    `${teamsBase(scope)}/${id}`
+    `${teamsBase(scope)}/${id}`,
+    { signal }
   )
-  return requireServerSuccess(res.data).data
+  const team = requireServerSuccess(res.data).data
+  const pricing = requireTeamPricing(team.pricing, id)
+  if (team.id !== id || pricing.site_id !== team.site_id) {
+    throw createServerError(null, t('Failed to load team pricing'))
+  }
+  return team
 }
 
 export async function listAdminTeamLedger(
@@ -132,21 +180,21 @@ export async function listAdminTeamLedger(
   return requireServerSuccess(res.data).data
 }
 
-/** Root sets discount/multiplier for any main-site or subsite team; the owner sets the multiplier for its own site team. */
-export async function saveTeamDiscount(
+/** Saves the default team ratio and optional billing-group overrides atomically. */
+export async function saveTeamPricing(
   scope: TeamAdminScope,
   id: number,
-  discount: string,
+  body: TeamPricingPatch,
   proofToken?: string
-): Promise<void> {
-  const url =
-    scope === 'root'
-      ? `/api/adty/admin/teams/${id}/agreement-price`
-      : `/api/adty/site/teams/${id}/discount`
-  const res = await api.put<ApiResponse<{ updated: boolean }>>(
+): Promise<TeamPricing> {
+  const url = `${teamsBase(scope)}/${id}/pricing`
+  const res = await api.put<ApiResponse<TeamPricing>>(
     url,
-    { discount: discount.trim() },
+    {
+      ...body,
+      default_pay_ratio: body.default_pay_ratio?.trim(),
+    },
     proofToken ? securityProofConfig(proofToken) : undefined
   )
-  requireServerSuccess(res.data)
+  return requireTeamPricing(requireServerSuccess(res.data).data, id)
 }

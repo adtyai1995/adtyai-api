@@ -33,6 +33,7 @@ import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { handleToggleModelStatus, isModelEnabled } from '../lib'
+import { canSaveModelMetadata } from '../lib/model-permissions'
 import type { Model } from '../types'
 import { ModelDeleteDialog } from './dialogs/model-delete-dialog'
 import { useModels } from './models-provider'
@@ -46,7 +47,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const canPrice = useCanEditModelPricing()
   const model = row.original
   const currentUser = useAuthStore((state) => state.auth.user)
-  const canWrite = canAdmin(currentUser, ADTY_PERMISSIONS.MODEL_WRITE)
   const canEdit = canAdmin(
     currentUser,
     model.id > 0 ? ADTY_PERMISSIONS.MODEL_WRITE : ADTY_PERMISSIONS.MODEL_CREATE
@@ -57,6 +57,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
 
   const isEnabled = isModelEnabled(model)
+  const statusUpdate = { ...model, status: isEnabled ? 0 : 1 }
+  const canToggleStatus = canSaveModelMetadata(currentUser, model, statusUpdate)
 
   const handleEdit = () => {
     if (!canEdit) return
@@ -66,7 +68,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   const handleToggleStatus = () => {
     if (
-      !canAdmin(useAuthStore.getState().auth.user, ADTY_PERMISSIONS.MODEL_WRITE)
+      !canSaveModelMetadata(
+        useAuthStore.getState().auth.user,
+        model,
+        statusUpdate
+      )
     ) {
       return
     }
@@ -106,7 +112,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
       {model.id > 0 && (
         <DataTableRowActionMenu ariaLabel={t('Open menu')}>
-          <DropdownMenuItem onClick={handleToggleStatus} disabled={!canWrite}>
+          <DropdownMenuItem
+            onClick={handleToggleStatus}
+            disabled={!canToggleStatus}
+          >
             {toggleLabel}
             <DropdownMenuShortcut>
               {isEnabled ? <EyeOff size={16} /> : <Eye size={16} />}

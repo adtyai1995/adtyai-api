@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { SectionPageLayout } from '@/components/layout'
@@ -35,6 +34,7 @@ import { UsersProvider } from './components/users-provider'
 import { UsersResetPasswordDialog } from './components/users-reset-password-dialog'
 import { UsersTable } from './components/users-table'
 import { ERROR_MESSAGES } from './constants'
+import { notifyUserMutation } from './lib/mutation-feedback'
 
 function UsersContent() {
   const { t } = useTranslation()
@@ -65,7 +65,7 @@ function UsersContent() {
       if (!proof) return
       const result = await resetUserTwoFA(currentRow.id, proof.proof_token)
       if (result.success) {
-        toast.success(t('Two-factor authentication reset'))
+        notifyUserMutation(result, t('Two-factor authentication reset'), t)
         triggerRefresh()
       } else {
         handleServerError(result, t('Failed to reset 2FA'))

@@ -35,6 +35,7 @@ import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { handleBatchEnableModels, handleBatchDisableModels } from '../lib'
+import { canSaveModelMetadata } from '../lib/model-permissions'
 import type { Model } from '../types'
 import type { VendorOperation } from '../vendor-api'
 import { ModelDeleteDialog } from './dialogs/model-delete-dialog'
@@ -72,6 +73,9 @@ export function DataTableBulkActions<TData>({
   )
 
   const selectedModels = selectedRows.map((row) => row.original as Model)
+  const canHideSelected = selectedModels.every((model) =>
+    canSaveModelMetadata(currentUser, model, { ...model, status: 0 })
+  )
 
   const handleClearSelection = () => {
     table.resetRowSelection()
@@ -87,8 +91,11 @@ export function DataTableBulkActions<TData>({
   }
 
   const handleDisableAll = () => {
+    const user = useAuthStore.getState().auth.user
     if (
-      !canAdmin(useAuthStore.getState().auth.user, ADTY_PERMISSIONS.MODEL_WRITE)
+      selectedModels.some(
+        (model) => !canSaveModelMetadata(user, model, { ...model, status: 0 })
+      )
     ) {
       return
     }
@@ -209,7 +216,7 @@ export function DataTableBulkActions<TData>({
               <Button
                 variant='outline'
                 size='icon'
-                disabled={hasMissingMetadata || !canWrite}
+                disabled={hasMissingMetadata || !canHideSelected}
                 onClick={handleDisableAll}
                 className='size-8'
                 aria-label={t('Hide selected models from model square')}

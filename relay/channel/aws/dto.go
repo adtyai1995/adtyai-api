@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -69,7 +70,8 @@ type NovaContent struct {
 }
 
 type NovaRequest struct {
-	SchemaVersion   string               `json:"schemaVersion"`             // 请求版本，例如 "1.0"
+	SchemaVersion   string               `json:"schemaVersion"` // 请求版本，例如 "1.0"
+	System          []NovaContent        `json:"system,omitempty"`
 	Messages        []NovaMessage        `json:"messages"`                  // 对话消息列表
 	InferenceConfig *NovaInferenceConfig `json:"inferenceConfig,omitempty"` // 推理配置，可选
 }
@@ -83,17 +85,27 @@ type NovaInferenceConfig struct {
 }
 
 // 转换OpenAI请求为Nova格式
-func convertToNovaRequest(req *dto.GeneralOpenAIRequest) *NovaRequest {
-	novaMessages := make([]NovaMessage, len(req.Messages))
-	for i, msg := range req.Messages {
-		novaMessages[i] = NovaMessage{
+func convertToNovaRequest(req *dto.GeneralOpenAIRequest) (*NovaRequest, error) {
+	novaMessages := make([]NovaMessage, 0, len(req.Messages))
+	var system []NovaContent
+	for _, msg := range req.Messages {
+		switch msg.Role {
+		case "system":
+			system = append(system, NovaContent{Text: msg.StringContent()})
+			continue
+		case "user", "assistant":
+		default:
+			return nil, fmt.Errorf("Nova does not support message role %q", msg.Role)
+		}
+		novaMessages = append(novaMessages, NovaMessage{
 			Role:    msg.Role,
 			Content: []NovaContent{{Text: msg.StringContent()}},
-		}
+		})
 	}
 
 	novaReq := &NovaRequest{
 		SchemaVersion: "messages-v1",
+		System:        system,
 		Messages:      novaMessages,
 	}
 
@@ -126,7 +138,7 @@ func convertToNovaRequest(req *dto.GeneralOpenAIRequest) *NovaRequest {
 		}
 	}
 
-	return novaReq
+	return novaReq, nil
 }
 
 // parseStopSequences 解析停止序列，支持字符串或字符串数组

@@ -3,7 +3,6 @@ package controller
 import (
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -124,15 +122,27 @@ func sanitizeChannelSettingForRead(setting *string) {
 	if err := common.UnmarshalJsonStr(*setting, &obj); err != nil || obj == nil {
 		return
 	}
-	rawProxy, ok := obj["proxy"].(string)
-	if !ok || strings.TrimSpace(rawProxy) == "" {
+	changed := false
+	for key, value := range obj {
+		// The runtime decoder matches struct tags case-insensitively, so every
+		// spelling of "proxy" must be redacted, not only the lowercase one.
+		if !strings.EqualFold(key, "proxy") {
+			continue
+		}
+		rawProxy, ok := value.(string)
+		if !ok || strings.TrimSpace(rawProxy) == "" {
+			continue
+		}
+		sanitized := sanitizeProxyURLForRead(rawProxy)
+		if sanitized == rawProxy {
+			continue
+		}
+		obj[key] = sanitized
+		changed = true
+	}
+	if !changed {
 		return
 	}
-	sanitized := sanitizeProxyURLForRead(rawProxy)
-	if sanitized == rawProxy {
-		return
-	}
-	obj["proxy"] = sanitized
 	if encoded, err := common.Marshal(obj); err == nil {
 		s := string(encoded)
 		*setting = s
@@ -607,9 +617,18 @@ func restoreRedactedChannelSecrets(channel *PatchChannel, origin *model.Channel,
 			sanitizedOriginProxy := sanitizeProxyURLForRead(originProxy)
 			var obj map[string]any
 			if err := common.UnmarshalJsonStr(*channel.Setting, &obj); err == nil && obj != nil {
-				if incomingProxy, hasProxy := obj["proxy"].(string); hasProxy &&
-					(incomingProxy == sanitizedOriginProxy || incomingProxy == channelSecretPlaceholder) {
-					obj["proxy"] = originProxy
+				restoredAny := false
+				for key, value := range obj {
+					if !strings.EqualFold(key, "proxy") {
+						continue
+					}
+					incomingProxy, hasProxy := value.(string)
+					if hasProxy && (incomingProxy == sanitizedOriginProxy || incomingProxy == channelSecretPlaceholder) {
+						obj[key] = originProxy
+						restoredAny = true
+					}
+				}
+				if restoredAny {
 					if encoded, err := common.Marshal(obj); err == nil {
 						restored := string(encoded)
 						channel.Setting = &restored
@@ -672,16 +691,6 @@ func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
 	return query
 }
 
-func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
-	query := model.DB.Model(&model.Channel{})
-	query = model.ApplyChannelGroupFilter(query, group)
-	query = applyChannelStatusFilter(query, statusFilter)
-	if typeFilter >= 0 {
-		query = query.Where("type = ?", typeFilter)
-	}
-	return query
-}
-
 func GetChannelOps(c *gin.Context) {
 	snapshot := model.CurrentRequestPolicy()
 	automaticDisable, source := snapshot.AutoDisable, "global"
@@ -716,99 +725,105 @@ func GetChannelDefaultBaseURLs(c *gin.Context) {
 }
 
 func GetAllChannels(c *gin.Context) {
+	listChannels(c, "", "")
+}
+
+func SearchChannels(c *gin.Context) {
+	listChannels(c, c.Query("keyword"), c.Query("model"))
+}
+
+func listChannels(c *gin.Context, keyword, modelKeyword string) {
 	pageInfo := common.GetPageQuery(c)
-	channelData := make([]*model.Channel, 0)
 	idSort, _ := strconv.ParseBool(c.Query("id_sort"))
-	sortOptions := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
-	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
-	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
-	statusParam := c.Query("status")
-	// statusFilter: -1 all, 1 enabled, 0 disabled (include auto & manual)
-	statusFilter := parseStatusFilter(statusParam)
-	// type filter
-	typeStr := c.Query("type")
-	typeFilter := -1
-	if typeStr != "" {
-		if t, err := strconv.Atoi(typeStr); err == nil {
-			typeFilter = t
-		}
+	order := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
+	tagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
+	query := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{})
+	query = model.ApplyChannelGroupFilter(query, c.Query("group"))
+	query = applyChannelStatusFilter(query, parseStatusFilter(c.Query("status")))
+	switch source := model.ChannelSource(c.Query("channel_source")); source {
+	case "", "all":
+	case model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay:
+		query = query.Where("channel_source = ?", source)
+	case "missing":
+		query = query.Where("(channel_source IS NULL OR channel_source = '')")
+	default:
+		common.ApiErrorT(c, "Select a valid channel source.")
+		return
 	}
-
-	var total int64
-
-	if enableTagMode {
-		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
-		if err != nil {
-			common.SysError(common.LogText("failed to get paginated tags: %s", err.Error()))
-			common.ApiErrorT(c, "Failed to fetch tags. Please try again later")
-			return
-		}
-		total, err = model.CountChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter))
-		if err != nil {
-			common.SysError(common.LogText("failed to count tags: %s", err.Error()))
-			common.ApiErrorT(c, "Failed to count tags. Please try again later")
-			return
-		}
-		for _, tag := range tags {
-			if tag == nil || *tag == "" {
-				continue
-			}
-			var tagChannels []*model.Channel
-			err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter).Where("tag = ?", *tag)).
-				Omit("key").
-				Find(&tagChannels).Error
-			if err != nil {
-				common.SysError(common.LogText("failed to get channels by tag: %s", err.Error()))
-				common.ApiErrorT(c, "Failed to fetch channels with this tag. Please try again later")
-				return
-			}
-			channelData = append(channelData, tagChannels...)
+	if tagMode {
+		query = query.Where("tag IS NOT NULL AND tag != ''")
+		if keyword != "" || modelKeyword != "" {
+			// Search finds matching tags. Expand each tag within the same
+			// source, group and status scope, even on subsequent pages.
+			matched := model.ApplyChannelSearch(query.Session(&gorm.Session{}), keyword, modelKeyword)
+			query = query.Where("tag IN (?)", matched.Select("tag"))
 		}
 	} else {
-		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
-			common.SysError(common.LogText("failed to count channels: %s", err.Error()))
-			common.ApiErrorT(c, "Failed to count channels. Please try again later")
-			return
-		}
-
-		err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter)).
-			Limit(pageInfo.GetPageSize()).
-			Offset(pageInfo.GetStartIdx()).
-			Omit("key").
-			Find(&channelData).Error
-		if err != nil {
-			common.SysError(common.LogText("failed to get channels: %s", err.Error()))
-			common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
-			return
-		}
+		query = model.ApplyChannelSearch(query, keyword, modelKeyword)
 	}
 
-	for _, datum := range channelData {
-		sanitizeChannelForRead(datum)
-	}
-
-	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
-	var results []struct {
+	// The type menu counts matching channels before narrowing to one type.
+	var counts []struct {
 		Type  int64
 		Count int64
 	}
-	if err := countQuery.Select("type, count(*) as count").Group("type").Find(&results).Error; err != nil {
-		common.SysError(common.LogText("failed to count channel types: %s", err.Error()))
-		common.ApiErrorT(c, "Failed to count channel types. Please try again later")
+	if err := query.Session(&gorm.Session{}).Select("type, count(*) as count").Group("type").Find(&counts).Error; err != nil {
+		writeChannelSafeError(c, "failed to count channel types", err, "Failed to count channel types. Please try again later")
 		return
 	}
-	typeCounts := make(map[int64]int64)
-	for _, r := range results {
-		typeCounts[r.Type] = r.Count
+	typeCounts := make(map[int64]int64, len(counts))
+	var total int64
+	for _, result := range counts {
+		typeCounts[result.Type] = result.Count
+		total += result.Count
+	}
+	if channelType, err := strconv.Atoi(c.Query("type")); err == nil && channelType >= 0 {
+		query = query.Where("type = ?", channelType)
+		total = typeCounts[int64(channelType)]
+	}
+
+	offset, limit := pageInfo.GetStartIdx(), pageInfo.GetPageSize()
+	channels := make([]*model.Channel, 0)
+	if tagMode {
+		var err error
+		total, err = model.CountChannelTags(query.Session(&gorm.Session{}))
+		if err != nil {
+			writeChannelSafeError(c, "failed to count tags", err, "Failed to count tags. Please try again later")
+			return
+		}
+		tags, err := model.GetPaginatedChannelTags(query.Session(&gorm.Session{}), offset, limit, order)
+		if err != nil {
+			writeChannelSafeError(c, "failed to get paginated tags", err, "Failed to fetch tags. Please try again later")
+			return
+		}
+		if len(tags) > 0 {
+			var rows []*model.Channel
+			if err := order.Apply(query.Where("tag IN ?", tags)).Omit("key").Find(&rows).Error; err != nil {
+				writeChannelSafeError(c, "failed to get channels by tag", err, "Failed to fetch channels with this tag. Please try again later")
+				return
+			}
+			byTag := make(map[string][]*model.Channel, len(tags))
+			for _, row := range rows {
+				byTag[*row.Tag] = append(byTag[*row.Tag], row)
+			}
+			for _, tag := range tags {
+				channels = append(channels, byTag[*tag]...)
+			}
+		}
+	} else if err := order.Apply(query).Limit(limit).Offset(offset).Omit("key").Find(&channels).Error; err != nil {
+		writeChannelSafeError(c, "failed to get channels", err, "Failed to fetch channels. Please try again later")
+		return
+	}
+	for _, channel := range channels {
+		sanitizeChannelForRead(channel)
 	}
 	common.ApiSuccess(c, gin.H{
-		"items":       channelData,
+		"items":       channels,
 		"total":       total,
 		"page":        pageInfo.GetPage(),
-		"page_size":   pageInfo.GetPageSize(),
+		"page_size":   limit,
 		"type_counts": typeCounts,
 	})
-	return
 }
 
 func writeChannelSafeError(c *gin.Context, logPrefix string, err error, fallbackKey string) {
@@ -840,144 +855,6 @@ func FixChannelsAbilities(c *gin.Context) {
 			"fails":   fails,
 		},
 	})
-}
-
-func SearchChannels(c *gin.Context) {
-	keyword := c.Query("keyword")
-	group := c.Query("group")
-	modelKeyword := c.Query("model")
-	statusParam := c.Query("status")
-	statusFilter := parseStatusFilter(statusParam)
-	idSort, _ := strconv.ParseBool(c.Query("id_sort"))
-	sortOptions := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
-	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
-	channelData := make([]*model.Channel, 0)
-	if enableTagMode {
-		tags, err := model.SearchTags(keyword, group, modelKeyword, idSort)
-		if err != nil {
-			writeChannelSafeError(c, "failed to search channel tags", err, "Failed to fetch tags. Please try again later")
-			return
-		}
-		for _, tag := range tags {
-			if tag != nil && *tag != "" {
-				var tagChannels []*model.Channel
-				err := sortOptions.Apply(buildChannelListQuery(group, -1, -1).Where("tag = ?", *tag)).
-					Omit("key").
-					Find(&tagChannels).Error
-				if err != nil {
-					writeChannelSafeError(c, "failed to get channels by tag", err, "Failed to fetch channels with this tag. Please try again later")
-					return
-				}
-				channelData = append(channelData, tagChannels...)
-			}
-		}
-	} else {
-		channels, err := model.SearchChannels(keyword, group, modelKeyword, idSort, sortOptions)
-		if err != nil {
-			writeChannelSafeError(c, "failed to search channels", err, "Failed to fetch channels. Please try again later")
-			return
-		}
-		channelData = channels
-	}
-
-	if statusFilter == common.ChannelStatusEnabled || statusFilter == 0 {
-		filtered := make([]*model.Channel, 0, len(channelData))
-		for _, ch := range channelData {
-			if statusFilter == common.ChannelStatusEnabled && ch.Status != common.ChannelStatusEnabled {
-				continue
-			}
-			if statusFilter == 0 && ch.Status == common.ChannelStatusEnabled {
-				continue
-			}
-			filtered = append(filtered, ch)
-		}
-		channelData = filtered
-	}
-
-	// calculate type counts for search results
-	typeCounts := make(map[int64]int64)
-	for _, channel := range channelData {
-		typeCounts[int64(channel.Type)]++
-	}
-
-	typeParam := c.Query("type")
-	typeFilter := -1
-	if typeParam != "" {
-		if tp, err := strconv.Atoi(typeParam); err == nil {
-			typeFilter = tp
-		}
-	}
-
-	if typeFilter >= 0 {
-		filtered := make([]*model.Channel, 0, len(channelData))
-		for _, ch := range channelData {
-			if ch.Type == typeFilter {
-				filtered = append(filtered, ch)
-			}
-		}
-		channelData = filtered
-	}
-
-	pageInfo := common.GetPageQuery(c)
-	pageSize := pageInfo.GetPageSize()
-
-	pagedData := make([]*model.Channel, 0)
-	var total int
-	if enableTagMode {
-		// 一页里的单位是标签。按渠道条数切片会把同一个标签拆到两页，聚合后缺渠道。
-		tagGroups := groupChannelsByTag(channelData)
-		total = len(tagGroups)
-		startIdx := pageInfo.GetStartIdx()
-		if startIdx >= 0 && startIdx < total {
-			endIdx := startIdx + min(pageSize, total-startIdx)
-			for _, groupChannels := range tagGroups[startIdx:endIdx] {
-				pagedData = append(pagedData, groupChannels...)
-			}
-		}
-	} else {
-		total = len(channelData)
-		startIdx := pageInfo.GetStartIdx()
-		if startIdx >= 0 && startIdx < total {
-			endIdx := startIdx + min(pageSize, total-startIdx)
-			pagedData = channelData[startIdx:endIdx]
-		}
-	}
-
-	for _, datum := range pagedData {
-		sanitizeChannelForRead(datum)
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"items":       pagedData,
-			"total":       total,
-			"type_counts": typeCounts,
-		},
-	})
-	return
-}
-
-// groupChannelsByTag keeps every channel of one tag together, in the order the
-// search already returned the tags.
-func groupChannelsByTag(channels []*model.Channel) [][]*model.Channel {
-	groups := make([][]*model.Channel, 0)
-	indexByTag := make(map[string]int)
-	for _, channel := range channels {
-		tag := ""
-		if channel != nil && channel.Tag != nil {
-			tag = *channel.Tag
-		}
-		index, ok := indexByTag[tag]
-		if !ok {
-			index = len(groups)
-			indexByTag[tag] = index
-			groups = append(groups, nil)
-		}
-		groups[index] = append(groups[index], channel)
-	}
-	return groups
 }
 
 func GetChannel(c *gin.Context) {
@@ -1085,6 +962,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return common.NewMessage("Channel cannot be empty")
 	}
+	if err := channel.ValidateParamOverride(); err != nil {
+		return err
+	}
 	// R10-P2-06: Enforce the 23-type active catalog on creation and 27 retained
 	// backend constants on update so retired/unknown integer channel types cannot be persisted.
 	if isAdd {
@@ -1095,8 +975,8 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return common.NewMessage("Invalid parameters")
 	}
 
-	if cost := channel.SupplyCostMultiplier; cost != nil && (math.IsNaN(*cost) || math.IsInf(*cost, 0) || *cost < 0 || decimal.NewFromFloat(*cost).Exponent() < -3) {
-		return common.NewMessage("Enter a non-negative multiplier with up to three decimal places.")
+	if err := channel.ValidateRoutingConfiguration(); err != nil {
+		return err
 	}
 
 	rawGroup := channel.Group

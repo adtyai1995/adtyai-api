@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -33,6 +34,11 @@ func newReferralConsumeFixture(t *testing.T, site int) referralConsumeFixture {
 func seedReferralConsumeFixture(t *testing.T, db *gorm.DB, site int) referralConsumeFixture {
 	t.Helper()
 	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.BillingOperation{}))
+	if db.Dialector.Name() == "postgres" {
+		// This fixture adds existing tables after the base schema's controlled
+		// index pass. Install their indexes before a later startup validation.
+		require.NoError(t, model.MaintainManagedIndexes(context.Background()))
+	}
 	for _, id := range []int{11, 12} {
 		require.NoError(t, db.Create(&model.User{Id: id, SiteId: site, Username: fmt.Sprintf("ref%d", id), Role: common.RoleCommonUser, Status: common.UserStatusEnabled}).Error)
 	}
@@ -150,4 +156,64 @@ func TestReferralConsumeWaitsForTaskDelivery(t *testing.T) {
 			require.Zero(t, offsets)
 		})
 	}
+}
+
+func TestPG18ZeroCommissionRefundEstimateEnforcesExternalBudget(t *testing.T) {
+	r := seedReferralConsumeFixture(t, openIsolatedServicePG18DB(t), 0)
+	now := time.Now().Unix()
+	spend := model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "zero-commission-original", Direction: "spend",
+		UserId: 12, SiteId: 0, AmountUSD: decimal.NewFromInt(100), Quota: 50_000_000, Settled: true,
+		CreatedAt: now - 10, Metadata: `{"gross":"0","quota":50000000,"external_reversed":20000000}`,
+	}
+	require.NoError(t, r.db.Create(&spend).Error)
+	firstRefund := model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "zero-commission-refund-first", Direction: "refund",
+		UserId: 12, SiteId: 0, AmountUSD: decimal.NewFromInt(-35), Quota: -17_500_000, CreatedAt: now,
+		Metadata: `{"sources":{"zero-commission-original":17500000}}`,
+	}
+	require.NoError(t, r.db.Create(&firstRefund).Error)
+	var firstMetadata []struct {
+		OperationKey string
+		Metadata     string
+	}
+	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Select("operation_key, metadata").
+		Where("operation_key IN ?", []string{spend.OperationKey, firstRefund.OperationKey}).Order("operation_key").Scan(&firstMetadata).Error)
+
+	amount, err := GetAdtyMainReferralPendingHourUSD(3)
+	require.NoError(t, err)
+	require.True(t, amount.IsZero(), "a refund against a zero-commission spend has no commission amount")
+	var afterFirstMetadata []struct {
+		OperationKey string
+		Metadata     string
+	}
+	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Select("operation_key, metadata").
+		Where("operation_key IN ?", []string{spend.OperationKey, firstRefund.OperationKey}).Order("operation_key").Scan(&afterFirstMetadata).Error)
+	require.Equal(t, firstMetadata, afterFirstMetadata, "estimating must not update the stored source budget")
+
+	secondRefund := model.AdtyOperatingPrincipalEvent{
+		EventType: model.AdtyPrincipalEventTypeConsume, OperationKey: "zero-commission-refund-second", Direction: "refund",
+		UserId: 12, SiteId: 0, AmountUSD: decimal.NewFromInt(-30), Quota: -15_000_000, CreatedAt: now + 1,
+		Metadata: `{"sources":{"zero-commission-original":15000000}}`,
+	}
+	require.NoError(t, r.db.Create(&secondRefund).Error)
+	var beforeRepeatedEstimate []struct {
+		OperationKey string
+		Metadata     string
+	}
+	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Select("operation_key, metadata").
+		Where("operation_key IN ?", []string{spend.OperationKey, firstRefund.OperationKey, secondRefund.OperationKey}).
+		Order("operation_key").Scan(&beforeRepeatedEstimate).Error)
+	for range 2 {
+		_, err = GetAdtyMainReferralPendingHourUSD(3)
+		require.ErrorContains(t, err, "refund exceeds commission basis")
+	}
+	var afterRepeatedEstimate []struct {
+		OperationKey string
+		Metadata     string
+	}
+	require.NoError(t, r.db.Model(&model.AdtyOperatingPrincipalEvent{}).Select("operation_key, metadata").
+		Where("operation_key IN ?", []string{spend.OperationKey, firstRefund.OperationKey, secondRefund.OperationKey}).
+		Order("operation_key").Scan(&afterRepeatedEstimate).Error)
+	require.Equal(t, beforeRepeatedEstimate, afterRepeatedEstimate, "repeated previews must leave SQL metadata unchanged")
 }

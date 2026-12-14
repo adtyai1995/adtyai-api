@@ -469,10 +469,11 @@ func DeleteSelf(c *gin.Context) {
 		writeUserDeleteBlockError(c, model.ErrUserDeleteAssetsRequireWaiver)
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete}) == nil {
+	authorization := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete})
+	if authorization == nil {
 		return
 	}
-	if !verifyAccountDeletionConfirmation(c, account, body) {
+	if !verifyAccountDeletionConfirmation(c, account, body, authorization) {
 		return
 	}
 	if revokedAccessTokens, err = model.DeleteUserForSessionWithOptions(identity, waiveAssets); err != nil {

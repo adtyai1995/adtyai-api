@@ -16,11 +16,13 @@ var (
 	ErrAdtyStaffDenied                = common.NewMessage("Staff access is not permitted")
 	ErrAdtyStaffInput                 = common.NewMessage("Invalid staff role, permissions or account details")
 	ErrAdtyStaffConflict              = common.NewMessage("The staff account changed. Refresh and try again.")
+	ErrAdtyStaffLimit                 = common.NewMessage("A site can have at most 20 staff accounts. Delete an account before adding another.")
 	ErrAdtyStaffCustomerPasswordReset = common.NewMessage("Staff cannot reset a customer's password")
 )
 
 const (
 	AdtyStaffTicketManage = "tickets.manage"
+	AdtySiteStaffLimit    = 20
 )
 
 var adtyStaffReadPermissions = []string{"customers.read", "customers.balance", "customers.topups", "customers.usage"}
@@ -158,6 +160,15 @@ func CreateAdtyStaff(ownerID, siteID int, input AdtyStaffInput) (*AdtyStaffView,
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		if _, err := adtyStaffOwnerTx(tx, ownerID, siteID, false); err != nil {
 			return err
+		}
+		// The site lock serializes concurrent creates. Disabled accounts retain
+		// their slot; deleting an employee frees it without reviving that login.
+		var staffCount int64
+		if err := tx.Model(&model.AdtySiteStaff{}).Where("site_id = ? AND status <> ?", siteID, "deleted").Count(&staffCount).Error; err != nil {
+			return err
+		}
+		if staffCount >= AdtySiteStaffLimit {
+			return ErrAdtyStaffLimit
 		}
 		// Global login names cannot be reassigned, including deleted accounts
 		// and case-variant spellings of an existing name.
@@ -569,7 +580,7 @@ func AdtyStaffErrorStatus(err error) int {
 		return 404
 	case errors.Is(err, ErrAdtyStaffConflict):
 		return 409
-	case errors.Is(err, ErrAdtyStaffInput), errors.Is(err, common.ErrAccountPasswordLength), errors.Is(err, common.ErrPasswordLegacyLimit):
+	case errors.Is(err, ErrAdtyStaffInput), errors.Is(err, ErrAdtyStaffLimit), errors.Is(err, common.ErrAccountPasswordLength), errors.Is(err, common.ErrPasswordLegacyLimit):
 		return 400
 	default:
 		return 500

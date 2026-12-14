@@ -33,21 +33,26 @@ func clonePriceData(price hosttypes.PriceData) hosttypes.PriceData {
 // adtyPriceFactors holds the exact decimal ratios captured while applying the
 // official G.2 formula, in group-ratio space (multipliers on the model base).
 type adtyPriceFactors struct {
-	RuleVersion     string
-	BillingGroup    string
-	GroupRatio      decimal.Decimal
-	StoredK         decimal.Decimal
-	MarkupRatio     decimal.Decimal
-	CostFactor      decimal.Decimal
-	SupplyPrice     decimal.Decimal
-	SellPrice       decimal.Decimal
-	TeamPayRatio    decimal.Decimal
-	TeamApplied     bool
-	SupplyFloor     decimal.Decimal
-	FloorApplied    bool
-	SiteId          int
-	SiteOwnerUserId int
-	MainSite        bool
+	RuleVersion        string
+	BillingGroup       string
+	GroupRatio         decimal.Decimal
+	StoredK            decimal.Decimal
+	RetailK            decimal.Decimal
+	TeamPricingVersion int64
+	TeamRuleVersion    int64
+	TeamPriceSource    string
+	MarkupRatio        decimal.Decimal
+	CostFactor         decimal.Decimal
+	SupplyPrice        decimal.Decimal
+	SellPrice          decimal.Decimal
+	TeamPayRatio       decimal.Decimal
+	TeamID             int64
+	TeamApplied        bool
+	SupplyFloor        decimal.Decimal
+	FloorApplied       bool
+	SiteId             int
+	SiteOwnerUserId    int
+	MainSite           bool
 }
 
 func adtyRememberPriceFactors(c *gin.Context, factors adtyPriceFactors) {
@@ -161,8 +166,8 @@ func AdtyRefreshFrozenPriceSnapshotForGroup(c *gin.Context, info *relaycommon.Re
 
 func buildRequestPriceSnapshot(c *gin.Context, info *relaycommon.RelayInfo) *model.RequestPriceSnapshot {
 	price := info.PriceData
-	factors, ok := adtyPriceFactorsFromContext(c)
-	if !ok {
+	factors, hasQuote := adtyPriceFactorsFromContext(c)
+	if !hasQuote {
 		group := info.UsingGroup
 		groupRatio := price.GroupRatioInfo.BilledGroupRatio()
 		if !price.GroupRatioInfo.HasBilledGroupRatio() && price.GroupRatioInfo.GroupRatio != 0 {
@@ -251,7 +256,18 @@ func buildRequestPriceSnapshot(c *gin.Context, info *relaycommon.RelayInfo) *mod
 		snap.BusinessTimezone = tiered.BusinessTimezone
 		snap.AcceptedLocal = tiered.AcceptedLocal
 	}
+	if factors.RetailK.IsPositive() {
+		snap.RetailMarkupK = factors.RetailK.String()
+	}
+	if hasQuote {
+		snap.PayerKind = model.BillingPayerPersonal
+	}
 	if factors.TeamApplied {
+		snap.PayerKind = model.BillingPayerTeam
+		snap.PayerTeamID = factors.TeamID
+		snap.TeamPricingVersion = factors.TeamPricingVersion
+		snap.TeamRuleVersion = factors.TeamRuleVersion
+		snap.TeamPriceSource = factors.TeamPriceSource
 		snap.TeamApplied = true
 		snap.TeamPayRatio = factors.TeamPayRatio.String()
 	}

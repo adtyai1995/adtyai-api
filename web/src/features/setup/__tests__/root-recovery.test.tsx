@@ -65,6 +65,25 @@ describe('Setup wizard root_init recovery (R1-04)', () => {
     expect(screen.getByLabelText('Administrator username')).toBeTruthy()
     expect(screen.getByLabelText('Password')).toBeTruthy()
     expect(screen.queryByLabelText('Confirm password')).toBeNull()
+    expect(screen.queryByLabelText('Installation token')).toBeNull()
+  })
+
+  it('asks the first administrator for the deployment token and sends it only for initial creation', () => {
+    render(<AdminStepHarness rootInitialized={false} />)
+    expect(
+      screen.getByLabelText('Installation token').getAttribute('type')
+    ).toBe('password')
+    const values: SetupFormValues = {
+      username: 'root',
+      password: 'StrongRootPassword123!',
+      confirmPassword: 'StrongRootPassword123!',
+      usageMode: 'external',
+      setupToken: 'test-deployment-token',
+    }
+    expect(buildSetupPayload(values, false)).toMatchObject({
+      setup_token: 'test-deployment-token',
+    })
+    expect(buildSetupPayload(values, true)).not.toHaveProperty('setup_token')
   })
 
   it('sends trimmed username, password, and matching confirmPassword when rootInitialized is true', () => {

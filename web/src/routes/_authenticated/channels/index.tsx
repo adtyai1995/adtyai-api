@@ -21,6 +21,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { Channels } from '@/features/channels'
 import { ADTY_PERMISSIONS, canAdmin } from '@/lib/adty-permissions'
 import {
+  asEnumOrUndefined,
   asOptionalNumberCatch,
   asOptionalStringArrayCatch,
   asOptionalStringCatch,
@@ -34,13 +35,20 @@ interface ChannelsSearch {
   status?: string[]
   type?: string[]
   group?: string[]
+  channel_source?: string[]
   model?: string
 }
 
 function validateChannelsSearch(
   search: Record<string, unknown>
 ): ChannelsSearch {
+  const rawSource = search.channel_source
+  const source = asEnumOrUndefined(
+    Array.isArray(rawSource) ? rawSource[0] : rawSource,
+    ['official_pool', 'upstream_relay', 'missing'] as const
+  )
   return {
+    channel_source: source ? [source] : undefined,
     page: asOptionalNumberCatch(search.page, 1),
     pageSize: asOptionalNumberCatch(search.pageSize, undefined),
     filter: asOptionalStringCatch(search.filter, ''),

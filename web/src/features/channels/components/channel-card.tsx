@@ -37,7 +37,7 @@ const SENSITIVE_MASK = '••••'
  * renderer via `flexRender`, so the table's information and interactions are
  * preserved: row selection, provider/multi-key/IO.NET type badge, id,
  * name/remark + warning icons, status (with tooltips), groups, inline
- * priority/weight spinners, supply cost, used quota, response/test times, tag
+ * channel source, supply cost multiplier, used quota, response/test times, tag
  * expand-collapse, and the per-row (or per-tag) actions menu.
  */
 function ChannelCardComponent({
@@ -68,8 +68,7 @@ function ChannelCardComponent({
   const nameCell = renderCell('name')
   const statusCell = renderCell('status')
   const actionsCell = renderCell('actions')
-  const priorityCell = renderCell('priority')
-  const weightCell = renderCell('weight')
+  const sourceCell = renderCell('channel_source')
   const supplyCostCell = renderCell('supply_cost_multiplier')
   const usedCell = renderCell('used_quota')
   const responseCell = renderCell('response_time')
@@ -106,7 +105,7 @@ function ChannelCardComponent({
         </div>
 
         <StatusBadgeTypeContext.Provider value='text'>
-          <div className='grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-3'>
+          <div className='grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3'>
             <div className='min-w-0 overflow-hidden text-sm'>
               {!isTagRow && (
                 <div className={labelClass}>
@@ -115,20 +114,15 @@ function ChannelCardComponent({
               )}
               {nameCell}
             </div>
-            <div
-              data-column-id='priority'
-              className='flex min-w-0 flex-col gap-1'
-            >
-              <span className={labelClass}>{t('Priority')}</span>
-              {priorityCell}
-            </div>
-            <div className='flex min-w-0 flex-col gap-1'>
-              <span className={labelClass}>{t('Weight')}</span>
-              {weightCell}
-            </div>
-            <dl className='col-span-3 grid grid-cols-2 gap-x-3 gap-y-1 @sm:grid-cols-4'>
+            {sourceCell && (
+              <div className='flex min-w-0 flex-col gap-1'>
+                <span className={labelClass}>{t('Channel source')}</span>
+                {sourceCell}
+              </div>
+            )}
+            <dl className='col-span-2 grid grid-cols-2 gap-x-3 gap-y-1 @sm:grid-cols-4'>
               <div className='row-span-2 grid min-w-0 grid-rows-subgrid'>
-                <dt className={labelClass}>{t('Supply cost')}</dt>
+                <dt className={labelClass}>{t('Supply cost multiplier')}</dt>
                 <dd className='min-w-0 text-sm tabular-nums'>
                   {supplyCostCell}
                 </dd>

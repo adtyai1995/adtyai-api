@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { NameRule } from './types'
+import type { NameRule, SyncLocale } from './types'
 
 export const DEFAULT_PAGE_SIZE = 20
 
@@ -75,6 +75,5 @@ export function getSyncLocaleOptions(t: TFunction) {
   return [
     { label: t('Chinese'), value: 'zh' },
     { label: t('English'), value: 'en' },
-    { label: t('Japanese'), value: 'ja' },
-  ] as const
+  ] as const satisfies ReadonlyArray<{ label: string; value: SyncLocale }>
 }

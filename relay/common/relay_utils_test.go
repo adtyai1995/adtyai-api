@@ -8,10 +8,39 @@ import (
 	"strings"
 	"testing"
 
+	hostcommon "github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLegacyTaskMultipartMetadataRemainsJSONRepresentable(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  any
+	}{
+		{"NaN", "NaN"}, {"Inf", "Inf"}, {"-Inf", "-Inf"}, {"Infinity", "Infinity"},
+		{"1.25", float64(1.25)}, {"7", 7}, {"vendor-default", "vendor-default"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("prompt", "ocean"))
+			require.NoError(t, writer.WriteField("vendor_option", tc.input))
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", &body)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			info := &RelayInfo{TaskRelayInfo: &TaskRelayInfo{}}
+			require.Nil(t, ValidateBasicTaskRequest(c, info, "text_to_video"))
+			request, err := GetTaskRequest(c)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, request.Metadata["vendor_option"])
+			_, err = hostcommon.Marshal(request.Metadata)
+			assert.NoError(t, err, "accepted metadata must survive the host JSON boundary")
+		})
+	}
+}
 
 func TestValidateTaskDurationBoundsJSONAndMultipart(t *testing.T) {
 	gin.SetMode(gin.TestMode)

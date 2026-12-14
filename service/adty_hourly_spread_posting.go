@@ -2,10 +2,12 @@ package service
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
@@ -18,8 +20,95 @@ type spreadSaleRoot struct {
 }
 
 type hourlySpreadPosting struct {
-	sales   []model.AdtySiteEarningEvent
-	refunds map[spreadSaleRoot]decimal.Decimal
+	sales       []model.AdtySiteEarningEvent
+	refunds     map[spreadSaleRoot]decimal.Decimal
+	exactSale   *model.AdtySiteEarningEvent
+	exactWanted decimal.Decimal
+}
+
+// The original site/event/wallet are locked by the enclosing adjustment.
+// A durable receipt is created even for a zero-cash reversal so its carry
+// cannot be added twice. Only the named sale's original maturity may change.
+func applyOriginalSpreadRefundTx(tx *gorm.DB, wallet *model.AdtySiteWallet, original *model.AdtySiteEarningEvent, wanted decimal.Decimal, adjustmentID int64, allocationID ...int64) (decimal.Decimal, decimal.Decimal, error) {
+	if wallet == nil || original == nil || wallet.SiteId != original.SiteId || wallet.Kind != model.AdtySiteWalletEarnings ||
+		original.Quota <= 0 || !original.Projected || wanted.IsNegative() || adjustmentID <= 0 {
+		return decimal.Zero, decimal.Zero, model.ErrBillingOperationConflict
+	}
+	if wanted.IsZero() {
+		return decimal.Zero, decimal.Zero, nil
+	}
+	key := fmt.Sprintf("external-spread:%d:%s", adjustmentID, common.Sha1([]byte(original.OperationKey)))
+	if len(allocationID) > 0 {
+		key = fmt.Sprintf("%s:%d", key, allocationID[0])
+	}
+	reason := fmt.Sprintf("verified provider reversal spread %s from %s", wanted.String(), original.OperationKey)
+	var receipts []model.AdtySiteWalletLedger
+	if err := tx.Where("idempotency_key = ?", key).Limit(1).Find(&receipts).Error; err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if len(receipts) > 0 {
+		row := receipts[0]
+		if row.SiteId != wallet.SiteId || row.WalletKind != wallet.Kind || row.Reason != reason {
+			return decimal.Zero, decimal.Zero, model.ErrAdtyIdempotencyConflict
+		}
+		deducted := row.Delta.Neg()
+		return deducted, wanted.Sub(deducted), nil
+	}
+	var sale model.AdtySiteEarningEvent
+	if err := tx.First(&sale, "operation_key = ?", original.OperationKey).Error; err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if sale.SiteId != wallet.SiteId || sale.UserId != original.UserId || sale.SiteOwnerUserId != original.SiteOwnerUserId ||
+		!sale.Projected || sale.Quota <= 0 {
+		return decimal.Zero, decimal.Zero, model.ErrBillingOperationConflict
+	}
+	if wanted.GreaterThan(sale.SpreadRefundableUSD) {
+		// A historical zero is not proof of zero responsibility or recovery.
+		return decimal.Zero, decimal.Zero, errReferralRefundNeedsReview
+	}
+	var transferred int64
+	if err := tx.Model(&model.AdtySiteWalletLedger{}).
+		Where("site_id = ? AND wallet_kind = ? AND type = ? AND delta < 0 AND created_at >= ?",
+			wallet.SiteId, wallet.Kind, "earning_to_margin", sale.SettledAt).Count(&transferred).Error; err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	if transferred > 0 {
+		// Old transfer ledgers group maturity dates without a sale identity.
+		// Keep that part for review rather than guessing which source moved.
+		return decimal.Zero, decimal.Zero, errReferralRefundNeedsReview
+	}
+	var current model.AdtySiteWallet
+	if err := tx.First(&current, wallet.Id).Error; err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	available := decimal.Max(current.Balance.Sub(current.FrozenUSD).Sub(current.ExcessFrozenUSD), decimal.Zero)
+	deducted := decimal.Min(wanted, available)
+	posting := hourlySpreadPosting{exactSale: &sale, exactWanted: wanted}
+	if _, err := applyAdtySiteWalletChangeTx(tx, wallet.SiteId, wallet.Kind, deducted.Neg(), AdtySiteWalletChange{
+		Type: "external_reversal", RefType: "financial_adjustment", RefID: fmt.Sprint(adjustmentID), Reason: reason,
+		IdempotencyKey: key, hourlySpread: &posting,
+	}); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	carry := wanted.Sub(deducted)
+	if carry.IsPositive() {
+		if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, fmt.Sprintf("site:%d", wallet.SiteId), carry); err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+	}
+	if sale.PartnerAccounting.Data == nil {
+		sale.PartnerAccounting.Data = &model.AdtyPartnerEventAccounting{Version: 1}
+	}
+	if sale.PartnerAccounting.Data.ExternalReversal == nil {
+		sale.PartnerAccounting.Data.ExternalReversal = &model.AdtyEarningExternalReversal{}
+	}
+	external := sale.PartnerAccounting.Data.ExternalReversal
+	external.SpreadReversedUSD = external.SpreadReversedUSD.Add(wanted).Round(8)
+	if err := saveAdtyPartnerEventFactsTx(tx, &sale); err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	*original = sale
+	return deducted, carry, nil
 }
 
 func (p *hourlySpreadPosting) record(ev model.AdtySiteEarningEvent, earning decimal.Decimal) {
@@ -80,6 +169,25 @@ func (p *hourlySpreadPosting) priorSales(tx *gorm.DB, siteID int) ([]model.AdtyS
 // The wallet remains one net posting. If that net includes the return of an
 // earlier immature sale, remove its old date before dating replacement sales.
 func (p *hourlySpreadPosting) apply(tx *gorm.DB, wallet *model.AdtySiteWallet, current spreadSchedule, delta decimal.Decimal, posted time.Time) (model.AdtyJSONSlice[model.AdtySpreadMaturity], error) {
+	if sale := p.exactSale; sale != nil {
+		var original model.AdtySiteEarningEvent
+		if err := tx.First(&original, "operation_key = ?", sale.OperationKey).Error; err != nil {
+			return nil, err
+		}
+		traceable := decimal.Min(p.exactWanted, original.SpreadRefundableUSD)
+		if err := tx.Model(&original).Update("spread_refundable_usd", original.SpreadRefundableUSD.Sub(traceable)).Error; err != nil {
+			return nil, err
+		}
+		*sale = original
+		if original.SpreadUnlockAt <= posted.Unix() {
+			return nil, nil
+		}
+		take := decimal.Min(delta.Abs(), traceable, current[original.SpreadUnlockAt])
+		if !take.IsPositive() {
+			return nil, nil
+		}
+		return model.AdtyJSONSlice[model.AdtySpreadMaturity]{{UnlockAt: original.SpreadUnlockAt, AmountUSD: take.Neg()}}, nil
+	}
 	sources, err := p.priorSales(tx, wallet.SiteId)
 	if err != nil {
 		return nil, err

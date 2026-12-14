@@ -393,10 +393,12 @@ func ListCompletedAdtyHourlySettlementSlots(db *gorm.DB, slotNames []string) (ma
 
 // AdtyPrincipalBatchDelta carries exact batch-level principal consumption (+quota) or refund (-quota).
 type AdtyPrincipalBatchDelta struct {
-	BatchId int64
-	SiteId  int
-	Source  string
-	Quota   int64
+	AllocationID         int64
+	ExternalOverlapQuota int64
+	BatchId              int64
+	SiteId               int
+	Source               string
+	Quota                int64
 	// OriginalOperation is the charge whose settled allocation was returned.
 	OriginalOperation string
 }

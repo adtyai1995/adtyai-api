@@ -254,8 +254,9 @@ func resolveAdtyPlatformChannel(modelName, requestHost string) (*model.Channel, 
 		err := model.DB.Table("channels").
 			Select("channels.*").
 			Joins("JOIN abilities ON abilities.channel_id = channels.id").
-			Where("abilities.enabled = ? AND abilities.model = ? AND channels.status = ?", true, modelName, common.ChannelStatusEnabled).
-			Order("COALESCE(abilities.priority, 0) DESC, abilities.weight DESC, channels.id DESC").
+			Where("abilities.enabled = ? AND abilities.model = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
+				true, modelName, common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
+			Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, channels.supply_cost_multiplier ASC, channels.id ASC").
 			Find(&abilityChannels).Error
 		if err != nil {
 			return nil, "", "", "", "", err
@@ -274,9 +275,9 @@ func resolveAdtyPlatformChannel(modelName, requestHost string) (*model.Channel, 
 	if selected == nil {
 		var channels []model.Channel
 		likePattern := "%" + escapeAdtyLike(modelName) + "%"
-		if err := model.DB.Where("status = ? AND (models LIKE ? ESCAPE '\\' OR model_mapping LIKE ? ESCAPE '\\' OR models LIKE '%*%')",
-			common.ChannelStatusEnabled, likePattern, likePattern).
-			Order("COALESCE(priority, 0) DESC, COALESCE(weight, 0) DESC, id DESC").
+		if err := model.DB.Where("status = ? AND channel_source IN ? AND supply_cost_multiplier IS NOT NULL AND (models LIKE ? ESCAPE '\\' OR model_mapping LIKE ? ESCAPE '\\' OR models LIKE '%*%')",
+			common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}, likePattern, likePattern).
+			Order("CASE channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, supply_cost_multiplier ASC, id ASC").
 			Find(&channels).Error; err != nil {
 			return nil, "", "", "", "", err
 		}
@@ -533,9 +534,15 @@ func adtyTranslationTimeout(seconds int) time.Duration {
 }
 
 func adtyTranslationPayload(protocol, modelName, text string) (any, error) {
+	if adtyTextHasOutboundSecret(text) {
+		return nil, ErrAdtyTranslationInvalid
+	}
 	systemPrompt, err := buildAdtyTranslationSystemPrompt(text)
 	if err != nil {
 		return nil, err
+	}
+	if adtyTextHasOutboundSecret(systemPrompt) {
+		return nil, ErrAdtyTranslationInvalid
 	}
 	switch protocol {
 	case adtyTranslationProtocolAnthropic:

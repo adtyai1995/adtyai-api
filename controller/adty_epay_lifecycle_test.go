@@ -472,6 +472,54 @@ func TestRequestAdtyEpayPayAutoPickDailyLimitFallbackAndOwnerMarginQuotaBypass(t
 	})
 }
 
+// An owner margin top-up may be created and credited while the site is in its close notice period (the
+// service allows active and closing), so reading the order back must keep its checkout details then.
+// Only a closed site, someone else's site, or an owner mismatch strips them.
+func TestPendingOwnerMarginOrderKeepsCheckoutDuringCloseNotice(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	owner := model.User{Username: "margin_notice_owner", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&owner).Error)
+	other := model.User{Username: "margin_notice_other", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&other).Error)
+
+	cases := []struct {
+		name      string
+		status    string
+		siteOwner int
+		readBy    int
+		wantKept  bool
+	}{
+		{"active site", model.AdtySiteStatusActive, owner.Id, owner.Id, true},
+		{"site in its close notice period", model.AdtySiteStatusClosing, owner.Id, owner.Id, true},
+		{"closed site", model.AdtySiteStatusClosed, owner.Id, owner.Id, false},
+		{"another user reads it", model.AdtySiteStatusClosing, owner.Id, other.Id, false},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			site := model.AdtySite{OwnerUserId: tc.siteOwner, Status: tc.status, Subdomain: "marginnotice" + strconv.Itoa(i)}
+			require.NoError(t, db.Create(&site).Error)
+			view := &model.PaymentOrderView{Status: common.TopUpStatusPending, Ext: &model.PaymentOrder{
+				TradeNo: "MN" + strconv.Itoa(i), Business: model.AdtyBusinessOwnerMarginTopup, SiteId: site.Id, SiteOwnerUserId: tc.siteOwner,
+				ExpireAt: time.Now().Add(time.Hour).Unix(), PayURL: "https://pay.example/checkout", QRCode: "qr", PayAddress: "addr",
+			}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/adty/topup/order", nil)
+			c.Set("id", tc.readBy)
+
+			sanitizePendingAdtyTopUpView(c, view, false)
+
+			if tc.wantKept {
+				assert.Equal(t, "https://pay.example/checkout", view.Ext.PayURL)
+				assert.Equal(t, "qr", view.Ext.QRCode)
+			} else {
+				assert.Empty(t, view.Ext.PayURL)
+				assert.Empty(t, view.Ext.QRCode)
+				assert.Empty(t, view.Ext.PayAddress)
+			}
+		})
+	}
+}
+
 func TestEpayCallbackRequiresUniqueWellFormedFields(t *testing.T) {
 	for _, tc := range []struct {
 		method, query, body string

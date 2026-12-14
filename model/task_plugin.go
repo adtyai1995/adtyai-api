@@ -23,9 +23,13 @@ type TaskPluginChannelRef struct {
 }
 
 func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
+	return getTaskPluginUsageTx(DB, key)
+}
+
+func getTaskPluginUsageTx(tx *gorm.DB, key string) ([]TaskPluginChannelRef, int64, error) {
 	var channels []Channel
 	boundTypes := []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI}
-	if err := DB.Where("type IN ? AND status = ?", boundTypes, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+	if err := tx.Where("type IN ? AND status = ?", boundTypes, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
 		return nil, 0, err
 	}
 	refs := make([]TaskPluginChannelRef, 0)
@@ -35,9 +39,16 @@ func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
 		}
 	}
 	var inFlight int64
-	err := DB.Model(&Task{}).Where("platform = ? AND status NOT IN ?", key, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Count(&inFlight).Error
+	err := tx.Model(&Task{}).Where("platform = ? AND status NOT IN ?", key, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Count(&inFlight).Error
 	return refs, inFlight, err
 }
+
+type TaskPluginInUseError struct {
+	Channels      []TaskPluginChannelRef
+	InFlightCount int64
+}
+
+func (*TaskPluginInUseError) Error() string { return "Plugin is still in use" }
 
 // GetTaskPluginUsageBatch returns bound enabled channels and in-flight task counts
 // for all requested plugin keys in two queries (one channel scan, one GROUP BY on tasks).
@@ -242,6 +253,15 @@ func SaveTaskPlugin(plugin *TaskPlugin) error {
 		if err == nil {
 			if existing.SourceHash != plugin.SourceHash {
 				return errors.New("plugin key and version already exist with different source")
+			}
+			if existing.Active && existing.Enabled && !plugin.Enabled {
+				channels, inFlight, err := getTaskPluginUsageTx(tx, plugin.Key)
+				if err != nil {
+					return err
+				}
+				if len(channels) > 0 || inFlight > 0 {
+					return &TaskPluginInUseError{Channels: channels, InFlightCount: inFlight}
+				}
 			}
 			updates := map[string]any{"enabled": plugin.Enabled, "remark": plugin.Remark}
 			if plugin.Icon != "" {

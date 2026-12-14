@@ -174,7 +174,7 @@ func MigrateAdtyGroup(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_migrate", 0)) == nil {
 		return
 	}
-	moved, err := model.MigrateAdtyGroup(id, body.To)
+	moved, err := service.MigrateAdtyGroup(id, body.To, c.GetInt("id"))
 	if err != nil {
 		writeAdtyGroupError(c, err)
 		return
@@ -198,7 +198,7 @@ func DeleteAdtyGroup(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("group_delete", 0)) == nil {
 		return
 	}
-	if err := model.DeleteAdtyGroup(id); err != nil {
+	if err := model.DeleteAdtyGroup(id, c.GetInt("id")); err != nil {
 		writeAdtyGroupError(c, err)
 		return
 	}

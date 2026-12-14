@@ -260,7 +260,7 @@ var ErrAdtyGroupSameTarget = errors.New("adty group migrate target equals source
 // 渠道的 abilities 跟着重建。软删除的用户和密钥也一起改，免得恢复后指向不存在的分组。
 // 历史计费快照（RequestPriceSnapshot 等）保持原样不改。
 // 提交后刷新受影响用户的分组缓存、密钥缓存、渠道缓存、分站缓存与内存配置。
-func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
+func MigrateAdtyGroup(fromID, toID string, actor int) (AdtyGroupRefs, error) {
 	var moved AdtyGroupRefs
 	if fromID == toID {
 		return moved, ErrAdtyGroupSameTarget
@@ -280,26 +280,24 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		// R9-008: Pre-lock options (sorted) BEFORE adty_groups -> adty_sites to match
 		// UpdateOptionWithAudit canonical lock order and prevent 40P01 deadlocks.
-		if err := preLockAdtyGroupOptionsTx(tx, []string{AdtyGroupModelAllowOption}); err != nil {
+		if err := preLockAdtyGroupOptionsTx(tx, []string{AdtyGroupModelAllowOption, "GroupRatio"}); err != nil {
 			return err
 		}
 		if err := lockLiveAdtyGroupsTx(tx, fromID, toID); err != nil {
 			return err
 		}
-		hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+		sites, err := lockGroupPricingSitesTx(tx, fromID, toID)
 		if err != nil {
 			return err
 		}
-		if hasSiteTable {
-			var sites []AdtySite
-			if err := lockForUpdate(tx).Select("id", "status", "allowed_groups").
-				Where("allowed_groups <> '' AND status <> ?", AdtySiteStatusDeleting).
-				Order("id").Find(&sites).Error; err != nil {
+		if len(sites) > 0 {
+			moved.RetailRaises, err = migrationRetailRaisesTx(tx, sites, fromID, toID)
+			if err != nil {
 				return err
 			}
 			for _, site := range sites {
 				groups, err := parseAdtySiteAllowedGroups(site.AllowedGroups)
-				if err != nil || !slices.Contains(groups, fromID) {
+				if err != nil || site.Status == AdtySiteStatusDeleting || !slices.Contains(groups, fromID) {
 					continue
 				}
 				next := replaceAdtyGroupInSlice(groups, fromID, toID)
@@ -316,11 +314,14 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 				}
 			}
 		}
+		if err := changePricingRulesTx(tx, sites, pricingChange{actor: actor, action: "migrated", from: fromID, to: toID}); err != nil {
+			return err
+		}
 		lastUserID := 0
 		for {
 			var users []User
 			if err := lockForUpdate(tx.Unscoped()).Select("id").
-				Where(commonGroupCol+" = ? AND id > ?", fromID, lastUserID).
+				Where(`"group" = ? AND id > ?`, fromID, lastUserID).
 				Order("id ASC").Limit(adtyGroupUserBatchSize).Find(&users).Error; err != nil {
 				return err
 			}
@@ -333,7 +334,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 				affectedUsers[user.Id] = struct{}{}
 			}
 			lastUserID = users[len(users)-1].Id
-			if err := tx.Unscoped().Model(&User{}).Where("id IN ?", ids).Update(commonGroupCol, toID).Error; err != nil {
+			if err := tx.Unscoped().Model(&User{}).Where("id IN ?", ids).Update("group", toID).Error; err != nil {
 				return err
 			}
 			moved.Users += int64(len(ids))
@@ -343,12 +344,12 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 		}
 
 		var tokens []Token
-		if err := lockForUpdate(tx.Unscoped()).Select("id", "user_id", commonKeyCol, commonGroupCol).
-			Where(commonGroupCol+" = ?", fromID).Order("id").Find(&tokens).Error; err != nil {
+		if err := lockForUpdate(tx.Unscoped()).Select("id", "user_id", "key", "group").
+			Where(`"group" = ?`, fromID).Order("id").Find(&tokens).Error; err != nil {
 			return err
 		}
 		for _, token := range tokens {
-			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Update(commonGroupCol, toID).Error; err != nil {
+			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Update("group", toID).Error; err != nil {
 				return err
 			}
 			movedTokens = append(movedTokens, token)
@@ -358,8 +359,8 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 
 		var channels []Channel
 		channelLike := "%" + escapeAdtySQLLikeRaw(fromID) + "%"
-		if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").
-			Where(commonGroupCol+" = ? OR "+commonGroupCol+" LIKE ? ESCAPE '!'", fromID, channelLike).
+		if err := lockForUpdate(tx).Select("id", "models", "status", "group", "tag").
+			Where(`"group" = ? OR "group" LIKE ? ESCAPE '!'`, fromID, channelLike).
 			Order("id").Find(&channels).Error; err != nil {
 			return err
 		}
@@ -370,7 +371,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 			}
 			next := replaceAdtyGroupInSlice(groups, fromID, toID)
 			channel.Group = strings.Join(next, ",")
-			if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update(commonGroupCol, channel.Group).Error; err != nil {
+			if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("group", channel.Group).Error; err != nil {
 				return err
 			}
 			if err := channel.UpdateAbilities(tx); err != nil {
@@ -426,7 +427,7 @@ func MigrateAdtyGroup(fromID, toID string) (AdtyGroupRefs, error) {
 // 同一个事务里清理渠道（若分组清空则手动禁用并删空 abilities）、分站 allowed_groups、用户默认分组、
 // 全部 8 个分组配置项并软删除分组行；不改 tokens（避免静默重绑到不同倍率分组）。
 // 提交后同步内存配置并刷新用户、渠道、定价与分站缓存。
-func DeleteAdtyGroup(id string) error {
+func DeleteAdtyGroup(id string, actor int) error {
 	if _, err := GetAdtyGroup(id); err != nil {
 		return err
 	}
@@ -451,17 +452,11 @@ func DeleteAdtyGroup(id string) error {
 		if len(activeIDs) <= 1 {
 			return common.NewMessage("At least one active group must remain")
 		}
-		hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+		sites, err := lockGroupPricingSitesTx(tx, id, "")
 		if err != nil {
 			return err
 		}
-		if hasSiteTable {
-			var sites []AdtySite
-			if err := lockForUpdate(tx).Select("id", "status", "allowed_groups").
-				Where("allowed_groups <> ''").
-				Order("id").Find(&sites).Error; err != nil {
-				return err
-			}
+		if len(sites) > 0 {
 			type siteAllowUpdate struct {
 				id      int
 				encoded string
@@ -491,6 +486,9 @@ func DeleteAdtyGroup(id string) error {
 					return err
 				}
 			}
+		}
+		if err := changePricingRulesTx(tx, sites, pricingChange{actor: actor, action: "group_deleted", from: id}); err != nil {
+			return err
 		}
 		hasUserTable, err := AdtyTableExists(tx, &User{})
 		if err != nil {
@@ -534,7 +532,7 @@ func DeleteAdtyGroup(id string) error {
 			}
 			var channels []Channel
 			channelLike := "%" + escapeAdtySQLLikeRaw(id) + "%"
-			if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "priority", "weight", "tag").
+			if err := lockForUpdate(tx).Select("id", "models", "status", commonGroupCol, "tag").
 				Where(commonGroupCol+" = ? OR "+commonGroupCol+" LIKE ? ESCAPE '!'", id, channelLike).
 				Order("id").Find(&channels).Error; err != nil {
 				return err

@@ -135,6 +135,9 @@ func EnableTwoFAEnrollment(identity AuthSessionIdentity, token, code string) err
 		if _, err := IncrementUserAuthVersionWithTx(tx, identity.UserID); err != nil {
 			return err
 		}
+		if _, err := DeleteUserAccessTokensWithTx(tx, identity.UserID); err != nil {
+			return err
+		}
 		if err := tx.Model(&pending).Updates(map[string]any{
 			"is_enabled":      true,
 			"failed_attempts": 0,

@@ -23,10 +23,12 @@ type referralRefundSources struct {
 // Stored on the spend, in the transaction posting the commission. Gross is
 // this event's share of the rounded hourly posting, including debt offsets.
 type referralSpendBasis struct {
-	TradeNo  string          `json:"trade,omitempty"`
-	Gross    decimal.Decimal `json:"gross"`
-	Quota    int64           `json:"quota"`
-	Returned int64           `json:"returned,omitempty"`
+	TradeNo          string          `json:"trade,omitempty"`
+	Gross            decimal.Decimal `json:"gross"`
+	Quota            int64           `json:"quota"`
+	Returned         int64           `json:"returned,omitempty"`
+	ExternalReversed int64           `json:"external_reversed,omitempty"`
+	ExternalAbsorbed int64           `json:"external_absorbed,omitempty"`
 }
 
 type referralConsumeBatch struct {
@@ -77,16 +79,71 @@ func refundableReferralCommission(row model.ReferralCommission, want decimal.Dec
 	return take, allowance.Sub(take)
 }
 
+// consumeReferralCommissionRefundAllowanceTx reserves part of the original
+// commission's remaining liability for one reversal. The row must already be
+// locked in the caller's canonical commission order.
+func consumeReferralCommissionRefundAllowanceTx(tx *gorm.DB, row *model.ReferralCommission, want decimal.Decimal) (decimal.Decimal, error) {
+	if tx == nil || row == nil || row.Id <= 0 || !want.IsPositive() {
+		return decimal.Zero, nil
+	}
+	take, remaining := refundableReferralCommission(*row, want)
+	if !take.IsPositive() {
+		return decimal.Zero, nil
+	}
+	if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).
+		Update("refundable_commission_usd", remaining).Error; err != nil {
+		return decimal.Zero, err
+	}
+	row.RefundableCommissionUSD = &remaining
+	return take, nil
+}
+
+// Legacy unlinked refunds spend the relationship's cumulative liability
+// rather than a named source allowance. Both limits must still protect a
+// provider reversal, including amounts whose paid cash remains in the book.
+func consumeProviderReferralAllowanceTx(tx *gorm.DB, row *model.ReferralCommission, want decimal.Decimal) (decimal.Decimal, error) {
+	owner := row.AffiliateId
+	scope, key := model.AdtyCommissionOffsetScopeMainReferral, fmt.Sprintf("mref:%d:%d", owner, row.InviteeUserId)
+	if row.SiteId > 0 {
+		owner = row.AffiliateUserId
+		scope, key = model.AdtyCommissionOffsetScopeSiteInvite, fmt.Sprintf("sinv:%d:%d:%d", row.SiteId, owner, row.InviteeUserId)
+	}
+	rows, err := referralRefundHistoryTx(tx, row.SiteId, owner, row.InviteeUserId)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	prior, err := readAdtyCommissionOffsetTotalNegativeTx(tx, scope, key, false)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	remaining := decimal.Max(referralRefundCap(rows, row.SiteId).Sub(prior), decimal.Zero)
+	return consumeReferralCommissionRefundAllowanceTx(tx, row, decimal.Min(want, remaining))
+}
+
+func recordProviderReferralReversalTx(tx *gorm.DB, row *model.ReferralCommission, total, debt, bookReduced decimal.Decimal) error {
+	if row.ExternalReversal.Data == nil {
+		row.ExternalReversal.Data = &model.ReferralCommissionReversalAccounting{}
+	}
+	facts := row.ExternalReversal.Data
+	facts.TotalUSD = facts.TotalUSD.Add(total)
+	facts.DebtUSD = facts.DebtUSD.Add(debt)
+	facts.BookReducedUSD = facts.BookReducedUSD.Add(bookReduced)
+	return tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).
+		Update("external_reversal", row.ExternalReversal).Error
+}
+
 // Match the original posting within the locked relationship. Administrative
 // voids and later refunds cannot consume another order's refund allowance.
-func (b *referralConsumeBatch) reversePostedCommissionsTx(tx *gorm.DB, rows []model.ReferralCommission) (decimal.Decimal, error) {
+func (b *referralConsumeBatch) reversePostedCommissionsTx(tx *gorm.DB, rows []model.ReferralCommission, cap decimal.Decimal) (decimal.Decimal, error) {
 	var total decimal.Decimal
-	for _, row := range rows {
-		take, remaining := refundableReferralCommission(row, b.byTrade[row.SourceTradeNo])
+	for i := range rows {
+		row := &rows[i]
+		wanted := decimal.Min(b.byTrade[row.SourceTradeNo], decimal.Max(cap.Sub(total), decimal.Zero))
+		take, err := consumeReferralCommissionRefundAllowanceTx(tx, row, wanted)
+		if err != nil {
+			return decimal.Zero, err
+		}
 		if take.IsPositive() {
-			if err := tx.Model(&row).Update("refundable_commission_usd", remaining).Error; err != nil {
-				return decimal.Zero, err
-			}
 			total = total.Add(take)
 		}
 	}
@@ -98,6 +155,7 @@ type referralPostingEffects struct {
 }
 
 type referralBatchPoster func(*gorm.DB, *referralConsumeBatch, *referralPostingEffects) error
+type referralSpendPoster func(*gorm.DB, []model.AdtyOperatingPrincipalEvent, *referralPostingEffects) ([]model.AdtyOperatingPrincipalEvent, error)
 
 func markReferralBatchTx(tx *gorm.DB, ids []int64, slot string) error {
 	for i := 0; i < len(ids); i += 1000 {
@@ -114,6 +172,10 @@ func settleReferralBatchesTx(tx *gorm.DB, delivered []deliveredReferralEvent, sl
 	if err != nil {
 		return err
 	}
+	return settleEligibleReferralBatchesTx(tx, events, slot, effects, review, post, nil)
+}
+
+func settleEligibleReferralBatchesTx(tx *gorm.DB, events []model.AdtyOperatingPrincipalEvent, slot string, effects *referralPostingEffects, review *error, post referralBatchPoster, postFunded referralSpendPoster) error {
 	var pending []model.AdtyOperatingPrincipalEvent
 	hasUnlinked := false
 	returned := make(map[string]int64)
@@ -168,7 +230,15 @@ func settleReferralBatchesTx(tx *gorm.DB, delivered []deliveredReferralEvent, sl
 	postRemaining := func(inner *gorm.DB, result *referralPostingEffects) error {
 		for i := range groups {
 			group := &groups[i]
-			if err := postReferralSpendsTx(inner, group.spends, slot, result, post); err != nil {
+			spends := group.spends
+			if postFunded != nil {
+				var err error
+				spends, err = postFunded(inner, spends, result)
+				if err != nil {
+					return err
+				}
+			}
+			if err := postReferralSpendsTx(inner, spends, slot, result, post); err != nil {
 				return err
 			}
 			if len(group.refunds.ids) == 0 {
@@ -212,20 +282,18 @@ func postReferralSpendsTx(tx *gorm.DB, spends []model.AdtyOperatingPrincipalEven
 	if err := markReferralBatchTx(tx, charges.ids, slot); err != nil || charges.existing {
 		return err
 	}
-	if charges.fraction.IsZero() {
-		for i := 0; i < len(charges.ids); i += 1000 {
-			if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).Where("id IN ?", charges.ids[i:min(i+1000, len(charges.ids))]).
-				Update("metadata", `{"gross":"0"}`).Error; err != nil {
+	prior := charges.prior
+	for _, e := range spends {
+		var previous referralSpendBasis
+		if e.Metadata != "" {
+			if err := common.UnmarshalJsonStr(e.Metadata, &previous); err != nil {
 				return err
 			}
 		}
-		return nil
-	}
-	prior := charges.prior
-	for _, e := range spends {
 		next := prior.Add(e.AmountUSD)
 		gross := next.Mul(charges.fraction).Round(charges.scale).Sub(prior.Mul(charges.fraction).Round(charges.scale))
-		if err := saveReferralBasisTx(tx, e.Id, referralSpendBasis{TradeNo: charges.tradeNo, Quota: e.Quota, Gross: gross}); err != nil {
+		if err := saveReferralBasisTx(tx, e.Id, referralSpendBasis{TradeNo: charges.tradeNo, Quota: e.Quota, Gross: gross,
+			ExternalReversed: previous.ExternalReversed, ExternalAbsorbed: previous.ExternalReversed}); err != nil {
 			return err
 		}
 		prior = next
@@ -291,12 +359,22 @@ func principalEventClock(e model.AdtyOperatingPrincipalEvent) int64 {
 // Before posting, the metadata records confirmed principal already returned.
 // A held charge keeps its original audit amounts until its net basis is posted.
 func netPendingReferralSpend(e *model.AdtyOperatingPrincipalEvent, extra int64) error {
+	if extra < 0 || extra > e.Quota {
+		return fmt.Errorf("refund exceeds outstanding principal of charge %d", e.Id)
+	}
 	if e.Metadata != "" {
 		var basis referralSpendBasis
 		if err := common.UnmarshalJsonStr(e.Metadata, &basis); err != nil {
 			return err
 		}
+		if basis.Returned < 0 || basis.Returned > e.Quota-extra || basis.ExternalReversed < 0 || basis.ExternalAbsorbed < 0 || basis.ExternalAbsorbed > basis.ExternalReversed {
+			return fmt.Errorf("refund exceeds outstanding principal of charge %d", e.Id)
+		}
 		extra += basis.Returned
+		if basis.ExternalReversed > e.Quota-extra {
+			return fmt.Errorf("external reversal exceeds outstanding principal of charge %d", e.Id)
+		}
+		extra += basis.ExternalReversed
 	}
 	if extra == 0 {
 		return nil
@@ -419,24 +497,27 @@ func reverseReferralSpendTx(tx *gorm.DB, refund model.AdtyOperatingPrincipalEven
 	if err != nil || spend == nil {
 		return "", decimal.Zero, err
 	}
-	if !spend.Settled {
-		basis := referralSpendBasis{Quota: spend.Quota}
+	return reverseReferralSpendAccountingTx(tx, *spend, model.ReferralReversalSettledConsumeRefund, quota)
+}
+
+// The caller holds the original spend lock and supplies only the new,
+// source-matched quota. Posting later absorbs unposted reversals; this helper
+// never restores customer funds or consumes the commission row's allowance.
+func reverseReferralSpendAccountingTx(tx *gorm.DB, spend model.AdtyOperatingPrincipalEvent, cause model.ReferralReversalCause, quota int64) (string, decimal.Decimal, error) {
+	var basis referralSpendBasis
+	var err error
+	if spend.Settled {
+		basis, err = loadReferralSpendBasisTx(tx, spend)
+	} else {
 		if spend.Metadata != "" {
-			if err := common.UnmarshalJsonStr(spend.Metadata, &basis); err != nil {
-				return "", decimal.Zero, err
-			}
+			err = common.UnmarshalJsonStr(spend.Metadata, &basis)
 		}
-		if quota > spend.Quota-basis.Returned {
-			return "", decimal.Zero, fmt.Errorf("refund event %d exceeds unsettled charge %d", refund.Id, spend.Id)
-		}
-		basis.Returned += quota
-		return "", decimal.Zero, saveReferralBasisTx(tx, spend.Id, basis)
+		basis.Quota = spend.Quota
 	}
-	basis, err := loadReferralSpendBasisTx(tx, *spend)
-	if err != nil || !basis.Gross.IsPositive() {
+	if err != nil {
 		return "", decimal.Zero, err
 	}
-	delta, err := basis.refund(*spend, quota)
+	delta, err := basis.reverse(spend, cause, quota)
 	if err != nil {
 		return "", decimal.Zero, err
 	}
@@ -464,22 +545,42 @@ func loadReferralSpendBasisTx(tx *gorm.DB, spend model.AdtyOperatingPrincipalEve
 	}
 	var basis referralSpendBasis
 	err := common.UnmarshalJsonStr(spend.Metadata, &basis)
+	// Older zero-rate and team-excluded postings stored only {"gross":"0"}.
+	// The immutable consumption still proves their finite refund basis.
+	if err == nil && basis.Quota == 0 && basis.Gross.IsZero() && basis.ExternalReversed == 0 && basis.ExternalAbsorbed == 0 {
+		basis.Quota = spend.Quota
+	}
 	return basis, err
 }
 
-func (basis *referralSpendBasis) refund(spend model.AdtyOperatingPrincipalEvent, quota int64) (decimal.Decimal, error) {
-	if basis.Quota <= 0 || basis.Returned < 0 || quota <= 0 || quota > basis.Quota-basis.Returned {
+func (basis *referralSpendBasis) reverse(spend model.AdtyOperatingPrincipalEvent, cause model.ReferralReversalCause, quota int64) (decimal.Decimal, error) {
+	if cause != model.ReferralReversalSettledConsumeRefund && cause != model.ReferralReversalVerifiedProvider {
+		return decimal.Zero, fmt.Errorf("unsupported referral reversal cause %q", cause)
+	}
+	if basis.Quota <= 0 || basis.Returned < 0 || basis.Returned > basis.Quota || basis.ExternalAbsorbed < 0 ||
+		basis.ExternalReversed < basis.ExternalAbsorbed || basis.ExternalReversed-basis.ExternalAbsorbed > basis.Quota-basis.Returned || quota <= 0 {
 		return decimal.Zero, fmt.Errorf("refund exceeds commission basis of charge %d", spend.Id)
 	}
-	scale := int32(8)
-	if spend.SiteId == 0 {
-		scale = 6
+	alreadyReversed := basis.Returned + basis.ExternalReversed - basis.ExternalAbsorbed
+	if quota > basis.Quota-alreadyReversed {
+		return decimal.Zero, fmt.Errorf("refund exceeds commission basis of charge %d", spend.Id)
 	}
-	total := func(q int64) decimal.Decimal {
-		return basis.Gross.Mul(decimal.NewFromInt(q)).DivRound(decimal.NewFromInt(basis.Quota), scale)
+	var delta decimal.Decimal
+	if spend.Settled {
+		scale := int32(8)
+		if spend.SiteId == 0 {
+			scale = 6
+		}
+		total := func(q int64) decimal.Decimal {
+			return basis.Gross.Mul(decimal.NewFromInt(q)).DivRound(decimal.NewFromInt(basis.Quota), scale)
+		}
+		delta = total(alreadyReversed + quota).Sub(total(alreadyReversed))
 	}
-	delta := total(basis.Returned + quota).Sub(total(basis.Returned))
-	basis.Returned += quota
+	if cause == model.ReferralReversalVerifiedProvider {
+		basis.ExternalReversed += quota
+	} else {
+		basis.Returned += quota
+	}
 	return delta, nil
 }
 
@@ -563,14 +664,22 @@ func referralRefundHistoryTx(tx *gorm.DB, siteID, owner, invitee int) ([]model.R
 func referralRefundCap(rows []model.ReferralCommission, siteID int) decimal.Decimal {
 	var cap decimal.Decimal
 	for _, row := range rows {
+		var available decimal.Decimal
 		if row.Status != model.ReferralCommissionStatusVoid && row.Status != model.ReferralCommissionStatusClawedBack {
 			net := row.CommissionAmount
 			if siteID != 0 {
 				net = net.Sub(row.ClawedUSD)
 			}
-			cap = cap.Add(decimal.Max(decimal.Zero, net))
+			available = decimal.Max(decimal.Zero, net)
 		}
-		cap = cap.Add(decimal.Max(decimal.Zero, row.OffsetAppliedUSD))
+		available = available.Add(decimal.Max(decimal.Zero, row.OffsetAppliedUSD))
+		if external := row.ExternalReversal.Data; external != nil {
+			// Book reductions and restored debt already reduce this cap through
+			// the cash balance and TotalNegativeUSD respectively.
+			unreflected := external.TotalUSD.Sub(external.BookReducedUSD).Sub(external.DebtUSD)
+			available = available.Sub(decimal.Max(decimal.Zero, unreflected))
+		}
+		cap = cap.Add(decimal.Max(decimal.Zero, available))
 	}
 	return cap
 }

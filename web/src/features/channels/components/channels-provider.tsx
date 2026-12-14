@@ -25,12 +25,11 @@ import React, {
   useState,
   useCallback,
   useMemo,
-  useEffect,
 } from 'react'
 
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
 import { channelsQueryKeys } from '../lib'
-import { readChannelStorage, writeChannelStorage } from '../lib/storage'
+import { readChannelStorage } from '../lib/storage'
 import type { Channel } from '../types'
 
 // ============================================================================
@@ -90,15 +89,10 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   })
   const [sorting, setSorting] = useState<SortingState>(() => [
     {
-      id: readChannelStorage('channels-id-sort') === 'true' ? 'id' : 'priority',
+      id: 'id',
       desc: true,
     },
   ])
-  const idSort = sorting[0]?.id === 'id'
-  useEffect(() => {
-    // Retain the existing ID-sort preference for returning users.
-    writeChannelStorage('channels-id-sort', String(idSort))
-  }, [idSort])
   const [batchMode, setBatchMode] = useState(false)
   const [sensitiveVisible, setSensitiveVisible] = useState(true)
 

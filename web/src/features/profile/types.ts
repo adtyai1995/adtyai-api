@@ -68,8 +68,6 @@ export interface UserProfile {
   setting?: string
   /** Sidebar module preferences (JSON string or object) */
   sidebar_modules?: string | Record<string, unknown>
-  /** Bound Telegram chat ID (notification-only) */
-  telegram_id?: string
   /** Forced password rotation flag from /api/user/self */
   must_change_password?: boolean
   /** Forced 2FA rebind flag from /api/user/self */

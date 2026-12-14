@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   cleanup,
   fireEvent,
@@ -24,9 +25,17 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { UserQuotaDialog } from '../components/user-quota-dialog'
+
+function renderQuotaDialog(ui: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+}
 
 const {
   adjustUserQuotaMock,
@@ -69,6 +78,7 @@ vi.mock('sonner', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,
+    i18n: { language: 'en' },
   }),
 }))
 
@@ -114,7 +124,7 @@ describe('UserQuotaDialog idempotency key binding and rotation (P2-26)', () => {
       .mockRejectedValueOnce({ response: { status: 409 } })
       .mockResolvedValueOnce({ success: true })
 
-    render(
+    renderQuotaDialog(
       <UserQuotaDialog
         open
         onOpenChange={vi.fn()}
@@ -173,7 +183,7 @@ describe('UserQuotaDialog idempotency key binding and rotation (P2-26)', () => {
       .mockRejectedValueOnce({ response: { status: 500 } })
       .mockResolvedValueOnce({ success: true })
 
-    render(
+    renderQuotaDialog(
       <UserQuotaDialog
         open
         onOpenChange={vi.fn()}
@@ -215,5 +225,80 @@ describe('UserQuotaDialog idempotency key binding and rotation (P2-26)', () => {
     const secondKey = adjustUserQuotaMock.mock.calls[1][0].idempotency_key
 
     expect(secondKey).not.toBe(firstKey)
+  })
+
+  it.each(['add', 'subtract', 'override'] as const)(
+    'rejects a fractional quota unit before verification in %s mode',
+    (mode) => {
+      renderQuotaDialog(
+        <UserQuotaDialog
+          open
+          onOpenChange={vi.fn()}
+          userId={101}
+          currentQuota={500_000}
+          onSuccess={vi.fn()}
+        />
+      )
+      if (mode !== 'add') {
+        fireEvent.click(
+          screen.getByRole('button', {
+            name: mode === 'subtract' ? 'Subtract' : 'Override',
+          })
+        )
+      }
+      fireEvent.change(screen.getByLabelText('Original order'), {
+        target: { value: 'ORD-EXACT' },
+      })
+      fireEvent.change(screen.getByLabelText('Reason (admins only)'), {
+        target: { value: 'Correct the original balance' },
+      })
+      if (mode === 'add') {
+        fireEvent.change(screen.getByLabelText('Funding source'), {
+          target: { value: 'platform_correction' },
+        })
+      } else {
+        fireEvent.change(screen.getByLabelText('Batch kind'), {
+          target: { value: 'principal' },
+        })
+        fireEvent.change(screen.getByLabelText('Batch source'), {
+          target: { value: 'batch-original' },
+        })
+      }
+      const amount = screen.getByPlaceholderText('Enter amount in {{currency}}')
+      const confirm = screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Confirm',
+      })
+
+      fireEvent.change(amount, { target: { value: '0.000003' } })
+      expect(confirm.disabled).toBe(true)
+      fireEvent.click(confirm)
+      expect(requestVerificationMock).not.toHaveBeenCalled()
+      expect(adjustUserQuotaMock).not.toHaveBeenCalled()
+
+      fireEvent.change(amount, { target: { value: '0.000002' } })
+      expect(confirm.disabled).toBe(false)
+    }
+  )
+
+  it('shows the exact one-unit adjustment and resulting USD balance in the preview', () => {
+    renderQuotaDialog(
+      <UserQuotaDialog
+        open
+        onOpenChange={vi.fn()}
+        userId={101}
+        currentQuota={1}
+        onSuccess={vi.fn()}
+      />
+    )
+    fireEvent.change(
+      screen.getByPlaceholderText('Enter amount in {{currency}}'),
+      {
+        target: { value: '0.000002' },
+      }
+    )
+
+    expect(
+      screen.getByText('Current quota: $0.000002 +$0.000002 = $0.000004')
+    ).toBeTruthy()
   })
 })

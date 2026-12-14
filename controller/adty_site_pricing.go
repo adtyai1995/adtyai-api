@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -61,9 +62,22 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if len(body.GroupMarkups) > 0 || len(body.ModelMarkups) > 0 {
-		common.ApiError(c, service.ErrAdtySiteSingleMultiplierOnly)
+	if len(body.ModelMarkups) > 0 {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
+	}
+	groupMarkups := make(map[string]decimal.Decimal, len(body.GroupMarkups))
+	for group, raw := range body.GroupMarkups {
+		if strings.TrimSpace(raw) == "0" {
+			groupMarkups[group] = decimal.Zero
+			continue
+		}
+		value, err := parseRetailMarkup(raw)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		groupMarkups[group] = value
 	}
 	input := service.AdtySitePricingInput{
 		SiteId:          site.Id,
@@ -71,6 +85,7 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 		ClearDefault:    body.ClearDefault,
 		ActorId:         c.GetInt("id"),
 		ExpectedVersion: body.ExpectedVersion,
+		GroupMarkups:    groupMarkups,
 	}
 	if body.DefaultMarkup != nil && strings.TrimSpace(*body.DefaultMarkup) != "" {
 		value, err := parseRetailMarkup(*body.DefaultMarkup)
@@ -82,18 +97,27 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 	}
 	result, err := service.SaveAdtySitePricing(input)
 	if err != nil {
-		common.ApiError(c, err)
+		writePricingError(c, err)
 		return
 	}
 	common.ApiSuccess(c, result)
 }
 
-// putAdtySitePricing 保存全站定价：必须经由 PutAdtySitePricingWithProof 校验二次验证后调用。
-// 只接受单一全站零售倍率（1x–10x）；不接受分组/模型独立覆盖，供货倍率和主站标准价格不能从这条路径改（SPRC-014）。
+// putAdtySitePricing 保存全站默认倍率和可选的分组零售倍率覆盖：必须经由
+// PutAdtySitePricingWithProof 校验二次验证后调用。供货倍率、模型覆盖和主站标准
+// 价格不能从这条路径改（SPRC-014）。
 func putAdtySitePricing(c *gin.Context) {
 	site, ok := adtyOwnedSite(c)
 	if !ok {
 		return
 	}
 	saveAdtySitePricing(c, site)
+}
+
+func writePricingError(c *gin.Context, err error) {
+	if errors.Is(err, service.ErrAdtySitePricingConflict) {
+		common.ApiErrorStatus(c, http.StatusConflict, err)
+		return
+	}
+	common.ApiError(c, err)
 }

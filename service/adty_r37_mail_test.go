@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -23,6 +25,56 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSystemEmailUnknownSMTPOutcomeRequiresReviewWithoutResend(t *testing.T) {
+	for _, unknown := range []bool{true, false} {
+		t.Run(fmt.Sprint(unknown), func(t *testing.T) {
+			db := setupR37MailTest(t)
+			if os.Getenv("ADTY_TEST_PG_DSN") != "" {
+				db = openIsolatedServicePG18DB(t)
+				var version int
+				require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+				require.Less(t, version, 190000)
+				t.Logf("PostgreSQL server_version_num=%d", version)
+			}
+			require.NoError(t, db.AutoMigrate(&model.Option{}, &model.AdtyOutboxDelivery{}))
+			calls := 0
+			AdtySystemEmailSender = func(string, string, string, string) error {
+				calls++
+				if calls > 1 {
+					return nil
+				}
+				if unknown {
+					return fmt.Errorf("lost DATA acknowledgement: %w", common.ErrSMTPDeliveryUnknown)
+				}
+				return errors.New("temporary delivery rejection")
+			}
+			now := time.Now()
+			row, err := DeliverAdtySystemEmail(AdtySystemEmailRequest{Category: AdtySystemEmailCategoryOrderNotice, Recipient: "synthetic@example.com", Subject: "Synthetic notice", Content: "Encrypted synthetic body", Now: now})
+			require.Error(t, err)
+			require.NotNil(t, row)
+			require.Equal(t, 1, calls)
+			if unknown {
+				assert.Equal(t, "review", row.Status)
+				assert.Zero(t, row.NextRetryAt)
+				assert.NotEmpty(t, row.BodyCipher, "retain encrypted evidence for verified disposition")
+			} else {
+				assert.Equal(t, AdtySystemEmailStatusFailed, row.Status)
+			}
+			_, err = RetryAdtySystemEmails(now.Add(3 * time.Minute))
+			require.NoError(t, err)
+			require.NoError(t, db.First(row, row.Id).Error)
+			if unknown {
+				assert.Equal(t, 1, calls, "ambiguous SMTP acceptance must not generate a second message")
+				assert.Equal(t, "review", row.Status)
+				assert.Equal(t, 1, row.Attempts)
+			} else {
+				assert.Equal(t, 2, calls)
+				assert.Equal(t, AdtySystemEmailStatusSent, row.Status)
+			}
+		})
+	}
+}
 
 func setupR37MailTest(t *testing.T) *gorm.DB {
 	t.Helper()

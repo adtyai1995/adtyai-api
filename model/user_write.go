@@ -165,19 +165,23 @@ func (user *User) finishInsert() {
 	var createdUser User
 	var err error
 	if user.Id > 0 {
-		err = DB.First(&createdUser, user.Id).Error
+		err = DB.Select("id", "username", "role").First(&createdUser, user.Id).Error
 	} else {
-		err = DB.Where("LOWER(username) = ?", NormalizeUsername(user.Username)).First(&createdUser).Error
+		err = DB.Select("id", "username", "role").Where("LOWER(username) = ?", NormalizeUsername(user.Username)).First(&createdUser).Error
 	}
 	if err == nil {
 		// 生成基于角色的默认边栏配置
 		defaultSidebarConfig := generateDefaultSidebarConfigForRole(createdUser.Role)
 		if defaultSidebarConfig != "" {
-			currentSetting := createdUser.GetSetting()
-			currentSetting.SidebarModules = defaultSidebarConfig
-			createdUser.SetSetting(currentSetting)
-			createdUser.Update(false)
-			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
+			if err := MutateUserSetting(createdUser.Id, func(setting *dto.UserSetting) {
+				if setting.SidebarModules == "" {
+					setting.SidebarModules = defaultSidebarConfig
+				}
+			}); err != nil {
+				common.SysError("initialize user sidebar setting: " + err.Error())
+			} else {
+				common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
+			}
 		}
 	}
 
@@ -279,7 +283,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 			}
 		}
 	}
-	if err = tx.Model(&current).Omit(
+	omitted := []string{
 		"quota",
 		"quota_pending",
 		"used_quota",
@@ -287,7 +291,11 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"auth_version",
 		"site_id",
 		"inherited_from_site_id",
-	).Updates(newUser).Error; err != nil {
+	}
+	if !updatePassword {
+		omitted = append(omitted, "password")
+	}
+	if err = tx.Model(&current).Omit(omitted...).Updates(newUser).Error; err != nil {
 		if isUsernameUniqueViolation(err) {
 			return ErrUsernameAlreadyTaken
 		}

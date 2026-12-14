@@ -87,14 +87,7 @@ func newPluginGenerationBuilder(staticRoutes []gin.RouteInfo, trustedProxies []s
 func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
 	binding := group.Bindings[0]
 	pinRoute := func(c *gin.Context) {
-		if !service.AdtyHostAllowsRelay(c.Request.Host) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"error": gin.H{
-					"message": i18n.T(c, i18n.MsgAdtyRelayHostDisallowed),
-					"type":    "invalid_request_error",
-					"code":    "api_domain_required",
-				},
-			})
+		if abortPluginRelayHostDisallowed(c) {
 			return
 		}
 		pinnedGeneration := generation
@@ -370,7 +363,10 @@ func (b *pluginGenerationBuilder) buildInnerEngine(generation *jsplugin.RoutingG
 	corsHandler := middleware.CORS()
 	engine.NoMethod(func(c *gin.Context) {
 		markPluginRouteHit(c)
-		if c.Request.Method == http.MethodOptions && service.AdtyHostAllowsRelay(c.Request.Host) {
+		if abortPluginRelayHostDisallowed(c) {
+			return
+		}
+		if c.Request.Method == http.MethodOptions {
 			corsHandler(c)
 			if !c.IsAborted() {
 				c.AbortWithStatus(http.StatusNoContent)
@@ -429,6 +425,27 @@ func markPluginRouteHit(c *gin.Context) {
 	if state != nil {
 		state.markHit()
 	}
+}
+
+// abortPluginRelayHostDisallowed answers 403 api_domain_required, and reports
+// true, when the request's host may not carry relay calls (the website domain).
+// Every way into a plugin route has to apply it before anything is forwarded:
+// the matched route's pinRoute and the engine's method-not-allowed handler.
+func abortPluginRelayHostDisallowed(c *gin.Context) bool {
+	if service.AdtyHostAllowsRelay(c.Request.Host) {
+		return false
+	}
+	// Gin has already listed the methods the path accepts; that must not reach a
+	// caller who is not allowed to use plugin routes at all.
+	c.Writer.Header().Del("Allow")
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+		"error": gin.H{
+			"message": i18n.T(c, i18n.MsgAdtyRelayHostDisallowed),
+			"type":    "invalid_request_error",
+			"code":    "api_domain_required",
+		},
+	})
+	return true
 }
 
 func pluginRouteRecovery() gin.HandlerFunc {

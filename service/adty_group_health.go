@@ -216,9 +216,9 @@ func resolveAdtyGroupProbeChannel(group, modelName string) (*model.Channel, stri
 		err := model.DB.Table("abilities").
 			Select("abilities.channel_id").
 			Joins("JOIN channels ON channels.id = abilities.channel_id").
-			Where("abilities.enabled = ? AND abilities."+model.AdtyGroupColumn()+" = ? AND abilities.model = ? AND channels.status = ?",
-				true, group, modelName, common.ChannelStatusEnabled).
-			Order("COALESCE(abilities.priority, 0) DESC, abilities.weight DESC, channels.id DESC").
+			Where("abilities.enabled = ? AND abilities."+model.AdtyGroupColumn()+" = ? AND abilities.model = ? AND channels.status = ? AND channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL",
+				true, group, modelName, common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
+			Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, channels.supply_cost_multiplier ASC, channels.id ASC").
 			Pluck("abilities.channel_id", &channelIDs).Error
 		if err != nil {
 			return nil, "", "", "", "", err
@@ -243,8 +243,9 @@ func resolveAdtyGroupProbeChannel(group, modelName string) (*model.Channel, stri
 	}
 
 	var channels []model.Channel
-	if err := model.DB.Where("status = ?", common.ChannelStatusEnabled).
-		Order("COALESCE(priority, 0) DESC, COALESCE(weight, 0) DESC, id DESC").
+	if err := model.DB.Where("status = ? AND channel_source IN ? AND supply_cost_multiplier IS NOT NULL",
+		common.ChannelStatusEnabled, []model.ChannelSource{model.ChannelSourceOfficialPool, model.ChannelSourceUpstreamRelay}).
+		Order("CASE channel_source WHEN 'official_pool' THEN 0 WHEN 'upstream_relay' THEN 1 ELSE 2 END ASC, supply_cost_multiplier ASC, id ASC").
 		Find(&channels).Error; err != nil {
 		return nil, "", "", "", "", err
 	}

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   useQuery,
+  useQueryClient,
   type DefaultError,
   type QueryClient,
   type QueryKey,
@@ -43,6 +44,27 @@ function withAuthUserScope<TKey extends QueryKey>(
   userId: number | undefined
 ): readonly [...TKey, { readonly authUserId: number | null }] {
   return [...queryKey, { authUserId: userId ?? null }] as const
+}
+
+/** Drop superseded data for the acting user, including inactive pages and filters. */
+export function useResetAuthQueries(roots: readonly string[]): () => void {
+  const client = useQueryClient()
+  const userId = useAuthUserId()
+  return () => {
+    void client.resetQueries({
+      predicate: ({ queryKey }) => {
+        const root = queryKey[0]
+        if (typeof root !== 'string' || !roots.includes(root)) return false
+        const scope = queryKey.at(-1)
+        return (
+          typeof scope === 'object' &&
+          scope !== null &&
+          'authUserId' in scope &&
+          scope.authUserId === (userId ?? null)
+        )
+      },
+    })
+  }
 }
 
 /** Writes to the active user's scoped cache entry created by `useAuthQuery`. */

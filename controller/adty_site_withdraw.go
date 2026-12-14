@@ -51,7 +51,8 @@ func writeAdtySiteWithdrawError(c *gin.Context, err error, forReview bool) {
 }
 
 func GetAdtySiteWithdrawRules(c *gin.Context) {
-	if _, ok := adtyOwnerAccountingSite(c); !ok {
+	site, ok := adtyOwnerAccountingSite(c)
+	if !ok {
 		return
 	}
 	if raw, ok := c.GetQuery("amount_usd"); ok {
@@ -68,7 +69,7 @@ func GetAdtySiteWithdrawRules(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Only USDT withdrawal is supported"))
 			return
 		}
-		payout, err := service.QuoteSiteWithdrawal(amount, method, c.Query("network"))
+		payout, err := service.QuoteSiteWithdrawalForOwner(site.Id, c.GetInt("id"), amount, method, c.Query("network"))
 		if err != nil {
 			writeAdtySiteWithdrawError(c, err, false)
 			return

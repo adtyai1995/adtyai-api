@@ -65,10 +65,30 @@ func (a *TaskAdaptor) ExtractUsageFactsValidated(c *gin.Context, info *relaycomm
 	return validated, nil
 }
 
-func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskData []byte) map[string]float64 {
-	if a.keepReservation {
-		return nil
+// UsageFactsForLog projects billing facts onto the executing version's selected
+// schema. Legacy extension facts remain available to frozen expressions, but
+// only declared, validated scalar values belong in customer-visible logs.
+func (a *TaskAdaptor) UsageFactsForLog(facts map[string]any, models ...string) map[string]any {
+	schema, _ := a.plugin.Meta.UsageForModels(models...)
+	public := make(map[string]any, len(schema))
+	for key, field := range schema {
+		value, exists := facts[key]
+		if !exists {
+			continue
+		}
+		number, err := validateUsageValue(value, field)
+		if err != nil {
+			continue
+		}
+		if field.Type == "number" {
+			value = number
+		}
+		public[key] = value
 	}
+	return public
+}
+
+func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskData []byte) map[string]float64 {
 	var data any
 	if err := common.Unmarshal(taskData, &data); err != nil {
 		data = string(taskData)

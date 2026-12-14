@@ -31,6 +31,7 @@ import {
   getSyncPriceLines,
   getSyncExpressionPricing,
   getUpstreamDisplayName,
+  isSyncPriceConfident,
   sameSyncPrice,
   useSyncPriceSelection,
   type PricingSyncRow,
@@ -190,9 +191,7 @@ export function SyncSourcePriceCell(props: {
   const result = selected ? context.adjustedPrices[model] : undefined
   const same = sameSyncPrice(values, props.row.prices.current)
   const canSelect = !same || context.showUnchanged || selected
-  const confident = Object.values(props.row.differences ?? {}).every(
-    (diff) => diff?.confidence?.[props.source] !== false
-  )
+  const confident = isSyncPriceConfident(props.row.differences, props.source)
   return (
     <div
       className={cn(

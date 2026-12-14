@@ -272,7 +272,7 @@ func projectAdtySiteEarningDailyAndLineTx(tx *gorm.DB, event *model.AdtySiteEarn
 	if event.Quota < 0 {
 		kind = model.AdtySiteEarningRefund
 	}
-	if event.ReviewStatus == model.AdtyEarningOriginalSkipped {
+	if model.AdtyEarningIsSkipped(event.ReviewStatus) {
 		kind = model.AdtySiteEarningSkipped
 	}
 	if settledAt <= 0 {
@@ -686,7 +686,7 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 		var site model.AdtySite
 		holdPositive := false
 		if hint.SiteId > 0 {
-			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id", "status", "settle_hold_reason").First(&site, hint.SiteId).Error; err != nil {
+			if err := model.AdtyLockForUpdate(tx).Select("id", "owner_user_id", "status", "settle_hold_reason", "settle_holds").First(&site, hint.SiteId).Error; err != nil {
 				return err
 			}
 			if (actorRole > 0 || denyAdminTarget) && site.OwnerUserId > 0 {
@@ -715,7 +715,7 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 						return err
 					}
 				}
-				holdPositive = site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolvedReview > 0
+				holdPositive = site.Status == model.AdtySiteStatusPending || site.HasAdtySettlementHold() || unresolvedReview > 0
 			}
 		}
 		// R7-004: Pre-lock site earnings wallet BEFORE AdtySiteCustomer when converting
@@ -781,8 +781,8 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 						return model.ErrBillingOperationConflict
 					}
 					var excluded []model.AdtySiteEarningEvent
-					if err := tx.Where("site_id = ? AND user_id = ? AND site_owner_user_id IN ? AND day = ? AND projected = ? AND review_status = ?",
-						row.SiteId, row.UserId, []int{0, row.SiteOwnerUserId}, adtyEarningDayOf(row.Day), true, model.AdtyEarningOriginalSkipped).Find(&excluded).Error; err != nil {
+					if err := tx.Where("site_id = ? AND user_id = ? AND site_owner_user_id IN ? AND day = ? AND projected = ? AND review_status IN ?",
+						row.SiteId, row.UserId, []int{0, row.SiteOwnerUserId}, adtyEarningDayOf(row.Day), true, []string{model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}).Find(&excluded).Error; err != nil {
 						return err
 					}
 					for _, event := range excluded {

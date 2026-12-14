@@ -54,6 +54,12 @@ export function EarningsBalanceSummary({
               : money(balances.maturing_usd),
           },
           {
+            label: t('Available for operations'),
+            value: balances.requires_review
+              ? '—'
+              : money(balances.operating_available_usd),
+          },
+          {
             label: t('Withdrawable'),
             value: balances.requires_review
               ? t(
@@ -66,6 +72,9 @@ export function EarningsBalanceSummary({
         ]}
       />
       <p className='text-muted-foreground text-xs'>
+        {t(
+          'Operating funds can include spread earnings still within the 24-hour withdrawal hold.'
+        )}{' '}
         {t(
           'Site spread earnings become withdrawable 24 hours after each settlement.'
         )}

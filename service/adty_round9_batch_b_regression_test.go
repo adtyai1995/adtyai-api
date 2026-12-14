@@ -77,9 +77,9 @@ func TestRound9P1_04_EpayRSAAbsentRequiresAuthOverPlainHTTP(t *testing.T) {
 		Fields: map[string]string{"code": "-1", "msg": "订单不存在"},
 	}
 	// Plain http:// unsigned absent MUST be rejected fail-closed!
-	require.ErrorIs(t, verifyEpayRSAAbsentResponse(httpCh, unsignedAbsent), ErrInvalidEpaySignature)
+	require.ErrorIs(t, verifyEpayRSAErrorResponse(httpCh, unsignedAbsent), ErrInvalidEpaySignature)
 	// Verified https:// unsigned absent is permitted.
-	require.NoError(t, verifyEpayRSAAbsentResponse(httpsCh, unsignedAbsent))
+	require.NoError(t, verifyEpayRSAErrorResponse(httpsCh, unsignedAbsent))
 
 	// Mismatched pid is rejected even over https://.
 	badPID := &epayRSAAPIError{
@@ -87,7 +87,7 @@ func TestRound9P1_04_EpayRSAAbsentRequiresAuthOverPlainHTTP(t *testing.T) {
 		Msg:    "订单不存在",
 		Fields: map[string]string{"code": "-1", "msg": "订单不存在", "pid": "9999"},
 	}
-	require.ErrorIs(t, verifyEpayRSAAbsentResponse(httpsCh, badPID), model.ErrPaymentMethodMismatch)
+	require.ErrorIs(t, verifyEpayRSAErrorResponse(httpsCh, badPID), model.ErrPaymentMethodMismatch)
 
 	// Invalid sign_type with present sign is rejected even over https://.
 	badSignType := &epayRSAAPIError{
@@ -95,7 +95,7 @@ func TestRound9P1_04_EpayRSAAbsentRequiresAuthOverPlainHTTP(t *testing.T) {
 		Msg:    "订单不存在",
 		Fields: map[string]string{"code": "-1", "msg": "订单不存在", "sign": "fake", "sign_type": "MD5"},
 	}
-	require.ErrorIs(t, verifyEpayRSAAbsentResponse(httpsCh, badSignType), ErrInvalidEpaySignature)
+	require.ErrorIs(t, verifyEpayRSAErrorResponse(httpsCh, badSignType), ErrInvalidEpaySignature)
 }
 
 func TestRound9P1_05_CustomDomainBlocksEdgeMainAndManifestOnlyRejectsActiveAPI(t *testing.T) {

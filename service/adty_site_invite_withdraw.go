@@ -736,7 +736,7 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 			reference = cleanProof
 		}
 		receiptKey := adtyWithdrawalReceiptKey(row.Method, row.Network, reference)
-		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, receiptKey, row.Id); err != nil {
+		if err := checkAdtyWithdrawalReceiptUniqueTx(tx, row.Method, row.Network, reference, row.Id); err != nil {
 			return err
 		}
 		items := lockedRaw.CloneItems()

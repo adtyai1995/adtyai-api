@@ -46,8 +46,12 @@ import {
   cloudflareReady,
   edgeMainlandReady,
   mergeResellerDrafts,
+  parseResellerRule,
+  RULE_KEYS,
+  RULE_MINIMUMS,
   toResellerDrafts,
   type ResellerDrafts,
+  type RuleKey,
 } from '../lib/settings'
 import type { ResellerSettingsUpdate } from '../types'
 import { SettingsDomainsSection } from './settings-domains-section'
@@ -93,6 +97,10 @@ export function SettingsPanel(props: {
   const [drafts, setDrafts] = useState<ResellerDrafts | null>(null)
 
   const [baseline, setBaseline] = useState(saved)
+  const editedRuleKeys =
+    baseline && drafts
+      ? RULE_KEYS.filter((key) => drafts[key] !== String(baseline[key]))
+      : []
   const edited = useRef(false)
   const mergeSavedFields = useEffectEvent(() => {
     if (!saved) return
@@ -101,6 +109,7 @@ export function SettingsPanel(props: {
       const dirtyKeys = [
         ...Object.keys(changes),
         ...(changes.clear_secrets ?? []),
+        ...editedRuleKeys,
       ]
       const mergedBase = {
         ...saved,
@@ -216,7 +225,8 @@ export function SettingsPanel(props: {
   useDraftNavigation(
     !!baseline &&
       !!drafts &&
-      Object.keys(buildResellerUpdate(baseline, drafts)).length > 0
+      (editedRuleKeys.length > 0 ||
+        Object.keys(buildResellerUpdate(baseline, drafts)).length > 0)
   )
   if (query.isError && !saved) {
     return <ErrorState onRetry={() => void query.refetch()} />
@@ -233,6 +243,18 @@ export function SettingsPanel(props: {
     setDrafts((prev) => (prev ? { ...prev, [key]: value } : prev))
   }
   const patch = buildResellerUpdate(baseline, drafts)
+  const ruleErrors: Partial<Record<RuleKey, string>> = {}
+  for (const key of editedRuleKeys) {
+    if (parseResellerRule(key, drafts[key]) === null) {
+      ruleErrors[key] =
+        key === 'close_notice_days'
+          ? t('Close notice must be a whole number of at least 7 days.')
+          : t('Enter a whole number of at least {{min}}', {
+              min: RULE_MINIMUMS[key],
+            })
+    }
+  }
+  const hasRuleErrors = Object.keys(ruleErrors).length > 0
   const changedKeys = [...Object.keys(patch), ...(patch.clear_secrets ?? [])]
   const conflicts = changedKeys.filter(
     (key) =>
@@ -285,11 +307,13 @@ export function SettingsPanel(props: {
             disabled ||
             conflicts.length ||
             partnerRateError ||
-            partnerFreezeDaysError
+            partnerFreezeDaysError ||
+            hasRuleErrors ||
+            changedKeys.length === 0
           ) {
             return
           }
-          save.mutate(buildResellerUpdate(baseline, drafts))
+          save.mutate(patch)
         }}
       >
         {conflicts.length > 0 && (
@@ -391,6 +415,7 @@ export function SettingsPanel(props: {
           section={props.section}
           drafts={drafts}
           disabled={disabled}
+          ruleErrors={ruleErrors}
           onSet={set}
         />
 
@@ -404,7 +429,8 @@ export function SettingsPanel(props: {
                 conflicts.length > 0 ||
                 partnerRateError !== '' ||
                 partnerFreezeDaysError !== '' ||
-                Object.keys(buildResellerUpdate(baseline, drafts)).length === 0
+                hasRuleErrors ||
+                changedKeys.length === 0
               }
             >
               {t('Save')}

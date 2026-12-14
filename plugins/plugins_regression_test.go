@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"sort"
 	"testing"
 
@@ -22,6 +23,63 @@ var expectedBuiltinPluginKeys = []string{
 	"xai",
 }
 
+func TestNativeTaskStatusUsesHostFailureOverStaleUpstreamSnapshot(t *testing.T) {
+	for _, key := range []string{"alibaba", "doubao"} {
+		t.Run(key, func(t *testing.T) {
+			plugin := loadPluginForTest(t, key)
+			for _, oldStatus := range []string{"queued", "running", "succeeded"} {
+				t.Run(oldStatus, func(t *testing.T) {
+					data := map[string]any{"id": "upstream-private", "status": oldStatus, "request_id": "original-request", "output": map[string]any{"task_id": "upstream-private", "task_status": "RUNNING", "video_url": "https://cdn.example/old.mp4"}}
+					value, err := plugin.Engine.CallPath(t.Context(), "native", []string{"taskStatus"}, map[string]any{}, map[string]any{
+						"task_id": "public-task", "status": "FAILURE", "fail_reason": "Task timed out after 72 hours", "data": data,
+					})
+					require.NoError(t, err)
+					result, ok := value.(map[string]any)
+					require.True(t, ok)
+					if key == "alibaba" {
+						output, ok := result["output"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, "FAILED", output["task_status"])
+						assert.Equal(t, "public-task", output["task_id"])
+						assert.Equal(t, "Task timed out after 72 hours", output["message"])
+						assert.NotContains(t, output, "video_url")
+					} else {
+						assert.Equal(t, "failed", result["status"])
+						assert.Equal(t, "public-task", result["id"])
+						failure, ok := result["error"].(map[string]any)
+						require.True(t, ok)
+						assert.Equal(t, "Task timed out after 72 hours", failure["message"])
+					}
+					assert.Equal(t, oldStatus, data["status"], "presenter must not mutate persisted source snapshot")
+				})
+			}
+			for _, status := range []string{"IN_PROGRESS", "SUCCESS"} {
+				data := map[string]any{"status": "running", "content": map[string]any{"video_url": "https://cdn.example/current.mp4"}, "output": map[string]any{"task_status": "RUNNING", "video_url": "https://cdn.example/current.mp4"}}
+				value, err := plugin.Engine.CallPath(t.Context(), "native", []string{"taskStatus"}, map[string]any{}, map[string]any{"task_id": "public-task", "status": status, "data": data})
+				require.NoError(t, err)
+				result, ok := value.(map[string]any)
+				require.True(t, ok)
+				if key == "alibaba" {
+					output := result["output"].(map[string]any)
+					want := "RUNNING"
+					if status == "SUCCESS" {
+						want = "SUCCEEDED"
+					}
+					assert.Equal(t, want, output["task_status"])
+					assert.Equal(t, "https://cdn.example/current.mp4", output["video_url"])
+				} else {
+					want := "running"
+					if status == "SUCCESS" {
+						want = "succeeded"
+					}
+					assert.Equal(t, want, result["status"])
+					assert.Equal(t, data["content"], result["content"])
+				}
+			}
+		})
+	}
+}
+
 func loadPluginForTest(t *testing.T, key string) *jsplugin.LoadedPlugin {
 	t.Helper()
 	src, err := Source(key)
@@ -29,6 +87,47 @@ func loadPluginForTest(t *testing.T, key string) *jsplugin.LoadedPlugin {
 	loaded, err := jsplugin.NewRegistry().RegisterFactory(src, jsplugin.Options{Key: key})
 	require.NoError(t, err)
 	return loaded
+}
+
+func TestAlibabaImageUsageRejectsPayloadCountMismatch(t *testing.T) {
+	plugin := loadPluginForTest(t, "alibaba")
+	for _, tc := range []struct {
+		name     string
+		field    string
+		reported int
+		images   int
+		want     int
+		wantErr  bool
+	}{
+		{"reported more than delivered", "image_count", 2, 1, 0, true},
+		{"reported less than delivered", "image_count", 1, 2, 0, true},
+		{"positive count without an image", "image_count", 1, 0, 0, true},
+		{"alternate reported count disagrees", "output_image_count", 2, 1, 0, true},
+		{"matching count is retained", "image_count", 2, 2, 2, false},
+		{"missing count uses delivered images", "", 0, 2, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			images := make([]any, 0, tc.images)
+			for i := range tc.images {
+				images = append(images, map[string]any{"url": fmt.Sprintf("https://images.example/%d.png", i)})
+			}
+			usage := map[string]any{}
+			if tc.field != "" {
+				usage[tc.field] = tc.reported
+			}
+			value, err := plugin.Engine.Call(context.Background(), "extractUsageOnComplete",
+				map[string]any{"model": "qwen-image"}, map[string]any{"status": "SUCCESS"},
+				map[string]any{"output": map[string]any{"results": images}, "usage": usage})
+			if tc.wantErr {
+				require.ErrorContains(t, err, "invalid upstream image count")
+				return
+			}
+			require.NoError(t, err)
+			facts, ok := value.(map[string]any)
+			require.True(t, ok)
+			assert.EqualValues(t, tc.want, facts["image_count"])
+		})
+	}
 }
 
 func TestEmbeddedPluginsInventoryAndRemovedPlugins(t *testing.T) {

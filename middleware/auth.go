@@ -314,7 +314,11 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 	}
 	lookup.token = token
 	lookup.user, lookup.err = model.GetUserMetadataCache(token.UserId)
-	if lookup.err == nil && token.Expired(common.GetTimestamp()) {
+	privileged := false
+	if lookup.err == nil {
+		privileged, lookup.err = model.PrivilegedAccessTokenOwner(model.DB, token.UserId, lookup.user.Role)
+	}
+	if lookup.err == nil && token.ExpiredForPrivilege(common.GetTimestamp(), privileged) {
 		// Keep the owner so the rejected attempt is still audited.
 		lookup.err = model.ErrAccessTokenExpired
 	}

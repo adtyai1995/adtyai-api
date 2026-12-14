@@ -28,10 +28,13 @@ func TestTOTPVerificationEnforcesLockoutResetsOnSuccessAndRejectsReplay(t *testi
 		assert.NoError(t, sqlDB.Close())
 	})
 	require.NoError(t, db.AutoMigrate(&User{}, &TwoFA{}))
+	t.Setenv("CRYPTO_SECRET", "0123456789abcdef0123456789abcdef")
 	user := User{Username: "twofa-lockout", Password: "password"}
 	require.NoError(t, db.Create(&user).Error)
+	sealedSeed, err := SealTwoFASecret(user.Id, enrollmentTestSecret)
+	require.NoError(t, err)
 	twoFA := TwoFA{
-		UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true,
+		UserId: user.Id, Secret: sealedSeed, IsEnabled: true,
 	}
 	require.NoError(t, db.Create(&twoFA).Error)
 
@@ -54,7 +57,7 @@ func TestTOTPVerificationEnforcesLockoutResetsOnSuccessAndRejectsReplay(t *testi
 	assert.InDelta(t, float64(common.LockoutDuration), time.Until(*twoFA.LockedUntil).Seconds(), 15)
 
 	// Even a valid TOTP code must be rejected while locked.
-	code, err := totp.GenerateCode(twoFA.Secret, time.Now())
+	code, err := totp.GenerateCode(enrollmentTestSecret, time.Now())
 	require.NoError(t, err)
 	valid, err = twoFA.ValidateTOTPAndUpdateUsage(code)
 	require.ErrorIs(t, err, ErrTwoFALocked)
@@ -70,7 +73,7 @@ func TestTOTPVerificationEnforcesLockoutResetsOnSuccessAndRejectsReplay(t *testi
 	assert.Equal(t, 1, twoFA.FailedAttempts)
 	assert.Nil(t, twoFA.LockedUntil)
 
-	code, err = totp.GenerateCode(twoFA.Secret, time.Now())
+	code, err = totp.GenerateCode(enrollmentTestSecret, time.Now())
 	require.NoError(t, err)
 	valid, err = twoFA.ValidateTOTPAndUpdateUsage(code)
 	require.NoError(t, err)
@@ -161,6 +164,37 @@ func TestTwoFAChangesPreserveCommittedOutcomeWhenCachePublicationFails(t *testin
 	err = DisableTwoFAWithAuthVersionForActor(identity.UserID, common.RoleRootUser, false)
 	require.ErrorIs(t, err, ErrTwoFANotEnabled)
 	require.NotErrorIs(t, err, ErrTwoFACommittedCacheSync)
+}
+
+func TestApprovedTwoFAEnrollmentRevokesExistingPersonalAccessTokens(t *testing.T) {
+	db, identity, flow := setupPendingEnrollment(t)
+	require.NoError(t, db.Create(&UserAccessToken{UserId: identity.UserID, TokenHash: "before-twofa"}).Error)
+	code, err := totp.GenerateCode(enrollmentTestSecret, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, EnableTwoFAEnrollment(identity, flow, code))
+	var count int64
+	require.NoError(t, db.Model(&UserAccessToken{}).Where("user_id = ?", identity.UserID).Count(&count).Error)
+	require.Zero(t, count, "enabling 2FA must revoke tokens issued before enrollment")
+}
+
+func TestApprovedRootTwoFAResetRechecksActorInsideTransaction(t *testing.T) {
+	db := setupB2ModelTestDB(t, &User{}, &TwoFA{}, &UserAccessToken{})
+	for _, user := range []User{
+		{Id: 1, Username: "reset-root-actor", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1},
+		{Id: 2, Username: "reset-root-target", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1},
+	} {
+		require.NoError(t, db.Create(&user).Error)
+	}
+	require.NoError(t, db.Create(&TwoFA{UserId: 2, Secret: "fixture", IsEnabled: true}).Error)
+	require.ErrorIs(t, DisableTwoFAWithAuthVersionForActor(2, common.RoleRootUser, false, 1), ErrRootTwoFARequired)
+	active, err := IsTwoFAEnabled(2)
+	require.NoError(t, err)
+	require.True(t, active)
+	require.NoError(t, db.Create(&TwoFA{UserId: 1, Secret: "fixture-actor", IsEnabled: true}).Error)
+	require.NoError(t, DisableTwoFAWithAuthVersionForActor(2, common.RoleRootUser, false, 1))
+	active, err = IsTwoFAEnabled(2)
+	require.NoError(t, err)
+	require.False(t, active)
 }
 
 func TestVerificationTakesUserBeforeFlow(t *testing.T) {

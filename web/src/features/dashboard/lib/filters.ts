@@ -201,10 +201,14 @@ export function limitDashboardFilters(
 
 export function buildDefaultDashboardFilters(
   preferences: DashboardChartPreferences = getSavedChartPreferences(),
-  maxRangeDays = 365
+  maxRangeDays = 365,
+  fromDate?: Date
 ): DashboardFilters {
   const bounded = limitDashboardPreferences(preferences, maxRangeDays)
-  const { start, end } = getRollingDateRange(bounded.defaultTimeRangeDays)
+  const { start, end } = getRollingDateRange(
+    bounded.defaultTimeRangeDays,
+    fromDate
+  )
   return {
     ...EMPTY_DASHBOARD_FILTERS,
     start_timestamp: start,

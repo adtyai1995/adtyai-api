@@ -44,6 +44,21 @@ var buildFS embed.FS
 var indexPage []byte
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "maintain-indexes" {
+		if len(os.Args) != 2 {
+			log.Print("usage: maintain-indexes (set SQL_DSN and optional LOG_SQL_DSN to direct PostgreSQL 18 connections; pooling proxies and outer transactions are unsupported)")
+			os.Exit(2)
+		}
+		_ = godotenv.Load(".env")
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := model.MaintainManagedIndexes(ctx)
+		stop()
+		if err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -127,12 +142,14 @@ func main() {
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()
 
+	// Complete group migration before exposing options to reload workers.
+	if err := service.StartAdty(); err != nil {
+		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
+	}
 	// 热更新配置（定时轮询 + Redis Pub/Sub 实时同步）
 	service.GoAdtySafe("sync_options", func() {
 		model.SyncOptionsWithContext(bgCtx, common.SyncFrequency)
 	})
-	// 二开：分组种子数据和后台任务（只在主节点）
-	service.StartAdty()
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	service.GoAdtySafe("authz_policy_sync", func() {

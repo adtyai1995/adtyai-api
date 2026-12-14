@@ -63,6 +63,13 @@ func initCol() {
 	}
 }
 
+// InitColumnNames refreshes the shared SQL column names after a database
+// dialect change. Production initialization calls initCol from InitDB;
+// integration fixtures that install a PostgreSQL connection must do the same.
+func InitColumnNames() {
+	initCol()
+}
+
 var DB *gorm.DB
 
 var LOG_DB *gorm.DB
@@ -314,7 +321,16 @@ func is64BitIntegerType(dbType common.DatabaseType, dataType string) bool {
 
 // migrateDB reconciles the primary database schema.
 func migrateDB() error {
-	err := DB.AutoMigrate(
+	managedModels := primaryManagedIndexModels()
+	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
+		managedModels = append(managedModels, &AuditLog{}, &Log{})
+	}
+	if err := preparePGManagedModelColumns(DB, managedModels...); err != nil {
+		return err
+	}
+	// Keep legacy channel and ability columns through the rollback window.
+	// Only deploy/adty/channel-routing/finalize.sql retires them.
+	err := migrateManagedModels(DB,
 		&Channel{},
 		&Token{},
 		&User{},
@@ -340,11 +356,13 @@ func migrateDB() error {
 	}
 	// Only create the usage-logs table on the primary DB when no separate LOG_SQL_DSN is configured.
 	if strings.TrimSpace(os.Getenv("LOG_SQL_DSN")) == "" {
-		if err := DB.AutoMigrate(&Log{}); err != nil {
+		if err := migrateManagedModels(DB, &Log{}); err != nil {
 			return err
 		}
-		if err := EnsureLogCompositeIndexes(DB); err != nil {
-			return err
+		if DB.Dialector.Name() != "postgres" {
+			if err := EnsureLogCompositeIndexes(DB); err != nil {
+				return err
+			}
 		}
 	}
 	if err := EnsureSiteEmailUniqueIndex(DB); err != nil {
@@ -363,7 +381,9 @@ func migrateDB() error {
 	if err := EnsureTaskReferralFinalizationClock(DB); err != nil {
 		return err
 	}
-	if err := EnsureTaskBillingResolutionGuard(DB); err != nil { return err }
+	if err := EnsureTaskBillingResolutionGuard(DB); err != nil {
+		return err
+	}
 	if err := EnsureLiveModelNameIndex(DB); err != nil {
 		return err
 	}
@@ -378,10 +398,13 @@ func migrateDB() error {
 
 // migrateLOGDB reconciles audit and usage-log schemas in a separate log database.
 func migrateLOGDB() error {
+	if LOG_DB.Dialector.Name() == "postgres" {
+		return migrateManagedModels(LOG_DB, &AuditLog{}, &Log{})
+	}
 	if err := MigrateAuditLogs(); err != nil {
 		return err
 	}
-	if err := LOG_DB.AutoMigrate(&Log{}); err != nil {
+	if err := migrateManagedModels(LOG_DB, &Log{}); err != nil {
 		return err
 	}
 	return EnsureLogCompositeIndexes(LOG_DB)

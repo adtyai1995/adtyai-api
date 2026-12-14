@@ -1,12 +1,70 @@
 package service
 
 import (
+	"os"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestExpiredSupportTicketCannotEscapeRetentionByReopening(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		configured  bool
+		closureAge  time.Duration
+		updatedAge  time.Duration
+		allowReopen bool
+	}{
+		{"expired closure ignores a recent unrelated update", true, 91 * 24 * time.Hour, time.Hour, false},
+		{"recent closure overrides old ticket", true, time.Hour, 100 * 24 * time.Hour, true},
+		{"unconfigured retention keeps reopening", false, 100 * 24 * time.Hour, 100 * 24 * time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupAdtyServiceTestDB(t, &model.Option{}, &model.User{}, &model.AdtyTicket{}, &model.AdtyTicketMessage{}, &model.AdtyTicketImage{}, &model.AdtySiteStaff{}, &model.AdtyNotificationPublication{}, &model.AuditIntent{}, &model.AuditLog{})
+			if os.Getenv("ADTY_TEST_PG_DSN") != "" {
+				db = openIsolatedServicePG18DB(t)
+				require.NoError(t, db.AutoMigrate(&model.AdtyTicket{}, &model.AdtyTicketMessage{}, &model.AdtyTicketImage{}, &model.AdtySiteStaff{}, &model.AdtyNotificationPublication{}, &model.AuditIntent{}, &model.AuditLog{}))
+				var version int
+				require.NoError(t, db.Raw("SHOW server_version_num").Scan(&version).Error)
+				require.Less(t, version, 190000)
+				t.Logf("PostgreSQL server_version_num=%d", version)
+			}
+			if tc.configured {
+				days := 90
+				require.NoError(t, model.SaveAdtyDataRetentionPoliciesTx(db, map[string]model.AdtyDataRetentionPolicy{
+					model.DataRetentionCategorySupportTickets: {RetentionDays: &days, Action: model.DataRetentionActionDelete},
+				}))
+			}
+			user := model.User{Username: "retention_customer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			now := time.Now()
+			ticket := model.AdtyTicket{UserId: user.Id, Title: "Synthetic closed ticket", Status: model.AdtyTicketClosed, CreatedAt: now.Add(-100 * 24 * time.Hour).Unix(), UpdatedAt: now.Add(-tc.updatedAge).Unix()}
+			require.NoError(t, db.Create(&ticket).Error)
+			event := model.AdtyTicketMessage{TicketId: ticket.Id, MessageType: model.AdtyTicketMsgTypeSystemEvent, Action: "status", Detail: model.AdtyTicketClosed, CreatedAt: now.Add(-tc.closureAge).Unix()}
+			require.NoError(t, db.Create(&event).Error)
+			detail, err := GetAdtyTicket(user.Id, ticket.Id, "personal")
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowReopen, slices.Contains(detail.Actions, "reopen"), "detail actions follow the same retention cutoff as mutation")
+			err = SetAdtyTicketStatusWithKey(user.Id, ticket.Id, "reopen", "", 0, "retention-reopen", event.Id, "personal")
+			if tc.allowReopen {
+				require.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrAdtyTicketInvalid)
+			}
+			require.NoError(t, db.First(&ticket, ticket.Id).Error)
+			if tc.allowReopen {
+				assert.Equal(t, model.AdtyTicketPendingAssignment, ticket.Status)
+			} else {
+				assert.Equal(t, model.AdtyTicketClosed, ticket.Status, "expired evidence remains eligible for deletion")
+			}
+		})
+	}
+}
 
 func TestRetiredTicketReferences(t *testing.T) {
 	db := setupAdtyServiceTestDB(t, &model.User{}, &model.AdtyTeam{}, &model.AdtyTeamMember{},

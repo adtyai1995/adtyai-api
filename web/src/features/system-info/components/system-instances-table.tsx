@@ -233,7 +233,7 @@ export function SystemInstancesList(props: SystemInstancesTableProps) {
                       className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
                       aria-label={t('Node role')}
                     >
-                      <Badge variant='outline'>{roleLabel(instance)}</Badge>
+                      <Badge variant='outline'>{t(roleLabel(instance))}</Badge>
                     </TooltipTrigger>
                     <TooltipContent>
                       {t(roleDescriptionKey(instance))}

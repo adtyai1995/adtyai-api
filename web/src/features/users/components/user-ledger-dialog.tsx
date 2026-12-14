@@ -25,11 +25,14 @@ import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { useAuthQuery } from '@/hooks/use-auth-query'
+import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { financialDisplayText } from '@/lib/finance-display'
-import { formatQuota, formatTimestamp } from '@/lib/format'
+import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { formatUserQuota } from '../lib/quota'
 
 type LedgerEntry = {
   id: number
@@ -67,7 +70,9 @@ export function UserLedgerDialog(props: {
   onOpenChange: (open: boolean) => void
   userId: number
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const money = (quota: number) => formatUserQuota(quota, locale)
   const [page, setPage] = useState(1)
 
   useEffect(() => {
@@ -139,13 +144,13 @@ export function UserLedgerDialog(props: {
               id: 'delta',
               header: t('Change'),
               cell: (row) =>
-                `${row.delta_quota >= 0 ? '+' : '-'}${formatQuota(Math.abs(row.delta_quota))}`,
+                `${row.delta_quota >= 0 ? '+' : '-'}${money(Math.abs(row.delta_quota))}`,
             },
             {
               id: 'balance',
               header: t('Balance'),
               cell: (row) =>
-                `${formatQuota(row.balance_before)} → ${formatQuota(row.balance_after)}`,
+                `${money(row.balance_before)} → ${money(row.balance_after)}`,
             },
             {
               id: 'reason',

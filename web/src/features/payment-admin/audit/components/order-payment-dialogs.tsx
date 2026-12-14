@@ -25,6 +25,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -177,7 +178,10 @@ export function ManualCompleteDialog(props: OrderActionProps) {
     onError: (error) => handleServerError(error),
   })
   if (!canCredit) return null
-  const ready = proof.trim() !== '' && note.trim() !== ''
+  const proofTooLong = new TextEncoder().encode(proof.trim()).length > 1024
+  const noteTooLong = new TextEncoder().encode(note.trim()).length > 1024
+  const ready =
+    proof.trim() !== '' && note.trim() !== '' && !proofTooLong && !noteTooLong
   return (
     <>
       <Dialog
@@ -221,18 +225,32 @@ export function ManualCompleteDialog(props: OrderActionProps) {
           </Label>
           <Input
             id='manual-proof'
+            aria-invalid={proofTooLong || undefined}
+            aria-describedby={proofTooLong ? 'manual-proof-error' : undefined}
             value={proof}
             onChange={(e) => setProof(e.target.value)}
           />
+          {proofTooLong && (
+            <FieldError id='manual-proof-error'>
+              {t('Enter at most {{limit}} UTF-8 bytes', { limit: 1024 })}
+            </FieldError>
+          )}
         </div>
         <div className='space-y-2'>
           <Label htmlFor='manual-note'>{t('Note')}</Label>
           <Textarea
             id='manual-note'
+            aria-invalid={noteTooLong || undefined}
+            aria-describedby={noteTooLong ? 'manual-note-error' : undefined}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             rows={3}
           />
+          {noteTooLong && (
+            <FieldError id='manual-note-error'>
+              {t('Enter at most {{limit}} UTF-8 bytes', { limit: 1024 })}
+            </FieldError>
+          )}
         </div>
       </Dialog>
       <SecureVerificationDialog {...verification.dialogProps} />

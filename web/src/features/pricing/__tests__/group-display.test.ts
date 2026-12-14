@@ -77,6 +77,8 @@ describe('pricing group display and ratio formatting', () => {
     expect(formatEffectiveGroupRatio(0.15000000000000002)).toBe('x0.15')
     expect(formatEffectiveGroupRatio(2.5)).toBe('x2.5')
     expect(formatEffectiveGroupRatio(0)).toBe('x0')
+    expect(formatEffectiveGroupRatio(1e-8)).toBe('x0.00000001')
+    expect(formatGroupRatioMultiplier(1e-8)).toBe('0.00000001x')
     expect(formatEffectiveGroupRatio(undefined)).toBeUndefined()
 
     expect(formatGroupRatioMultiplier(1.2000000000000002)).toBe('1.2x')

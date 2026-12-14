@@ -39,7 +39,11 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		ctx = context.Background()
 	}
 
-	tasks := model.GetAllUnFinishTasks()
+	tasks, err := model.NextUnfinishedMidjourneyPollPage(ctx, 1000)
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Failed to read Midjourney polling page: %v", err))
+		return summary
+	}
 	if len(tasks) == 0 {
 		return summary
 	}
@@ -47,7 +51,10 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 
 	logger.LogInfo(ctx, common.LogText("unfinished tasks found: %v", len(tasks)))
 	taskChannelM := make(map[int][]string)
-	taskM := make(map[string]*model.Midjourney)
+	// Upstream task ids are only unique per upstream account, so the lookup is
+	// scoped by local channel; a flat map would let two channels overwrite each
+	// other's rows and attribute one channel's reply to another channel's task.
+	tasksByChannel := make(map[int]map[string]*model.Midjourney)
 	nullTasks := make([]*model.Midjourney, 0)
 	for _, task := range tasks {
 		if task.MjId == "" {
@@ -55,7 +62,10 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			nullTasks = append(nullTasks, task)
 			continue
 		}
-		taskM[task.MjId] = task
+		if tasksByChannel[task.ChannelId] == nil {
+			tasksByChannel[task.ChannelId] = make(map[string]*model.Midjourney)
+		}
+		tasksByChannel[task.ChannelId][task.MjId] = task
 		taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], task.MjId)
 	}
 	if len(nullTasks) > 0 {
@@ -82,6 +92,7 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 		if len(taskIds) == 0 {
 			continue
 		}
+		taskM := tasksByChannel[channelId]
 		midjourneyChannel, missingInDB, err := service.ResolvePollingChannel(channelId)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("ResolvePollingChannel: %v", err))
@@ -212,7 +223,17 @@ func pollMidjourneyTaskBucket(
 		return
 	}
 
+	requested := make(map[string]struct{}, len(taskIds))
+	for _, id := range taskIds {
+		requested[id] = struct{}{}
+	}
 	for _, responseItem := range responseItems {
+		// An upstream reply may only touch the tasks this request asked about;
+		// anything else (another batch, another channel, another key) is ignored.
+		if _, ok := requested[responseItem.MjId]; !ok {
+			logger.LogWarn(ctx, common.LogText("Midjourney task response ignored: unknown mj_id=%s", responseItem.MjId))
+			continue
+		}
 		task := taskM[responseItem.MjId]
 		if task == nil {
 			logger.LogWarn(ctx, common.LogText("Midjourney task response ignored: unknown mj_id=%s", responseItem.MjId))
@@ -264,9 +285,11 @@ func pollMidjourneyTaskBucket(
 		shouldReturnQuota := false
 		if task.Status == "SUCCESS" {
 			task.Progress = "100%"
-		} else if task.Status == "FAILURE" || (task.Progress != "100%" && responseItem.FailReason != "") {
+		} else if task.Status == "FAILURE" {
+			// Only the upstream's own FAILURE status ends a task and refunds the pre-charge. A
+			// progress note on a task it still reports as running is not a failure: finishing the
+			// task here would refund while the upstream may yet draw and bill the image.
 			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
-			task.Status = "FAILURE"
 			task.Progress = "100%"
 			if task.Quota != 0 {
 				shouldReturnQuota = true
@@ -346,9 +369,6 @@ func checkMjTaskNeedUpdate(oldTask *model.Midjourney, newTask dto.MidjourneyDto)
 		return true
 	}
 	if oldTask.FailReason != newTask.FailReason {
-		return true
-	}
-	if oldTask.Progress != "100%" && newTask.FailReason != "" {
 		return true
 	}
 	// 检查 VideoUrl 是否需要更新

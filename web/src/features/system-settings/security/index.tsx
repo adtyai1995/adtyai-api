@@ -25,15 +25,6 @@ import {
 } from './section-registry.tsx'
 
 const defaultSecuritySettings: SecuritySettings = {
-  ModelRequestRateLimitEnabled: false,
-  ModelRequestRateLimitCount: 0,
-  ModelRequestRateLimitSuccessCount: 1000,
-  ModelRequestRateLimitDurationMinutes: 1,
-  ModelRequestRateLimitGroup: '',
-  'adty_limit_setting.enabled': false,
-  'adty_limit_setting.default_rpm': 0,
-  'adty_limit_setting.default_tpm': 0,
-  'adty_limit_setting.default_concurrency': 0,
   'fetch_setting.enable_ssrf_protection': true,
   'fetch_setting.allow_private_ip': false,
   'fetch_setting.domain_filter_mode': false,

@@ -226,6 +226,23 @@ export const channelFormSchema = z
           ),
         'Reserved groups auto and all cannot be assigned to channels'
       ),
+    channel_source: z
+      .enum(['official_pool', 'upstream_relay'])
+      .optional()
+      .refine((value) => value !== undefined, 'Select a valid channel source.'),
+    supply_cost_multiplier: z
+      .number()
+      .finite()
+      .nonnegative()
+      .optional()
+      .refine(
+        (value) => value !== undefined,
+        'Supply cost multiplier is required.'
+      )
+      .refine(
+        (value) => value === undefined || value === Number(value.toFixed(3)),
+        'Enter a non-negative multiplier with up to three decimal places.'
+      ),
     model_mapping: z
       .string()
       .optional()
@@ -233,8 +250,6 @@ export const channelFormSchema = z
         isOptionalModelMapping,
         'Model mapping must be a JSON object with string values'
       ),
-    priority: z.number().optional(),
-    weight: z.number().optional(),
     test_model: z.string().optional(),
     auto_ban: z.number().optional(),
     status: z.number(),
@@ -448,8 +463,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   models: '',
   group: ['default'],
   model_mapping: '',
-  priority: 0,
-  weight: 0,
+  channel_source: undefined,
+  supply_cost_multiplier: undefined,
   test_model: '',
   auto_ban: 1,
   status: CHANNEL_STATUS.ENABLED,

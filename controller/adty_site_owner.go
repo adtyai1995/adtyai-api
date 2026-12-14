@@ -127,6 +127,13 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	if !ok {
 		return
 	}
+	current := *site
+	site = &current
+	prices, version, groups, err := service.LoadAdtyOwnerPricing(site)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	d, _ := service.AdtySiteCostFactor(site)
 	// 站长编辑用的原始品牌字段（站名没填时为空，不像 AdtyBrandFor 那样回退成子域名）。
 	var brand service.AdtySiteBrandInput
@@ -139,11 +146,6 @@ func GetAdtyOwnerSite(c *gin.Context) {
 	if err != nil {
 		common.SysError(common.LogText("failed to load legal docs for site %d: %s", site.Id, err.Error()))
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Site legal documents are temporarily unavailable"))
-		return
-	}
-	prices, version, err := service.LoadAdtySitePricing(site.Id, 0)
-	if err != nil {
-		common.ApiError(c, err)
 		return
 	}
 	domains, err := service.ListAdtySiteDomainsBySiteID(site.Id)
@@ -164,7 +166,7 @@ func GetAdtyOwnerSite(c *gin.Context) {
 		"mail_configured":    service.EnsureAdtySiteMailConfigured(site) == nil,
 		"seo_index":          site.SeoIndex,
 		"close_requested_at": site.CloseRequestedAt, "close_execute_at": site.CloseExecuteAt,
-		"prices": prices, "pricing_version": version, "domains": domains, "visibility": service.AdtySiteVisibility(site),
+		"prices": prices, "pricing_version": version, "pricing_groups": groups, "domains": domains, "visibility": service.AdtySiteVisibility(site),
 	}
 	resp["edge_mainland_enabled"] = cfg.EdgeMainlandEnabled
 	if cfg.CustomDomainEnabled {
@@ -366,11 +368,12 @@ func GetAdtyOwnerEarningLines(c *gin.Context) {
 		return
 	}
 	_, offset, limit := adtyPage(c)
-	rows, err := service.ListAdtyFinancialOwnerEarningLines(site.Id, c.GetInt("id"), offset, limit)
+	page, err := service.ListAdtyFinancialOwnerEarningLines(site.Id, c.GetInt("id"), offset, limit, service.AdtyOwnerEarningLineFilter{Search: c.Query("search"), Group: c.Query("group")})
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	rows := page.Items
 	type earningLineView struct {
 		model.AdtySiteEarningLine
 		Username string `json:"username,omitempty"`
@@ -386,7 +389,7 @@ func GetAdtyOwnerEarningLines(c *gin.Context) {
 	for _, row := range rows {
 		views = append(views, earningLineView{AdtySiteEarningLine: row, Username: usernames[row.UserId]})
 	}
-	common.ApiSuccess(c, views)
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": views, "total": page.Total, "groups": page.Groups})
 }
 
 // GetAdtyOwnerCustomers 按注册时间分页列出客户：GET /api/adty/site/customers。

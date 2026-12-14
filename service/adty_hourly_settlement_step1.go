@@ -147,23 +147,23 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					return err
 				}
 			}
-			if unresolvedReview == 0 && site.SettleHoldReason == model.AdtyEarningReviewHoldReason {
-				if err := tx.Model(&model.AdtySite{}).Where("id = ?", site.Id).Update("settle_hold_reason", "").Error; err != nil {
+			if unresolvedReview == 0 {
+				_, hadReviewHold := site.AdtySettlementHolds()[model.AdtyHoldEarningReview]
+				if err := model.SetAdtySettlementHoldTx(tx, site, model.AdtyHoldEarningReview, ""); err != nil {
 					return err
 				}
-				site.SettleHoldReason = ""
-				res.ClearedReviewHold = true
+				res.ClearedReviewHold = hadReviewHold && !site.HasAdtySettlementHold()
+			} else if err := model.SetAdtySettlementHoldTx(tx, site, model.AdtyHoldEarningReview, model.AdtyEarningReviewHoldReason); err != nil {
+				return err
 			}
-			holdPositive := site.Status == model.AdtySiteStatusPending || strings.TrimSpace(site.SettleHoldReason) != "" || unresolvedReview > 0
+			holdPositive := site.Status == model.AdtySiteStatusPending || site.HasAdtySettlementHold() || unresolvedReview > 0
 
 			var earningEvents []model.AdtySiteEarningEvent
 			if hasEarnTable {
-				if err := model.AdtyLockForUpdate(tx).
-					Where("site_id = ? AND projected = ? AND created_at < ? AND (review_status <> ? OR review_status IS NULL)",
-						siteID, false, windowEnd, model.AdtyEarningNeedsReview).
-					Order("created_at ASC, operation_key ASC").
-					Find(&earningEvents).Error; err != nil {
-					return err
+				var deliveryErr error
+				earningEvents, deliveryErr = adtyReadyEarningEventsTx(tx, siteID, windowEnd, nil)
+				if deliveryErr != nil {
+					return deliveryErr
 				}
 			}
 
@@ -241,13 +241,8 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								}); err != nil {
 									return err
 								}
-								if site.SettleHoldReason != AdtyAnomalyOperatingShortfall {
-									if err := tx.Model(&model.AdtySite{}).
-										Where("id = ?", site.Id).
-										Update("settle_hold_reason", AdtyAnomalyOperatingShortfall).Error; err != nil {
-										return err
-									}
-									site.SettleHoldReason = AdtyAnomalyOperatingShortfall
+								if err := model.SetAdtySettlementHoldTx(tx, site, model.AdtyHoldOperatingShortfall, AdtyAnomalyOperatingShortfall); err != nil {
+									return err
 								}
 								holdPositive = true
 							}
@@ -326,18 +321,17 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					if splitErr != nil {
 						return splitErr
 					}
-					if holdPositive && ev.ReviewStatus != model.AdtyEarningOriginalSkipped && (earning.IsPositive() || (earning.IsZero() && ev.Quota >= 0)) {
+					if holdPositive && !model.AdtyEarningIsSkipped(ev.ReviewStatus) && (earning.IsPositive() || (earning.IsZero() && ev.Quota >= 0)) {
 						continue
 					}
 					kind := model.AdtySiteEarningUsage
 					if ev.Quota < 0 {
 						kind = model.AdtySiteEarningRefund
 					}
-					if ev.ReviewStatus == model.AdtyEarningOriginalSkipped {
+					if model.AdtyEarningIsSkipped(ev.ReviewStatus) {
 						kind = model.AdtySiteEarningSkipped
 					}
 					earningOpKeys = append(earningOpKeys, ev.OperationKey)
-
 					resolvedOwnerID := ev.SiteOwnerUserId
 					if resolvedOwnerID == 0 && site.OwnerUserId > 0 {
 						resolvedOwnerID = site.OwnerUserId
@@ -350,7 +344,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					}
 					if idx, exists := bucketIndex[bk]; exists {
 						b := &buckets[idx]
-						b.entry.Quota += int64(ev.Quota)
+						b.entry.Quota += ev.AccountedQuota()
 						b.entry.Revenue = b.entry.Revenue.Add(revenue)
 						b.entry.Platform = b.entry.Platform.Add(platform)
 						b.entry.Earning = b.entry.Earning.Add(earning)
@@ -368,7 +362,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								OperationKey:    ev.OperationKey,
 								Kind:            kind,
 								Reason:          ev.RiskFlag,
-								Quota:           int64(ev.Quota),
+								Quota:           ev.AccountedQuota(),
 								Revenue:         revenue,
 								Platform:        platform,
 								Earning:         earning,
@@ -389,7 +383,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						spreadPosting.record(*ev, earning)
 					}
 					if activeRefID > 0 && referrerSite != nil && referrerSite.Status != model.AdtySiteStatusDeleting &&
-						ev.ReviewStatus != model.AdtyEarningOriginalSkipped {
+						!model.AdtyEarningIsSkipped(ev.ReviewStatus) {
 						partnerAt := adtyPartnerCutoffTime(ev, partnerRootCreated)
 						if partnerAt >= site.ReferrerBoundAt &&
 							(site.ReferrerStoppedAt == 0 || partnerAt <= site.ReferrerStoppedAt) &&
@@ -479,6 +473,15 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 
 			// Refund attribution above reads only earlier, already projected sales.
 			if len(earningOpKeys) > 0 {
+				// Persist an explicit unposted marker before partner processing.
+				// A referrer hold may defer this posting past a process restart.
+				for keys := range slices.Chunk(earningOpKeys, 1000) {
+					if err := tx.Model(&model.AdtySiteEarningEvent{}).
+						Where("operation_key IN ? AND partner_accounting IS NULL", keys).
+						Update("partner_accounting", model.AdtyJSONObject[model.AdtyPartnerEventAccounting]{Data: &model.AdtyPartnerEventAccounting{Version: 1}}).Error; err != nil {
+						return err
+					}
+				}
 				updates := map[string]any{"projected": true, "settled_at": settledAt}
 				if slot := strings.TrimSpace(hourSlot); slot != "" {
 					updates["hour_slot"] = slot
@@ -494,12 +497,31 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			// Step 2 (atomic with Step 1): settle partner referral commission from B's
 			// eligible supply to referrer site A in the same transaction so a crash
 			// between Step 1 and Step 2 can never lose partner commission.
-			if activeRefID > 0 && referrerSite != nil && !totalPartnerSupplyUSD.IsZero() {
-				partnerOK, partnerErr := settleSitePartnerHourTxWithCutoff(tx, referrerSite, site, hourSlot, totalPartnerSupplyUSD, earnBatchHash, nowUnix, true)
+			if activeRefID > 0 && referrerSite != nil && len(earningOpKeys) > 0 {
+				partnerOK, partnerErr := settleAdtyPartnerEventsTx(tx, referrerSite, site, hourSlot, earningOpKeys, nowUnix)
 				if partnerErr != nil {
 					return partnerErr
 				}
 				res.PartnerSettled = partnerOK
+			}
+			// Keep the posted daily net basis stable after later provider reversals.
+			// Partner settlement may rewrite the same JSON from its earlier snapshot,
+			// so persist this projection marker only after it has completed.
+			for keys := range slices.Chunk(earningOpKeys, 1000) {
+				var projectedEvents []model.AdtySiteEarningEvent
+				if err := tx.Where("operation_key IN ? AND quota > 0", keys).Find(&projectedEvents).Error; err != nil {
+					return err
+				}
+				for i := range projectedEvents {
+					facts := projectedEvents[i].PartnerAccounting.Data
+					if facts == nil || facts.ExternalReversal == nil {
+						continue
+					}
+					facts.ExternalReversal.ProjectedExternalQuota = facts.ExternalReversal.Quota
+					if err := saveAdtyPartnerEventFactsTx(tx, &projectedEvents[i]); err != nil {
+						return err
+					}
+				}
 			}
 
 			res.Settled = true
@@ -706,12 +728,12 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 	if err := model.DB.Table("adty_site_earning_events e").
 		Select("DISTINCT s.referrer_site_id AS referrer_site_id, e.site_id AS site_id, e.hour_slot AS hour_slot").
 		Joins("JOIN adty_sites s ON s.id = e.site_id AND s.referrer_site_id > 0 AND s.referrer_site_id <> s.id").
-		Joins("JOIN adty_sites r ON r.id = s.referrer_site_id AND r.status NOT IN ? AND (r.settle_hold_reason IS NULL OR r.settle_hold_reason = '')",
+		Joins("JOIN adty_sites r ON r.id = s.referrer_site_id AND r.status NOT IN ? AND NOT "+model.AdtySettlementHeldSQL("r"),
 			[]string{model.AdtySiteStatusPending, model.AdtySiteStatusDeleting}).
 		Joins("LEFT JOIN referral_commissions rc ON rc.program_kind = ? AND rc.site_id = s.referrer_site_id AND rc.referred_site_id = e.site_id AND rc.hour_slot = e.hour_slot",
 			model.ReferralProgramSitePartner).
 		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND (rc.id IS NULL OR e.settled_at >= rc.settle_at OR e.created_at > rc.settle_at)",
-			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped}).
+			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}).
 		Order("e.hour_slot ASC, e.site_id ASC").
 		Scan(&pairs).Error; err != nil {
 		return 0, err

@@ -30,6 +30,7 @@ import { ContentSection } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
@@ -40,13 +41,13 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
-import { formatUsd } from '@/lib/money-bigint'
 
 import {
   getAdminGiftFulfillments,
   reviewAdminGiftFulfillment,
   type GiftFulfillment,
 } from '../api'
+import { formatAuditUsd } from '../lib/format-money'
 
 const PAGE_SIZE = 20
 
@@ -183,7 +184,7 @@ export function GiftFulfillmentsPanel() {
                     id: 'bonus',
                     header: t('Bonus'),
                     cellClassName: 'tabular-nums',
-                    cell: (row) => formatUsd(Number(row.bonus_usd), locale),
+                    cell: (row) => formatAuditUsd(row.bonus_usd, locale),
                   },
                   {
                     id: 'status',
@@ -299,6 +300,7 @@ function GiftFulfillmentReviewDialog(props: {
     onError: (err) => handleServerError(err),
   })
 
+  const noteTooLong = new TextEncoder().encode(note.trim()).length > 1024
   const needNote = action === 'reject' && note.trim() === ''
 
   return (
@@ -316,7 +318,7 @@ function GiftFulfillmentReviewDialog(props: {
           {
             tradeNo: props.record.trade_no,
             siteId: props.record.site_id,
-            bonus: formatUsd(Number(props.record.bonus_usd), locale),
+            bonus: formatAuditUsd(props.record.bonus_usd, locale),
           }
         )}
         footer={
@@ -339,7 +341,8 @@ function GiftFulfillmentReviewDialog(props: {
                 mutation.isPending ||
                 verification.isActive ||
                 !action ||
-                needNote
+                needNote ||
+                noteTooLong
               }
               onClick={() => mutation.mutate()}
             >
@@ -373,6 +376,8 @@ function GiftFulfillmentReviewDialog(props: {
             <Label htmlFor={`${id}-note`}>{t('Review note')}</Label>
             <Textarea
               id={`${id}-note`}
+              aria-invalid={noteTooLong || undefined}
+              aria-describedby={noteTooLong ? `${id}-note-error` : undefined}
               value={note}
               onChange={(event) => setNote(event.target.value)}
               placeholder={
@@ -381,6 +386,11 @@ function GiftFulfillmentReviewDialog(props: {
                   : t('Optional review note')
               }
             />
+            {noteTooLong && (
+              <FieldError id={`${id}-note-error`}>
+                {t('Enter at most {{limit}} UTF-8 bytes', { limit: 1024 })}
+              </FieldError>
+            )}
           </div>
         </div>
       </Dialog>

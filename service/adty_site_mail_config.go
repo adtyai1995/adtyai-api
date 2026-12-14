@@ -66,7 +66,7 @@ type AdtySiteMailConfigUpdate struct {
 var (
 	// ErrAdtySiteMailNotConfigured is returned when a subsite tries to send
 	// operational mail without configuring its own SMTP or Resend transport (R-41 #8).
-	ErrAdtySiteMailNotConfigured = common.NewMessage("Site email sending is not configured. Configure SMTP or Resend first.")
+	ErrAdtySiteMailNotConfigured = model.ErrAdtySiteMailNotConfigured
 
 	// adtyMailLookupIP resolves hostnames for subsite SMTP SSRF validation.
 	// Overridable in tests.
@@ -559,34 +559,7 @@ func EnsureAdtySiteMailConfigured(site *model.AdtySite) error {
 // caller's database handle/transaction so transactional callers never open a
 // second connection while holding row locks.
 func EnsureAdtySiteMailConfiguredTx(db *gorm.DB, site *model.AdtySite) error {
-	if site == nil || site.Id <= 0 {
-		return nil
-	}
-	cfg, found, err := loadAdtySiteMailConfigTx(db, site.Id)
-	if err != nil {
-		return err
-	}
-	if !found || cfg == nil {
-		return ErrAdtySiteMailNotConfigured
-	}
-	switch cfg.Provider {
-	case model.AdtySiteMailProviderSMTP:
-		effectiveFrom := strings.TrimSpace(cfg.SMTPFrom)
-		if effectiveFrom == "" {
-			effectiveFrom = strings.TrimSpace(cfg.SMTPAccount)
-		}
-		if strings.TrimSpace(cfg.SMTPServer) == "" || effectiveFrom == "" {
-			return ErrAdtySiteMailNotConfigured
-		}
-		return nil
-	case model.AdtySiteMailProviderResend:
-		if strings.TrimSpace(cfg.ResendApiKeyCipher) == "" || strings.TrimSpace(cfg.ResendFrom) == "" {
-			return ErrAdtySiteMailNotConfigured
-		}
-		return nil
-	default:
-		return ErrAdtySiteMailNotConfigured
-	}
+	return model.EnsureAdtySiteMailConfiguredTx(db, site)
 }
 
 // sendSubsiteConfiguredEmail delivers a subsite email using its configured

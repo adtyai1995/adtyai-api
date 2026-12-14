@@ -78,10 +78,20 @@ func GetAccessTokenCatalog(c *gin.Context) {
 	if !ok {
 		return
 	}
+	privileged, err := model.PrivilegedAccessTokenOwner(model.DB, identity.UserID, c.GetInt("role"))
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	maxExpiryDays := 0
+	if privileged {
+		maxExpiryDays = 90
+	}
 	common.ApiSuccess(c, gin.H{
 		"groups":              service.AccessTokenCatalog(identity.UserID, c.GetInt("role")),
 		"max_tokens":          service.AccessTokenMaxPerUser,
 		"default_expiry_days": service.AccessTokenDefaultExpiryDays,
+		"max_expiry_days":     maxExpiryDays,
 	})
 }
 
@@ -114,6 +124,15 @@ func CreateAccessToken(c *gin.Context) {
 	now := common.GetTimestamp()
 	if req.ExpiresAt != 0 && req.ExpiresAt < now+accessTokenMinLifetimeSecs {
 		writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_EXPIRY_INVALID", "Access token expiry must be at least one hour from now.")
+		return
+	}
+	privileged, err := model.PrivilegedAccessTokenOwner(model.DB, identity.UserID, c.GetInt("role"))
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if privileged && (req.ExpiresAt <= now || req.ExpiresAt-now > model.PrivilegedAccessTokenMaxLifetimeSecs) {
+		writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_EXPIRY_POLICY", model.ErrAccessTokenExpiryPolicy.Error())
 		return
 	}
 	scopes, err := service.NormalizeAccessTokenScopes(identity.UserID, c.GetInt("role"), req.Scopes)
@@ -150,7 +169,19 @@ func CreateAccessToken(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	if err := model.CreateUserAccessToken(identity, token, service.AccessTokenMaxPerUser); err != nil {
+	audit, err := prepareUserSecurityAudit(c, identity.UserID, "access_token.generate", map[string]any{
+		"name": token.Name, "scopes": scopes, "expires_at": token.ExpiresAt,
+		"token_ref": model.AccessTokenRefPrefix(token.TokenHash),
+	})
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if err := model.CreateUserAccessTokenWithAudit(identity, token, service.AccessTokenMaxPerUser, audit); err != nil {
+		if errors.Is(err, model.ErrAccessTokenExpiryPolicy) {
+			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_EXPIRY_POLICY", model.ErrAccessTokenExpiryPolicy.Error())
+			return
+		}
 		if errors.Is(err, model.ErrAccessTokenLimit) {
 			writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_LIMIT", "You can create at most {{count}} access tokens", map[string]any{"count": service.AccessTokenMaxPerUser})
 			return
@@ -158,13 +189,7 @@ func CreateAccessToken(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	recordUserSecurityAudit(c, identity.UserID, "access_token.generate", map[string]any{
-		"token_id":   token.Id,
-		"name":       token.Name,
-		"scopes":     scopes,
-		"expires_at": token.ExpiresAt,
-		"token_ref":  model.AccessTokenRefPrefix(token.TokenHash),
-	})
+	deliverCommittedAudits(c, []model.AuditLog{audit})
 	common.ApiSuccess(c, gin.H{"token": raw, "item": newAccessTokenItem(token)})
 }
 

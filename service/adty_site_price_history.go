@@ -10,7 +10,7 @@ import (
 func LoadAdtySitePricing(siteID, userID int) ([]model.AdtySitePrice, int64, error) {
 	prices := []model.AdtySitePrice{}
 	var version int64
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
+	err := readPricingSnapshot(func(tx *gorm.DB) error {
 		var site model.AdtySite
 		if err := tx.Select("id").First(&site, siteID).Error; err != nil {
 			return err
@@ -23,6 +23,34 @@ func LoadAdtySitePricing(siteID, userID int) ([]model.AdtySitePrice, int64, erro
 		return err
 	})
 	return prices, version, err
+}
+
+// Return the same site's allowed groups, rows and optimistic lock token from
+// a single MVCC snapshot, including when there are no overrides left.
+func LoadAdtyOwnerPricing(site *model.AdtySite) ([]model.AdtySitePrice, int64, []AdtyPricingGroup, error) {
+	prices := []model.AdtySitePrice{}
+	var version int64
+	var groups []AdtyPricingGroup
+	var fresh model.AdtySite
+	err := readPricingSnapshot(func(tx *gorm.DB) error {
+		if err := tx.Where("id = ? AND owner_user_id = ?", site.Id, site.OwnerUserId).First(&fresh).Error; err != nil {
+			return err
+		}
+		if err := tx.Where(`site_id = ? AND user_id = 0 AND model = '' AND ("group" = '' OR group_enabled)`, site.Id).Order("id").Find(&prices).Error; err != nil {
+			return err
+		}
+		var err error
+		version, err = adtySitePricingVersionTx(tx, site.Id, 0)
+		if err != nil {
+			return err
+		}
+		groups, err = pricingGroupsTx(tx, &fresh)
+		return err
+	})
+	if err == nil {
+		*site = fresh
+	}
+	return prices, version, groups, err
 }
 
 func ListAdtySitePricingHistory(siteID, userID, offset, limit int) ([]model.AdtyPriceRevision, int64, error) {

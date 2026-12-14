@@ -93,12 +93,23 @@ export type PricingUsableGroupValue =
   | string
   | { name?: string; desc?: string; ratio?: number }
 
+export type PriceScope = 'personal' | 'team'
+
+export type PriceScopeControl = {
+  teamUnavailable?: boolean
+  value: PriceScope
+  onChange?: (scope: PriceScope) => void
+}
+
 export type PricingData = {
   success: boolean
   message?: string
   data: PricingModel[]
   vendors: PricingVendor[]
+  price_scope: PriceScope
   group_ratio: Record<string, number>
+  team_price_unavailable?: boolean
+  team_group_ratio?: Record<string, number>
   usable_group: Record<string, PricingUsableGroupValue>
   supported_endpoint: Record<string, string>
   auto_groups: string[]

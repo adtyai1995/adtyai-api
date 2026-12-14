@@ -603,9 +603,12 @@ func lockEmailBindingWithTx(tx *gorm.DB, identity AuthSessionIdentity, token str
 		}
 		match.Provider = authFlowProviderForHost(h)
 	}
-	// Make the first statement a write so SQLite does not have to upgrade a
-	// deferred read transaction. A no-op update also locks the row on MySQL and
-	// PostgreSQL; do not interpret dialect-dependent RowsAffected as success.
+	// Account deletion locks User before removing its AuthFlows. Take the same
+	// account/session prefix before locking this challenge.
+	if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+		return nil, nil, err
+	}
+	// The no-op update serializes the challenge without consuming it.
 	if err := applyAuthFlowMatch(tx.Model(&AuthFlow{}), token, match).
 		Where("consumed_at IS NULL AND expires_at > ?", time.Now()).
 		UpdateColumn("payload", gorm.Expr("payload")).Error; err != nil {

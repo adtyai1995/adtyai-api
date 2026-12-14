@@ -100,8 +100,16 @@ func ParseReferralCookie(raw string, now time.Time) (string, error) {
 		return "", ErrReferralCodeInvalid
 	}
 	issuedAt := time.Unix(issued, 0)
-	ttl := max(referralSetting().CookieTTLDays, 1)
-	if issuedAt.After(now.Add(5*time.Minute)) || issuedAt.Add(time.Duration(ttl)*24*time.Hour).Before(now) {
+	ttl := uint64(max(referralSetting().CookieTTLDays, 1))
+	expired := false
+	if !issuedAt.After(now) {
+		// Compare elapsed days without multiplying a configured lifetime into
+		// nanoseconds, which can overflow time.Duration for a large positive TTL.
+		elapsedSeconds := uint64(now.Unix()) - uint64(issued)
+		elapsedDays := elapsedSeconds / 86400
+		expired = elapsedDays > ttl || (elapsedDays == ttl && (elapsedSeconds%86400 > 0 || now.Nanosecond() > 0))
+	}
+	if issuedAt.After(now.Add(5*time.Minute)) || expired {
 		return "", ErrReferralCodeInvalid
 	}
 	return strings.ToUpper(parts[0]), nil

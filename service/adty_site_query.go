@@ -106,11 +106,14 @@ func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTa
 			}
 			return err
 		}
-		if err := checkAdtySiteTargetActorTx(tx, &site, adminId, actorRole, denyAdminTarget); err != nil {
-			return err
-		}
 		if site.Status == model.AdtySiteStatusClosed || site.Status == model.AdtySiteStatusDeleting {
 			return ErrAdtySiteStatus
+		}
+		if err := model.PruneAdtySitePricingTx(tx, site, allowedGroupIDs, adminId); err != nil {
+			return err
+		}
+		if err := checkAdtySiteTargetActorTx(tx, &site, adminId, actorRole, denyAdminTarget); err != nil {
+			return err
 		}
 		old := map[string]any{"cost_factor": site.CostFactor, "visibility": site.Visibility}
 		updates := map[string]any{}
@@ -142,6 +145,7 @@ func AdjustAdtySiteWithAuditForActor(siteId, adminId, actorRole int, denyAdminTa
 		case adjust.ClearAllowedGroups:
 			updates["allowed_groups"] = ""
 		case adjust.AllowedGroups != nil:
+			old["allowed_groups"] = site.AllowedGroups
 			updates["allowed_groups"] = allowedGroupsEncoded
 		}
 		if adjust.ContactInfo != nil {
@@ -357,61 +361,50 @@ func ApplyDueAdtySiteTierCostFactors(now int64) (int64, error) {
 	return applied, nil
 }
 
-// ResolveAdtySiteMarkup 在一个站的定价里按官方「全局 + 单模型独立加价」取存储 k（11.4）。
-// 若该模型存在适用的单模型独立加价，取其中最具体的一行（客户+分组 → 客户 → 全站+分组 → 全站）。
-// 否则取最具体的空模型/全局行，新模型继承该全局加价。正数 k（含小于 1）都会采用。
-// 因此更具体的单模型仍覆盖更不具体的单模型；没有单模型时，更具体的空模型仍覆盖更不具体的空模型；
-// 站点级（或更不具体的）单模型不会被更具体但空模型的客户/分组行盖掉。
-// modelName 为空时只使用空模型默认行，不计单模型行。
-func ResolveAdtySiteMarkup(prices []model.AdtySitePrice, userId int, group, modelName string) decimal.Decimal {
-	return resolveAdtySitePrice(prices, userId, group, modelName).Markup
+// ResolveAdtySiteMarkup preserves the former entry point without re-enabling
+// retired per-customer or per-model retail rules.
+func ResolveAdtySiteMarkup(prices []model.AdtySitePrice, _ int, group, _ string) decimal.Decimal {
+	return ResolveAdtySiteMarkupForGroup(prices, group)
 }
 
-func resolveAdtySitePrice(prices []model.AdtySitePrice, userId int, group, modelName string) model.AdtySitePrice {
-	modelName = adtyNormalizeSitePriceModel(modelName)
-	bestModelRank, bestEmptyRank := 0, 0
-	var bestModel, bestEmpty model.AdtySitePrice
+// ResolveAdtySitePriceForGroup resolves the active site-wide retail rule for a
+// billing group. New group pricing deliberately has a narrow scope: only
+// user_id=0 and model="" rows participate. Legacy customer/model rows remain
+// auditable but cannot silently become active again.
+func ResolveAdtySitePriceForGroup(prices []model.AdtySitePrice, group string) model.AdtySitePrice {
+	group = strings.TrimSpace(group)
+	var groupRow, defaultRow model.AdtySitePrice
+	groupFound, defaultFound := false, false
 	for _, price := range prices {
-		if !price.Markup.IsPositive() {
+		if price.UserId != 0 || adtyNormalizeSitePriceModel(price.Model) != "" || !price.Markup.IsPositive() {
 			continue
 		}
-		rank := 0
 		switch {
-		case price.UserId == userId && userId != 0 && price.Group == group && group != "":
-			rank = 4
-		case price.UserId == userId && userId != 0 && price.Group == "":
-			rank = 3
-		case price.UserId == 0 && price.Group == group && group != "":
-			rank = 2
-		case price.UserId == 0 && price.Group == "":
-			rank = 1
-		}
-		if rank == 0 {
-			continue
-		}
-		rowModel := adtyNormalizeSitePriceModel(price.Model)
-		if rowModel != "" && rowModel != modelName {
-			continue
-		}
-		if rowModel != "" {
-			if rank >= bestModelRank {
-				bestModelRank = rank
-				bestModel = price
+		case group != "" && price.GroupEnabled && price.Group == group:
+			if !groupFound || price.Id > groupRow.Id {
+				groupRow = price
+				groupFound = true
 			}
-			continue
-		}
-		if rank >= bestEmptyRank {
-			bestEmptyRank = rank
-			bestEmpty = price
+		case strings.TrimSpace(price.Group) == "":
+			if !defaultFound || price.Id > defaultRow.Id {
+				defaultRow = price
+				defaultFound = true
+			}
 		}
 	}
-	if bestModelRank > 0 {
-		return bestModel
+	if groupFound {
+		return groupRow
 	}
-	if bestEmptyRank > 0 {
-		return bestEmpty
+	if defaultFound {
+		return defaultRow
 	}
 	return model.AdtySitePrice{Markup: decimal.NewFromInt(1)}
+}
+
+// ResolveAdtySiteMarkupForGroup returns the site default multiplier or its
+// active billing-group override.
+func ResolveAdtySiteMarkupForGroup(prices []model.AdtySitePrice, group string) decimal.Decimal {
+	return ResolveAdtySitePriceForGroup(prices, group).Markup
 }
 
 // AdtySiteDisplayHost 是站点的平台子域名主机名。

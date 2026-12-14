@@ -8,6 +8,7 @@
 | `.env.example` | 环境变量模板，复制成 `.env` 填密钥 |
 | `nginx.conf` | Nginx 站点配置：隐藏版本头、TLS 会话缓存、`upstream adty_backend`（keepalive 64）、真实 IP 与主站/分站双 server 块（第 11 节），公共反代片段见 `nginx-proxy-common.inc` |
 | `nginx-proxy-common.inc` | 主站与分站 server 块共用的 HTTP/2、安全响应头与反代片段（`proxy_read_timeout 1800s`），安装到 `/etc/nginx/nginx-proxy-common.inc` |
+| `nginx-origin-client-{prepare,observe,enforce}.inc` | 源站客户端证书的准备、观察、强制策略，每次选一个安装到 `/etc/nginx/adty-origin-client-tls.conf` |
 | `update-cloudflare-ips.sh` | 下载 Cloudflare 网段，经 `validate-public-cidrs.sh` 严格公网校验后更新 Nginx 并调 `ufw-cloudflare.sh` |
 | `update-edge-ips.sh` | 读取 `/etc/adtyai/edge-ips.txt`，经 `validate-public-cidrs.sh` 校验后更新源站 Nginx 与 ufw |
 | `ufw-cloudflare.sh` | 443 只放行 Cloudflare 网段与可选边缘节点 IP，保留 SSH |
@@ -15,18 +16,24 @@
 | `edge/` | 边缘节点部署指引（配置与 `.env.example` 唯一真相源见 `adtyai-edge` 仓库）与宿主机 BBR 配置（`sysctl-bbr.conf`）（第 12 节） |
 | `backup.sh` | 每天带 `flock` 防重入锁执行 `pg_dump` 与打包 data 目录，同步异地成功后按 `KEEP_DAYS` 清理本机旧备份 |
 | `backup_dsn.py` | 供 `backup.sh` 调用的 PostgreSQL DSN 解析、安全传参和同库判重助手（含 `service`/`servicefile`/`hostaddr`/多主机兜底交由目标库判重） |
+| `backup_keys.py` | 独立公钥加密密钥备份包和离线受控恢复助手 |
 
 首次在生产服务器部署时请按以下章节顺序执行并逐项核验。
 
+## 本次升级的先后顺序
+
+- 存量渠道按[来源与成本升级手册](../../deploy/adty/channel-routing/README.md)先加列、补录、检查覆盖，再部署新路由。回退期间保留旧列。最终删列单独执行。
+- 固定证书环境，先更新全部 API，逐台确认完整清单包含正确的 `certificate_environment`。再逐台升级 Edge。回源客户端验证先观察，全部链路验收后再强制。回退先恢复源站兼容策略，再降级 Edge，最后降级 API。
+
 ## 1. 准备服务器
 
-- 系统用 Debian 12 或 Ubuntu 24.04。装 Docker Engine 和 Compose 插件（按 Docker 官方文档装 `docker-ce`、`docker-compose-plugin`），再装 `nginx`（建议 1.25.1 以上以支持 `http2 on;`，`ssl_reject_handshake` 至少需 1.19.4）、`ufw`、`curl`、`rsync`、`python3`、`libpq5`（后两项供备份解析 PostgreSQL 连接串）。
+- 系统用 Debian 12 或 Ubuntu 24.04。装 Docker Engine 和 Compose 插件（按 Docker 官方文档装 `docker-ce`、`docker-compose-plugin`），再装 Nginx **1.25.1 或以上**（模板使用 `http2 on;`；不能直接假定发行版默认仓库版本满足要求）、`ufw`、`curl`、`rsync`、`python3`、`libpq5`、`openssl` 与提供 `flock` 的 `util-linux`。`python3` / `libpq5` 供备份解析 PostgreSQL 连接串；OpenSSL 必须满足第 9 节的安全补丁和 CMS 能力要求。安装后核对 `nginx -v`、`docker compose version`、`openssl version` 和 `flock --version`，再加载模板。
 - 云服务商的安全组只开 22 和 443。80 不用开：Cloudflare 那边打开「始终使用 HTTPS」，回源只走 443。
 - 部署目录是 `/opt/adtyai`，把仓库里 `deploy/adty/` 下的文件都放进去，并预建数据与日志目录：
 
 ```bash
 sudo mkdir -p /opt/adtyai/data /opt/adtyai/logs && cd /opt/adtyai
-# 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc *.sh backup_dsn.py 到这里
+# 从仓库拷 docker-compose.yml .env.example nginx.conf nginx-proxy-common.inc nginx-origin-client-*.inc *.sh backup_dsn.py backup_keys.py 到这里
 sudo chmod +x *.sh
 sudo cp .env.example .env && sudo chmod 600 .env
 ```
@@ -38,6 +45,7 @@ sudo cp .env.example .env && sudo chmod 600 .env
 - 密码和密钥用 `openssl rand -hex 32` 生成。十六进制只有 0-9a-f，放进 `SQL_DSN`、`REDIS_CONN_STRING` 网址里不用转义。
 - `SESSION_SECRET`、`CRYPTO_SECRET` 必须独立分开设置且设了就不要再改：换了会让所有登录会话、推广 cookie 签名、防刷指纹、任务产物签名与数据库加密凭证失效。`CRYPTO_SECRET` 必须显式配置（至少 32 字节，推荐 `openssl rand -hex 32`），不会静默回落为 `SESSION_SECRET`。
 - `.env` 另存一份到密码管理器。备份脚本不备份 `.env`，恢复时要用它。
+- 首次安装额外生成独立的 `ADTY_SETUP_TOKEN`（`openssl rand -hex 32`），由部署者填进安装向导；未配置或口令不符时不能创建首个 Root。安装完成后可清空，已有 Root 的半初始化恢复仍须原账号密码。
 - Cloudflare Token 和 Turnstile widget secret 的数据库加密要求显式设置至少 32 字节的 `CRYPTO_SECRET`（建议上述随机 64 位十六进制），不能使用临时生成或会话默认值。所有节点及恢复环境必须使用同一个 key。历史明文首次载入自动加密；key 错误或密文损坏会停用本节点此域凭证并记录通用错误。恢复原 key 后重载配置，或由 Root 重新录入有效凭证；不得把密文当令牌填回界面。外部令牌泄露时先在 Cloudflare 撤销，再由 Root 保存替代值；不要直接修改 `CRYPTO_SECRET`，它还用于其他签名。旧明文备份仍须按敏感文件保管，不能因新版本加密就公开。
 - `LOG_SQL_DSN` 可选，留空时日志使用主库；设置时必须是 PostgreSQL 18，且 API 容器和用于备份的 postgres 客户端容器均能访问它。备份按 API 容器实际的 `SQL_DSN` 和 `LOG_SQL_DSN` 导出，不假设连接是 compose 默认库。
 - compose 里固定写好的：`SESSION_COOKIE_SECURE=true`（生产环境未设置时也默认开启，设为 `false` 必须同时带 `DEBUG=true` 或 `DEV_INSECURE_COOKIES=true`；本生产 compose 用 `:?` 强制要求设置 `SESSION_COOKIE_TRUSTED_URL` 以显式声明反代后的可信 HTTPS Origin）、`ERROR_LOG_ENABLED=true`（默认关，不开就不记错误日志）、`BATCH_UPDATE_ENABLED=true`、`TRUSTED_PROXIES=172.30.0.1`。
@@ -59,6 +67,7 @@ sudo cp .env.example .env && sudo chmod 600 .env
 | `LOG_SQL_DSN` | 否 | 空（用主库） | 独立日志库，必须是 PostgreSQL 18 |
 | `ADTY_TELEGRAM_ALLOW_NETWORK` | 否 | `0` | Telegram 双 Bot **本期暂缓**；默认 `0` 禁用 Telegram 外部网络投递且不启动空转协程 |
 | `NODE_NAME` | 否 | `adtyai-node-1` | 节点名，多节点时区分 |
+| `NODE_TYPE` | 否 | `master` | 仅一个主节点执行迁移及主节点后台任务；其他 API 副本必须为 `slave` |
 | `TZ` | 否 | `Asia/Shanghai` | 容器本地时区；全站业务日切统一锁定 `Asia/Shanghai`（北京时间）零点切日 |
 | `MAX_REQUEST_BODY_MB` | 否 | 128 | 单请求体上限（`common/init.go` 中的 `InitEnv`），要和 Nginx 的 100m 一起考虑 |
 | `ANONYMOUS_REQUEST_BODY_LIMIT_KB` | 否 | 512 | 匿名请求体上限（`common/init.go` 中的 `InitEnv`） |
@@ -66,7 +75,9 @@ sudo cp .env.example .env && sudo chmod 600 .env
 | `TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS` | 否 | 600 | 客户端等待插件任务的协议超时，超时回 504（`common/init.go` 中的 `InitEnv`） |
 | `ADTY_TOPUP_MAINTENANCE_INTERVAL_SECONDS` | 否 | 60 | 主节点充值单维护间隔（`service/adty_topup_task.go` 中的 `StartAdtyTopUpMaintenance`） |
 
-最后一个只在主节点生效。
+最后一个只在主节点生效。此编排只将 `environment` 显式列出的变量传入 API 容器；其他变量需要通过受控的 Compose override 配置，不能仅写进 `.env` 就认定生效。
+
+多 API 副本共用同一主库、日志库、Redis 和密钥，且只允许一个 `NODE_TYPE=master`，其余必须设为 `slave`。各节点必须把同一持久上传卷挂载到 `/data/uploads`，不能各用互不相通的本地上传目录；使用多机编排时相应调整本模板的数据服务连接与卷挂载。重建后核对每个 API 容器的 `NODE_TYPE` 和 `NODE_NAME`，再恢复业务。
 
 ### 后台必须配置的 option 键
 
@@ -104,7 +115,7 @@ sudo docker network inspect adtyai_default --format '{{range .IPAM.Config}}{{.Su
 - 最后一条应该输出 `172.30.0.0/24 172.30.0.1`。Nginx 连 `127.0.0.1:3000` 时，容器看到的来源就是这个网关，所以 `TRUSTED_PROXIES` 只写它。
 - 如果 172.30.0.0/24 和机器上已有的网络冲突（`up` 时报 `Pool overlaps`），在 `docker-compose.yml` 里把 `subnet`、`gateway` 和 `TRUSTED_PROXIES` 一起改成另一个网段。
 - `sudo docker compose logs adtyai-api` 里不应该有 `TRUSTED_PROXIES is unset` 的警告。
-- 第一次启动后系统处于未初始化状态，谁先打开网页完成初始化向导，谁就是超级管理员。所以在配 Nginx 之前完成它：在自己电脑上 `ssh -L 3000:127.0.0.1:3000 <服务器>`，浏览器打开 `http://localhost:3000` 只建好超级管理员。其余后台设置等第 7 节验证通过后，用正式域名登录再按上线检查清单改（见 [launch-checklist.md](launch-checklist.md)）：`SESSION_COOKIE_SECURE=true` 时刷新和退出登录只认 `SESSION_COOKIE_TRUSTED_URL` 里的地址。
+- 第一次启动后系统处于未初始化状态，创建首个超级管理员须提供 `.env` 中的安装口令 `ADTY_SETUP_TOKEN`。建议仍在配 Nginx 之前完成：在自己电脑上 `ssh -L 3000:127.0.0.1:3000 <服务器>`，浏览器打开 `http://localhost:3000` 输入安装口令并建好超级管理员。其余后台设置等第 7 节验证通过后，用正式域名登录再按上线检查清单改（见 [launch-checklist.md](launch-checklist.md)）：`SESSION_COOKIE_SECURE=true` 时刷新和退出登录只认 `SESSION_COOKIE_TRUSTED_URL` 里的地址。
 
 ## 5. Nginx、Cloudflare 网段和防火墙
 
@@ -120,21 +131,25 @@ sudo ufw status verbose        # 22 放行；443 只有带 adtyai-cloudflare 备
    - 脚本提示「还有对所有地址开放 443 的规则」时，用 `sudo ufw status numbered` 找到 `Nginx Full`、`443` 这类 `Anywhere` 规则删掉。
    - Docker 发布的端口不经过 ufw。compose 里只有 `127.0.0.1:3000`，外面连不上；不要再给 postgres、redis 加 `ports`。
 3. 安装源站 Nginx 站点配置（核对 `adtyai.conf` 中的 `server_name adtyai.com www.adtyai.com api.adtyai.com;` 与正式主站域名一致）：
-   - `nginx.conf` 通过可选通配符加载 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`）与 `/etc/nginx/adty-edge-geo.conf`（基于 `$realip_remote_addr` 的真实 TCP 对端校验，文件缺失时仍保留 `default 0;` fail-closed）；未启用大陆边缘节点时无需预先建空文件也不会导致 `nginx -t` 报错，启用边缘节点后执行 `sudo /opt/adtyai/update-edge-ips.sh` 自动生成并维护上述两份文件。
+   - `nginx.conf` 可选加载 `/etc/nginx/adty-edge-ips.conf`（`set_real_ip_from`），并通过 `geo` 按 `$realip_remote_addr` 加载 `/etc/nginx/adty-edge-geo.conf`。首次安装时预置空的 geo 文件，`default 0` 会拒绝清单访问。启用边缘节点后由 `sudo /opt/adtyai/update-edge-ips.sh` 维护这两份白名单文件。
    - `nginx.conf` 末尾默认包含分站通用 `server` 块并引用 `/etc/ssl/cloudflare-origin-sites.pem` / `.key`（见第 11 节）。如果首次部署已准备分站根域名证书，请先放到对应路径并设私钥权限 `chmod 600`；如果暂不启用分站，请先注释掉 `adtyai.conf` 中 `server_name ~.;` 的第二个 `server` 块，待第 11 节备齐分站证书后再取消注释并重载 Nginx。
 
 ```bash
+sudo test -f /etc/nginx/adty-edge-geo.conf || sudo touch /etc/nginx/adty-edge-geo.conf
+sudo test -f /etc/nginx/adty-origin-client-tls.conf || sudo install -m 0644 /opt/adtyai/nginx-origin-client-prepare.inc /etc/nginx/adty-origin-client-tls.conf
 sudo cp /opt/adtyai/nginx-proxy-common.inc /etc/nginx/nginx-proxy-common.inc
 sudo cp /opt/adtyai/nginx.conf /etc/nginx/conf.d/adtyai.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-4. 定时任务，写进 `/etc/cron.d/adtyai`（`BACKUP_REMOTE` 见第 9 节）：
+4. 先确认宿主机系统时区为 `Asia/Shanghai`，再将定时任务写进 `/etc/cron.d/adtyai`（`BACKUP_REMOTE` 见第 9 节）。下面的 03:30 按宿主机时区调度；容器的 `TZ` 不会改变宿主机 cron 的触发时间：
 
 ```
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
+BACKUP_KEYS_CERT=/root/adty-recovery.pem
+BACKUP_KEYS_REMOTE=keybackup@separate-key-host:/srv/keybackup/adtyai/
 # 每周一更新 Cloudflare 网段和防火墙
 17 4 * * 1 root /opt/adtyai/update-cloudflare-ips.sh >>/var/log/adtyai-cloudflare.log 2>&1
 # 每天备份
@@ -149,6 +164,35 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 
 - DNS：正式主站与 API 记录（`adtyai.com`、`www.adtyai.com`、`api.adtyai.com`）开小云朵（已代理）。
 - SSL/TLS：模式选「完全（严格）」，源站用上面的源服务器证书；打开「始终使用 HTTPS」。
+
+#### 源站客户端证书验证
+
+主站和分站的 TLS 站点共同加载 `/etc/nginx/adty-origin-client-tls.conf`。新装或首次升级默认使用 `prepare`，安装步骤会保留已存在的模式。源站继续使用「完全（严格）」服务器证书，以及现有防火墙和边缘清单守卫。
+
+启用前用 `nginx -V` 确认可用支持 `VerifyMode`、`VerifyCAFile` 和 `ClientCAFile` 的 OpenSSL（合成门禁使用 OpenSSL 3）。Nginx 的 `ssl_verify_client` 会在 TLS SNI 与 HTTP Host 不同时返回 421，影响 SaaS 和 Edge 的合法回源。观察及强制模式通过 OpenSSL 请求或要求客户端证书，并在转发前检查 `$ssl_client_verify`。 [Nginx HTTP SSL 模块](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_conf_command) · [OpenSSL SSL_CONF_cmd](https://docs.openssl.org/3.0/man3/SSL_CONF_cmd/)
+
+1. **准备（`prepare`）**。在 `/etc/nginx/adty-origin-client-ca.pem` 安装仅含已选回源客户端信任锚的 PEM 文件。使用 Global AOP 的 Zone 加入 Cloudflare 发布的 AOP CA。使用自有 zone-level 或 per-hostname AOP 的 Zone 加入其签发 CA。香港节点加入专用于直连客户端的 CA。Global AOP 证书由所有 Cloudflare 账户共用，只证明 Cloudflare 网络身份。需要本账户专有身份时，用自有 AOP 证书并在轮换完成后从信任包移除已退役的共享 CA。源服务器 Origin CA 用于校验服务器身份。正式与测试信任包、客户端证书及私钥分目录管理，逐节点签发，私钥由受控途径传递。 [Cloudflare AOP 层级](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/) · [Global AOP CA 下载页](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/global/)
+2. **观察（`observe`）**。安装观察模式并检查后重载。Nginx 请求客户端证书，允许未出示证书的回源，拒绝已出示但验证失败的证书。在此模式下逐项配置 Cloudflare AOP 和各香港节点的 Nginx 与 Python 客户端凭据。Global、zone-level、per-hostname 设置独立，按实际启用层级验证证书。Cloudflare 公开文档列出 Global 与 zone-level AOP 均覆盖 SaaS Zone 的自定义主机名。部署时需查实普通 Zone、SaaS Zone 各自的账号能力、开关、证书、回源目标、SNI 和严格服务器证书校验。 [Global AOP](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/global/) · [Zone-level AOP](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/set-up/zone-level/)
+3. **强制（`enforce`）**。用实际到达源站的新请求检查下表。源站访问日志中的 `origin_peer`、`origin_sni`、`origin_host`、`origin_client_verify` 用于核验，最后一项需要记录为 `SUCCESS`。确认所有在用路径通过，且观察期间合法请求无证书拒绝或遗漏后，再安装强制模式并检查后重载。在新连接上重验四条路径、有效客户端发来的错误令牌及 Cloudflare 转发清单请求的拒绝、缺证和无效证书的拒绝。检查旧 worker 已退出后记录切换结果。账号能力或任一在用链路尚未验证时，保持观察模式。
+
+| 回源链路 | 观察和强制时的验收 |
+| --- | --- |
+| Cloudflare 普通回源 | 对普通代理域发起实际到源站的请求，核对正确的 Host、SNI 与 AOP 证书校验成功。 |
+| Cloudflare SaaS 自定义主机名 | 对实际 SaaS 自定义主机名发同样的源站请求，核对保留客户 Host、SNI 对应的服务器证书及客户端验证成功。 |
+| 香港 Edge 页面 | 从每个启用节点请求会回源的页面，核对站点 Host、已配置的 SNI 与节点客户端验证成功。关站域按原规则测试重定向。 |
+| 香港 Edge Python 清单 | 从每个启用节点直连源站，核对清单返回 200 或 304、客户端验证成功及原有 IP、Token、拒 Cloudflare 转发守卫。 |
+
+下面以安装观察模式为例。把对当前策略的备份留在同一环境的受控目录。强制模式应先完成上表再把 `mode` 改成 `enforce`。
+
+```bash
+mode=observe
+sudo cp -p /etc/nginx/adty-origin-client-tls.conf /etc/nginx/adty-origin-client-tls.previous
+sudo install -m 0644 "/opt/adtyai/nginx-origin-client-${mode}.inc" /etc/nginx/adty-origin-client-tls.next
+sudo mv /etc/nginx/adty-origin-client-tls.next /etc/nginx/adty-origin-client-tls.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+校验或重载失败时，将 `adty-origin-client-tls.previous` 复制回策略路径，重新执行 `nginx -t && systemctl reload nginx`。强制后发现合法链路中断时先恢复 `observe` 并复验。若现有证书在观察模式也被拒，恢复已知可用的同环境信任包及客户端材料，必要时显式退到 `prepare`。先恢复源站接受现有流量，再回退 Cloudflare 或 Edge 客户端配置。恢复后逐项核对四条链路，记录所回退的版本、模式及客户端校验覆盖范围。
 - 缓存：不要给 `/api/*`、`/v1/*` 设「缓存所有内容」之类的缓存规则。Cloudflare 默认不缓存接口返回的 JSON，保持默认即可。
 - 安全：不开 Bot Fight Mode，不开「Under Attack」模式。Claude Code、Codex 这类客户端过不了浏览器质询，请求会被拦。
 - 网络：「伪 IPv4」保持关闭，否则 Cloudflare 会改写 `CF-Connecting-IP`；WebSockets 保持打开。
@@ -191,6 +235,22 @@ BACKUP_REMOTE=backup@backup-host:/srv/backup/adtyai/
 
 ## 9. 备份和恢复
 
+备份前先准备独立的密钥恢复证书。用离线可信机器执行 `openssl req -x509 -newkey rsa:3072 -days 3650 -keyout recovery.key -out recovery.pem -subj '/CN=ADTY recovery'`，按提示设置私钥口令；只把公钥证书 `recovery.pem` 放到服务器。离线保管 `recovery.key`、口令和证书副本。**私钥不能与数据库或加密密钥包一起存放。**
+
+定时备份配置 `BACKUP_KEYS_CERT=/root/adty-recovery.pem`、`BACKUP_KEYS_DIR=/var/backups/adtyai-keys` 和独立的 `BACKUP_KEYS_REMOTE`。密钥目录及异地位置须与数据库归档分开；例如数据库交备份账号A，密钥包交另一台机器的受控账号B。异地目标使用 SSH 的 `账号@主机:/绝对路径` 格式，不接受相对路径或 shell 表达式；脚本规范化主机大小写、尾点和路径后拒绝同一位置。SSH 别名、账号映射、符号链接、挂载及实际存储独立性仍须部署人员核验，不能仅凭字符串不同认定独立。脚本先从运行中的API读取 `SESSION_SECRET` 与 `CRYPTO_SECRET`，在内存中以 CMS AES-256-GCM 和 RSA-OAEP-SHA256 加密为 `adtyai-keys-<北京时间>.cms`。日志不含密钥；服务器只需公钥。缺少公钥、密钥包生成失败或任一异地同步失败，备份返回失败且不清理历史归档。部署脚本清单须包含同目录的 `backup_keys.py`。
+
+在线备份和离线恢复两端均须使用已修复 [CVE-2026-34182](https://openssl-library.org/news/secadv/20260609.txt) 的 OpenSSL 构建：3.0.21+、3.4.6+、3.5.7+、3.6.3+、4.0.1+，或由发行版明确确认回补该修复的软件包；已停止维护的分支应升级至受维护版本。不能只以“OpenSSL 3”或解密命令返回成功作为认证依据。助手在解密前还会独立校验完整 DER 格式、AuthEnvelopedData、AES-256-GCM、12 字节 nonce 和完整 16 字节认证标签，拒绝短标签、替换算法、尾随数据和超过一 MiB 的输入。此格式校验不能替代两端的软件安全补丁。
+
+恢复时，在可信离线Linux机器对同时间戳密钥包执行：
+
+```bash
+umask 077
+python3 backup_keys.py restore --package adtyai-keys-<时间>.cms \
+  --certificate recovery.pem --private-key recovery.key --output /secure/new-recovered-keys.json
+```
+
+加密私钥的口令由管理员在离线机器的受控编辑器中存入权限 `600` 的临时文件，再给恢复命令补 `--passphrase-file /secure/recovery-passphrase`；命令参数仅含文件路径，不含口令。输出为权限 `600` 的新JSON文件，拒绝覆盖已有文件；错误私钥或篡改包不生成明文输出。由授权管理员在密码管理器或受控编辑器中把 `keys.SESSION_SECRET`、`keys.CRYPTO_SECRET` 填回新机 `.env`，核对原值并按原配置恢复其他连接和凭据。禁止把JSON打印到终端、聊天或日志；完成后安全销毁临时口令和明文。恢复数据库后，验证一条已有加密配置可解密以及会话行为，再恢复业务。上线前须完成离线恢复演练并记录结果；代码中的合成演练不代表真实异地保管已落实。
+
 `backup.sh` 启动时先通过 `flock`（默认锁文件 `/var/lock/adtyai-backup.lock`，可通过 `BACKUP_LOCK_FILE` 覆盖）防止并发重入，调用内部刷盘接口时带 `--connect-timeout 10 --max-time 60` 超时保护；随后从运行中的 API 读取数据库连接，用 PostgreSQL 的 `pg_dump --format=custom` 导出主库；配置了不同的 `LOG_SQL_DSN` 时，同一时间戳另存 `adtyai-logdb-<时间>.dump`。客户端主版本应能读取该库，升级主要版本时另建目录迁移，不能直接换镜像启动。日志连接为空、规范化后与主库同库，或经目标库 `pg_control_system()` 与 `current_database()` 确认指向同一物理数据库时，只导出一次；遇到 `service`、`servicefile`、`hostaddr` 或多主机 DSN 时，会自动跳过静态猜测并交由数据库实例权威判重。每份归档经 `pg_restore --list` 校验，再打包 `/opt/adtyai/data`（返佣收款码、打款凭证等上传文件）。全部成功才原子发布本次归档并同步到 `BACKUP_REMOTE`，**仅在异地 `rsync` 成功后才清理本机超过 `KEEP_DAYS`（默认 14 天）的三类旧归档**；任何导出、校验或异地同步失败都不清理本地历史备份，防止异地故障期间提前删空本机备份。
 
 数据库密码经 libpq 分离，只通过 stdin 和容器内 `PGPASSWORD` 传递，避免进入命令参数或日志。宿主机必须有 `python3` 和 `libpq5`。应用 pgx 的 `search_path` 等服务器参数会转成 PostgreSQL `options`，已有 `options` 保留；仅忽略 pgx 的语句/描述缓存容量和查询执行模式，这些不适用于 `pg_dump`。`database` 别名和 `servicefile` 会转换为 libpq 的对应配置。客户端证书、service 文件使用已有只读挂载路径；脚本拒绝含 `sslpassword`、`krbspn` 或显式协议版本限制（`min_protocol_version`/`max_protocol_version`）的连接，不静默降低认证或协议要求。脚本不会保存 `.env`、数据库角色或 TLS 证书，这些须独立安全保管。
@@ -229,11 +289,17 @@ sudo env PGSERVICEFILE=/root/adty-restore.pg_service.conf \
 
 ## 10. 升级和回滚
 
+生产编排为 API 设置了 `stop_grace_period: 150s`，覆盖默认 120 秒 HTTP 排空、15 秒后台停止及 5 秒审计收尾，并为最终刷盘留出余量。使用 `docker compose stop` 或重建容器时等待进程退出，不要用 `kill -9` 跳过收尾；若覆盖应用的 `SHUTDOWN_TIMEOUT_SECONDS`，须同时增加 Compose 的等待时间，并按下述流程在停机前确认刷盘成功。
+
+多暂停原因升级也要求停止旧版本写进程并统一切换所有节点。新增可空 `settle_holds` JSONB 后，迁移将旧摘要归类，并补齐尚未复核收益和未结经营缺口；未知旧原因按人工原因保留。主节点在启动后台任务和 HTTP 前重检对账并保存升级完成标记，失败保持维护状态重试。新版本同步保存完整原因集合及一个兼容摘要，任一原因仍在就继续拦截正收益和资金出口；管理员界面按原因逐项复核解除，收益待核查只能走原收益复核流程，历史人工原因须 Root 填理由。解除一项不会自动清除其他项；已正式关站的尾账也遵守这些规则。不要让旧版本继续覆盖或清空摘要。
+
+旧分组配置退役升级须先停止旧版本的配置写入。新主节点启动会保留 `TopupGroupRatio`、`GroupGroupRatio` 和 `group_ratio_setting.group_group_ratio` 的原始历史行，但不再加载、更新或在删组时回写。一次性迁移将两种名称及别名出现过的组 ID 固化到分组表：已有行（含软删除）保持原值；只供历史使用的缺失 ID 以软删除占位，防止以后重新分配。仍有现行引用的缺失组，必须在现行 `GroupRatio` 中有明确有效倍率才可建为活跃组，不能把旧倍率当作现行价格或默认补成 1。格式异常、过长 ID 或缺少现行倍率会使启动失败，事务整体回滚；保持维护状态，由 Root 对照历史配置及用户、密钥、渠道、站点引用核实后修正，再重试启动。完成标记与组行在同一事务提交，重复启动不重读旧配置。旧订单的倍率快照及按快照核款逻辑保留，不需要改写历史订单。
+
 应用版本通过 `.env` 里的 sha 标签选择。涉及额度持久化差额和令牌缓存协议的首次升级，必须先完成下面的停写切换，再启动新标签：
 
 1. 阻止新的模型请求和管理写入，将支付回调切到可重试的维护入口，暂停会写入金额的定时任务。等待所有节点的请求、流、异步结算和退款事务结束；不能只停止负载均衡转发后立即杀进程。
 2. 在每个旧节点仍存活时，逐节点调用 `POST /api/adty/internal/flush-batch`，使用该部署的 `X-Adty-Flush-Token`，确认 HTTP 和 JSON 都成功；等在途工作清零后再次刷盘。旧版未提交的进程内差额不能由新程序自动找回。节点已经丢失而差额未确认落库时，先对账恢复，不能继续切换或宣称余额完整。
-3. 停止全部旧应用节点，保留数据库和 Redis。在停写状态下备份数据库、单独配置的日志库以及上传目录，记录旧标签和合成演练过的恢复步骤。所有节点必须一起切换；新旧金额或令牌缓存协议不支持滚动混跑。
+3. 维持停写并保留全部旧 API 节点存活，运行 `backup.sh` 备份数据库、单独配置的日志库以及上传目录；脚本仍需从 API 读取配置并执行刷盘。确认备份成功并记录旧标签和合成演练过的恢复步骤后，再停止全部旧应用节点，保留数据库和 Redis。所有节点必须一起切换；新旧金额或令牌缓存协议不支持滚动混跑。
 4. 先以 `NODE_TYPE=master` 启动一个新节点完成前向迁移，分别检查主库和单独配置的日志库；slave 不执行这两类迁移。确认用户和令牌的 `quota_pending` 列为 bigint、非空、默认值为 0。迁移必须保留已提交的非零差额；启用 batch 的完整应用启动允许将差额按值精确一次折入原始额度，并保持活余额和令牌已用量一致，重复启动不能再次扣减。旧库额度列若来自 32 位结构，启动预检会拒绝，须先完成单独验证过的额度列迁移，不能跳过预检。迁移和刷盘出错时保持维护状态。
 5. 所有节点统一到新标签后，检查用户活余额、令牌剩余/已用、账本和订单；确认没有待刷差额，再恢复定时任务、回调和业务写入。缓存失效只清理本应用的相关键，不能清空共享 Redis 实例。
 
@@ -250,6 +316,19 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 
 - 回滚同样先停写、排空全部节点。新协议已经处理过业务时，不能直接启动不认识 `quota_pending` 的旧版本；先用新版本刷完差额并核对，再使用已在隔离环境验证过的兼容回滚方案。
 - 新库已有写入后不能直接恢复升级前备份或切回旧数据卷，这会丢失新订单、余额和会话变更。数据库 17 → 18 使用独立新目录迁移，保留旧卷；应用迁移是前向迁移，不能仅凭“只加列”断言旧应用兼容。
+
+### PostgreSQL 受控索引维护
+
+新库启动时会随新表创建受管索引。旧表的受管索引缺失、定义不符或尚未有效就绪时，启动会中止，并提示受影响的表、索引及 `run maintain-indexes`。在维护窗口使用目标版本的二进制运行一次索引维护，完成后再启动新主节点。
+
+1. 核对 `SQL_DSN` 指向待升级主库。日志共用主库时留空 `LOG_SQL_DSN`，维护命令会一并处理主库内的日志索引。配置独立日志库时设置该变量，命令会先维护主库，再处理日志库。维护时两条连接都必须直连 PostgreSQL 18，不得经过 PgBouncer 等连接池代理（包括会话池和事务池）。维护会在同一数据库会话持有咨询锁，并在事务外执行并发建删索引；不要把命令包进外部事务。命令结束会关闭专用数据库连接，由 PostgreSQL 释放该会话的锁与设置。
+2. 使用目标标签镜像及部署的数据库环境变量运行下列一次性命令。它只打开配置的数据库并维护受管索引，跳过 HTTP 服务、普通启动迁移和后台任务。该会话设置 `lock_timeout=5s` 和 `statement_timeout=30min`。两个限制分别用于等待锁和单条语句，线上耗时取决于实际数据和数据库负载。
+
+   ```bash
+   docker compose run --rm --no-deps adtyai-api maintain-indexes
+   ```
+
+3. 并发建索引失败或等待锁超时时，在新索引有效且就绪前会保留旧索引，业务行也会保留。命令会核验并尽力并发清除本次失败产生的无效候选；若同时报告清理失败，残留的无效唯一索引仍可能限制写入，须先按报出的候选名称核查处理。由运维核对对应的库、表和索引，排查占锁事务、唯一索引键重复值，以及 `adty_build_*` 候选的定义和有效状态。处理原因后重跑同一命令，已验证的候选可继续切换，匹配预期定义的无效候选可由命令清理重建。命令仅自动替换已登记的历史定义、预期定义的无效索引或有应用所有权标记的索引；遇到其他定义会保留并报错，由运维核对其实际定义、归属及业务依赖后再处置。两库都完成后，按正常流程启动并检查就绪状态。
 
 ## 11. 站长分站
 
@@ -271,7 +350,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 - 主站：`adtyai.com`、`*.adtyai.com`，存成 `/etc/ssl/cloudflare-origin.pem` 和 `.key`（第 5 节）。
 - 分站与回源：`adtyaicf.top`、`*.adtyaicf.top`、`adtyai-fz.top`、`*.adtyai-fz.top`，存成 `/etc/ssl/cloudflare-origin-sites.pem` 和 `.key`，私钥 `chmod 600`。
 
-自定义域名回源时，TLS 握手的 SNI 是回源主机名（默认 `origin.adtyaicf.top`），所以分站这张证书就能覆盖，不用给每个站长的域名单独发证书。
+分站源服务器证书必须覆盖 Cloudflare 实际回源的 TLS SNI。按 SaaS 默认源站行为，Cloudflare 使用客户自定义主机名作为 Host 和 SNI。指定 Custom Origin 时默认使用其主机名作为 SNI，账号可用的覆盖规则也可能改变 SNI。若实测 SNI 为 `origin.adtyaicf.top`，上面的分站证书覆盖该 SNI。上线前核对实际配置及严格服务器证书校验。 [Cloudflare SaaS 回源 SNI](https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/custom-origin/#sni-rewrites)
 
 ### Nginx
 
@@ -309,7 +388,7 @@ sudo docker compose ps adtyai-api                 # 等到 healthy
 2. 在阿里云解析的平台根域名 `adtyai-fz.top` 添加一次泛域名验证委托（**默认线路**）：
    - `_acme-challenge.adtyai-fz.top` `CNAME` `wild.acme.adtyaicf.top`
 3. （可选，加速主站网站域名）在后台「中国大陆首页加速」勾选「启用主站网站域名加速」并填写 `edge_main_site_host`（默认 `www.adtyai.com`；若源站主站站点未使用 `origin.adtyaicf.top` 证书，可在「主站回源 SNI（可选）」填写 `www.adtyai.com`）。先在主站 DNS 默认线路添加 `_acme-challenge.www.adtyai.com` `CNAME` `main.acme.adtyaicf.top`，待状态卡片显示「证书已就绪」后，再将主站大陆线路 `www` `CNAME` 指向 `cn.adtyaicf.top`。裸域 `adtyai.com` 保留在 Cloudflare 代理下通过 Cloudflare Redirect Rules 做 301 跳转至 `https://www.adtyai.com`，同时保留 `api.adtyai.com` 的 Cloudflare 小云朵与 `MX` 邮箱，香港边缘节点保持纯无状态且不承接裸域转发。
-4. 后台「分站管理 → 域名设置 → 中国大陆首页加速」中确认默认参数（大陆 CNAME 目标 `cn.adtyaicf.top`、ACME 验证别名后缀 `acme.adtyaicf.top`；服务端同时通过 `IsReservedOrPlaceholderDomain()` 硬拦截 `.invalid`/`.example`/`.test`/`.localhost` 等 RFC 2606 保留占位域），填写一个或多个香港 VPS 公网 IPv4（每行一个，填 1 个为单节点，填多个自动 DNS 轮询），按需开启源站每分钟探活与「自动摘除故障节点与全挂回切」并保存（首次联调可先勾选 Let's Encrypt 测试环境，确认跑通后再切回生产环境）。
+4. 先核对后台「分站管理 → 域名设置 → 中国大陆首页加速」的大陆 CNAME 目标 `cn.adtyaicf.top`、ACME 验证别名后缀 `acme.adtyaicf.top`；服务端拒绝 `.invalid` / `.example` / `.test` / `.localhost` 等保留占位域。此时不要填写尚未上线的节点 IP 或把主站大陆线路切向香港。**保存节点 IP 会立即写入 DNS，并非仅登记配置**；须先完成步骤 B、C，再按步骤 D 接流量。步骤 A.3 的主站大陆 CNAME 也须等步骤 D 验收通过后再切换。
 
 ### 步骤 B：源站放行香港节点
 
@@ -330,7 +409,15 @@ sudo /opt/adtyai/update-edge-ips.sh
 2. （可选）拷贝 `deploy/adty/edge/sysctl-bbr.conf` 到 `/etc/sysctl.d/99-adty-edge-bbr.conf` 并执行 `sudo sysctl --system` 开启 TCP BBR。
 3. 按照独立仓库 [`adtyai1995/adtyai-edge`](https://github.com/adtyai1995/adtyai-edge) 的 `README.md` 直接拉取该仓库的 `compose.yaml` 与 `.env.example`（唯一真相源，内置 `read_only: true`、`/etc/nginx/adty-edge-ro` + `tmpfs /run/adty-edge` 目录分离与命名卷 `edge_cache:/var/cache/nginx`），填入 `ORIGIN_MANIFEST_URL`、`ORIGIN_CONNECT_IP` 与 `EDGE_TOKEN`，在 `.env` 中锁定不可变镜像标签 **`ghcr.io/adtyai1995/adtyai-edge:sha-<7位>`**，执行 `docker compose up -d` 并查看日志确认 `adty-edge-sync: updated`。
 
-### 步骤 D：故障回切与回滚
+### 步骤 D：节点接入与正式／测试证书切换
+
+1. 新节点先在源站白名单放行并启动容器，确认清单可达、配置通过 `nginx -t`；此时客户 DNS 仍保持 Cloudflare 路径。按独立 Edge 仓库的顺序，节点启动后再将其 IP 填入后台。
+2. Let's Encrypt `staging` 只用于隔离联调，其证书不受普通浏览器信任。正式线路已经接流量时，不可直接勾选测试环境；先在维护窗口关闭加速或回切 Cloudflare，并确认 DNS 和客户访问已经走回 Cloudflare，再进行测试。测试过程不把客户 DNS 指向测试节点。
+3. 联调后在源站选择 `production`。源站按 `(cert_name, environment)` 各自保留正式和测试材料；Edge 只使用清单标记的当前环境，切换会撤除旧环境 TLS，可能中断连接。等待目标正式证书 `ready`、清单环境为 `production`，再逐节点用指定 IP 与正确 SNI 验证实际 HTTPS 握手、证书链及源站探活。不能用测试证书 `ready`、旧缓存或另一环境的备份代替正式验收。
+4. 全部检查通过后再保存一个或多个已就绪节点 IPv4（每行一个，保存自动同步大陆目标 DNS），按需启用每分钟探活及自动故障切换。主站或站长自定义网站域名的大陆 CNAME 也在证书及节点验收后切换；API 域名继续走 Cloudflare。
+5. 目标材料或节点验证失败时保持 Cloudflare 路径。切回正式环境应在源站恢复 `production`，让 Edge 重新拉取并验证该环境有效材料，再恢复香港线路；不得手工恢复旧环境运行目录。跨环境失败后的拒绝握手或停机须先修复清单／配置原因并重启恢复，不能为临时可用而混用证书。
+
+### 步骤 E：故障回切与回滚
 
 - **一键回切 Cloudflare**：在后台「中国大陆首页加速 → 大陆解析与故障切换」点击「一键回切 Cloudflare」，系统会将 `cn.adtyaicf.top` 在 Cloudflare DNS 安全切换为指向回源主机名（优先 `fallback_origin` 即 `origin.adtyaicf.top`，缺省回退 `cname_target` 即 `edge.adtyaicf.top`）的橙云 `CNAME` 记录（`proxied=true`，TTL 自动；采用安全变更步骤防中间解析空白，且先调 Cloudflare 成功再写库防脑裂），使分站与主站非 SaaS 域名的大陆首页流量立即绕过故障香港节点直走 Cloudflare 回源。**若缺失合法的 `fallback_origin` 与 `cname_target` 回源目标，系统直接拒绝切换、保持现态并触发高优告警，绝不退化生成指向已宕机香港节点 IP 的橙云 A 记录**。恢复后再点击「切回香港边缘节点」，系统安全还原全部已配置香港节点 IP 的灰云直连 `A` 记录（TTL 60 秒）。
 - **多节点负载分担、自动摘除与自动恢复**：在源站 `/etc/adtyai/edge-ips.txt` 每行写入一台香港 VPS 公网 IPv4 并执行 `update-edge-ips.sh`，在后台「边缘节点 IPv4 地址（每行一个）」填入对应 IP 列表即可自动维护多条灰云 A 记录轮询。同时开启「源站每分钟健康探活」与「自动摘除故障节点与全挂回切」后，单节点连续 3 次探活失败会自动从 DNS 摘除，全部节点均故障时自动将 `cn.adtyaicf.top` 回切为 Cloudflare 橙云 `CNAME` 兜底（且不会覆盖管理员的手动回切锁定状态）；故障节点连续 2 次探活成功后会自动恢复加回 DNS（全挂回切场景下同样需等待健康节点恢复后自动切回，且仍尊重管理员手动回切锁定）。

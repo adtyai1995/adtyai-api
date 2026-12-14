@@ -65,6 +65,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
   })
   const expiry = form.watch('expiry')
   const groups = accessTokenPermissionGroups(props.catalog)
+  const maxExpiryDays = props.catalog.max_expiry_days ?? 0
 
   const close = () => {
     if (props.pending) return
@@ -72,10 +73,21 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
     props.onOpenChange(false)
   }
   const submit = async (values: AccessTokenFormValues) => {
+    const expiresAt = resolveAccessTokenExpiry(values, Date.now())
+    if (
+      maxExpiryDays > 0 &&
+      (expiresAt === 0 ||
+        expiresAt > Math.floor(Date.now() / 1000) + maxExpiryDays * 86400)
+    ) {
+      form.setError('customExpiresAt', {
+        message: t('Privileged access tokens must expire within 90 days.'),
+      })
+      return
+    }
     const created = await props.onCreate({
       name: values.name.trim(),
       scopes: permissionMatrixToScopes(values.permissions),
-      expires_at: resolveAccessTokenExpiry(values, Date.now()),
+      expires_at: expiresAt,
     })
     if (!created) return
     form.reset(defaultAccessTokenFormValues)
@@ -152,6 +164,10 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
                     <ToggleGroupItem
                       key={option.value}
                       value={option.value}
+                      disabled={
+                        maxExpiryDays > 0 &&
+                        ['180d', '1y', 'never'].includes(option.value)
+                      }
                       className='w-full'
                     >
                       {t(option.labelKey)}
@@ -163,6 +179,11 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
                     {t(
                       'A token that never expires stays valid until you revoke it. Set an expiration date when possible.'
                     )}
+                  </p>
+                )}
+                {maxExpiryDays > 0 && (
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Privileged access tokens must expire within 90 days.')}
                   </p>
                 )}
               </FormItem>
