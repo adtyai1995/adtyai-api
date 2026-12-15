@@ -51,6 +51,19 @@ func SaveSetupTx(tx *gorm.DB, setup *Setup) error {
 	return WriteOptionStoreJSON(tx, adtyStoreSetupKey, setup)
 }
 
+// SetupModeOptionsPersistedTx reports whether both initial operation mode options
+// (SelfUseModeEnabled and DemoSiteEnabled) exist in options.
+func SetupModeOptionsPersistedTx(db *gorm.DB) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+	var options int64
+	if err := db.Model(&Option{}).Where(map[string]any{"key": []string{"SelfUseModeEnabled", "DemoSiteEnabled"}}).Count(&options).Error; err != nil {
+		return false, err
+	}
+	return options == 2, nil
+}
+
 // IsSetupComplete reads persisted installation facts without changing runtime
 // configuration. It is used once when preparing the public homepage handler.
 // Any missing fact or database error keeps the frontend setup-check fallback.
@@ -58,15 +71,16 @@ func IsSetupComplete() bool {
 	if DB == nil {
 		return false
 	}
-	var roots, options int64
+	var roots int64
 	if err := DB.Model(&User{}).Where("role = ?", common.RoleRootUser).Count(&roots).Error; err != nil || roots == 0 {
 		return false
 	}
 	if GetSetup() == nil {
 		return false
 	}
-	if err := DB.Model(&Option{}).Where(map[string]any{"key": []string{"SelfUseModeEnabled", "DemoSiteEnabled"}}).Count(&options).Error; err != nil {
+	optionsOK, err := SetupModeOptionsPersistedTx(DB)
+	if err != nil {
 		return false
 	}
-	return options == 2
+	return optionsOK
 }

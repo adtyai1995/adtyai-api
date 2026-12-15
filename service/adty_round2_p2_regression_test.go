@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -120,4 +122,211 @@ func TestRound2P2_OfficialAuditIPPersistedInIntent(t *testing.T) {
 	var intent model.AuditIntent
 	require.NoError(t, db.Where("event_id = ?", ev.EventId).First(&intent).Error)
 	assert.Contains(t, intent.Payload, `"ip":"203.0.113.42"`)
+}
+
+func TestTeamRegistrationLegalConsentAuditIsAtomic(t *testing.T) {
+	t.Run("employee_registration", func(t *testing.T) {
+		db := setupB2ServiceTestDB(t,
+			&model.User{},
+			&model.Option{},
+			&model.AdtyTeam{},
+			&model.AdtyTeamMember{},
+			&model.AdtyTeamInvite{},
+			&model.AdtyAccount{},
+			&model.AuditIntent{},
+			&model.AuditLog{},
+		)
+		leader := model.User{
+			Username: "team_emp_leader",
+			Role:     common.RoleCommonUser,
+			Status:   common.UserStatusEnabled,
+		}
+		require.NoError(t, db.Create(&leader).Error)
+		team := model.AdtyTeam{
+			SiteId:       0,
+			Name:         "Atomic Emp Team",
+			LeaderUserId: leader.Id,
+			Discount:     decimal.NewFromInt(1),
+			Status:       model.AdtyTeamStatusActive,
+		}
+		require.NoError(t, db.Create(&team).Error)
+
+		const inviteCode = "team-emp-atomic-code-0123456789"
+		sum := sha256.Sum256([]byte(inviteCode))
+		invite := model.AdtyTeamInvite{
+			TeamId:    team.Id,
+			SiteId:    0,
+			Kind:      model.AdtyTeamInviteKindDirect,
+			Purpose:   model.AdtyTeamEmployeeInvitePurpose,
+			CodeHash:  hex.EncodeToString(sum[:]),
+			CreatedBy: leader.Id,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		}
+		require.NoError(t, db.Create(&invite).Error)
+
+		// Force the legal consent audit intent write to fail inside the transaction.
+		require.NoError(t, db.Exec(`
+			CREATE TRIGGER fail_legal_consent_intent
+			BEFORE INSERT ON audit_intents
+			WHEN instr(NEW.payload, 'adty.legal.consent_accepted') > 0
+			BEGIN
+				SELECT RAISE(ABORT, 'forced legal consent audit failure');
+			END;
+		`).Error)
+
+		meta := AdtyTeamClientMeta{IP: "203.0.113.10", AgreementAccepted: true}
+		_, err := RegisterAdtyTeamEmployee(inviteCode, "atomic_emp", "StrongTeamPass123!", "Atomic Emp", 0, meta)
+		require.Error(t, err)
+
+		var userCount, memberCount, intentCount int64
+		require.NoError(t, db.Model(&model.User{}).Where("username = ?", "atomic_emp").Count(&userCount).Error)
+		require.NoError(t, db.Model(&model.AdtyTeamMember{}).Count(&memberCount).Error)
+		require.NoError(t, db.Model(&model.AuditIntent{}).Count(&intentCount).Error)
+		assert.Zero(t, userCount, "failed consent audit must roll back the created employee user")
+		assert.Zero(t, memberCount, "failed consent audit must roll back the team membership")
+		assert.Zero(t, intentCount, "failed consent audit must roll back all audit intents")
+
+		var reloadedInvite model.AdtyTeamInvite
+		require.NoError(t, db.First(&reloadedInvite, invite.Id).Error)
+		assert.Zero(t, reloadedInvite.UsedBy, "failed consent audit must preserve the invite code")
+		assert.Zero(t, reloadedInvite.UsedAt)
+
+		// Drop the fault trigger and confirm the same invite commits atomically with consent audit.
+		require.NoError(t, db.Exec(`DROP TRIGGER fail_legal_consent_intent`).Error)
+		view, err := RegisterAdtyTeamEmployee(inviteCode, "atomic_emp", "StrongTeamPass123!", "Atomic Emp", 0, meta)
+		require.NoError(t, err)
+		require.NotNil(t, view)
+		assert.Positive(t, view.UserId)
+
+		var consentIntent model.AuditIntent
+		require.NoError(t, db.Where("payload LIKE ?", `%adty.legal.consent_accepted%`).First(&consentIntent).Error)
+		var consentLog model.AuditLog
+		require.NoError(t, common.UnmarshalJsonStr(consentIntent.Payload, &consentLog))
+		assert.Equal(t, "adty.legal.consent_accepted", consentLog.Action)
+		assert.Equal(t, "team_employee_registration", consentLog.Reason)
+		assert.Equal(t, "203.0.113.10", consentLog.Ip)
+		assert.Contains(t, consentLog.AfterValue, `"flow":"team_employee_registration"`)
+	})
+
+	t.Run("team_creation_registration", func(t *testing.T) {
+		db := setupB2ServiceTestDB(t,
+			&model.User{},
+			&model.Option{},
+			&model.AdtyTeam{},
+			&model.AdtyTeamMember{},
+			&model.AdtyTeamInvite{},
+			&model.AdtyAccount{},
+			&model.AuditIntent{},
+			&model.AuditLog{},
+		)
+		root := model.User{
+			Username: "team_reg_root",
+			Role:     common.RoleRootUser,
+			Status:   common.UserStatusEnabled,
+		}
+		require.NoError(t, db.Create(&root).Error)
+
+		const regCode = "team-reg-atomic-code-0123456789"
+		link := model.AdtyTeamInvite{
+			SiteId:    0,
+			Kind:      model.AdtyTeamInviteKindRegistration,
+			CodeHash:  hashAdtyTeamRegistrationCode(regCode),
+			CreatedBy: root.Id,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		}
+		require.NoError(t, db.Create(&link).Error)
+
+		require.NoError(t, db.Exec(`
+			CREATE TRIGGER fail_legal_consent_intent
+			BEFORE INSERT ON audit_intents
+			WHEN instr(NEW.payload, 'adty.legal.consent_accepted') > 0
+			BEGIN
+				SELECT RAISE(ABORT, 'forced legal consent audit failure');
+			END;
+		`).Error)
+
+		siteID := 0
+		meta := AdtyTeamClientMeta{IP: "203.0.113.20", AgreementAccepted: true}
+		_, err := CompleteAdtyTeamRegistration(regCode, "atomic_leader", "StrongTeamPass123!", "Atomic Team", &siteID, meta)
+		require.Error(t, err)
+
+		var userCount, teamCount, intentCount int64
+		require.NoError(t, db.Model(&model.User{}).Where("username = ?", "atomic_leader").Count(&userCount).Error)
+		require.NoError(t, db.Model(&model.AdtyTeam{}).Count(&teamCount).Error)
+		require.NoError(t, db.Model(&model.AuditIntent{}).Count(&intentCount).Error)
+		assert.Zero(t, userCount, "failed consent audit must roll back the created leader user")
+		assert.Zero(t, teamCount, "failed consent audit must roll back the created team")
+		assert.Zero(t, intentCount, "failed consent audit must roll back all audit intents")
+
+		var reloadedLink model.AdtyTeamInvite
+		require.NoError(t, db.First(&reloadedLink, link.Id).Error)
+		assert.Zero(t, reloadedLink.UsedBy, "failed consent audit must preserve the registration link")
+		assert.Zero(t, reloadedLink.TeamId)
+
+		require.NoError(t, db.Exec(`DROP TRIGGER fail_legal_consent_intent`).Error)
+		created, err := CompleteAdtyTeamRegistration(regCode, "atomic_leader", "StrongTeamPass123!", "Atomic Team", &siteID, meta)
+		require.NoError(t, err)
+		require.NotNil(t, created)
+		assert.Positive(t, created.Team.LeaderUserId)
+
+		var consentIntent model.AuditIntent
+		require.NoError(t, db.Where("payload LIKE ?", `%adty.legal.consent_accepted%`).First(&consentIntent).Error)
+		var consentLog model.AuditLog
+		require.NoError(t, common.UnmarshalJsonStr(consentIntent.Payload, &consentLog))
+		assert.Equal(t, "adty.legal.consent_accepted", consentLog.Action)
+		assert.Equal(t, "team_registration", consentLog.Reason)
+		assert.Equal(t, "203.0.113.20", consentLog.Ip)
+		assert.Contains(t, consentLog.AfterValue, `"flow":"team_registration"`)
+	})
+
+	t.Run("corrupted_subsite_legal_docs_fail_closed", func(t *testing.T) {
+		db := setupB2ServiceTestDB(t, &model.AuditIntent{}, &model.AuditLog{}, &model.User{})
+		corruptedSite := &model.AdtySite{
+			Id:        77,
+			LegalDocs: "{not-valid-json",
+		}
+		ev, err := adtyAppendLegalConsentAuditWithIPTx(db, "203.0.113.30", 9202, corruptedSite, "register")
+		require.Error(t, err)
+		assert.Nil(t, ev)
+		var count int64
+		require.NoError(t, db.Model(&model.AuditIntent{}).Count(&count).Error)
+		assert.Zero(t, count)
+	})
+
+	t.Run("referral_view_distinguishes_pre_cutover_and_funded", func(t *testing.T) {
+		db := setupB2ServiceTestDB(t,
+			&model.Option{},
+			&model.User{},
+			&model.AdtySite{},
+			&model.AdtySiteReferralRate{},
+			&model.AdtySiteWallet{},
+			&model.AdtyCommissionOffset{},
+		)
+		site := model.AdtySite{
+			Id:                       92,
+			OwnerUserId:              9205,
+			Subdomain:                "s92",
+			Status:                   model.AdtySiteStatusActive,
+			InviteFundingStartedAtUS: 0,
+		}
+		require.NoError(t, db.Create(&site).Error)
+		require.NoError(t, model.SaveAdtySiteReferralRateTx(db, model.AdtySiteReferralRate{
+			SiteId:  92,
+			Rate:    decimal.RequireFromString("0.1"),
+			Enabled: true,
+		}))
+		view, err := LoadAdtyOwnerSiteReferral(site.Id, site.OwnerUserId)
+		require.NoError(t, err)
+		assert.Equal(t, "ready", view.FundingStatus)
+		assert.Equal(t, "pre_cutover", view.FundingMode)
+		assert.Zero(t, view.InviteFundingStartedAtUS)
+
+		cutover := time.Now().UnixMicro()
+		require.NoError(t, db.Model(&site).Update("invite_funding_started_at_us", cutover).Error)
+		view, err = LoadAdtyOwnerSiteReferral(site.Id, site.OwnerUserId)
+		require.NoError(t, err)
+		assert.Equal(t, "ready", view.FundingStatus)
+		assert.Equal(t, "funded", view.FundingMode)
+		assert.Equal(t, cutover, view.InviteFundingStartedAtUS)
+	})
 }

@@ -70,9 +70,10 @@ func rejectRestrictedBillingFundWrite(c *gin.Context, siteID int, orderRef strin
 		}
 		seen = append(seen, accountID)
 		if err := model.RejectRestrictedAdtyFundWrite(model.DB, model.AdtyFundWrite{
-			SiteID:    resolvedSiteID,
-			AccountID: accountID,
-			OrderRef:  orderRef,
+			SiteID:                        resolvedSiteID,
+			AccountID:                     accountID,
+			OrderRef:                      orderRef,
+			AllowOperatingShortfallReview: true,
 		}); err != nil {
 			return err
 		}

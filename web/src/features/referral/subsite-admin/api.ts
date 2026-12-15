@@ -30,6 +30,8 @@ export type SiteReferralView = {
   reserved_funding_usd?: string
   funding_status?: 'disabled' | 'ready' | 'paused'
   funding_pause_reason?: '' | 'insufficient_funding' | 'settlement_hold'
+  funding_mode?: 'pre_cutover' | 'funded'
+  invite_funding_started_at_us?: number
   cancel_window_minutes?: number | null
   observation_days: number | null
   cookie_ttl_days?: number | null

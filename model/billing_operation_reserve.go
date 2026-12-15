@@ -133,26 +133,29 @@ func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target in
 					siteID = result.SiteId
 				}
 				if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{
-					SiteID:    siteID,
-					AccountID: result.UserId,
-					OrderRef:  result.OperationKey,
+					SiteID:                        siteID,
+					AccountID:                     result.UserId,
+					OrderRef:                      result.OperationKey,
+					AllowOperatingShortfallReview: true,
 				}); err != nil {
 					return err
 				}
 				if team.LeaderUserId > 0 && team.LeaderUserId != result.UserId {
 					if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{
-						SiteID:    siteID,
-						AccountID: team.LeaderUserId,
-						OrderRef:  result.OperationKey,
+						SiteID:                        siteID,
+						AccountID:                     team.LeaderUserId,
+						OrderRef:                      result.OperationKey,
+						AllowOperatingShortfallReview: true,
 					}); err != nil {
 						return err
 					}
 				}
 			} else {
 				if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{
-					SiteID:    result.SiteId,
-					AccountID: result.UserId,
-					OrderRef:  result.OperationKey,
+					SiteID:                        result.SiteId,
+					AccountID:                     result.UserId,
+					OrderRef:                      result.OperationKey,
+					AllowOperatingShortfallReview: true,
 				}); err != nil {
 					return err
 				}

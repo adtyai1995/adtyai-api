@@ -76,31 +76,46 @@ var LOG_DB *gorm.DB
 
 func CheckSetup() {
 	setup := GetSetup()
+	rootExists := RootUserExists()
+	optionsOK, optErr := SetupModeOptionsPersistedTx(DB)
+	if optErr != nil {
+		common.SysError(common.LogText("failed to check setup options: %s", optErr.Error()))
+		constant.Setup = false
+		return
+	}
 	if setup == nil {
-		// No setup record exists, check if we have a root user
-		if RootUserExists() {
+		// Only backfill the setup marker when both a Root user and both
+		// operation mode options already exist; a half-initialized database
+		// with only a Root user must stay incomplete so setup can resume.
+		if rootExists && optionsOK {
 			common.SysLog(common.LogText("system is not initialized, but root user exists"))
-			// Create setup record
 			newSetup := Setup{
 				Version:       common.Version,
 				InitializedAt: time.Now().Unix(),
 			}
-			err := SaveSetupTx(DB, &newSetup)
-			if err != nil {
+			if err := SaveSetupTx(DB, &newSetup); err != nil {
 				common.SysError(common.LogText("failed to create setup record: %s", err.Error()))
 				constant.Setup = false
 				return
 			}
 			constant.Setup = true
+			return
+		}
+		if rootExists {
+			common.SysLog(common.LogText("system setup is incomplete: root user exists but operation mode options are missing"))
 		} else {
 			common.SysLog(common.LogText("system is not initialized and no root user exists"))
-			constant.Setup = false
 		}
-	} else {
-		// Setup record exists, system is initialized
-		common.SysLog(common.LogText("system is already initialized at: %s", time.Unix(setup.InitializedAt, 0).String()))
-		constant.Setup = true
+		constant.Setup = false
+		return
 	}
+	if !rootExists || !optionsOK {
+		common.SysLog(common.LogText("system setup is incomplete: setup record exists without required root or mode options"))
+		constant.Setup = false
+		return
+	}
+	common.SysLog(common.LogText("system is already initialized at: %s", time.Unix(setup.InitializedAt, 0).String()))
+	constant.Setup = true
 }
 
 func chooseDB(envName string, _ bool) (*gorm.DB, common.DatabaseType, error) {

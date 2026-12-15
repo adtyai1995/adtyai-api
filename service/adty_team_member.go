@@ -370,6 +370,7 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 	var view *AdtyTeamMemberView
 	var invite model.AdtyTeamInvite
 	var event model.AuditLog
+	var consentEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		team, lockedInvite, err := lockAdtyTeamInviteTx(tx, hash)
 		if err != nil {
@@ -397,12 +398,29 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 		}
 		event, err = appendAdtyTeamAuditTx(tx, user.Id, team.SiteId, "team_invite", strconv.FormatInt(invite.Id, 10), "adty.team.invite.accept", nil,
 			map[string]any{"invite_id": invite.Id, "team_id": invite.TeamId, "created_by": invite.CreatedBy, "used_by": user.Id, "independent_employee": true})
-		return err
+		if err != nil {
+			return err
+		}
+		if clientMeta.AgreementAccepted {
+			consentSite := clientMeta.RequestSite
+			if consentSite == nil && team.SiteId > 0 {
+				var siteRow model.AdtySite
+				if siteErr := tx.First(&siteRow, team.SiteId).Error; siteErr == nil {
+					consentSite = &siteRow
+				}
+			}
+			consentEvent, err = adtyAppendLegalConsentAuditWithIPTx(tx, clientMeta.IP, user.Id, consentSite, "team_employee_registration")
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	deliverAdtyCommittedAudit(event)
+	DeliverAdtyCommittedAudit(consentEvent)
 	return view, nil
 }
 

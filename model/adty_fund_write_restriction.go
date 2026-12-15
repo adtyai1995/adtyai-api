@@ -39,9 +39,10 @@ func (AdtyAnomalyDisposition) TableName() string { return "adty_anomaly_disposit
 // Empty identifiers are omitted from matching so an order-scoped review does
 // not block unrelated account or site writes.
 type AdtyFundWrite struct {
-	SiteID    int
-	AccountID int
-	OrderRef  string
+	SiteID                        int
+	AccountID                     int
+	OrderRef                      string
+	AllowOperatingShortfallReview bool
 }
 
 // RejectRestrictedAdtyFundWrite blocks a write that falls in the scope of a
@@ -110,7 +111,11 @@ func loadReviewingAdtyFundRestrictions(tx *gorm.DB, write AdtyFundWrite) ([]Adty
 		args = append(args, write.AccountID)
 	}
 	if write.SiteID > 0 {
-		clauses = append(clauses, "(LOWER(kind) <> 'batch_register' AND order_ref = '' AND account_id = 0 AND (site_id = ? OR (site_id = 0 AND ref = ?)))")
+		if write.AllowOperatingShortfallReview {
+			clauses = append(clauses, "(LOWER(kind) NOT IN ('batch_register', 'operating_shortfall') AND order_ref = '' AND account_id = 0 AND (site_id = ? OR (site_id = 0 AND ref = ?)))")
+		} else {
+			clauses = append(clauses, "(LOWER(kind) <> 'batch_register' AND order_ref = '' AND account_id = 0 AND (site_id = ? OR (site_id = 0 AND ref = ?)))")
+		}
 		args = append(args, write.SiteID, strconv.Itoa(write.SiteID))
 	}
 	if len(clauses) == 0 {
@@ -135,7 +140,8 @@ func adtyFundWriteRestrictedBy(row AdtyAnomalyDisposition, write AdtyFundWrite) 
 	if row.AccountId > 0 {
 		return write.AccountID > 0 && write.AccountID == row.AccountId
 	}
-	if strings.EqualFold(strings.TrimSpace(row.Kind), "batch_register") {
+	kind := strings.ToLower(strings.TrimSpace(row.Kind))
+	if kind == "batch_register" || (write.AllowOperatingShortfallReview && kind == "operating_shortfall") {
 		return false
 	}
 	siteID := row.SiteId

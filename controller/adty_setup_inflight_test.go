@@ -84,3 +84,95 @@ func TestPostSetupHalfInitializedRootRetryTakesInFlightAttemptSlots(t *testing.T
 	assert.Equal(t, true, finished["success"])
 	assert.NotNil(t, model.GetSetup())
 }
+
+func TestPostSetupRecoversHalfInitializedStateAcrossRestartAndPrematureMarker(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Setup{}))
+
+	oldDB := model.DB
+	oldRedis, oldClient := common.RedisEnabled, common.RDB
+	model.DB = db
+	common.RedisEnabled, common.RDB = false, nil
+	common.ResetLoginFailuresForTest()
+	setSetupCompletedFlag(false, nil)
+	t.Cleanup(func() {
+		setSetupCompletedFlag(false, nil)
+		common.ResetLoginFailuresForTest()
+		common.RedisEnabled, common.RDB = oldRedis, oldClient
+		model.DB = oldDB
+		_ = sqlDB.Close()
+	})
+
+	const password = "SetupRecoverPass123!"
+	hash, err := common.HashAccountPassword(password)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.User{
+		Username: "recover_root",
+		Password: hash,
+		Role:     common.RoleRootUser,
+		Status:   common.UserStatusEnabled,
+	}).Error)
+
+	getStatus := func() Setup {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/setup", nil)
+		GetSetup(ctx)
+		var out struct {
+			Success bool  `json:"success"`
+			Data    Setup `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &out))
+		require.True(t, out.Success)
+		return out.Data
+	}
+
+	postSetup := func(selfUse bool) bool {
+		body, marshalErr := common.Marshal(map[string]any{
+			"username":           "recover_root",
+			"password":           password,
+			"confirmPassword":    password,
+			"SelfUseModeEnabled": selfUse,
+			"DemoSiteEnabled":    false,
+		})
+		require.NoError(t, marshalErr)
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(string(body)))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		PostSetup(ctx)
+		var out struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &out))
+		return out.Success
+	}
+
+	// Simulate restart after Root was persisted without mode options.
+	model.CheckSetup()
+	assert.Nil(t, model.GetSetup())
+	assert.False(t, model.IsSetupComplete())
+	status := getStatus()
+	assert.False(t, status.Status)
+	assert.True(t, status.RootInit)
+
+	// Even if a premature setup row already exists without mode options (e.g.
+	// written by an older process), another node must still allow the original
+	// Root to resume and finish writing both mode options.
+	require.NoError(t, model.SaveSetupTx(db, &model.Setup{ID: 1, Version: "old", InitializedAt: 1}))
+	setSetupCompletedFlag(false, nil)
+	model.CheckSetup()
+	assert.False(t, model.IsSetupComplete())
+	assert.False(t, getStatus().Status)
+
+	require.True(t, postSetup(true))
+	assert.True(t, model.IsSetupComplete())
+	assert.True(t, getStatus().Status)
+	// Subsequent replays are rejected once both mode options and setup row exist.
+	assert.False(t, postSetup(false))
+}

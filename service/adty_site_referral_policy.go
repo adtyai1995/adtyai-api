@@ -46,17 +46,19 @@ func effectiveSiteInviteObservationDays(policy model.AdtySiteMarketingPolicy) in
 
 type AdtySiteReferralView struct {
 	model.AdtySiteMarketingPolicy
-	WithdrawMethods      []string `json:"withdraw_methods"`
-	WithdrawUSDTNetworks []string `json:"withdraw_usdt_networks"`
-	RateConfigured       bool     `json:"rate_configured"`
-	Rate                 string   `json:"rate,omitempty"`
-	Enabled              bool     `json:"enabled"`
-	AvailableEarningsUSD string   `json:"available_earnings_usd"`
-	AvailableMarginUSD   string   `json:"available_margin_usd"`
-	AvailableFundingUSD  string   `json:"available_funding_usd"`
-	ReservedFundingUSD   string   `json:"reserved_funding_usd"`
-	FundingStatus        string   `json:"funding_status"`
-	FundingPauseReason   string   `json:"funding_pause_reason"`
+	WithdrawMethods          []string `json:"withdraw_methods"`
+	WithdrawUSDTNetworks     []string `json:"withdraw_usdt_networks"`
+	RateConfigured           bool     `json:"rate_configured"`
+	Rate                     string   `json:"rate,omitempty"`
+	Enabled                  bool     `json:"enabled"`
+	AvailableEarningsUSD     string   `json:"available_earnings_usd"`
+	AvailableMarginUSD       string   `json:"available_margin_usd"`
+	AvailableFundingUSD      string   `json:"available_funding_usd"`
+	ReservedFundingUSD       string   `json:"reserved_funding_usd"`
+	FundingStatus            string   `json:"funding_status"`
+	FundingPauseReason       string   `json:"funding_pause_reason"`
+	FundingMode              string   `json:"funding_mode"`
+	InviteFundingStartedAtUS int64    `json:"invite_funding_started_at_us"`
 }
 
 // Site settlement holds remain a separate guard, including when the owner has
@@ -616,16 +618,22 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 	effectiveDays := effectiveSiteInviteObservationDays(policy)
 	policy.ObservationDays = &effectiveDays
 	policy.USDTNetworkFees = policy.InviteNetworkFees()
+	fundingMode := "pre_cutover"
+	if site.InviteFundingStartedAtUS > 0 {
+		fundingMode = "funded"
+	}
 	view := AdtySiteReferralView{
-		AdtySiteMarketingPolicy: policy,
-		WithdrawMethods:         methods,
-		WithdrawUSDTNetworks:    networks,
-		AvailableEarningsUSD:    funding.AvailableEarningsUSD.String(),
-		AvailableMarginUSD:      funding.AvailableMarginUSD.String(),
-		AvailableFundingUSD:     funding.AvailableFundingUSD.String(),
-		ReservedFundingUSD:      reserved.String(),
-		FundingStatus:           "disabled",
-		FundingPauseReason:      siteInviteFundingPauseReason(site),
+		AdtySiteMarketingPolicy:  policy,
+		WithdrawMethods:          methods,
+		WithdrawUSDTNetworks:     networks,
+		AvailableEarningsUSD:     funding.AvailableEarningsUSD.String(),
+		AvailableMarginUSD:       funding.AvailableMarginUSD.String(),
+		AvailableFundingUSD:      funding.AvailableFundingUSD.String(),
+		ReservedFundingUSD:       reserved.String(),
+		FundingStatus:            "disabled",
+		FundingPauseReason:       siteInviteFundingPauseReason(site),
+		FundingMode:              fundingMode,
+		InviteFundingStartedAtUS: site.InviteFundingStartedAtUS,
 	}
 	if row := site.ReferralRateConfig.Data; row != nil {
 		view.RateConfigured = true

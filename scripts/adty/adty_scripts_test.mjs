@@ -245,3 +245,65 @@ test('run-go-tests.sh rejects GOFLAGS that silently filter or skip tests', { ski
     assert.match(res.stderr, /refusing GOFLAGS/)
   }
 })
+
+test('filter-gotest-json.py enforces all 12 PG18 tests and rejects skips or missing entries', () => {
+  const pyBin = ['python3', 'python'].find(
+    (cmd) => spawnSync(cmd, ['--version'], { encoding: 'utf8' }).status === 0
+  )
+  assert.ok(pyBin, 'python3 or python must be available')
+  const script = path.join(scriptDir, 'filter-gotest-json.py')
+  const mod = 'github.com/QuantumNous/new-api'
+  const required = [
+    [`${mod}/model`, 'TestAdtyEdgeMigrationPostgres18'],
+    [`${mod}/controller`, 'TestAdtyEpayAndSiteAuthPostgreSQL18Acceptance'],
+    [`${mod}/model`, 'TestQuotaDisplayTypeDatabaseMatrix/postgres'],
+    [`${mod}/model`, 'TestUsageLogPaginationDatabaseMatrix/postgres'],
+    [`${mod}/model`, 'TestUsageLogStatisticsTimeWindowsDatabaseMatrix/postgres'],
+    [`${mod}/model`, 'TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/primary'],
+    [`${mod}/model`, 'TestUsageLogLegacyIndexMigrationDatabaseMatrix/postgres/separate'],
+    [`${mod}/model`, 'TestChannelSupplyCostMigration'],
+    [`${mod}/service`, 'TestAdtyPG18ConcurrencySiteCloseVsWalletAndWithdraw'],
+    [`${mod}/service`, 'TestAdtyPG18ConcurrencyReferralWithdrawVsOptionUpdates'],
+    [`${mod}/service`, 'TestPartnerV2PG18RealDatabaseEndToEndAcceptance'],
+    [`${mod}/model`, 'TestPG18IntegratedStartupWithSeparateLogs'],
+  ]
+  const buildStream = (override = {}) => {
+    const events = []
+    const pkgs = new Set()
+    for (const [pkg, name] of required) {
+      pkgs.add(pkg)
+      if (override.omit === name) continue
+      events.push({ Action: 'run', Package: pkg, Test: name })
+      events.push({ Action: override.skip === name ? 'skip' : 'pass', Package: pkg, Test: name })
+    }
+    for (const pkg of pkgs) {
+      events.push({ Action: override.failPkg === pkg ? 'fail' : 'pass', Package: pkg })
+    }
+    return events.map((e) => JSON.stringify(e)).join('\n') + '\n'
+  }
+
+  const passRes = spawnSync(pyBin, [script, '--mode', 'pg18'], {
+    input: buildStream(),
+    encoding: 'utf8',
+  })
+  assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr)
+  assert.equal((passRes.stdout.match(/^\[PASS\] /gm) || []).length, 12)
+
+  const skipRes = spawnSync(pyBin, [script, '--mode', 'pg18'], {
+    input: buildStream({ skip: 'TestPG18IntegratedStartupWithSeparateLogs' }),
+    encoding: 'utf8',
+  })
+  assert.notEqual(skipRes.status, 0)
+
+  const omitRes = spawnSync(pyBin, [script, '--mode', 'pg18'], {
+    input: buildStream({ omit: 'TestPartnerV2PG18RealDatabaseEndToEndAcceptance' }),
+    encoding: 'utf8',
+  })
+  assert.notEqual(omitRes.status, 0)
+
+  const pkgFailRes = spawnSync(pyBin, [script, '--mode', 'pg18'], {
+    input: buildStream({ failPkg: `${mod}/service` }),
+    encoding: 'utf8',
+  })
+  assert.notEqual(pkgFailRes.status, 0)
+})

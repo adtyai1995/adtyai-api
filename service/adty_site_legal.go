@@ -3,6 +3,8 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,7 +156,7 @@ func legalMapSHA256(texts map[string]string, fallback string) string {
 }
 
 // adtyLegalConsentAfter builds the audit payload for one accepted consent.
-func adtyLegalConsentAfter(c *gin.Context, userID int, site *model.AdtySite, flow string) (siteID int, ip string, after map[string]any) {
+func adtyLegalConsentAfter(ip string, userID int, site *model.AdtySite, flow string) (siteID int, resolvedIP string, after map[string]any) {
 	var agreementHash, privacyHash string
 	if site != nil {
 		siteID = site.Id
@@ -170,19 +172,39 @@ func adtyLegalConsentAfter(c *gin.Context, userID int, site *model.AdtySite, flo
 		agreementHash = legalMapSHA256(ls.UserAgreement, up.UserAgreement)
 		privacyHash = legalMapSHA256(ls.PrivacyPolicy, up.PrivacyPolicy)
 	}
-	if c != nil {
-		ip = c.ClientIP()
-	}
+	resolvedIP = strings.TrimSpace(ip)
 	after = map[string]any{
 		"flow":                  strings.TrimSpace(flow),
 		"site_id":               siteID,
 		"user_id":               userID,
-		"ip":                    ip,
+		"ip":                    resolvedIP,
 		"user_agreement_sha256": agreementHash,
 		"privacy_policy_sha256": privacyHash,
 		"accepted_at":           time.Now().Unix(),
 	}
-	return siteID, ip, after
+	return siteID, resolvedIP, after
+}
+
+func adtyAppendLegalConsentAuditWithIPTx(tx *gorm.DB, ip string, userID int, site *model.AdtySite, flow string) (*model.AuditLog, error) {
+	if tx == nil || userID <= 0 {
+		return nil, nil
+	}
+	if site != nil {
+		if _, err := AdtySiteLegalForWithError(site); err != nil {
+			return nil, fmt.Errorf("subsite %d legal documents are unreadable: %w", site.Id, err)
+		}
+	}
+	if hasIntent, err := model.AdtyTableExists(tx, &model.AuditIntent{}); err != nil {
+		return nil, err
+	} else if !hasIntent {
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			return nil, errors.New("audit_intents table is missing; cannot record legal consent")
+		}
+		return nil, nil
+	}
+	siteID, resolvedIP, after := adtyLegalConsentAfter(ip, userID, site, flow)
+	return appendAdtyOfficialAuditWithIPTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
+		"adty.legal.consent_accepted", flow, "", resolvedIP, nil, after, model.AuditResultSuccess)
 }
 
 // AdtyAppendLegalConsentAuditTx writes the consent audit inside the caller's
@@ -190,17 +212,11 @@ func adtyLegalConsentAfter(c *gin.Context, userID int, site *model.AdtySite, flo
 // its consent record commit or fail together). It returns the record to deliver
 // once the transaction has committed, or nil when the audit tables are absent.
 func AdtyAppendLegalConsentAuditTx(tx *gorm.DB, c *gin.Context, userID int, site *model.AdtySite, flow string) (*model.AuditLog, error) {
-	if tx == nil || userID <= 0 {
-		return nil, nil
+	ip := ""
+	if c != nil {
+		ip = c.ClientIP()
 	}
-	if hasIntent, err := model.AdtyTableExists(tx, &model.AuditIntent{}); err != nil {
-		return nil, err
-	} else if !hasIntent {
-		return nil, nil
-	}
-	siteID, ip, after := adtyLegalConsentAfter(c, userID, site, flow)
-	return appendAdtyOfficialAuditWithIPTx(tx, userID, siteID, "legal_consent", strconv.Itoa(userID),
-		"adty.legal.consent_accepted", flow, "", ip, nil, after, model.AuditResultSuccess)
+	return adtyAppendLegalConsentAuditWithIPTx(tx, ip, userID, site, flow)
 }
 
 // DeliverAdtyCommittedAudit delivers a prepared audit intent after the business
@@ -208,29 +224,6 @@ func AdtyAppendLegalConsentAuditTx(tx *gorm.DB, c *gin.Context, userID int, site
 func DeliverAdtyCommittedAudit(event *model.AuditLog) {
 	if event != nil {
 		deliverAdtyCommittedAudit(*event)
-	}
-}
-
-// AdtyRecordLegalConsentAudit writes a structured legal consent audit record
-// (site_id, document SHA-256 versions, client IP, flow) after the account
-// already exists, for flows that cannot yet write it in the account's own
-// transaction. A failure is reported, never swallowed: the account has no
-// consent record until someone looks at it.
-func AdtyRecordLegalConsentAudit(c *gin.Context, userID int, site *model.AdtySite, flow string) {
-	if userID <= 0 || model.DB == nil {
-		return
-	}
-	var ev *model.AuditLog
-	if txErr := model.DB.Transaction(func(tx *gorm.DB) error {
-		var aErr error
-		ev, aErr = AdtyAppendLegalConsentAuditTx(tx, c, userID, site, flow)
-		return aErr
-	}); txErr != nil {
-		common.SysError(common.LogText("legal consent audit was not recorded user_id=%d flow=%s: %s", userID, flow, txErr.Error()))
-		return
-	}
-	if ev != nil {
-		deliverAdtyCommittedAudit(*ev)
 	}
 }
 

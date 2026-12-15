@@ -256,6 +256,23 @@ func TestB2P103FundRestrictionBeyond100Rows(t *testing.T) {
 
 	err = RejectRestrictedAdtyFundWrite(db, AdtyFundWrite{SiteID: 88})
 	require.NoError(t, err)
+
+	// Site-level operating_shortfall review restricts owner/site writes by default,
+	// but customer API pre-consume opts into AllowOperatingShortfallReview.
+	require.NoError(t, db.Create(&AdtyAnomalyDisposition{
+		Kind:   "operating_shortfall",
+		Ref:    "site:89:slot:2026121512",
+		Status: "reviewing",
+		SiteId: 89,
+	}).Error)
+	err = RejectRestrictedAdtyFundWrite(db, AdtyFundWrite{SiteID: 89})
+	require.ErrorIs(t, err, ErrAdtyFundWriteRestricted)
+	err = RejectRestrictedAdtyFundWrite(db, AdtyFundWrite{
+		SiteID:                        89,
+		AccountID:                     9999,
+		AllowOperatingShortfallReview: true,
+	})
+	require.NoError(t, err)
 }
 
 // B2-P2-02：ReverseSettledAdtyFundAllocationsTx 按 giveBack 精确扣减 Held（不误清残余预扣）；

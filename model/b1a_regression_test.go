@@ -36,6 +36,16 @@ func TestCheckSetupPersistsToOptionsNotLegacySetupsTable(t *testing.T) {
 		constant.Setup = oldSetup
 	})
 
+	// Half-initialized state (Root exists without mode options): must NOT backfill setup marker.
+	CheckSetup()
+	assert.False(t, constant.Setup)
+	assert.Nil(t, GetSetup())
+
+	// Once both mode options are persisted, CheckSetup backfills the setup marker into options.
+	require.NoError(t, SaveOptionsTx(db, map[string]string{
+		"SelfUseModeEnabled": "false",
+		"DemoSiteEnabled":    "false",
+	}))
 	CheckSetup()
 	assert.True(t, constant.Setup)
 

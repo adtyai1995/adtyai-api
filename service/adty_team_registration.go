@@ -237,9 +237,11 @@ func issueAdtyTeamRegistrationWithAudit(actorId, siteId int, ttl time.Duration, 
 // AdtyTeamClientMeta carries request client metadata for team registration and
 // independent employee onboarding risk checks and fingerprint persistence.
 type AdtyTeamClientMeta struct {
-	IP         string
-	UserAgent  string
-	DeviceHash string
+	IP                string
+	UserAgent         string
+	DeviceHash        string
+	AgreementAccepted bool
+	RequestSite       *model.AdtySite
 }
 
 func firstAdtyTeamClientMeta(meta ...AdtyTeamClientMeta) AdtyTeamClientMeta {
@@ -281,6 +283,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	var link model.AdtyTeamInvite
 	var newUser *model.User
 	var auditEvent *model.AuditLog
+	var consentEvent *model.AuditLog
 	errRetryLockOrder := errors.New("adty team registration site changed")
 	hintedSiteID := 0
 	var err error
@@ -289,6 +292,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 		link = model.AdtyTeamInvite{}
 		newUser = nil
 		auditEvent = nil
+		consentEvent = nil
 		err = model.DB.Transaction(func(tx *gorm.DB) error {
 			// Pre-read site_id unlocked and lock AdtySite before AdtyTeamInvite
 			// to preserve canonical lock order: AdtySite -> AdtyTeamInvite -> User.
@@ -385,7 +389,21 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 				"link_id": link.Id, "site_id": link.SiteId, "created_by": link.CreatedBy,
 				"used_by": link.UsedBy, "team_id": link.TeamId, "result": model.AuditResultSuccess,
 			}, model.AuditResultSuccess)
-			return auditErr
+			if auditErr != nil {
+				return auditErr
+			}
+			if clientMeta.AgreementAccepted {
+				consentSite := clientMeta.RequestSite
+				if consentSite == nil && link.SiteId > 0 && lockedSiteID == link.SiteId {
+					siteCopy := lockedSite
+					consentSite = &siteCopy
+				}
+				consentEvent, auditErr = adtyAppendLegalConsentAuditWithIPTx(tx, clientMeta.IP, link.UsedBy, consentSite, "team_registration")
+				if auditErr != nil {
+					return auditErr
+				}
+			}
+			return nil
 		})
 		if !errors.Is(err, errRetryLockOrder) {
 			break
@@ -400,6 +418,7 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 	if auditEvent != nil {
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
+	DeliverAdtyCommittedAudit(consentEvent)
 	return created, nil
 }
 

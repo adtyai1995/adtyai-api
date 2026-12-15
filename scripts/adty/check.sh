@@ -192,7 +192,7 @@ if [ "$run_docs" -eq 1 ]; then
     : > web/dist/index.html
   fi
   step "docs：同域白标文档零泄露回归检查"
-  GOWORK=off ADTY_REQUIRE_DOCS_DIST=1 go test -count=1 ./router -run '^TestAdtyDocsBuiltDistZeroWhiteLabelLeak$'
+  GOWORK=off ADTY_REQUIRE_DOCS_DIST=1 go test -json -count=1 ./router -run '^TestAdtyDocsBuiltDistZeroWhiteLabelLeak$' | python3 scripts/adty/filter-gotest-json.py --mode docs
   step "docs：文档与代码引用严格检查（doc-refs.mjs --strict）"
   node scripts/adty/doc-refs.mjs --strict
 fi

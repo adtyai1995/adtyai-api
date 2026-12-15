@@ -684,7 +684,10 @@ func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 		}
 		siteID = reqSite.Id
 	}
-	member, err := service.RegisterAdtyTeamEmployee(body.Code, body.Username, body.Password, body.DisplayName, siteID, extractAdtyTeamClientMeta(c))
+	meta := extractAdtyTeamClientMeta(c)
+	meta.AgreementAccepted = body.AgreementAccepted
+	meta.RequestSite = reqSite
+	member, err := service.RegisterAdtyTeamEmployee(body.Code, body.Username, body.Password, body.DisplayName, siteID, meta)
 	if err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
@@ -695,7 +698,6 @@ func PostAdtyTeamEmployeeRegistration(c *gin.Context) {
 	}
 	if body.AgreementAccepted && member != nil && member.UserId > 0 {
 		model.RecordLog(member.UserId, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
-		service.AdtyRecordLegalConsentAudit(c, member.UserId, reqSite, "team_employee_registration")
 	}
 	common.ApiSuccess(c, member)
 }
@@ -916,7 +918,10 @@ func PostAdtyTeamRegistrationComplete(c *gin.Context) {
 		}
 		trustedSiteID = reqSite.Id
 	}
-	created, err := service.CompleteAdtyTeamRegistration(body.Code, body.Username, body.Password, body.Name, &trustedSiteID, extractAdtyTeamClientMeta(c))
+	meta := extractAdtyTeamClientMeta(c)
+	meta.AgreementAccepted = body.AgreementAccepted
+	meta.RequestSite = reqSite
+	created, err := service.CompleteAdtyTeamRegistration(body.Code, body.Username, body.Password, body.Name, &trustedSiteID, meta)
 	if err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) || err.Error() == "Site is not open for registration" {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Site is not open for registration"))
@@ -927,7 +932,6 @@ func PostAdtyTeamRegistrationComplete(c *gin.Context) {
 	}
 	if body.AgreementAccepted && created != nil && created.Team.LeaderUserId > 0 {
 		model.RecordLog(created.Team.LeaderUserId, model.LogTypeSystem, common.NewMessage("Accepted the current user agreement and privacy policy"))
-		service.AdtyRecordLegalConsentAudit(c, created.Team.LeaderUserId, reqSite, "team_registration")
 	}
 	common.ApiSuccess(c, created)
 }

@@ -344,9 +344,14 @@ func PostSetup(c *gin.Context) {
 		}
 		_, setupErr := model.GetSetupTxWithErr(tx)
 		if setupErr == nil {
-			return errAlreadyInitialized
-		}
-		if !errors.Is(setupErr, gorm.ErrRecordNotFound) {
+			optionsOK, optErr := model.SetupModeOptionsPersistedTx(tx)
+			if optErr != nil {
+				return optErr
+			}
+			if optionsOK {
+				return errAlreadyInitialized
+			}
+		} else if !errors.Is(setupErr, gorm.ErrRecordNotFound) {
 			return setupErr
 		}
 		setupOptions := map[string]string{
