@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   ChevronDown,
-  ChevronRight,
   Layers,
   Loader2,
   Play,
@@ -35,19 +34,27 @@ import { ContentSection } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { simulatedUptime } from '@/features/model-status/lib/channel-monitoring'
 import {
   CHANNEL_PLATFORMS,
+  formatSuccessRate,
   getPlatformMeta,
 } from '@/features/model-status/lib/channel-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { usePreviewHour } from '../hooks/use-preview-hour'
 import {
   canBindSource,
   missingRegion,
@@ -56,13 +63,15 @@ import {
 } from './model-probe-sources'
 import {
   groupError,
-  needsModel,
+  canKeepMissingModel,
   usesSource,
   usesTraffic,
+  modelsForMode,
   parseProbeType,
   sortSelectableModels,
   unassignedSecondaryModels,
   type EditableProbeGroup,
+  type ProbeModelCatalog,
 } from './model-probe-types'
 
 interface GroupActionButtonsProps {
@@ -108,19 +117,24 @@ interface ProbeGroupCardProps {
   statistics?: GroupStatistics
   suggestion?: OfficialSource
   error?: string
+  keepMissingModel: boolean
+  previewHour: number
   activeEnabled: boolean
   canProbe: boolean
   group: EditableProbeGroup
   displayName: string
   expanded: boolean
-  modelsLoaded: boolean
-  modelsByGroup: Record<string, string[]>
+  catalog?: ProbeModelCatalog
   isProbing: boolean
   hasUnsavedChanges: boolean
   onToggleExpand: () => void
   onChange: (next: EditableProbeGroup) => void
   onDelete: () => void
   onProbeGroup: () => void
+}
+
+function simulatedSuccessRate(groupId: string, hour: number): string {
+  return formatSuccessRate(simulatedUptime(groupId, hour))
 }
 
 function ProbeGroupCard(props: ProbeGroupCardProps) {
@@ -138,25 +152,22 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   }
   const samples = props.statistics
   const groupKey = props.group.groupId
+  const candidates =
+    props.catalog && modelsForMode(props.catalog, group.monitorMode)
   const options = useMemo(
     () =>
-      sortSelectableModels(
-        props.modelsByGroup,
-        groupKey,
-        props.group.probeModel
-      ).map((modelName) => ({ value: modelName, label: modelName })),
-    [groupKey, props.modelsByGroup, props.group.probeModel]
+      sortSelectableModels(candidates ?? {}, groupKey, group.probeModel).map(
+        (modelName) => ({ value: modelName, label: modelName })
+      ),
+    [candidates, groupKey, group.probeModel]
   )
-  const selectedModel = options.some(
-    (option) => option.value === props.group.probeModel
-  )
-    ? props.group.probeModel
-    : ''
   const staleModel =
-    props.modelsLoaded && props.group.probeModel && !selectedModel
-
-  const retired = props.modelsLoaded
-    ? unassignedSecondaryModels(group, props.modelsByGroup[groupKey] ?? [])
+    !!candidates &&
+    !!group.probeModel &&
+    !options.some((option) => option.value === group.probeModel)
+  const missingModel = !group.probeModel && !props.keepMissingModel
+  const retired = props.catalog
+    ? unassignedSecondaryModels(group, props.catalog.assigned[groupKey] ?? [])
     : []
 
   const updateField = <K extends keyof EditableProbeGroup>(
@@ -166,13 +177,8 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
     props.onChange({
       ...props.group,
       [key]: value,
-      autoSource: key === 'sourceId' ? false : group.autoSource,
     })
   }
-
-  let modelLabel = t('Display model (optional)')
-  if (group.monitorMode === 'active') modelLabel = t('Primary Probe Model')
-  else if (needsModel(group)) modelLabel = t('Traffic model')
 
   const headerTitle =
     props.group.categoryName.trim() || props.displayName || t('Untitled Group')
@@ -190,102 +196,36 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   }
   return (
     <Card
+      role='group'
+      aria-label={headerTitle}
       className={cn(
-        'overflow-hidden rounded-[14px] py-0 shadow-none transition-opacity',
-        !props.group.enabled && 'opacity-75'
+        'gap-3 rounded-[14px] py-3 shadow-none',
+        !group.enabled && 'opacity-75'
       )}
     >
-      <div className='flex flex-wrap items-center justify-between gap-2 px-4 py-3'>
-        <Button
-          variant='ghost'
-          type='button'
-          onClick={props.onToggleExpand}
-          aria-expanded={props.expanded}
-          className='h-auto min-w-0 flex-1 flex-wrap justify-start gap-2 px-0 text-left'
-        >
-          {props.expanded ? (
-            <ChevronDown className='text-muted-foreground size-4 shrink-0' />
-          ) : (
-            <ChevronRight className='text-muted-foreground size-4 shrink-0' />
-          )}
-          <span className='truncate text-sm font-semibold'>{headerTitle}</span>
+      <div className='flex items-center justify-between gap-3 px-4'>
+        <div className='flex min-w-0 flex-wrap items-center gap-2'>
+          <h4 className='max-w-full truncate font-semibold' title={headerTitle}>
+            {headerTitle}
+          </h4>
           {platformLabelKey && (
-            <Badge variant='secondary' className='text-[11px]'>
-              {t(platformLabelKey)}
+            <Badge variant='secondary' className='max-w-full'>
+              <span className='truncate'>{t(platformLabelKey)}</span>
             </Badge>
           )}
-          <Badge variant='outline'>{modeLabels[group.monitorMode]}</Badge>
-          {group.monitorMode === 'active' &&
-            props.group.probeType === 'image' && (
-              <Badge variant='secondary' className='text-[11px]'>
-                {t('Image')}
-              </Badge>
-            )}
-          {(needsModel(group) || selectedModel) &&
-            (selectedModel ? (
-              <Badge
-                variant='secondary'
-                className='max-w-44 truncate font-mono text-[11px]'
-                title={props.group.probeModel}
-              >
-                {props.group.probeModel}
-              </Badge>
-            ) : (
-              <Badge
-                variant='outline'
-                className='text-muted-foreground text-[11px]'
-              >
-                {t('No probe model')}
-              </Badge>
-            ))}
-          {!props.group.enabled && (
-            <Badge
-              variant='outline'
-              className='text-muted-foreground text-[11px]'
-            >
-              {t('Disabled')}
-            </Badge>
+          <Badge variant='outline' className='max-w-full'>
+            {modeLabels[group.monitorMode]}
+          </Badge>
+          {group.monitorMode === 'active' && group.probeType === 'image' && (
+            <Badge variant='secondary'>{t('Image')}</Badge>
           )}
-        </Button>
-
-        <div className='flex shrink-0 items-center gap-2'>
+        </div>
+        <div className='flex shrink-0 items-center gap-3'>
           <Switch
-            checked={props.group.enabled}
+            checked={group.enabled}
             onCheckedChange={(checked) => updateField('enabled', checked)}
-            aria-label={t('Monitor {{group}}', {
-              group: headerTitle,
-            })}
+            aria-label={t('Monitor {{group}}', { group: headerTitle })}
           />
-          {group.monitorMode === 'active' && (
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              aria-label={t('Probe Group')}
-              onClick={props.onProbeGroup}
-              disabled={
-                props.isProbing ||
-                !group.enabled ||
-                !props.canProbe ||
-                !props.group.groupId ||
-                !selectedModel ||
-                props.hasUnsavedChanges
-              }
-              title={
-                props.hasUnsavedChanges
-                  ? t('Please save settings before probing')
-                  : undefined
-              }
-              className='h-8 gap-1.5 text-xs'
-            >
-              {props.isProbing ? (
-                <Loader2 className='size-3.5 animate-spin' aria-hidden='true' />
-              ) : (
-                <Play className='size-3.5' aria-hidden='true' />
-              )}
-              <span className='hidden sm:inline'>{t('Probe Group')}</span>
-            </Button>
-          )}
           <Button
             type='button'
             variant='ghost'
@@ -294,290 +234,364 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
             className='text-muted-foreground hover:text-destructive size-8 p-0'
             aria-label={t('Delete')}
           >
-            <Trash2 className='size-4' />
+            <Trash2 className='size-4' aria-hidden='true' />
           </Button>
         </div>
       </div>
-
-      {usesTraffic(group.monitorMode) && group.enabled && samples && (
-        <p className='text-dim px-4 pb-3 text-xs tabular-nums'>
-          {(samples.trafficDataStatus === 'available' ||
-            samples.trafficDataStatus === 'insufficient_samples') && (
-            <>
-              {t('Last 24h · {{success}} successful · {{failure}} failed', {
-                success: formatNumber(samples.success, locale),
-                failure: formatNumber(samples.failure, locale),
-              })}
-              {' · '}
-            </>
-          )}
-          {statusLabels[samples.trafficDataStatus]}
-        </p>
-      )}
-      {props.expanded && (
-        <CardContent className='border-border space-y-5 border-t px-4 py-4'>
-          <div className='grid gap-4 md:grid-cols-2'>
-            <div className='space-y-1.5'>
-              <Label
-                htmlFor={`${props.group.localId}-name`}
-                className='text-xs font-medium'
-              >
-                {t('Display Name (optional)')}
-              </Label>
-              <Input
-                id={`${props.group.localId}-name`}
-                value={props.group.categoryName}
-                onChange={(e) => updateField('categoryName', e.target.value)}
-                placeholder={props.displayName}
-                maxLength={50}
-              />
+      <CardContent className='space-y-3'>
+        <div className='grid gap-3 md:grid-cols-2'>
+          <div className='min-w-0 space-y-1.5'>
+            <Label htmlFor={`${group.localId}-probe-model`}>
+              {t('Monitored model')}
+            </Label>
+            <div className='flex items-center gap-1'>
+              <div className='min-w-0 flex-1'>
+                <ComboboxInput
+                  id={`${group.localId}-probe-model`}
+                  options={options}
+                  value={group.probeModel}
+                  onValueChange={(name) => updateField('probeModel', name)}
+                  placeholder={t('Search models...')}
+                  disabled={options.length === 0}
+                  aria-invalid={group.enabled && (staleModel || missingModel)}
+                />
+              </div>
+              {group.probeModel && (
+                <Button
+                  variant='ghost'
+                  size='icon-sm'
+                  type='button'
+                  onClick={() => updateField('probeModel', '')}
+                  className='text-muted-foreground hover:text-destructive'
+                  aria-label={`${t('Clear')} ${group.probeModel}`}
+                >
+                  <X aria-hidden='true' />
+                </Button>
+              )}
             </div>
-
-            <div className='space-y-1.5'>
-              <Label
-                htmlFor={`${props.group.localId}-description`}
-                className='text-xs font-medium'
-              >
-                {t('Description (optional)')}
-              </Label>
-              <Input
-                id={`${props.group.localId}-description`}
-                value={props.group.description}
-                onChange={(e) => updateField('description', e.target.value)}
-                placeholder={t('Optional group status note')}
-                maxLength={200}
-              />
-            </div>
-
-            <div className='space-y-1.5'>
-              <Label
-                htmlFor={`${props.group.localId}-platform`}
-                className='text-xs font-medium'
-              >
-                {t('Platform')}
-              </Label>
-              <ComboboxInput
-                id={`${group.localId}-platform`}
-                value={group.platform}
-                allowCustomValue
-                options={props.platforms}
-                placeholder={
-                  inherited
-                    ? t('Inherit from source ({{platform}})', {
-                        platform: inherited,
-                      })
-                    : t('Auto')
-                }
-                onValueChange={(value) => updateField('platform', value)}
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor={`${group.localId}-mode`}>
-                {t('Monitoring mode')}
+          </div>
+          {group.monitorMode !== 'active' && (
+            <div className='min-w-0 space-y-1.5'>
+              <Label htmlFor={`${group.localId}-source`}>
+                {t('Official source')}
               </Label>
               <NativeSelect
                 className='w-full'
-                id={`${group.localId}-mode`}
-                value={group.monitorMode}
+                id={`${group.localId}-source`}
+                value={usesSource(group.monitorMode) ? group.sourceId : ''}
+                aria-invalid={usesSource(group.monitorMode) && !source}
                 onChange={(e) => {
-                  const monitorMode = e.target
-                    .value as EditableProbeGroup['monitorMode']
+                  const sourceId = e.target.value
+                  let monitorMode = group.monitorMode
+                  if (sourceId && monitorMode === 'traffic') {
+                    monitorMode = 'hybrid'
+                  } else if (!sourceId && monitorMode === 'hybrid') {
+                    monitorMode = 'traffic'
+                  }
                   props.onChange({
                     ...group,
                     monitorMode,
+                    sourceId,
                     autoSource: false,
-                    sourceId: usesSource(monitorMode) ? group.sourceId : '',
                   })
                 }}
               >
-                {Object.entries(modeLabels).map(([mode, label]) => (
-                  <NativeSelectOption key={mode} value={mode}>
-                    {label}
+                <NativeSelectOption value=''>
+                  {group.monitorMode === 'official'
+                    ? t('Select an official source')
+                    : t('No official source')}
+                </NativeSelectOption>
+                {props.sources.map((item) => (
+                  <NativeSelectOption
+                    value={item.id}
+                    key={item.id}
+                    disabled={!canBindSource(item)}
+                  >
+                    {item.platform} · {item.name} ({item.id})
+                    {item.enabled ? '' : ` · ${t('Disabled')}`}
+                    {missingRegion(item) && ` · ${t('Region required')}`}
+                    {item.region && ` · ${item.region}`}
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
+              {usesSource(group.monitorMode) && source && !source.enabled && (
+                <p className='text-dim text-xs'>
+                  {t('This official source is disabled.')}
+                </p>
+              )}
             </div>
-            {props.suggestion && !source && (
-              <p className='text-dim text-sm md:col-span-2'>
-                {t('Suggested source: {{name}}', {
-                  name: props.suggestion.name,
-                })}{' '}
-                {missingRegion(props.suggestion) &&
-                  t('Set a region on this source before binding it.')}
-              </p>
+          )}
+        </div>
+        {props.suggestion && !source && group.monitorMode !== 'active' && (
+          <p className='text-dim text-xs wrap-anywhere'>
+            {t('Suggested source: {{name}}', {
+              name: props.suggestion.name,
+            })}{' '}
+            {missingRegion(props.suggestion) &&
+              t('Set a region on this source before binding it.')}
+          </p>
+        )}
+        {!group.probeModel && (props.keepMissingModel || !group.enabled) && (
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'This group has no monitoring model. Select one before re-enabling it.'
             )}
-            {usesSource(group.monitorMode) && (
-              <div className='min-w-0 space-y-1.5'>
-                <Label htmlFor={`${group.localId}-source`}>
-                  {t('Official source')}
+          </p>
+        )}
+        {props.error && (
+          <p role='alert' className='text-destructive text-sm wrap-anywhere'>
+            {props.error}
+          </p>
+        )}
+        {retired.length > 0 && group.legacy && (
+          <div className='flex flex-wrap items-center gap-2'>
+            {!group.enabled && (
+              <span className='text-dim text-sm wrap-anywhere'>
+                {t('Unassigned models: {{models}}', {
+                  models: retired.join(', '),
+                })}
+              </span>
+            )}
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() =>
+                updateField('legacy', {
+                  ...group.legacy,
+                  models: group.legacy?.models?.filter(
+                    (model) => !retired.includes(model)
+                  ),
+                })
+              }
+            >
+              {t('Remove unassigned models')}
+            </Button>
+          </div>
+        )}
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          {usesTraffic(group.monitorMode) && group.enabled && samples && (
+            <p className='text-dim text-xs tabular-nums'>
+              {(samples.trafficDataStatus === 'available' ||
+                samples.trafficDataStatus === 'insufficient_samples') && (
+                <>
+                  {t('Last 24h · {{success}} successful · {{failure}} failed', {
+                    success: formatNumber(samples.success, locale),
+                    failure: formatNumber(samples.failure, locale),
+                  })}
+                  {' · '}
+                </>
+              )}
+              {statusLabels[samples.trafficDataStatus]}
+            </p>
+          )}
+          <span className='text-muted-foreground border-border rounded-md border border-dashed px-2 py-1 text-xs tabular-nums'>
+            {t('Simulated success rate preview: {{rate}}', {
+              rate: simulatedSuccessRate(groupKey, props.previewHour),
+            })}
+          </span>
+        </div>
+        <Collapsible open={props.expanded} onOpenChange={props.onToggleExpand}>
+          <CollapsibleTrigger
+            render={
+              <Button
+                type='button'
+                size='sm'
+                variant='ghost'
+                className='text-muted-foreground -ml-2'
+              />
+            }
+            aria-label={`${t('Advanced settings')} · ${headerTitle}`}
+          >
+            {t('Advanced settings')}
+            <ChevronDown
+              aria-hidden='true'
+              className={cn(
+                'transition-transform',
+                props.expanded && 'rotate-180'
+              )}
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent className='space-y-3 pt-3'>
+            <div className='grid gap-4 md:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <Label
+                  htmlFor={`${props.group.localId}-name`}
+                  className='text-xs font-medium'
+                >
+                  {t('Display Name (optional)')}
+                </Label>
+                <Input
+                  id={`${props.group.localId}-name`}
+                  value={props.group.categoryName}
+                  onChange={(e) => updateField('categoryName', e.target.value)}
+                  placeholder={props.displayName}
+                  maxLength={50}
+                />
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label
+                  htmlFor={`${props.group.localId}-description`}
+                  className='text-xs font-medium'
+                >
+                  {t('Description (optional)')}
+                </Label>
+                <Input
+                  id={`${props.group.localId}-description`}
+                  value={props.group.description}
+                  onChange={(e) => updateField('description', e.target.value)}
+                  placeholder={t('Optional group status note')}
+                  maxLength={200}
+                />
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label
+                  htmlFor={`${props.group.localId}-platform`}
+                  className='text-xs font-medium'
+                >
+                  {t('Platform')}
+                </Label>
+                <ComboboxInput
+                  id={`${group.localId}-platform`}
+                  value={group.platform}
+                  allowCustomValue
+                  options={props.platforms}
+                  placeholder={
+                    inherited
+                      ? t('Inherit from source ({{platform}})', {
+                          platform: inherited,
+                        })
+                      : t('Auto')
+                  }
+                  onValueChange={(value) => updateField('platform', value)}
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor={`${group.localId}-mode`}>
+                  {t('Monitoring mode')}
                 </Label>
                 <NativeSelect
                   className='w-full'
-                  id={`${group.localId}-source`}
-                  value={group.sourceId}
-                  aria-invalid={!source}
-                  onChange={(e) => updateField('sourceId', e.target.value)}
+                  id={`${group.localId}-mode`}
+                  value={group.monitorMode}
+                  onChange={(e) => {
+                    const monitorMode = e.target
+                      .value as EditableProbeGroup['monitorMode']
+                    props.onChange({
+                      ...group,
+                      monitorMode,
+                      autoSource: false,
+                      sourceId: usesSource(monitorMode) ? group.sourceId : '',
+                    })
+                  }}
                 >
-                  <NativeSelectOption value=''>
-                    {t('Select an official source')}
-                  </NativeSelectOption>
-                  {props.sources.map((item) => (
-                    <NativeSelectOption
-                      value={item.id}
-                      key={item.id}
-                      disabled={!canBindSource(item)}
-                    >
-                      {item.platform} · {item.name} ({item.id})
-                      {item.enabled ? '' : ` · ${t('Disabled')}`}
-                      {missingRegion(item) && ` · ${t('Region required')}`}
-                      {item.region && ` · ${item.region}`}
+                  {Object.entries(modeLabels).map(([mode, label]) => (
+                    <NativeSelectOption key={mode} value={mode}>
+                      {label}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                {source && !source.enabled && (
-                  <p className='text-dim text-xs'>
-                    {t('This official source is disabled.')}
-                  </p>
-                )}
               </div>
-            )}
-            {usesTraffic(group.monitorMode) && (
-              <div className='space-y-1.5'>
-                <Label htmlFor={`${group.localId}-scope`}>
-                  {t('Traffic scope')}
-                </Label>
-                <NativeSelect
-                  className='w-full'
-                  id={`${group.localId}-scope`}
-                  value={group.trafficScope}
-                  onChange={(e) =>
-                    updateField(
-                      'trafficScope',
-                      e.target.value === 'group' ? 'group' : 'model'
-                    )
-                  }
-                >
-                  <NativeSelectOption value='model'>
-                    {t('Selected model only')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value='group'>
-                    {t('All models in this group')}
-                  </NativeSelectOption>
-                </NativeSelect>
-              </div>
-            )}
-            {group.monitorMode === 'active' && (
-              <div className='space-y-1.5'>
-                <Label
-                  htmlFor={`${props.group.localId}-probe-type`}
-                  className='text-xs font-medium'
-                >
-                  {t('Probe Type')}
-                </Label>
-                <NativeSelect
-                  id={`${props.group.localId}-probe-type`}
-                  value={props.group.probeType}
-                  onChange={(e) =>
-                    updateField('probeType', parseProbeType(e.target.value))
-                  }
-                  className='w-full'
-                >
-                  <NativeSelectOption value=''>{t('Auto')}</NativeSelectOption>
-                  <NativeSelectOption value='text'>
-                    {t('Text')}
-                  </NativeSelectOption>
-                  <NativeSelectOption value='image'>
-                    {t('Image')}
-                  </NativeSelectOption>
-                </NativeSelect>
-              </div>
-            )}
-          </div>
-          <div className='space-y-3'>
-            <div className='flex flex-wrap items-center justify-between gap-2'>
-              <div>
-                <Label
-                  htmlFor={`${props.group.localId}-probe-model`}
-                  className='text-xs font-semibold'
-                >
-                  {modelLabel}
-                </Label>
-              </div>
-              {props.group.probeModel && (
-                <div className='flex items-center gap-1.5'>
-                  <Badge
-                    variant='secondary'
-                    className='gap-1 pr-1 font-mono text-xs'
+              {usesTraffic(group.monitorMode) && (
+                <div className='space-y-1.5'>
+                  <Label htmlFor={`${group.localId}-scope`}>
+                    {t('Traffic scope')}
+                  </Label>
+                  <NativeSelect
+                    className='w-full'
+                    id={`${group.localId}-scope`}
+                    value={group.trafficScope}
+                    onChange={(e) =>
+                      updateField(
+                        'trafficScope',
+                        e.target.value === 'group' ? 'group' : 'model'
+                      )
+                    }
                   >
-                    <span
-                      className='max-w-56 truncate'
-                      title={props.group.probeModel}
-                    >
-                      {props.group.probeModel}
-                    </span>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      type='button'
-                      onClick={() => updateField('probeModel', '')}
-                      className='text-muted-foreground hover:text-destructive rounded-xs p-0.5'
-                      aria-label={`${t('Clear')} ${props.group.probeModel}`}
-                    >
-                      <X className='size-3' />
-                    </Button>
-                  </Badge>
+                    <NativeSelectOption value='model'>
+                      {t('Selected model only')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='group'>
+                      {t('All models in this group')}
+                    </NativeSelectOption>
+                  </NativeSelect>
+                </div>
+              )}
+              {group.monitorMode === 'active' && (
+                <div className='space-y-1.5'>
+                  <Label
+                    htmlFor={`${props.group.localId}-probe-type`}
+                    className='text-xs font-medium'
+                  >
+                    {t('Probe Type')}
+                  </Label>
+                  <NativeSelect
+                    id={`${props.group.localId}-probe-type`}
+                    value={props.group.probeType}
+                    onChange={(e) =>
+                      updateField('probeType', parseProbeType(e.target.value))
+                    }
+                    className='w-full'
+                  >
+                    <NativeSelectOption value=''>
+                      {t('Auto')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='text'>
+                      {t('Text')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value='image'>
+                      {t('Image')}
+                    </NativeSelectOption>
+                  </NativeSelect>
                 </div>
               )}
             </div>
-
-            <ComboboxInput
-              id={`${props.group.localId}-probe-model`}
-              options={options}
-              value={selectedModel}
-              onValueChange={(name) => updateField('probeModel', name)}
-              placeholder={t('Search models...')}
-              disabled={!props.modelsLoaded || options.length === 0}
-              aria-invalid={Boolean(staleModel)}
-            />
-          </div>
-          {group.monitorMode === 'active' && !props.activeEnabled && (
-            <p className='text-dim text-xs'>
-              {t('Enable monitoring and paid active probes to run this group.')}
-            </p>
-          )}
-          {props.error && (
-            <p role='alert' className='text-destructive text-sm wrap-anywhere'>
-              {props.error}
-            </p>
-          )}
-          {retired.length > 0 && group.legacy && (
-            <div className='flex flex-wrap items-center gap-2'>
-              {!group.enabled && (
-                <span className='text-dim text-sm wrap-anywhere'>
-                  {t('Unassigned models: {{models}}', {
-                    models: retired.join(', '),
-                  })}
-                </span>
-              )}
+            {group.monitorMode === 'active' && (
               <Button
                 type='button'
                 variant='outline'
                 size='sm'
-                onClick={() =>
-                  updateField('legacy', {
-                    ...group.legacy,
-                    models: group.legacy?.models?.filter(
-                      (model) => !retired.includes(model)
-                    ),
-                  })
+                aria-label={t('Probe Group')}
+                onClick={props.onProbeGroup}
+                disabled={
+                  props.isProbing ||
+                  !group.enabled ||
+                  !props.canProbe ||
+                  !props.group.groupId ||
+                  !group.probeModel ||
+                  staleModel ||
+                  props.hasUnsavedChanges
                 }
+                title={
+                  props.hasUnsavedChanges
+                    ? t('Please save settings before probing')
+                    : undefined
+                }
+                className='h-8 gap-1.5 text-xs'
               >
-                {t('Remove unassigned models')}
+                {props.isProbing ? (
+                  <Loader2
+                    className='size-3.5 animate-spin'
+                    aria-hidden='true'
+                  />
+                ) : (
+                  <Play className='size-3.5' aria-hidden='true' />
+                )}
+                <span>{t('Probe Group')}</span>
               </Button>
-            </div>
-          )}
-        </CardContent>
-      )}
+            )}
+            {group.monitorMode === 'active' && !props.activeEnabled && (
+              <p className='text-dim text-xs'>
+                {t(
+                  'Enable monitoring and paid active probes to run this group.'
+                )}
+              </p>
+            )}
+          </CollapsibleContent>
+        </Collapsible>
+      </CardContent>
     </Card>
   )
 }
@@ -586,8 +600,7 @@ export interface ModelProbeGroupsEditorProps {
   groups: EditableProbeGroup[]
   groupDisplayNames: Map<string, string>
   expandedIds: Record<string, boolean>
-  modelsLoaded: boolean
-  modelsByGroup: Record<string, string[]>
+  catalog?: ProbeModelCatalog
   sources: OfficialSource[]
   statistics: GroupStatistics[]
   suggestions?: Record<string, string>
@@ -608,6 +621,7 @@ export interface ModelProbeGroupsEditorProps {
 
 export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
   const { t } = useTranslation()
+  const previewHour = usePreviewHour()
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
 
   // Older statistics responses leave groupId blank but preserve configuration
@@ -660,13 +674,15 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
       <ContentSection
         title={t('Groups')}
         actions={
-          <GroupActionButtons
-            primaryVariant='outline'
-            modelsReady={props.modelsReady}
-            hasUnaddedGroups={props.hasUnaddedGroups}
-            onOpenAddGroup={props.onOpenAddGroup}
-            onAddAllGroups={props.onAddAllGroups}
-          />
+          props.groups.length > 0 && (
+            <GroupActionButtons
+              primaryVariant='outline'
+              modelsReady={props.modelsReady}
+              hasUnaddedGroups={props.hasUnaddedGroups}
+              onOpenAddGroup={props.onOpenAddGroup}
+              onAddAllGroups={props.onAddAllGroups}
+            />
+          )
         }
       >
         {props.groups.length === 0 ? (
@@ -695,14 +711,15 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
               <ProbeGroupCard
                 key={group.localId}
                 group={group}
+                previewHour={previewHour}
+                keepMissingModel={canKeepMissingModel(group, props.baseline)}
                 displayName={
                   (group.groupId
                     ? props.groupDisplayNames.get(group.groupId)
                     : undefined) ?? ''
                 }
                 expanded={Boolean(props.expandedIds[group.localId])}
-                modelsLoaded={props.modelsLoaded}
-                modelsByGroup={props.modelsByGroup}
+                catalog={props.catalog}
                 platforms={platforms}
                 activeEnabled={props.activeEnabled}
                 canProbe={props.canProbe}
@@ -722,7 +739,7 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
                   group,
                   props.groups,
                   props.sources,
-                  props.modelsLoaded ? props.modelsByGroup : undefined,
+                  props.catalog,
                   t,
                   props.baseline
                 )}

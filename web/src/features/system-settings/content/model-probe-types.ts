@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
+import { z } from 'zod'
 
 import type { AdminGroup } from '@/features/groups/api'
 import type {
@@ -71,10 +72,30 @@ export function usesTraffic(mode: EditableProbeGroup['monitorMode']) {
   return mode === 'traffic' || mode === 'hybrid'
 }
 
-export function needsModel(group: EditableProbeGroup) {
+function allowsLegacyScope(group: EditableProbeGroup): boolean {
   return (
-    group.monitorMode === 'active' ||
-    (usesTraffic(group.monitorMode) && group.trafficScope === 'model')
+    group.monitorMode === 'official' ||
+    (usesTraffic(group.monitorMode) && group.trafficScope === 'group')
+  )
+}
+
+// Only a previously enabled, model-less target can keep its historical scope.
+// Re-adding the same group in a draft still needs a fresh selection.
+export function canKeepMissingModel(
+  group: EditableProbeGroup,
+  baseline: EditableProbeGroup[]
+): boolean {
+  return (
+    !group.probeModel &&
+    allowsLegacyScope(group) &&
+    baseline.some(
+      (original) =>
+        original.localId === group.localId &&
+        original.groupId === group.groupId &&
+        original.enabled &&
+        !original.probeModel &&
+        allowsLegacyScope(original)
+    )
   )
 }
 
@@ -324,7 +345,6 @@ export function summarizeProbeResult(
 export function buildEditableGroupFromAdmin(
   adminGroup: AdminGroup,
   contentLang: ContentLang,
-  groupModels: string[],
   indexOffset = 0,
   suggestedSource?: string
 ): EditableProbeGroup {
@@ -339,9 +359,9 @@ export function buildEditableGroupFromAdmin(
     monitorMode: suggestedSource ? 'hybrid' : 'traffic',
     sourceId: suggestedSource ?? '',
     autoSource: !!suggestedSource,
-    trafficScope: groupModels.length ? 'model' : 'group',
+    trafficScope: 'model',
     probeType: '',
-    probeModel: groupModels[0] ?? '',
+    probeModel: '',
     enabled: true,
     description: desc,
   }
@@ -360,20 +380,37 @@ export function sortSelectableModels(
   })
 }
 
-export async function fetchAvailableProbeModels(): Promise<
-  Record<string, string[]>
-> {
-  const res = await api.get<ApiResponse<Record<string, string[]>>>(
-    '/api/uptime/probe/models'
-  )
-  return requireServerSuccess(res.data).data
+const modelsByGroup = z.record(z.string(), z.array(z.string()))
+const probeModelCatalog = z.object({
+  assigned: modelsByGroup,
+  active: modelsByGroup,
+})
+export type ProbeModelCatalog = z.infer<typeof probeModelCatalog>
+
+export async function fetchAvailableProbeModels({
+  signal,
+}: {
+  signal: AbortSignal
+}): Promise<ProbeModelCatalog> {
+  const res = await api.get<ApiResponse>('/api/uptime/probe/models', {
+    params: { include_active: true },
+    signal,
+  })
+  return probeModelCatalog.parse(requireServerSuccess(res.data).data)
+}
+
+export function modelsForMode(
+  catalog: ProbeModelCatalog,
+  mode: EditableProbeGroup['monitorMode']
+): Record<string, string[]> {
+  return mode === 'active' ? catalog.active : catalog.assigned
 }
 
 export function groupError(
   group: EditableProbeGroup,
   groups: EditableProbeGroup[],
   sources: OfficialSource[],
-  modelsByGroup: Record<string, string[]> | undefined,
+  catalog: ProbeModelCatalog | undefined,
   t: TFunction,
   baseline: EditableProbeGroup[] = []
 ): string | undefined {
@@ -396,6 +433,24 @@ export function groupError(
     return t('Group #{{index}} duplicates another monitored group', { index })
   }
   const key = group.groupId || group.categoryName.trim()
+  const candidates = catalog && modelsForMode(catalog, group.monitorMode)[key]
+  if (
+    group.enabled &&
+    group.monitorMode === 'active' &&
+    catalog?.assigned[key]?.length &&
+    !candidates?.length
+  ) {
+    return t(
+      'No models in this group support active probes. Change the monitoring mode or assign a supported model.'
+    )
+  }
+  if (
+    group.enabled &&
+    !group.probeModel &&
+    !canKeepMissingModel(group, baseline)
+  ) {
+    return t('Select a monitoring model supported by this group.')
+  }
   if (usesSource(group.monitorMode)) {
     const source = sources.find((item) => item.id === group.sourceId)
     if (!source) return t('Select an official source for this group.')
@@ -413,21 +468,23 @@ export function groupError(
       return t('Set a region on this source before binding it.')
     }
   }
-  if (!group.enabled) return
-  if (modelsByGroup && !modelsByGroup[key]?.length) {
+  if (!group.enabled || !group.probeModel || !catalog) return
+  const assigned = catalog.assigned[key]
+  if (!assigned?.length) {
     return t('Group {{group}} has no assigned models', { group: key })
   }
-  if (!needsModel(group) && !group.probeModel) return
-  if (!group.probeModel) return t('Select a model for this monitoring mode.')
-  if (modelsByGroup && !modelsByGroup[key]?.includes(group.probeModel)) {
+  if (!candidates?.includes(group.probeModel)) {
+    if (group.monitorMode === 'active' && assigned.includes(group.probeModel)) {
+      return t(
+        'This model does not support active probes in this group. Select another model or change the monitoring mode.'
+      )
+    }
     return t(
       'The selected model is no longer supported by this group. Select another model to resume probing.'
     )
   }
-  if (modelsByGroup) {
-    const stale = unassignedSecondaryModels(group, modelsByGroup[key])
-    if (stale.length) {
-      return t('Unassigned models: {{models}}', { models: stale.join(', ') })
-    }
+  const stale = unassignedSecondaryModels(group, assigned)
+  if (stale.length) {
+    return t('Unassigned models: {{models}}', { models: stale.join(', ') })
   }
 }

@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -71,6 +72,7 @@ async function renderSettings(
   active = false,
   options: {
     models?: Promise<Record<string, string[]>>
+    activeModels?: Record<string, string[]>
     suggestions?: Record<string, string>
     status?: string
     statisticsModel?: string
@@ -121,11 +123,15 @@ async function renderSettings(
     groups: initialGroups,
   }
   config.values['console_setting.active_probe_enabled'] = String(active)
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/uptime/probe/models' && options.models) {
-      return {
-        data: { success: true, data: structuredClone(await options.models) },
-      }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, request) => {
+    if (url === '/api/uptime/probe/models') {
+      const assigned = (await options.models) ?? { alpha: ['local'] }
+      const data =
+        api.getUri({ url, params: request?.params }) ===
+        `${url}?include_active=true`
+          ? { assigned, active: options.activeModels ?? assigned }
+          : assigned
+      return { data: { success: true, data: structuredClone(data) } }
     }
 
     if (url === '/api/uptime/sources' && options.diagnosticsError) {
@@ -144,7 +150,6 @@ async function renderSettings(
           trafficDataStatus: options.status ?? 'insufficient_samples',
         },
       ],
-      '/api/uptime/probe/models': { alpha: ['local'] },
       '/api/adty/admin/groups': ['alpha', 'empty'].map((id) => ({
         id,
         names: { en: id },
@@ -211,19 +216,216 @@ function click(name: string) {
   fireEvent.click(screen.getByRole('button', { name }))
 }
 
+function chooseModel(name: string) {
+  const input = screen.getByRole('combobox', { name: 'Monitored model' })
+  fireEvent.focus(input)
+  fireEvent.mouseDown(screen.getByRole('option', { name }))
+}
+
 describe('Root monitoring settings', () => {
+  it('keeps the model, source and switches visible while advanced rules and group options are collapsed', async () => {
+    await renderSettings()
+    expect(
+      screen.getByRole('switch', { name: 'Enable Channel Status Monitor' })
+    ).toBeChecked()
+    expect(
+      screen.getByRole('switch', { name: 'Official status' })
+    ).toBeChecked()
+    expect(
+      screen.getByLabelText('Official refresh interval (minutes)')
+    ).toHaveValue(5)
+    expect(
+      screen.getByLabelText('Mark data stale after (minutes)')
+    ).toHaveValue(15)
+    expect(screen.getByRole('switch', { name: 'Monitor Alpha' })).toBeChecked()
+    expect(screen.getByLabelText('Official source')).toHaveValue('example')
+    expect(await screen.findByDisplayValue('local')).toHaveAccessibleName(
+      'Monitored model'
+    )
+    expect(
+      screen.queryByRole('switch', { name: 'Paid active probes' })
+    ).toBeNull()
+    expect(
+      screen.queryByRole('spinbutton', { name: 'Minimum traffic samples' })
+    ).toBeNull()
+    expect(
+      screen.queryByRole('combobox', { name: 'Monitoring mode' })
+    ).toBeNull()
+    const advanced = screen.getByRole('button', { name: 'Advanced settings' })
+    expect(advanced).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(advanced)
+    expect(advanced).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('switch', { name: 'Paid active probes' })
+    ).not.toBeChecked()
+    expect(
+      screen.getByRole('spinbutton', { name: 'Minimum traffic samples' })
+    ).toHaveValue(100)
+  })
+
+  it('requires an explicit supported model for a new group and leaves an unsuggested source unbound', async () => {
+    const { save, patch, catalog } = await renderSettings([], [source], false, {
+      models: Promise.resolve({
+        alpha: ['local', 'other'],
+        unrelated: ['foreign'],
+      }),
+      activeModels: { alpha: [] },
+    })
+    const add = (
+      await screen.findAllByRole('button', { name: 'Add all groups' })
+    )[0]
+    await waitFor(() => expect(add).toBeEnabled())
+    fireEvent.click(add)
+    const input = screen.getByRole('combobox', { name: 'Monitored model' })
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText('Official source')).toHaveValue('')
+    const error = vi.spyOn(toast, 'error')
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        'Select a monitoring model supported by this group.'
+      )
+    )
+    expect(patch).not.toHaveBeenCalled()
+    expect(input).toHaveFocus()
+    expect(screen.queryByRole('option', { name: 'foreign' })).toBeNull()
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'other' }))
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(catalog.groups[0]).toMatchObject({
+        groupId: 'alpha',
+        monitorMode: 'traffic',
+        probeModel: 'other',
+        models: ['other'],
+      })
+    )
+    expect(catalog.groups[0]).not.toHaveProperty('sourceId')
+  })
+
+  it.each(['official', 'traffic', 'hybrid', 'active'] as const)(
+    'blocks clearing a saved model in %s mode even with group-wide traffic scope',
+    async (monitorMode) => {
+      const { save, patch } = await renderSettings([
+        { ...group, monitorMode, trafficScope: 'group' },
+      ])
+      click('Clear local')
+      const error = vi.spyOn(toast, 'error')
+      fireEvent.click(save)
+      await waitFor(() =>
+        expect(error).toHaveBeenCalledWith(
+          'Select a monitoring model supported by this group.'
+        )
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Select a monitoring model supported by this group.'
+      )
+      expect(patch).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['official', 'traffic', 'hybrid'] as const)(
+    'warns about a missing legacy %s model without blocking other edits or stopping, then requires one to resume',
+    async (monitorMode) => {
+      const legacy = {
+        ...group,
+        monitorMode,
+        probeModel: undefined,
+        trafficScope: 'group' as const,
+      }
+      const { save, patch, catalog } = await renderSettings([legacy])
+      expect(
+        screen.getByText(
+          'This group has no monitoring model. Select one before re-enabling it.'
+        )
+      ).toBeVisible()
+      expect(screen.getByLabelText('Monitored model')).toHaveAttribute(
+        'aria-invalid',
+        'false'
+      )
+      click('Advanced settings · Alpha')
+      change('Description (optional)', 'Note')
+      fireEvent.click(save)
+      await waitFor(() => expect(catalog.groups[0].description).toBe('Note'))
+      expect(catalog.groups[0]).not.toHaveProperty('probeModel')
+      const toggle = await screen.findByRole('switch', {
+        name: 'Monitor Alpha',
+      })
+      await waitFor(() => expect(toggle).toBeEnabled())
+      fireEvent.click(toggle)
+      fireEvent.click(save)
+      await waitFor(() => expect(catalog.groups[0].enabled).toBe(false))
+      await waitFor(() => expect(save).toBeDisabled())
+      fireEvent.click(toggle)
+      expect(screen.getByLabelText('Monitored model')).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      )
+      const error = vi.spyOn(toast, 'error')
+      fireEvent.click(save)
+      await waitFor(() =>
+        expect(error).toHaveBeenCalledWith(
+          'Select a monitoring model supported by this group.'
+        )
+      )
+      expect(patch).toHaveBeenCalledTimes(2)
+      chooseModel('local')
+      fireEvent.click(save)
+      await waitFor(() =>
+        expect(catalog.groups[0]).toMatchObject({
+          enabled: true,
+          probeModel: 'local',
+        })
+      )
+    }
+  )
+
+  it('keeps a legacy group without assignments editable until switching to model-specific traffic', async () => {
+    const { save, catalog, patch } = await renderSettings(
+      [{ ...group, probeModel: undefined, trafficScope: 'group' }],
+      [source],
+      false,
+      { models: Promise.resolve({ alpha: [] }) }
+    )
+    click('Advanced settings · Alpha')
+    expect(screen.getByLabelText('Monitored model')).toBeDisabled()
+    change('Description (optional)', 'Legacy note')
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(catalog.groups[0].description).toBe('Legacy note')
+    )
+    await waitFor(() =>
+      expect(screen.getByLabelText('Traffic scope')).toBeEnabled()
+    )
+    change('Traffic scope', 'model')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Select a monitoring model supported by this group.'
+    )
+    const error = vi.spyOn(toast, 'error')
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        'Select a monitoring model supported by this group.'
+      )
+    )
+    expect(patch).toHaveBeenCalledTimes(1)
+  })
+
   it('uses migrated groups and protects both persisted and draft source references', async () => {
     const { save, catalog } = await renderSettings()
+    click('Advanced settings · Alpha')
     expect(screen.getByLabelText('Monitoring mode')).toHaveValue('hybrid')
     expect(screen.getByLabelText('Platform')).toHaveValue('example-ai')
     expect(
       await screen.findByText(/40 successful · 2 failed · Insufficient samples/)
     ).toBeVisible()
-    const remove = screen.getAllByRole('button', { name: 'Delete' })[0]
+    const remove = within(
+      screen.getByRole('region', { name: 'Official status sources' })
+    ).getByRole('button', { name: 'Delete' })
     expect(remove).toBeDisabled()
     change('Monitoring mode', 'traffic')
     change('Traffic scope', 'group')
-    expect(screen.queryByLabelText('Traffic model')).toBeNull()
+    expect(screen.getByLabelText('Monitored model')).toHaveValue('local')
     expect(remove).toBeDisabled()
     fireEvent.click(save)
     await waitFor(() => expect(remove).toBeEnabled())
@@ -235,7 +437,7 @@ describe('Root monitoring settings', () => {
     })
     expect(catalog.groups[0]).not.toHaveProperty('sourceId')
     change('Monitoring mode', 'official')
-    expect(screen.getByLabelText('Display model (optional)')).toBeVisible()
+    expect(screen.getByLabelText('Monitored model')).toBeVisible()
     expect(screen.getByLabelText('Official source')).toHaveAttribute(
       'aria-invalid',
       'true'
@@ -253,12 +455,19 @@ describe('Root monitoring settings', () => {
   })
   it('validates thresholds, asks before enabling paid probes and retries the whole change after failure', async () => {
     const { save, patch } = await renderSettings([], [])
+    click('Advanced settings')
     expect(screen.queryByText('Legacy')).toBeNull()
     change('Consecutive failures for degraded status', '18')
     expect(screen.getByText(/Down after 20 consecutive failures/)).toBeVisible()
     change('Consecutive failures for degraded status', '3')
     change('Minimum traffic samples', '0')
+    click('Advanced settings')
     fireEvent.click(save)
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Advanced settings' })
+      ).toHaveAttribute('aria-expanded', 'true')
+    )
     await waitFor(() =>
       expect(screen.getByLabelText('Minimum traffic samples')).toHaveAttribute(
         'aria-invalid',
@@ -298,6 +507,8 @@ describe('Root monitoring settings', () => {
       [],
       true
     )
+    click('Advanced settings')
+    click('Advanced settings · Alpha')
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Probe Group' })).toBeEnabled()
     )
@@ -391,6 +602,8 @@ it('only shows region for cloud and RSS feeds and clears it when leaving that ad
 
 it('keeps settings and group drafts on 409, ignores background versions and uses the version explicitly reloaded', async () => {
   const { save, client, config, patch } = await renderSettings()
+  click('Advanced settings')
+  click('Advanced settings · Alpha')
   change('Minimum traffic samples', '250')
   change('Display Name (optional)', 'Draft name')
   config.version = 'v3'
@@ -420,6 +633,8 @@ it('keeps settings and group drafts on 409, ignores background versions and uses
   await waitFor(() =>
     expect(screen.getByLabelText('Minimum traffic samples')).toHaveValue(80)
   )
+  click('Advanced settings')
+  click('Advanced settings · Alpha')
   expect(screen.getByLabelText('Display Name (optional)')).toHaveValue('Alpha')
   change('Minimum traffic samples', '150')
   click('Save Settings')
@@ -525,6 +740,8 @@ it.each(['vertex-gemini', 'azure-openai'])(
     complete({ alpha: ['local'], empty: [] })
     await waitFor(() => expect(add).toBeEnabled())
     fireEvent.click(add)
+    chooseModel('local')
+    click('Advanced settings · alpha')
     expect(screen.getByLabelText('Monitoring mode')).toHaveValue('traffic')
     expect(screen.getByText(/Suggested source:/)).toBeVisible()
     change('Monitoring mode', 'hybrid')
@@ -575,6 +792,7 @@ it('preserves an explicit platform when the official source changes', async () =
     [source, { ...source, id: 'other', platform: 'other-provider' }]
   )
   change('Official source', 'other')
+  click('Advanced settings · Alpha')
   expect(screen.getByLabelText('Platform')).toHaveValue('example-ai')
   fireEvent.click(save)
   await waitFor(() =>
@@ -624,6 +842,7 @@ it('keeps batch add disabled after the model request fails and offers retry in t
 it('hides saved model statistics when the draft changes scope or clears its model', async () => {
   await renderSettings()
   await screen.findByText(/40 successful/)
+  click('Advanced settings · Alpha')
   change('Traffic scope', 'group')
   expect(screen.queryByText(/40 successful|Insufficient samples/)).toBeNull()
   change('Traffic scope', 'model')
@@ -650,6 +869,7 @@ it('keeps the disabled legacy group and its mappings when another group is edite
     monitorMap: { second: 'old-2' },
   }
   const { catalog, save } = await renderSettings([group, legacy])
+  click('Advanced settings · Alpha')
   change('Display Name (optional)', 'Revised')
   fireEvent.click(save)
   await waitFor(() => expect(catalog.groups[0].categoryName).toBe('Revised'))
@@ -696,6 +916,8 @@ it.each(['snapshot', 'diagnostics', 'both'])(
     )[0]
     await waitFor(() => expect(add).toBeEnabled())
     fireEvent.click(add)
+    chooseModel('local')
+    click('Advanced settings · alpha')
     expect(screen.getByLabelText('Monitoring mode')).toHaveValue('traffic')
     expect(screen.queryByText(/Suggested source:/)).toBeNull()
     change('Monitoring mode', 'hybrid')
@@ -714,8 +936,10 @@ it('uses the last saved version for all groups and requires a fresh confirmation
     true,
     { models: Promise.resolve(models) }
   )
+  click('Advanced settings')
   const all = screen.getByRole('button', { name: 'Probe all active groups' })
   await waitFor(() => expect(all).toBeEnabled())
+  click('Advanced settings · Alpha')
   change('Minimum traffic samples', '250')
   expect(all).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Probe Group' })).toBeDisabled()
@@ -746,6 +970,8 @@ it('uses the last saved version for all groups and requires a fresh confirmation
   )
   expect(all).toBeDisabled()
   fireEvent.click(reload)
+  await screen.findByDisplayValue('revised')
+  click('Advanced settings · Alpha')
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Probe Group' })).toBeEnabled()
   )
@@ -778,6 +1004,7 @@ it('keeps the saved target usable when a 409 reports another probe already in pr
   post.mockRejectedValueOnce({
     response: { status: 409, data: { message_key: message, message } },
   })
+  click('Advanced settings · Alpha')
   const single = screen.getByRole('button', { name: 'Probe Group' })
   await waitFor(() => expect(single).toBeEnabled())
   fireEvent.click(single)
@@ -797,6 +1024,7 @@ it('automatically binds a matching enabled nonregional preset', async () => {
   )[0]
   await waitFor(() => expect(add).toBeEnabled())
   fireEvent.click(add)
+  click('Advanced settings · alpha')
   expect(screen.getByLabelText('Monitoring mode')).toHaveValue('hybrid')
   expect(screen.getByLabelText('Official source')).toHaveValue('example')
 })
@@ -820,6 +1048,7 @@ it('keeps a legacy group on traffic after changing the preset component with a p
     false,
     { models: Promise.resolve({ alpha: ['local'], beta: ['local'] }) }
   )
+  click('Advanced settings · Alpha')
   change('Description (optional)', 'Draft A')
   click('Edit')
   change('Service component', 'Images')
@@ -924,6 +1153,7 @@ it('shows per-target delivery on partial success and requires review before a fr
       },
     },
   })
+  click('Advanced settings')
   const all = screen.getByRole('button', { name: 'Probe all active groups' })
   await waitFor(() => expect(all).toBeEnabled())
   fireEvent.click(all)
@@ -969,6 +1199,7 @@ it('shows per-target delivery on partial success and requires review before a fr
 
 it('blocks a competing manual binding when a source save changes the inferred binding', async () => {
   const { config, save, patch } = await renderSettings()
+  click('Advanced settings · Alpha')
   change('Monitoring mode', 'official')
   click('Edit')
   change('Component (optional)', 'Images')
@@ -987,9 +1218,204 @@ const paidGroup = {
   monitorMode: 'active' as const,
   sourceId: undefined,
 }
+
+it('filters only the active model picker on mode switches and requires a supported replacement before saving', async () => {
+  const { save, patch, catalog } = await renderSettings(
+    [group],
+    [source],
+    false,
+    {
+      models: Promise.resolve({ alpha: ['local', 'azure-only'] }),
+      activeModels: { alpha: ['local'], beta: ['azure-only'] },
+    }
+  )
+  const input = screen.getByLabelText('Monitored model')
+  await waitFor(() => expect(input).toBeEnabled())
+  chooseModel('azure-only')
+  fireEvent.blur(input)
+  click('Advanced settings · Alpha')
+  change('Monitoring mode', 'active')
+  expect(input).toHaveValue('azure-only')
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(screen.getByRole('alert')).toHaveTextContent(/active probes/)
+  fireEvent.focus(input)
+  expect(screen.getByRole('option', { name: 'local' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'azure-only' })).toBeNull()
+  fireEvent.blur(input)
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/active probes/))
+  )
+  expect(patch).not.toHaveBeenCalled()
+
+  for (const mode of ['traffic', 'official', 'hybrid']) {
+    change('Monitoring mode', mode)
+    expect(input).toHaveAttribute('aria-invalid', 'false')
+    fireEvent.focus(input)
+    expect(screen.getByRole('option', { name: 'azure-only' })).toBeVisible()
+    fireEvent.blur(input)
+  }
+  change('Monitoring mode', 'active')
+  chooseModel('local')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      monitorMode: 'active',
+      probeModel: 'local',
+      models: ['local'],
+    })
+  )
+})
+
+it('prevents a saved legacy active target with no eligible model from running or being reactivated, but allows stopping it', async () => {
+  const legacy = {
+    ...paidGroup,
+    categoryName: 'alpha',
+    groupId: undefined,
+    probeModel: undefined,
+    models: ['azure-only'],
+  }
+  const { save, patch, catalog } = await renderSettings([legacy], [], true, {
+    models: Promise.resolve({ alpha: ['azure-only'] }),
+    activeModels: { alpha: [] },
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /No models.*active probes/
+  )
+  const input = screen.getByLabelText('Monitored model')
+  expect(input).toHaveValue('azure-only')
+  expect(input).toBeDisabled()
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  click('Advanced settings')
+  click('Advanced settings · alpha')
+  expect(screen.getByRole('button', { name: 'Probe Group' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Probe all active groups' })
+  ).toBeDisabled()
+  const paid = screen.getByRole('switch', { name: 'Paid active probes' })
+  fireEvent.click(paid)
+  fireEvent.click(save)
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(paid).toBeEnabled())
+  fireEvent.click(paid)
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/No models.*active probes/)
+    )
+  )
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(patch).toHaveBeenCalledTimes(1)
+  fireEvent.click(paid)
+  fireEvent.click(screen.getByRole('switch', { name: 'Monitor alpha' }))
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      enabled: false,
+      models: ['azure-only'],
+    })
+  )
+})
+
+it('does not trust an unchanged model when switching to active during a failed lookup and revalidates the draft on retry', async () => {
+  let reject!: (error: Error) => void
+  const options = {
+    models: new Promise<Record<string, string[]>>((_, fail) => {
+      reject = fail
+    }),
+    activeModels: { alpha: ['supported'] },
+  }
+  const { save, patch, catalog } = await renderSettings(
+    [group],
+    [source],
+    false,
+    options
+  )
+  click('Advanced settings · Alpha')
+  change('Monitoring mode', 'active')
+  const input = screen.getByLabelText('Monitored model')
+  expect(input).toBeDisabled()
+  reject(new Error('unavailable'))
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(input).toBeDisabled()
+  expect(input).toHaveValue('local')
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith('Failed to load group models')
+  )
+  expect(patch).not.toHaveBeenCalled()
+  options.models = Promise.resolve({ alpha: ['local', 'supported'] })
+  fireEvent.click(retry)
+  await waitFor(() => expect(input).toBeEnabled())
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  chooseModel('supported')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      monitorMode: 'active',
+      probeModel: 'supported',
+    })
+  )
+})
+
+it.each([
+  { reason: 'fails', response: { success: false, message: 'unavailable' } },
+  {
+    reason: 'returns only assignments',
+    response: { success: true, data: { alpha: ['local'] } },
+  },
+])(
+  'discards cached active options and blocks confirmation when refresh $reason',
+  async ({ response }) => {
+    const { get, client, post } = await renderSettings([paidGroup], [], true)
+    click('Advanced settings · Alpha')
+    const run = screen.getByRole('button', { name: 'Probe Group' })
+    await waitFor(() => expect(run).toBeEnabled())
+    fireEvent.click(run)
+    const confirm = screen.getByRole('button', { name: 'Run paid probe' })
+    get.mockResolvedValueOnce({ data: response })
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: ['model-probe', 'available-models'],
+      })
+    )
+    await waitFor(() => expect(confirm).toBeDisabled())
+    click('Cancel')
+    expect(screen.getByLabelText('Monitored model')).toBeDisabled()
+    expect(run).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(run).toBeEnabled())
+  }
+)
+
+it('keeps assigned legacy secondary models that cannot serve as the active primary', async () => {
+  const legacy = { ...paidGroup, models: ['azure-only', 'local', 'retired'] }
+  const { save, catalog } = await renderSettings([legacy], [], false, {
+    models: Promise.resolve({ alpha: ['azure-only', 'local'] }),
+    activeModels: { alpha: ['local'] },
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Unassigned models: retired'
+  )
+  click('Remove unassigned models')
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      probeModel: 'local',
+      models: ['azure-only', 'local'],
+    })
+  )
+})
+
 it('recovers a lost paid response with the original request after remount and retains partial results across conflict reload', async () => {
   const first = await renderSettings([paidGroup], [], true)
   first.post.mockRejectedValueOnce(new Error('connection lost'))
+  click('Advanced settings · Alpha')
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Probe Group' })).toBeEnabled()
   )
@@ -1029,6 +1455,7 @@ it('recovers a lost paid response with the original request after remount and re
   config.version = 'v2'
   config.values['console_setting.status_min_samples'] = '102'
   patch.mockRejectedValueOnce({ response: { status: 409 } })
+  click('Advanced settings')
   change('Minimum traffic samples', '101')
   fireEvent.click(save)
   fireEvent.click(
@@ -1037,6 +1464,7 @@ it('recovers a lost paid response with the original request after remount and re
   await waitFor(() =>
     expect(screen.getByLabelText('Minimum traffic samples')).toHaveValue(102)
   )
+  click('Advanced settings')
   expect(screen.getByText('Sent · Result unconfirmed')).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Probe all active groups' })
@@ -1057,6 +1485,7 @@ it('lets Root stop paid probes without source diagnostics and retires cached hea
     ['model-probe', 'status'],
     [{ health: 'operational', uptime: 1 }]
   )
+  click('Advanced settings')
   fireEvent.click(screen.getByRole('switch', { name: 'Paid active probes' }))
   fireEvent.click(save)
   await waitFor(() =>
@@ -1079,6 +1508,7 @@ it('pins a legacy paid group before renaming and uses its stable ID for a single
     [],
     true
   )
+  click('Advanced settings · alpha')
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Probe Group' })).toBeEnabled()
   )
@@ -1115,7 +1545,11 @@ it('drops an automatic binding when a re-added draft group outlives its original
     false,
     { suggestions: { alpha: 'example' } }
   )
-  fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1])
+  fireEvent.click(
+    within(screen.getByRole('group', { name: 'Alpha' })).getByRole('button', {
+      name: 'Delete',
+    })
+  )
   fireEvent.click(
     within(screen.getByRole('alertdialog')).getByRole('button', {
       name: 'Delete',
@@ -1127,6 +1561,7 @@ it('drops an automatic binding when a re-added draft group outlives its original
   await waitFor(() => expect(add).toBeEnabled())
   fireEvent.click(add)
   expect(screen.getByLabelText('Official source')).toHaveValue('example')
+  click('Advanced settings · alpha')
   click('Edit')
   change('Component (optional)', 'Images')
   config.groups = catalog.groups = [
@@ -1169,6 +1604,7 @@ it('matches a legacy traffic diagnostic without a group ID to its unique saved t
     { statisticsGroup: '' }
   )
   expect(await screen.findByText(/40 successful · 2 failed/)).toBeVisible()
+  click('Advanced settings · alpha')
   change('Display Name (optional)', 'New name')
   expect(screen.getByText(/40 successful · 2 failed/)).toBeVisible()
 })
@@ -1186,6 +1622,7 @@ it('retires a healthy source if both sync and diagnostics fail and keeps the pai
   click('Sync now')
   await screen.findByText('Failed to load monitoring sources')
   expect(screen.queryByText('Healthy')).toBeNull()
+  click('Advanced settings')
   await waitFor(() =>
     expect(
       screen.getByRole('switch', { name: 'Paid active probes' })
@@ -1195,6 +1632,7 @@ it('retires a healthy source if both sync and diagnostics fail and keeps the pai
 it('does not send a paid request if the confirmation cannot survive a reload', async () => {
   const { post } = await renderSettings([paidGroup], [], true)
   const message = vi.spyOn(toast, 'error')
+  click('Advanced settings · Alpha')
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Probe Group' })).toBeEnabled()
   )
@@ -1230,4 +1668,62 @@ it('uses saved order for two unnamed statistics rows even when the editor sorts 
   const rows = await screen.findAllByText(/successful · 2 failed/)
   expect(rows[0]).toHaveTextContent('26 successful')
   expect(rows[1]).toHaveTextContent('45 successful')
+})
+
+it('updates only the simulated rate at the hour and never includes it in saved group settings', async () => {
+  const { save, get, post, patch, catalog } = await renderSettings()
+  const row = within(screen.getByRole('group', { name: 'Alpha' }))
+  const samples = await row.findByText(/40 successful · 2 failed/)
+  const preview = row.getByText(/^Simulated success rate preview:/)
+  vi.useFakeTimers({
+    now: new Date('2026-12-15T09:59:58Z'),
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
+  })
+  fireEvent(window, new Event('pageshow'))
+  const before = preview.textContent
+  expect(before).toMatch(/ (98\.\d{2}|99\.(?:[0-8]\d|90))%$/)
+  get.mockClear()
+  act(() => vi.advanceTimersByTime(1999))
+  expect(preview.textContent).toBe(before)
+  act(() => vi.advanceTimersByTime(1))
+  expect(preview.textContent).not.toBe(before)
+  expect(preview).toHaveTextContent(/ (98\.\d{2}|99\.(?:[0-8]\d|90))%$/)
+  expect(samples).toHaveTextContent('40 successful · 2 failed')
+  expect(save).toBeDisabled()
+  expect(get).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+  expect(patch).not.toHaveBeenCalled()
+  const after = preview.textContent
+  click('Advanced settings · Alpha')
+  change('Display Name (optional)', 'Revised')
+  expect(preview.textContent).toBe(after)
+  vi.useRealTimers()
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups).toEqual([
+      { ...group, categoryName: 'Revised', enabled: true, models: ['local'] },
+    ])
+  )
+})
+
+it('binds a source as hybrid from the main controls and returns to traffic when it is removed', async () => {
+  const { save, catalog } = await renderSettings([
+    { ...group, monitorMode: 'traffic', sourceId: undefined },
+  ])
+  change('Official source', source.id)
+  expect(screen.getByText('Official and traffic')).toBeVisible()
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      monitorMode: 'hybrid',
+      sourceId: source.id,
+    })
+  )
+  await waitFor(() =>
+    expect(screen.getByLabelText('Official source')).toBeEnabled()
+  )
+  change('Official source', '')
+  fireEvent.click(save)
+  await waitFor(() => expect(catalog.groups[0].monitorMode).toBe('traffic'))
+  expect(catalog.groups[0]).not.toHaveProperty('sourceId')
 })

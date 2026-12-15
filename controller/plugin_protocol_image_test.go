@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -161,15 +162,20 @@ func TestPG18BatchOnlyImageWaitAndDuplicateIDs(t *testing.T) {
 	db, _, registry := setupPG18TaskPluginLifecycle(t)
 	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.BillingOperation{}, &model.AdtyFundAllocation{}, &model.QuotaData{},
 		&model.AdtyOperatingPrincipalEvent{}, &model.AdtySiteEarningEvent{}, &model.AdtyTeam{}, &model.AdtyTeamMember{}, &model.AdtyAnomalyDisposition{}))
-	oldCache := common.MemoryCacheEnabled
+	cfg := config.GlobalConfig.Get("console_setting").(*console_setting.ConsoleSetting)
+	old, cache := *cfg, common.MemoryCacheEnabled
+	t.Cleanup(func() { *cfg, common.MemoryCacheEnabled = old, cache })
 	common.MemoryCacheEnabled = false
-	t.Cleanup(func() { common.MemoryCacheEnabled = oldCache })
+	group := "batch-" + common.GetUUID()[:8]
+	cfg.UptimeKumaEnabled, cfg.TrafficEnabled = true, true
+	cfg.UptimeKumaGroups = `[{"groupId":"` + group + `","trafficScope":"group","monitorMode":"traffic"}]`
+	finish := time.Now().Add(-2 * time.Minute).Unix()
 	const source = `export const meta={apiVersion:1,key:"batch-images",name:"Batch images",version:"1.0.0",author:{name:"Test"},models:["m"],fetchMode:"batch",protocols:["openai_image"]};
 export const protocols={openai_image:{decodeRequest(){return {kind:"submit",model:"m"};},render(ctx,task){return {data:[{url:task.data.url}]};}}};
 export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/create"};}
 export function parseSubmitResponse(ctx,resp){return {taskId:resp.body.id};}
 export function buildBatchQueryRequest(ctx,tasks){return {url:ctx.baseUrl+"/images/"+tasks.map(t=>t.taskId).join(","),headers:{"X-Account":ctx.apiKey}};}
-export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.id,status:"SUCCESS",data:item,url:item.url}));}`
+export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.id,status:"SUCCESS",data:item,url:item.url,finishTime:item.finishTime}));}`
 	plugin, err := registry.Register(source, jsplugin.Options{Key: "batch-images"})
 	require.NoError(t, err)
 	registry.CacheVersion(plugin)
@@ -181,11 +187,15 @@ export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.i
 		mu.Lock()
 		queries = append(queries, account+"/"+ids)
 		mu.Unlock()
-		var response []map[string]string
+		var response []map[string]any
 		for id := range strings.SplitSeq(ids, ",") {
-			response = append(response, map[string]string{"id": id, "url": fmt.Sprintf("https://cdn.example/%s/%s.png", account, id)})
+			if id == "empty" {
+				response = append(response, map[string]any{"id": id, "finishTime": finish})
+				continue
+			}
+			response = append(response, map[string]any{"id": id, "url": fmt.Sprintf("https://cdn.example/%s/%s.png", account, id), "finishTime": finish})
 			if id == "conflict" {
-				response = append(response, map[string]string{"id": id, "url": "https://cdn.example/ambiguous.png"})
+				response = append(response, map[string]any{"id": id, "url": "https://cdn.example/ambiguous.png"})
 			}
 		}
 		data, err := common.Marshal(response)
@@ -207,9 +217,9 @@ export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.i
 		op := "request:batch-image-" + public
 		_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: op, UserId: user.Id, TaskDeliveryRequired: true}, 100)
 		require.NoError(t, err)
-		job := &model.Task{TaskID: public, Platform: "batch-images", UserId: user.Id, ChannelId: ch.Id, Status: model.TaskStatusSubmitted, Quota: 100,
+		job := &model.Task{TaskID: public, Platform: "batch-images", Group: group, SubmitTime: finish-10, UserId: user.Id, ChannelId: ch.Id, Status: model.TaskStatusSubmitted, Quota: 100,
 			Properties: model.Properties{OriginModelName: "m"}, PrivateData: model.TaskPrivateData{Key: account, UpstreamTaskID: id, BillingOperationKey: op,
-				Execution:      &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "batch-images", Version: plugin.Meta.Version}},
+				Execution:      &model.TaskExecutionSnapshot{RequestPath: "/v1/images/generations", TaskPlugin: &model.TaskPluginSnapshot{Key: "batch-images", Version: plugin.Meta.Version}},
 				BillingContext: &model.TaskBillingContext{PerCallBilling: true}}}
 		require.NoError(t, job.Insert())
 		_, _, err = model.ApplyBillingSettlement(op)
@@ -223,7 +233,8 @@ export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.i
 	create("c", "other", "one")
 	create("d", "shared", "two")
 	create("e", "conflict", "two")
-	service.DispatchPlatformUpdate(t.Context(), "batch-images", map[int][]string{ch.Id: {"a", "b", "c", "d", "e"}}, jobs)
+	create("f", "empty", "one")
+	service.DispatchPlatformUpdate(t.Context(), "batch-images", map[int][]string{ch.Id: {"a", "b", "c", "d", "e", "f"}}, jobs)
 	for _, job := range jobs {
 		var saved model.Task
 		require.NoError(t, db.First(&saved, job.ID).Error)
@@ -232,9 +243,26 @@ export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.i
 			assert.Equal(t, 1, saved.PrivateData.PollFailures)
 			continue
 		}
+		if job.GetUpstreamTaskID() == "empty" {
+			assert.EqualValues(t, model.TaskStatusFailure, saved.Status)
+			assert.Zero(t, saved.Quota)
+			assert.Empty(t, saved.PrivateData.ResultURL)
+			assert.False(t, saved.BillingPending)
+			continue
+		}
 		assert.EqualValues(t, model.TaskStatusSuccess, saved.Status)
 		assert.Equal(t, "https://cdn.example/"+job.PrivateData.Key+"/"+job.GetUpstreamTaskID()+".png", saved.PrivateData.ResultURL)
 		assert.False(t, saved.BillingPending)
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 500, user.Quota) // four delivered submissions and one pending reservation
+	for _, modelName := range []string{"m", ""} {
+		rows, err := service.ReadMonitorTraffic(t.Context(), 0, group, modelName, finish)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, finish, rows[0].FirstAt)
+		assert.EqualValues(t, 3, rows[0].Success) // one observation per upstream identity
+		assert.EqualValues(t, 1, rows[0].Failure)
 	}
 	image := create("inline", "waiting", "two")
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -246,5 +274,5 @@ export function parseBatchResult(ctx,body){return body.map(item=>({taskId:item.i
 	assert.Equal(t, "https://cdn.example/two/waiting.png", image.PrivateData.ResultURL)
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{"one/shared,other", "two/shared,conflict", "two/waiting"}, queries)
+	assert.Equal(t, []string{"one/shared,other,empty", "two/shared,conflict", "two/waiting"}, queries)
 }

@@ -20,8 +20,11 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getModelProbeStatus, MODEL_PROBE_STATUS_QUERY_KEY } from '../api'
-import type { ChannelReading } from '../lib/channel-monitoring'
+import {
+  getModelProbeStatus,
+  MODEL_PROBE_STATUS_QUERY_KEY,
+  type ModelProbeGroupResult,
+} from '../api'
 import {
   officialReading,
   useMonitorDeadlines,
@@ -29,56 +32,23 @@ import {
 } from './use-monitor-deadlines'
 
 function currentReading(
-  group: ChannelReading,
+  group: ModelProbeGroupResult,
   expired: Expiry
-): ChannelReading {
-  const currentExpired = expired(group.validUntil)
-  const trafficExpired = expired(group.trafficValidUntil)
-  const activeExpired = expired(group.activeMetricsValidUntil)
+): ModelProbeGroupResult {
+  // A hybrid group's primary deadline can describe recent site traffic.
+  // Its expiry has no bearing on the provider reading.
   const official =
     group.statusReason === 'official' || group.monitorMode === 'official'
   const officialStatus = officialReading(
-    group.officialStatus ?? (official ? group.health : undefined),
+    group.officialStatus,
     group.officialValidUntil ?? (official ? group.validUntil : undefined),
     group.officialImpacts,
     expired
   )
-  const siteReading =
-    group.statusReason === 'traffic' || group.monitorMode === 'traffic'
-  const lostSupport =
-    trafficExpired &&
-    siteReading &&
-    (group.health ?? group.trafficStatus) === 'operational'
-  let health = group.health
-  if (currentExpired || lostSupport) health = 'stale'
-  // A lower-severity incident may still be live after the selected one ends.
-  if (
-    official &&
-    officialStatus &&
-    (group.officialImpacts || !currentExpired)
-  ) {
-    health = officialStatus
-  }
-  if (
-    !currentExpired &&
-    !trafficExpired &&
-    !activeExpired &&
-    officialStatus === group.officialStatus &&
-    health === group.health
-  ) {
+  if (officialStatus === group.officialStatus) {
     return group
   }
-  return {
-    ...group,
-    health,
-    officialStatus,
-    trafficExpired,
-    activeExpired,
-    trafficStatus:
-      trafficExpired && group.trafficStatus === 'operational'
-        ? 'stale'
-        : group.trafficStatus,
-  }
+  return { ...group, officialStatus }
 }
 
 export function useModelProbeStatus(options?: {

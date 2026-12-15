@@ -38,7 +38,7 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
   switch (state) {
     case 'operational':
       return {
-        labelKey: 'All operational',
+        labelKey: 'All providers operational',
         dotClass: 'bg-success',
         textClass: 'text-success',
       }
@@ -48,18 +48,6 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
         dotClass: 'bg-destructive',
         textClass: 'text-destructive',
       }
-    case 'conflict':
-      return {
-        labelKey: 'Conflicting status reports',
-        dotClass: 'bg-warning',
-        textClass: 'text-warning',
-      }
-    case 'officialFallback':
-      return {
-        labelKey: 'Includes official fallback',
-        dotClass: 'bg-info',
-        textClass: 'text-info',
-      }
     case 'maintenance':
       return {
         labelKey: 'Maintenance',
@@ -68,7 +56,7 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
       }
     case 'partial':
       return {
-        labelKey: 'Partial outage',
+        labelKey: 'Provider issues',
         dotClass: 'bg-warning',
         textClass: 'text-warning',
       }
@@ -80,7 +68,7 @@ function getAggregateHealthPresentation(state: AggregateHealthState): {
       }
     default:
       return {
-        labelKey: 'Insufficient probe data',
+        labelKey: 'Incomplete provider data',
         dotClass: 'bg-muted-foreground/50',
         textClass: 'text-muted-foreground',
       }

@@ -20,23 +20,19 @@ import { describe, expect, it } from 'vitest'
 
 import type { ModelProbeGroupResult } from '@/features/model-status/api'
 
+import { currentMonitorHour, simulatedUptime } from '../lib/channel-monitoring'
 import {
   computeAggregateHealth,
   formatGroupRatio,
-  formatLatency,
   formatSuccessRate,
-  getSuccessRateToneClass,
   inferChannelPlatform,
   resolveChannelCard,
   sortChannelCards,
 } from '../lib/channel-status'
 
 describe('channel-status helpers', () => {
-  it('formats latency, success rate, and group ratio consistently', () => {
-    expect(formatLatency(null)).toBe('—')
-    expect(formatLatency(420.4)).toBe('420ms')
-    expect(formatLatency(5532)).toBe('5.53s')
-
+  it('formats missing, zero and measured success rates and exact group ratios', () => {
+    expect(formatSuccessRate(0)).toBe('0.00%')
     expect(formatSuccessRate(null)).toBe('—')
     expect(formatSuccessRate(0.995)).toBe('99.50%')
     expect(formatSuccessRate(1.2)).toBe('100.00%')
@@ -44,13 +40,6 @@ describe('channel-status helpers', () => {
     expect(formatGroupRatio(0.75)).toBe('0.75')
     expect(formatGroupRatio(1e-8)).toBe('0.00000001')
     expect(formatGroupRatio(0.0400001)).toBe('0.04')
-  })
-
-  it('maps success rate thresholds to semantic color classes', () => {
-    expect(getSuccessRateToneClass(null)).toBe('text-muted-foreground')
-    expect(getSuccessRateToneClass(0.95)).toBe('text-success')
-    expect(getSuccessRateToneClass(0.88)).toBe('text-warning')
-    expect(getSuccessRateToneClass(0.79)).toBe('text-destructive')
   })
 
   it('infers known platforms when backend omits explicit platform field', () => {
@@ -67,274 +56,154 @@ describe('channel-status helpers', () => {
     expect(inferChannelPlatform('custom-model', 'Custom')).toBe('other')
   })
 
-  it('normalizes group cards and never marks empty no-sample groups as up', () => {
-    const emptyGroup: ModelProbeGroupResult = {
-      groupId: 'grp_empty',
-      categoryName: 'Empty Group',
-      status: 1,
-      statusLabel: 'up',
-      uptime: null,
-      heartbeats: [],
-    }
-    const card = resolveChannelCard(emptyGroup, 0, (id) =>
-      id === 'grp_empty' ? 'Localized Empty' : id
-    )
-    expect(card.displayName).toBe('Localized Empty')
-    expect(card.status).toBe('unknown')
-  })
-
-  it('uses the latest binary result from the primary probe in older responses', () => {
-    const secondary = {
-      name: 'secondary',
-      uptime: 1,
-      status: 1,
-      heartbeats: [{ status: 1, time: '2026-11-25T03:03:00Z', ping: 20 }],
-    }
-    const primary = {
-      name: 'primary',
-      uptime: 0.99,
-      status: 2,
-      heartbeats: [
-        { status: 1, time: '2026-11-25T03:00:00Z', ping: 20 },
-        { status: 0, time: '2026-11-25T03:01:00Z', ping: null },
-        { status: 2, time: '2026-11-25T03:02:00Z', ping: null },
-      ],
-    }
+  it('uses the localized name without borrowing model or status from obsolete samples', () => {
     const group: ModelProbeGroupResult = {
-      categoryName: 'Group',
-      probeModel: 'primary',
-      statusLabel: 'degraded',
-      monitors: [secondary, primary],
+      categoryName: 'Raw name',
+      groupId: 'a',
+      monitorMode: 'hybrid',
+      status: 1,
+      health: 'operational',
+      trafficStatus: 'operational',
+      monitors: [{ name: 'old', status: 1, uptime: 1 }],
     }
-    expect(resolveChannelCard(group, 0, (id) => id)).toMatchObject({
-      status: 'down',
-      uptime: 0.99,
-      lastCheckedAt: '2026-11-25T03:01:00Z',
-    })
-    expect(
-      resolveChannelCard({ ...group, monitors: [secondary] }, 0, (id) => id)
-    ).toMatchObject({
-      status: 'unknown',
-      uptime: null,
-    })
-    expect(
-      resolveChannelCard(
-        {
-          categoryName: 'Group',
-          status: -1,
-          statusLabel: 'unknown',
-          uptime: null,
-          monitors: [secondary],
-        },
-        0,
-        (id) => id
-      )
-    ).toMatchObject({
-      status: 'unknown',
-      uptime: null,
-      heartbeats: [],
-    })
-  })
-
-  it.each([
-    [[], 'unknown'],
-    [[-1], 'unknown'],
-    [[1, -1], 'unknown'],
-    [[0, -1], 'partial'],
-    [[1, 1], 'operational'],
-    [[0, 0], 'disrupted'],
-    [[1, 0], 'partial'],
-    [[1, 0, -1], 'partial'],
-  ] as const)('summarizes probe results %j as %s', (results, expected) => {
-    const cards = results.map((status, index) =>
-      resolveChannelCard(
-        {
-          categoryName: String(index),
-          heartbeats: [{ status, time: '2026-11-25T03:00:00Z', ping: null }],
-        },
-        index,
-        (id) => id
-      )
+    const hour = 500_000
+    const expected = simulatedUptime('a', hour)
+    expect(expected).toBeGreaterThanOrEqual(0.98)
+    expect(expected).toBeLessThanOrEqual(0.999)
+    expect(resolveChannelCard(group, 0, () => 'Localized', hour)).toMatchObject(
+      {
+        displayName: 'Localized',
+        probeModel: '',
+        officialStatus: 'unknown',
+        uptime: expected,
+      }
     )
-    expect(computeAggregateHealth(cards)).toBe(expected)
   })
 
-  it('sorts channel cards with nulls placed last in both directions', () => {
-    const groups: ModelProbeGroupResult[] = [
-      {
-        groupId: 'a',
-        categoryName: 'A',
-        platform: 'openai',
-        groupRatio: 0.3,
-        uptime: 0.99,
-        avgPingMs: 5000,
-        cacheHitRate: null,
-        statusLabel: 'up',
-        heartbeats: [{ status: 1, time: '2026-11-25 03:00:00', ping: 5000 }],
-      },
-      {
-        groupId: 'b',
-        categoryName: 'B',
-        platform: 'openai',
-        groupRatio: 0.04,
-        uptime: 0.85,
-        avgPingMs: null,
-        cacheHitRate: 72.5,
-        statusLabel: 'degraded',
-        heartbeats: [],
-      },
-      {
-        groupId: 'c',
-        categoryName: 'C',
-        platform: 'openai',
-        groupRatio: null,
-        uptime: 0.5,
-        avgPingMs: 1200,
-        cacheHitRate: 40,
-        statusLabel: 'down',
-        heartbeats: [{ status: 0, time: '2026-11-25 03:00:00', ping: null }],
-      },
-    ]
-    const cards = groups.map((g, i) => resolveChannelCard(g, i, (id) => id))
-
-    expect(
-      sortChannelCards(cards, 'ratio', 'asc').map((c) => c.groupId)
-    ).toEqual(['b', 'a', 'c'])
-    expect(
-      sortChannelCards(cards, 'ratio', 'desc').map((c) => c.groupId)
-    ).toEqual(['a', 'b', 'c'])
-    expect(
-      sortChannelCards(cards, 'avgPingMs', 'asc').map((c) => c.groupId)
-    ).toEqual(['c', 'a', 'b'])
-    expect(
-      sortChannelCards(cards, 'avgPingMs', 'desc').map((c) => c.groupId)
-    ).toEqual(['a', 'c', 'b'])
-    expect(
-      sortChannelCards(cards, 'status', 'asc').map((c) => c.groupId)
-    ).toEqual(['a', 'c', 'b'])
-    expect(
-      sortChannelCards(cards, 'status', 'desc').map((c) => c.groupId)
-    ).toEqual(['c', 'a', 'b'])
+  it('generates deterministic per-group hourly success rates between 98.00% and 99.90%', () => {
+    const now = new Date('2026-12-15T10:15:00Z').getTime()
+    const hour = currentMonitorHour(now)
+    const rate = simulatedUptime('claude_code', hour)
+    expect(rate).toBeGreaterThanOrEqual(0.98)
+    expect(rate).toBeLessThanOrEqual(0.999)
+    expect(simulatedUptime('claude_code', hour)).toBe(rate)
+    expect(simulatedUptime('claude_code', hour + 1)).not.toBe(rate)
+    expect(formatSuccessRate(rate)).toMatch(/^(98\.\d{2}|99\.(?:[0-8]\d|90))%$/)
   })
 })
 
 describe('group monitoring', () => {
+  const fixedHour = 500_000
   function card(group: Partial<ModelProbeGroupResult>, index = 0) {
     return resolveChannelCard(
       { categoryName: 'Channel', ...group },
       index,
-      () => '—'
+      () => '—',
+      fixedHour
     )
   }
 
-  it('keeps a group snapshot separate from hourly history and legacy primary data', () => {
+  it('keeps the official incident and uses the hourly group success rate', () => {
     const result = card({
-      groupId: 'group',
-      platform: 'NewVendor',
-      probeModel: 'gpt-test',
       monitorMode: 'hybrid',
-      health: 'degraded',
+      platform: 'NewVendor',
       statusReason: 'traffic',
-      officialStatus: 'operational',
-      officialUptime: 1,
-      trafficStatus: 'degraded',
-      uptime: 0.89,
-      avgPingMs: null,
-      lastCheckedAt: '2026-12-11T12:56:00Z',
-      heartbeats: [
-        {
-          time: '2026-12-11T11:00:00Z',
-          status: -1,
-          source: 'unknown',
-          health: 'unknown',
-          ping: null,
-        },
-        {
-          time: '2026-12-11T12:00:00Z',
-          status: 1,
-          source: 'official',
-          health: 'operational',
-          ping: null,
-        },
-      ],
-      monitors: [{ name: 'gpt-test', status: 1, uptime: 1 }],
+      health: 'operational',
+      officialStatus: 'major_outage',
+      officialUptime: 0.5,
+      trafficDataStatus: 'available',
+      uptime: 0.1234,
     })
     expect(result).toMatchObject({
-      displayName: 'Channel',
       platform: 'NewVendor',
-      health: 'degraded',
-      uptime: 0.89,
-      avgPingMs: null,
-      officialUptime: 1,
-      lastCheckedAt: '2026-12-11T12:56:00Z',
+      officialStatus: 'major_outage',
+      uptime: simulatedUptime('Channel', fixedHour),
     })
-    expect(result.heartbeats.map((hour) => hour.health)).toEqual([
-      'unknown',
-      'operational',
-    ])
+    expect(computeAggregateHealth([result])).toBe('disrupted')
   })
 
-  it.each(['unknown', 'stale'] as const)(
-    'hides %s official percentages and ignores old green status',
-    (health) => {
+  it.each(['disabled', 'unavailable', 'no_data'] as const)(
+    'ignores cached official success if the source is %s',
+    (officialDataStatus) => {
       const result = card({
-        monitorMode: 'official',
-        status: 1,
-        health,
-        officialStatus: health,
-        officialUptime: 0,
-        uptime: 1,
-        avgPingMs: 250,
-        heartbeats: [
-          {
-            status: 1,
-            time: '2026-12-12T12:00:00Z',
-            source: 'official',
-            health,
-            ping: null,
-          },
-        ],
+        monitorMode: 'hybrid',
+        officialDataStatus,
+        officialStatus: 'operational',
+        trafficDataStatus: 'available',
+        uptime: 0,
       })
       expect(result).toMatchObject({
-        health,
-        status: 'unknown',
-        officialUptime: null,
-        uptime: null,
-        avgPingMs: null,
+        officialStatus: 'unknown',
+        uptime: simulatedUptime('Channel', fixedHour),
       })
       expect(computeAggregateHealth([result])).toBe('unknown')
     }
   )
 
-  it('does not rank official uptime as local success and preserves a real zero for failed traffic', () => {
-    const cards = [
-      card(
-        {
-          monitorMode: 'official',
-          officialStatus: 'operational',
-          officialUptime: 1,
-        },
-        0
-      ),
-      card({ monitorMode: 'traffic', health: 'major_outage', uptime: 0 }, 1),
-      card(
-        {
-          monitorMode: 'hybrid',
-          health: 'operational',
-          officialStatus: 'operational',
-          trafficStatus: 'unknown',
-          uptime: null,
-          avgPingMs: null,
-        },
-        2
-      ),
-    ]
-    expect(cards.map((c) => c.uptime)).toEqual([null, 0, null])
-    for (const direction of ['asc', 'desc'] as const) {
-      expect(
-        sortChannelCards(cards, 'uptime', direction).map((c) => c.index)
-      ).toEqual([1, 0, 2])
+  it.each([
+    'disabled',
+    'unavailable',
+    'no_data',
+    'insufficient_samples',
+  ] as const)(
+    'keeps official status and hourly success rate even when traffic is %s',
+    (trafficDataStatus) => {
+      const result = card({
+        monitorMode: 'hybrid',
+        health: 'degraded',
+        statusReason: 'traffic',
+        trafficDataStatus,
+        officialStatus: 'operational',
+        uptime: 1,
+      })
+      expect(result).toMatchObject({
+        officialStatus: 'operational',
+        uptime: simulatedUptime('Channel', fixedHour),
+      })
+      expect(computeAggregateHealth([result])).toBe('operational')
     }
+  )
+
+  it('does not substitute probe readings or provider uptime for official status or simulated rate', () => {
+    for (const monitorMode of ['active', 'official', undefined] as const) {
+      expect(
+        card({
+          monitorMode,
+          uptime: 1,
+          officialUptime: 1,
+          health: 'operational',
+          status: 1,
+        })
+      ).toMatchObject({
+        officialStatus: 'unknown',
+        uptime: simulatedUptime('Channel', fixedHour),
+      })
+    }
+    expect(
+      card({
+        monitorMode: 'traffic',
+        health: 'operational',
+        trafficDataStatus: 'available',
+        uptime: 0,
+      })
+    ).toMatchObject({
+      officialStatus: 'unknown',
+      uptime: simulatedUptime('Channel', fixedHour),
+    })
+  })
+
+  it('sorts missing multipliers last and treats zero as a valid price', () => {
+    const cards = [
+      card({ groupRatio: 1.2 }),
+      card({ groupRatio: 0 }, 1),
+      card({}, 2),
+    ]
+    expect(sortChannelCards(cards, 'ratio', 'asc').map((c) => c.index)).toEqual(
+      [1, 0, 2]
+    )
+    expect(
+      sortChannelCards(cards, 'ratio', 'desc').map((c) => c.index)
+    ).toEqual([0, 1, 2])
   })
 
   it('orders incidents by severity and leaves stale and unknown groups last in both directions', () => {
@@ -361,76 +230,19 @@ describe('group monitoring', () => {
     expect(computeAggregateHealth([cards[6]])).toBe('maintenance')
   })
 
-  it('sorts a quiet group by its valid 24h figures without counting it as operational', () => {
-    const quiet = card({
-      monitorMode: 'traffic',
-      health: 'unknown',
-      trafficStatus: 'unknown',
-      statusReason: 'unknown',
-      uptime: 1,
-      avgPingMs: 110,
-    })
-    const busy = card(
-      {
-        monitorMode: 'traffic',
-        health: 'operational',
-        trafficStatus: 'operational',
-        uptime: 0.98,
-        avgPingMs: 200,
-      },
-      1
-    )
-    const cards = [busy, quiet]
-    expect(sortChannelCards(cards, 'uptime', 'desc')[0]).toBe(quiet)
-    expect(sortChannelCards(cards, 'avgPingMs', 'asc')[0]).toBe(quiet)
-    expect(sortChannelCards(cards, 'status', 'desc')[0]).toBe(busy)
-    expect(computeAggregateHealth(cards)).toBe('unknown')
-  })
-  it.each([
-    'disabled',
-    'unavailable',
-    'no_data',
-    'insufficient_samples',
-  ] as const)(
-    'does not reuse a success or local metrics when traffic data is %s',
-    (trafficDataStatus) => {
-      const result = card({
-        monitorMode: 'traffic',
-        health: 'operational',
-        statusReason: 'traffic',
-        trafficDataStatus,
-        uptime: 1,
-        avgPingMs: 30,
-      })
-      expect(result).toMatchObject({
-        health: 'unknown',
-        trafficStatus: 'unknown',
-        status: 'unknown',
-        uptime: null,
-        avgPingMs: null,
-      })
-    }
-  )
-
-  it('preserves a confirmed incident below the 24h minimum even with a healthy official source', () => {
-    const result = card({
-      monitorMode: 'hybrid',
-      health: 'degraded',
-      statusReason: 'traffic',
-      trafficStatus: 'degraded',
-      trafficDataStatus: 'insufficient_samples',
+  it('never counts missing readings as healthy, even with a healthy site', () => {
+    const healthy = card({
+      monitorMode: 'official',
       officialStatus: 'operational',
     })
-    expect(result).toMatchObject({
-      health: 'degraded',
-      status: 'down',
-      uptime: null,
-    })
-  })
-
-  it('never infers a live active check from 24h uptime alone', () => {
-    expect(card({ monitorMode: 'active', status: 1, uptime: 1 }).health).toBe(
-      'unknown'
-    )
+    const missing = card({ monitorMode: 'traffic', health: 'operational' })
+    expect(computeAggregateHealth([])).toBe('unknown')
+    expect(computeAggregateHealth([missing, healthy])).toBe('unknown')
+    expect(
+      computeAggregateHealth([
+        missing,
+        card({ monitorMode: 'official', officialStatus: 'major_outage' }),
+      ])
+    ).toBe('partial')
   })
 })

@@ -211,19 +211,11 @@ func RecordTaskSubmitFailure(c *gin.Context, info *relaycommon.RelayInfo, err *d
 // Protocol and action describe the output. Model names can refer to input
 // images or a family (Jimeng) that also generates video.
 func taskTrafficLatencyKind(task *model.Task, plugin, name string) string {
-	if exec := task.PrivateData.Execution; exec != nil {
-		switch {
-		case strings.HasSuffix(exec.RequestPath, "/images/generations"), strings.HasSuffix(exec.RequestPath, "/images/edits"):
-			return "image"
-		case strings.HasSuffix(exec.RequestPath, "/videos"):
-			return "task"
-		}
-	}
-	action := strings.ToLower(constant.NormalizeTaskAction(task.Action))
+	kind := task.RequestedMediaKind()
 	switch {
-	case strings.HasSuffix(action, "_to_image"):
+	case kind == "image":
 		return "image"
-	case strings.HasSuffix(action, "_to_video"), strings.HasPrefix(action, "video_"), strings.HasSuffix(action, "_to_3d"), plugin == "jimeng":
+	case kind == "video", strings.HasSuffix(strings.ToLower(task.Action), "_to_3d"), plugin == "jimeng":
 		return "task"
 	case isAdtyImageModel(name):
 		return "image"
@@ -232,19 +224,35 @@ func taskTrafficLatencyKind(task *model.Task, plugin, name string) string {
 	}
 }
 
-func taskTrafficLatency(submit, finish int64, now time.Time) float64 {
-	if submit <= 0 {
-		return 0
+func taskTrafficTime(stamp int64) time.Time {
+	if stamp <= 0 {
+		return time.Time{}
 	}
-	if submit < 1e12 {
-		submit *= 1000
+	if stamp >= 1e12 {
+		return time.UnixMilli(stamp)
 	}
-	if finish <= 0 {
-		finish = now.UnixMilli()
-	} else if finish < 1e12 {
-		finish *= 1000
+	return time.Unix(stamp, 0)
+}
+
+func (s trafficSample) recordTask(submit, finish int64, start time.Time) {
+	s.at = time.Now()
+	// Only polled tasks need the stored clock. Immediate submissions retain
+	// the request's sub-second timing even when both stored times are equal.
+	if start.IsZero() {
+		start = taskTrafficTime(submit)
+		end := taskTrafficTime(finish)
+		if !end.IsZero() && !end.Before(start) && !end.After(s.at) {
+			s.at = end
+		} else if finish != 0 {
+			// Conflicting timestamps establish an outcome at observation,
+			// but cannot establish a duration.
+			start = time.Time{}
+		}
 	}
-	return float64(max(finish-submit, 0))
+	if s.success && !start.IsZero() && s.at.After(start) {
+		s.ms = float64(s.at.Sub(start)) / float64(time.Millisecond)
+	}
+	s.record()
 }
 
 // RecordTerminalTaskTraffic is called after a terminal insert or a winning CAS,
@@ -288,17 +296,11 @@ func RecordTerminalTaskTraffic(task *model.Task, start time.Time) {
 	if !count {
 		return
 	}
-	now := time.Now()
-	s := trafficSample{trafficSeries: series, at: now, success: success}
+	s := trafficSample{trafficSeries: series, success: success}
 	if success {
 		s.kind = taskTrafficLatencyKind(task, plugin, series.model)
-		if !start.IsZero() {
-			s.ms = float64(now.Sub(start)) / float64(time.Millisecond)
-		} else {
-			s.ms = taskTrafficLatency(task.SubmitTime, task.FinishTime, now)
-		}
 	}
-	s.record()
+	s.recordTask(task.SubmitTime, task.FinishTime, start)
 }
 
 // A zero code is possible on older rows without a submission snapshot.
@@ -342,13 +344,9 @@ func RecordMidjourneyTraffic(task *model.Midjourney) {
 	if !series.enabled() {
 		return
 	}
-	now := time.Now()
-	s := trafficSample{trafficSeries: series, at: now, success: task.Status == model.TaskStatusSuccess, kind: "image"}
+	s := trafficSample{trafficSeries: series, success: task.Status == model.TaskStatusSuccess, kind: "image"}
 	if task.Action == constant.MjActionVideo {
 		s.kind = "task"
 	}
-	if s.success {
-		s.ms = taskTrafficLatency(task.SubmitTime, task.FinishTime, now)
-	}
-	s.record()
+	s.recordTask(task.SubmitTime, task.FinishTime, time.Time{})
 }

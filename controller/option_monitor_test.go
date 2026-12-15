@@ -65,6 +65,8 @@ func TestMonitorOptionsHTTP(t *testing.T) {
 	for key, value := range map[string]string{"console_setting.faq": "[]", interval: "61", enabled: "1", groups: "null", sources: "null", "console_setting.status_min_samples": "0"} {
 		call(base.Version, map[string]string{key: value, "console_setting.traffic_enabled": "false"}, http.StatusBadRequest)
 	}
+	missingModel := map[string]string{groups: `[{"groupId":"one","monitorMode":"official","sourceId":"codex-api"}]`, interval: "30"}
+	call(base.Version, missingModel, http.StatusBadRequest)
 	call("", map[string]string{enabled: "false"}, http.StatusConflict)
 	assert.Equal(t, base, call("", nil, http.StatusOK))
 	assert.Equal(t, old, console_setting.GetConsoleSetting())
@@ -78,6 +80,7 @@ func TestMonitorOptionsHTTP(t *testing.T) {
 	assert.Equal(t, 17, runtime.ModelProbeIntervalMinutes)
 	assert.Equal(t, "[]", runtime.OfficialStatusSources)
 	assert.Equal(t, next.Values[groups], runtime.UptimeKumaGroups)
+	call(base.Version, missingModel, http.StatusConflict)
 	call(base.Version, map[string]string{interval: "30", enabled: "true"}, http.StatusConflict)
 	assert.Equal(t, next, call("", nil, http.StatusOK))
 	assert.Equal(t, runtime, console_setting.GetConsoleSetting())

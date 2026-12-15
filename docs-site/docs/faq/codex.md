@@ -58,7 +58,7 @@ If Codex returns `404` or `403` citing an unsupported or unauthorized model:
 During multi-file edits or heavy reasoning turns, long-lived SSE streams can occasionally drop:
 
 - **Check proxy/VPN stability**: Ensure your terminal proxy does not prematurely close idle HTTP/2 or SSE connections.
-- **Check route status**: Inspect [Channel Availability](/guides/channel-status) to confirm the target model group shows green 24-hour heartbeats.
+- **Check route status**: Inspect [Channel Availability](/guides/channel-status) to check provider status and channel success rates.
 - **Keep sessions focused**: Very large diffs or bloated contexts increase per-turn generation time; start a fresh Codex session when switching to an unrelated task.
 
 ## 6. Sandbox & Approval Modes

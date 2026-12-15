@@ -80,6 +80,7 @@ export function SourceList(props: SourceListProps) {
   return (
     <ContentSection
       title={t('Official status sources')}
+      aria-label={t('Official status sources')}
       actions={
         <Button
           size='sm'

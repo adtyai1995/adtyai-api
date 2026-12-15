@@ -18,31 +18,22 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type {
   ModelProbeHealth,
-  ModelProbeLatencyKind,
+  ModelProbeGroupResult,
   ModelProbeTrafficScope,
   ModelProbePlatform,
-  ModelProbeType,
 } from '@/features/model-status/api'
 import dayjs, { formatShanghai } from '@/lib/dayjs'
 
-import {
-  type ChannelReading,
-  hasGroupSnapshot,
-  hasReading,
-  nonNegative,
-  resolveMonitoring,
-} from './channel-monitoring'
+import { currentMonitorHour, resolveMonitoring } from './channel-monitoring'
 
 export type ChannelPlatformFilter = ModelProbePlatform | null
 
-export type ChannelSortKey = 'ratio' | 'uptime' | 'avgPingMs' | 'status'
+export type ChannelSortKey = 'ratio' | 'status'
 
 export type ChannelSortDirection = 'asc' | 'desc'
 
 export type AggregateHealthState =
   | 'operational'
-  | 'officialFallback'
-  | 'conflict'
   | 'error'
   | 'partial'
   | 'disrupted'
@@ -86,8 +77,6 @@ export const DEFAULT_SORT_DIRECTIONS: Record<
   ChannelSortDirection
 > = {
   ratio: 'asc',
-  uptime: 'desc',
-  avgPingMs: 'asc',
   status: 'asc',
 }
 
@@ -96,16 +85,10 @@ export type ChannelStatusCardItem = ReturnType<typeof resolveMonitoring> & {
   index: number
   groupId?: string
   displayName: string
-  description?: string
   platform: ModelProbePlatform
-  probeType: ModelProbeType
   probeModel: string
   groupRatio: number | null
-  status: 'up' | 'down' | 'unknown'
   trafficScope?: ModelProbeTrafficScope
-  officialName?: string
-  officialPeriod?: string
-  latencyKind?: ModelProbeLatencyKind
 }
 
 export function isKnownPlatform(value: unknown): value is ModelProbePlatform {
@@ -169,14 +152,15 @@ export function inferChannelPlatform(
 }
 
 export function resolveChannelCard(
-  group: ChannelReading,
+  group: ModelProbeGroupResult,
   index: number,
-  resolveGroupName: (id: string) => string
+  resolveGroupName: (id: string) => string,
+  hour = currentMonitorHour()
 ): ChannelStatusCardItem {
   // Older responses only identified the primary model by its position.
   // A current response without a probe model can still list secondary models.
   const legacyModelName =
-    !hasGroupSnapshot(group) && !group.statusLabel
+    !group.monitorMode && !group.statusLabel && !group.health
       ? (group.models?.[0]?.model ?? group.monitors?.[0]?.name)
       : undefined
   const probeModel = group.probeModel?.trim() || legacyModelName?.trim() || ''
@@ -197,69 +181,41 @@ export function resolveChannelCard(
   const platform = supplied
     ? (PLATFORM_META_BY_ID.get(supplied.toLowerCase())?.id ?? supplied)
     : inferChannelPlatform(probeModel, displayName, groupId)
-  const monitoring = resolveMonitoring(group, probeModel)
-  let status: ChannelStatusCardItem['status'] = 'unknown'
-  if (monitoring.health === 'operational') status = 'up'
-  else if (hasReading(monitoring.health)) status = 'down'
-
+  const key = groupId || group.categoryName?.trim() || `group-${index}`
   return {
-    key: groupId || group.categoryName || `group-${index}`,
+    key,
     index,
     groupId,
     displayName,
-    description: group.description?.trim() || undefined,
     platform,
-    probeType: group.probeType ?? 'text',
     probeModel,
-    groupRatio: nonNegative(group.groupRatio),
-    status,
-    ...monitoring,
+    groupRatio:
+      group.groupRatio != null &&
+      Number.isFinite(group.groupRatio) &&
+      group.groupRatio >= 0
+        ? group.groupRatio
+        : null,
+    ...resolveMonitoring(group, key, hour),
     trafficScope: group.trafficScope,
-    officialName: group.officialName?.trim(),
-    officialPeriod: group.officialPeriod?.trim(),
-    latencyKind: group.latencyKind,
   }
 }
 
 export function computeAggregateHealth(
   items: ChannelStatusCardItem[]
 ): AggregateHealthState {
-  if (items.length === 0) return 'unknown'
-  const conflict = items.some(
-    (item) =>
-      item.monitorMode === 'hybrid' &&
-      item.health === 'operational' &&
-      [item.officialStatus, item.trafficStatus].some(
-        (status) => hasReading(status) && status !== 'operational'
-      )
-  )
-  if (items.every((item) => item.health === 'operational')) {
-    if (conflict) return 'conflict'
-    return items.some((item) => item.officialFallback)
-      ? 'officialFallback'
-      : 'operational'
-  }
-  if (items.every((item) => item.health === 'major_outage')) return 'disrupted'
-  if (items.every((item) => item.health === 'maintenance')) return 'maintenance'
-  const known = new Set(items.map((item) => item.health).filter(hasReading))
+  if (!items.length) return 'unknown'
+  const states = new Set(items.map((item) => item.officialStatus))
+  if (states.size === 1 && states.has('operational')) return 'operational'
+  if (states.size === 1 && states.has('major_outage')) return 'disrupted'
   if (
-    known.size > 1 ||
-    known.has('major_outage') ||
-    known.has('partial_outage') ||
-    known.has('degraded')
+    states.has('major_outage') ||
+    states.has('partial_outage') ||
+    states.has('degraded')
   ) {
     return 'partial'
   }
-  if (conflict) return 'conflict'
-  return known.has('maintenance') ? 'maintenance' : 'unknown'
-}
-
-export function formatLatency(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
-  if (ms >= 1000) {
-    return `${(ms / 1000).toFixed(2)}s`
-  }
-  return `${Math.round(ms)}ms`
+  if (states.has('maintenance')) return 'maintenance'
+  return 'unknown'
 }
 
 export function formatSuccessRate(uptime: number | null | undefined): string {
@@ -285,17 +241,6 @@ export function formatCheckedTimestamp(
   const parsed = dayjs(trimmed)
   if (!parsed.isValid()) return trimmed
   return formatShanghai(trimmed, 'YYYY-MM-DD HH:mm:ss')
-}
-
-export function getSuccessRateToneClass(
-  uptime: number | null | undefined
-): string {
-  if (uptime == null || !Number.isFinite(uptime)) {
-    return 'text-muted-foreground'
-  }
-  if (uptime >= 0.95) return 'text-success'
-  if (uptime >= 0.8) return 'text-warning'
-  return 'text-destructive'
 }
 
 const HEALTH_RANK: Record<ModelProbeHealth, number | null> = {
@@ -330,16 +275,10 @@ export function sortChannelCards(
       case 'ratio':
         diff = compareNullableNumbers(a.groupRatio, b.groupRatio, direction)
         break
-      case 'uptime':
-        diff = compareNullableNumbers(a.uptime, b.uptime, direction)
-        break
-      case 'avgPingMs':
-        diff = compareNullableNumbers(a.avgPingMs, b.avgPingMs, direction)
-        break
       case 'status':
         diff = compareNullableNumbers(
-          HEALTH_RANK[a.health],
-          HEALTH_RANK[b.health],
+          HEALTH_RANK[a.officialStatus],
+          HEALTH_RANK[b.officialStatus],
           direction
         )
         break

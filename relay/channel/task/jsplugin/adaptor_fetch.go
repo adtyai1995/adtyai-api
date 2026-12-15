@@ -415,7 +415,11 @@ func (a *TaskAdaptor) ParseBatchResult(pollCtx context.Context, tasks []*model.T
 				info.PluginState = pluginState
 			}
 		}
-		if hasCompletionUsage && model.TaskStatus(info.Status) == model.TaskStatusSuccess {
+		if info.Status == model.TaskStatusSuccess && !a.delivered(tasks[expected[item.TaskID]], item.Data, &info) {
+			info.Status, info.Reason = model.TaskStatusFailure, "task succeeded without the requested media"
+			info.Url = ""
+		}
+		if hasCompletionUsage && info.Status == model.TaskStatusSuccess {
 			usageBody := item.Data
 			if usageBody == nil {
 				usageBody = jsonValue(item)
@@ -475,6 +479,7 @@ func (a *TaskAdaptor) ParseTaskResult(pollCtx context.Context, task *model.Task,
 		Reason:           parsed.Reason,
 		Url:              parsed.URL,
 		RemoteUrl:        parsed.RemoteURL,
+		FinishTime:       parsed.FinishTime,
 		CompletionTokens: positiveInt(parsed.CompletionTokens),
 		TotalTokens:      positiveInt(parsed.TotalTokens),
 	}
@@ -485,7 +490,7 @@ func (a *TaskAdaptor) ParseTaskResult(pollCtx context.Context, task *model.Task,
 			result.PluginState = pluginState
 		}
 	}
-	if result.Status == model.TaskStatusSuccess && !a.delivered(task, data, result) {
+	if result.Status == model.TaskStatusSuccess && !a.delivered(task, input, result) {
 		return relaycommon.FailTaskInfo("task succeeded without the requested media"), nil
 	}
 	if result.Status == model.TaskStatusSuccess && a.hasHook(pollCtx, "extractUsageOnComplete") {

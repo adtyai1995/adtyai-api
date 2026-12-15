@@ -288,6 +288,21 @@ func TestRetiredSiteTermsAndSelfUseTokenReturn410(t *testing.T) {
 	}
 }
 
+func TestUptimeOnlyQuotesSelectableGroups(t *testing.T) {
+	db := setupGuardsTestDB(t)
+	old := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(old)) })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"free":0,"default":1}`))
+	require.NoError(t, db.Create(&model.AdtyGroup{ID: "unpriced", Names: model.AdtyLangText{"en": "Unpriced"}, Descs: model.AdtyLangText{}}).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/uptime/status", nil)
+	items := prepareUptimeResultsForRequest(c, []UptimeGroupResult{{GroupID: "unpriced"}, {GroupID: "free"}}, 0)
+	require.Len(t, items, 2)
+	assert.Nil(t, items[0].GroupRatio)
+	require.NotNil(t, items[1].GroupRatio)
+	assert.Zero(t, *items[1].GroupRatio)
+}
+
 func TestPricingAndUptimeIgnoreLegacyGroupGroupRatioAndAutoGroup(t *testing.T) {
 	db := setupGuardsTestDB(t)
 

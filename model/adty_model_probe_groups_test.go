@@ -21,7 +21,7 @@ func TestProbeGroupModelAssignment(t *testing.T) {
 	for _, id := range []string{"one", "two"} {
 		require.NoError(t, db.Create(&AdtyGroup{ID: id, Names: AdtyLangText{"en": id}, Descs: AdtyLangText{}}).Error)
 	}
-	require.NoError(t, db.Create(&Channel{Group: "one,two", Models: "shared", Status: common.ChannelStatusManuallyDisabled}).Error)
+	require.NoError(t, db.Create(&Channel{Group: "one,two", Models: "shared", Type: constant.ChannelTypeAzure, Status: common.ChannelStatusManuallyDisabled}).Error)
 	require.NoError(t, db.Create(&Channel{Group: "two", Models: "other", Status: common.ChannelStatusEnabled}).Error)
 	const key = "console_setting.uptime_kuma_groups"
 	good := `[{"groupId":"one","probeModel":"shared"}]`
@@ -32,9 +32,86 @@ func TestProbeGroupModelAssignment(t *testing.T) {
 	} {
 		require.Error(t, saveProbeSettings(t, db, map[string]string{key: invalid}))
 	}
+	const unsupportedPaid = `[{"groupId":"one","monitorMode":"active","models":["shared"]}]`
+	require.EqualError(t, saveProbeSettings(t, db, map[string]string{key: unsupportedPaid}), "Model shared is not supported by group one")
 	var stored Option
 	require.NoError(t, db.First(&stored, "key = ?", key).Error)
 	require.Equal(t, good, stored.Value)
+}
+
+func TestActiveProbeModelAssignments(t *testing.T) {
+	db := setupDataLayerTestDB(t, &Channel{}, &Option{}, &AdtyGroup{}, &AuditIntent{})
+	for _, id := range []string{"one", "two"} {
+		require.NoError(t, db.Create(&AdtyGroup{ID: id, Names: AdtyLangText{}, Descs: AdtyLangText{}}).Error)
+	}
+	require.NoError(t, db.Create(&Channel{Group: "one,two", Models: "azure,shared", Type: constant.ChannelTypeAzure}).Error)
+	require.NoError(t, db.Create(&Channel{Group: "one", Models: " shared ,gemini", Type: constant.ChannelTypeGemini, Status: common.ChannelStatusManuallyDisabled}).Error)
+	catalog, err := LoadAdtyProbeModelCatalog(db, true)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"azure", "gemini", "shared"}, catalog.Assigned["one"])
+	assert.Equal(t, []string{"gemini", "shared"}, catalog.Active["one"])
+	assert.Equal(t, []string{}, catalog.Active["two"])
+
+	// Only the representative model needs a supported protocol. Legacy secondary
+	// models must still be assigned, even when the representative is explicit.
+	const valid = `[{"groupId":"one","monitorMode":"active","models":["azure","shared"],"probeModel":"shared"}]`
+	require.NoError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: valid}))
+	for _, tc := range []struct{ raw, message string }{
+		{`[{"groupId":"one","monitorMode":"active","models":["azure","shared"]}]`, "Model azure is not supported by group one"},
+		{`[{"groupId":"one","monitorMode":"active","models":["missing"],"probeModel":"shared"}]`, "Model missing is not supported by group one"},
+		{`[{"groupId":"two","monitorMode":"active","probeModel":"shared"}]`, "Model shared is not supported by group two"},
+	} {
+		require.EqualError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: tc.raw}), tc.message)
+	}
+}
+
+func TestMonitorRequiresModelOnEnable(t *testing.T) {
+	const missing = "Select a model for this monitoring mode."
+	for _, tc := range []struct{ mode, fields string }{
+		{"official", `"monitorMode":"official","sourceId":"codex-api"`},
+		{"traffic", `"monitorMode":"traffic","trafficScope":"group"`},
+		{"hybrid", `"monitorMode":"hybrid","trafficScope":"group","sourceId":"codex-api"`},
+		{"active", `"monitorMode":"active"`},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			db := setupDataLayerTestDB(t, &Channel{}, &Option{}, &AdtyGroup{}, &AuditIntent{})
+			require.NoError(t, db.Create(&AdtyGroup{ID: "one", Names: AdtyLangText{}, Descs: AdtyLangText{}}).Error)
+			require.NoError(t, db.Create(&Channel{Group: "one", Models: "m", Type: constant.ChannelTypeOpenAI}).Error)
+			save := func(fields string) error {
+				return saveProbeSettings(t, db, map[string]string{monitorGroupsKey: `[{"groupId":"one",` + tc.fields + fields + `}]`})
+			}
+			require.EqualError(t, save(""), missing)
+			require.NoError(t, save(`,"enabled":false`))
+			require.EqualError(t, save(`,"enabled":true,"probeModel":"  "`), missing)
+			require.EqualError(t, save(`,"probeModel":"other"`), "Model other is not supported by group one")
+			require.NoError(t, save(`,"models":[" "," m "]`))
+			require.EqualError(t, save(`,"models":[]`), missing)
+		})
+	}
+}
+
+func TestMonitorKeepsLegacyModelLessGroups(t *testing.T) {
+	db := setupDataLayerTestDB(t, &Channel{}, &Option{}, &AdtyGroup{}, &AuditIntent{})
+	for _, id := range []string{"one", "two", "three", "four"} {
+		require.NoError(t, db.Create(&AdtyGroup{ID: id, Names: AdtyLangText{}, Descs: AdtyLangText{}}).Error)
+	}
+	require.NoError(t, db.Create(&Channel{Group: "one,two,three", Models: "m"}).Error)
+	const hybrid = `{"groupId":"four","monitorMode":"hybrid","sourceId":"codex-api","trafficScope":"group"}`
+	const legacy = `[{"groupId":"one","monitorMode":"official","sourceId":"codex-api"},{"categoryName":"two"},` + hybrid + `]`
+	// Seed the stored JSON from before model selection became mandatory.
+	require.NoError(t, db.Session(&gorm.Session{SkipHooks: true}).Create(&Option{Key: monitorGroupsKey, Value: legacy}).Error)
+	require.NoError(t, saveProbeSettings(t, db, map[string]string{"console_setting.model_probe_interval_minutes": "20"}))
+	const edited = `[{"groupId":"two","monitorMode":"traffic","trafficScope":"group"},{"groupId":"one","monitorMode":"official","sourceId":"codex-api","description":"Updated"},` + hybrid + `]`
+	require.NoError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: edited}))
+	for _, invalid := range []string{
+		strings.Replace(edited, `"two"`, `"three"`, 1),
+		strings.Replace(edited, `"trafficScope":"group"`, `"trafficScope":"model"`, 1),
+	} {
+		require.EqualError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: invalid}), "Select a model for this monitoring mode.")
+	}
+	stopped := strings.ReplaceAll(edited, `"groupId"`, `"enabled":false,"groupId"`)
+	require.NoError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: stopped}))
+	require.EqualError(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: edited}), "Select a model for this monitoring mode.")
 }
 
 func TestMonitorSourceAndGroupReferences(t *testing.T) {
@@ -58,10 +135,10 @@ func TestMonitorAssignmentsWhenGroupDisabledOrUnassigned(t *testing.T) {
 	require.NoError(t, db.Create(&AdtyGroup{ID: "empty", Names: AdtyLangText{}, Descs: AdtyLangText{}}).Error)
 	require.NoError(t, validateAdtyProbeModelAssignments(db, `[{"groupId":"removed","enabled":false,"probeModel":"stale","models":["old"]}]`))
 	for _, raw := range []string{
-		`[{"groupId":"empty","monitorMode":"traffic","trafficScope":"group"}]`,
-		`[{"groupId":"absent","monitorMode":"official","sourceId":"codex-api"}]`,
+		`[{"groupId":"empty","monitorMode":"traffic","trafficScope":"group","probeModel":"m"}]`,
+		`[{"groupId":"absent","monitorMode":"official","sourceId":"codex-api","probeModel":"m"}]`,
 	} {
-		require.Error(t, validateAdtyProbeModelAssignments(db, raw))
+		require.ErrorContains(t, validateAdtyProbeModelAssignments(db, raw), "has no assigned models")
 	}
 }
 
@@ -85,7 +162,7 @@ func TestMonitorSourceBindingPolicy(t *testing.T) {
 		require.NoError(t, db.Create(&AdtyGroup{ID: id, Names: AdtyLangText{}, Descs: AdtyLangText{}}).Error)
 	}
 	require.NoError(t, db.Create(&Channel{Group: "one,two", Models: "m"}).Error)
-	const group = `[{"groupId":"one","monitorMode":"official","sourceId":"vertex-gemini"}]`
+	const group = `[{"groupId":"one","monitorMode":"official","sourceId":"vertex-gemini","probeModel":"m"}]`
 	const src = `[{"id":"vertex-gemini","name":"Gemini","platform":"gemini","format":"cloud","component":"Vertex","url":"https://status.cloud.google.com/incidents.json","region":"west","enabled":true}]`
 	disabled := strings.Replace(src, "true", "false", 1)
 	require.Error(t, saveProbeSettings(t, db, map[string]string{monitorGroupsKey: group}))

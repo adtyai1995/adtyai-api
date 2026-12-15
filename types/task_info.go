@@ -6,6 +6,8 @@ import (
 )
 
 type TaskInfo struct {
+	// The polling timestamp is stored on the task, not in the billing snapshot.
+	FinishTime int64 `json:"-"`
 	Code                  int             `json:"code"`
 	TaskID                string          `json:"task_id"`
 	Status                string          `json:"status"`

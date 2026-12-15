@@ -28,6 +28,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import type { ModelProbePlatform } from '@/features/model-status/api'
 import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
+import { usePreviewHour } from '@/features/model-status/hooks/use-preview-hour'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -66,18 +67,6 @@ const SORT_OPTIONS: readonly SortOptionConfig[] = [
     descLabelKey: 'High to low',
   },
   {
-    key: 'uptime',
-    labelKey: 'Success rate',
-    ascLabelKey: 'Low to high',
-    descLabelKey: 'High to low',
-  },
-  {
-    key: 'avgPingMs',
-    labelKey: 'Average latency',
-    ascLabelKey: 'Low to high',
-    descLabelKey: 'High to low',
-  },
-  {
     key: 'status',
     labelKey: 'Status',
     ascLabelKey: 'Healthy first',
@@ -108,13 +97,14 @@ export function ModelStatusPage() {
 
   const { groups, isLoading, isFetching, isError, error, refetch } =
     useModelProbeStatus({ refetchInterval: false })
+  const monitorHour = usePreviewHour()
 
   const cards = useMemo(
     () =>
       groups.map((group, idx) =>
-        resolveChannelCard(group, idx, groupDisplay.name)
+        resolveChannelCard(group, idx, groupDisplay.name, monitorHour)
       ),
-    [groupDisplay.name, groups]
+    [groupDisplay.name, groups, monitorHour]
   )
 
   const platformCounts = useMemo(() => {
@@ -167,12 +157,12 @@ export function ModelStatusPage() {
   )
 
   const handleCreateApiKey = useCallback(
-    (groupId?: string) => {
+    (groupId: string) => {
       void navigate({
         to: '/keys',
         search: {
           create: '1',
-          ...(groupId ? { group: groupId } : {}),
+          group: groupId,
         },
       })
     },
@@ -355,8 +345,9 @@ export function ModelStatusPage() {
               <ChannelStatusCard
                 key={item.key}
                 item={item}
-                canCreateApiKey={canCreateApiKey}
-                onCreateApiKey={handleCreateApiKey}
+                onCreateApiKey={
+                  canCreateApiKey ? handleCreateApiKey : undefined
+                }
               />
             ))}
           </div>
@@ -369,9 +360,7 @@ export function ModelStatusPage() {
     <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>{t('Channel Status')}</SectionPageLayout.Title>
       <SectionPageLayout.Description>
-        {t(
-          'Only shows service health overview; does not expose request counts, per-request logs, or internal channel info.'
-        )}
+        {t('Official status · channel success rate')}
       </SectionPageLayout.Description>
       <SectionPageLayout.Actions>
         <AutoRefreshControls

@@ -270,6 +270,27 @@ type TaskBillingContext struct {
 	PriceSnapshot *RequestPriceSnapshot `json:"price_snapshot,omitempty"`
 }
 
+// RequestedMediaKind identifies the required output, independently of any
+// input image, model alias or action returned by a later poll.
+func (t *Task) RequestedMediaKind() string {
+	if exec := t.PrivateData.Execution; exec != nil {
+		switch {
+		case strings.HasSuffix(exec.RequestPath, "/images/generations"), strings.HasSuffix(exec.RequestPath, "/images/edits"):
+			return "image"
+		case strings.HasSuffix(exec.RequestPath, "/videos"):
+			return "video"
+		}
+	}
+	action := strings.ToLower(constant.NormalizeTaskAction(t.Action))
+	switch {
+	case strings.HasSuffix(action, "_to_image"):
+		return "image"
+	case strings.HasSuffix(action, "_to_video"), strings.HasPrefix(action, "video_"), action == constant.TaskActionRemix:
+		return "video"
+	}
+	return ""
+}
+
 // ResultRetrievable reports whether retrieval surfaces (native query routes,
 // protocol retrieve endpoints, artifact projection) may serve this task.
 func (t *Task) ResultRetrievable() bool {

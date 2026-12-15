@@ -21,7 +21,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
-	"github.com/samber/lo"
 	"gorm.io/gorm"
 )
 
@@ -769,9 +768,12 @@ func pollBatchTaskBucket(
 			task.FailReason = responseItem.TaskInfo.Reason
 			logger.LogInfo(ctx, common.LogText("%s failed: %s", task.TaskID, model.PublicTaskFailureReason(task.FailReason, task.PrivateData.Key)))
 		}
-		task.SubmitTime = lo.If(responseItem.SubmitTime != 0, responseItem.SubmitTime).Else(task.SubmitTime)
-		task.StartTime = lo.If(responseItem.StartTime != 0, responseItem.StartTime).Else(task.StartTime)
-		task.FinishTime = lo.If(responseItem.FinishTime != 0, responseItem.FinishTime).Else(task.FinishTime)
+		if task.SubmitTime == 0 {
+			task.SubmitTime = responseItem.SubmitTime
+		}
+		if responseItem.StartTime != 0 {
+			task.StartTime = responseItem.StartTime
+		}
 		if responseItem.TaskInfo.Progress != "" {
 			task.Progress = responseItem.TaskInfo.Progress
 		}
@@ -793,6 +795,7 @@ func pollBatchTaskBucket(
 			}
 			continue
 		}
+		task.FinishTime = responseItem.FinishTime
 		delivery, err := commitPolledTerminal(task, &responseItem.TaskInfo)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -993,6 +996,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		taskResult.Status = string(t.Status)
 		taskResult.Url = t.GetResultURL()
 		taskResult.Progress = t.Progress
+		taskResult.FinishTime = t.FinishTime
 		taskResult.Reason = t.FailReason
 	} else if taskResult, err = adaptor.ParseTaskResult(pollCtx, task, resp, responseBody); err != nil {
 		if ctx.Err() != nil {
@@ -1092,6 +1096,7 @@ func applyPolledTaskResult(ctx context.Context, pollCtx context.Context, adaptor
 		}
 		return nil
 	}
+	task.FinishTime = taskResult.FinishTime
 	delivery, err := commitPolledTerminal(task, taskResult)
 	if err != nil || len(delivery) == 0 {
 		return err

@@ -18,14 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type {
-  ModelProbeHealth,
-  MonitorDataStatus,
-  TrafficDataStatus,
-  ModelProbeLatencyKind,
-  ModelProbeSource,
-  ModelProbeTrafficScope,
-} from '../api'
+import type { ModelProbeHealth } from '../api'
 
 export const HEALTH_TONE = {
   operational: 'success',
@@ -56,95 +49,17 @@ export function healthLabel(health: ModelProbeHealth, t: TFunction): string {
   }
 }
 
-export function sourceLabel(
-  source: ModelProbeSource,
-  t: TFunction,
-  scope?: ModelProbeTrafficScope
-): string {
-  switch (source) {
-    case 'official':
-      return t('Official')
-    case 'traffic':
-      if (scope === 'group') return t('Site traffic · group')
-      if (scope === 'model') return t('Site traffic · model')
-      return t('Site traffic')
-    case 'active':
-      return t('Active probe')
-    default:
-      return t('Unknown source')
-  }
-}
-
-export function latencyLabel(
-  kind: ModelProbeLatencyKind | undefined,
+export function officialStatusLabel(
+  health: ModelProbeHealth,
   t: TFunction
 ): string {
-  switch (kind) {
-    case 'ttft':
-      return t('Average TTFT')
-    case 'response':
-      return t('Average response time')
-    case 'image':
-      return t('Average image time')
-    case 'task':
-      return t('Average task time')
-    case 'mixed':
-      return t('Average duration (mixed)')
-    default:
-      return t('Average latency')
-  }
-}
-
-export function monitorDataNote(
-  source: 'official' | 'active',
-  status: MonitorDataStatus | undefined,
-  t: TFunction
-): string {
-  const official = source === 'official'
-  switch (status) {
-    case 'disabled':
-      return official
-        ? t('Official monitoring is off')
-        : t('Active probes are off')
-    case 'no_data':
-      return official ? t('No official reading yet') : t('No probe result yet')
-    case 'unavailable':
-      return official
-        ? t('Official status unavailable')
-        : t('Probe results unavailable')
-    default:
-      return ''
-  }
-}
-
-export function trafficDataNote(
-  status: TrafficDataStatus,
-  t: TFunction
-): string {
-  switch (status) {
-    case 'disabled':
-      return t('Site traffic monitoring is off')
-    case 'unavailable':
-      return t('Traffic statistics unavailable')
-    case 'insufficient_samples':
-      return t('Insufficient 24h samples')
-    case 'no_data':
-      return t('No site requests in the last 24h')
-    case 'available':
-      return ''
-  }
-}
-
-export function hourlyOutcome(health: ModelProbeHealth, t: TFunction): string {
   switch (health) {
     case 'operational':
-      return t('No failures this hour')
-    case 'degraded':
-      return t('Some failures, up to 20% this hour')
-    case 'partial_outage':
-      return t('Over 20% failed this hour, with some successes')
+      return t('Running normally')
     case 'major_outage':
-      return t('All failed this hour')
+      return t('Service outage')
+    case 'maintenance':
+      return t('Under maintenance')
     default:
       return healthLabel(health, t)
   }

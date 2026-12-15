@@ -81,6 +81,7 @@ type taskResult struct {
 	Reason           string  `json:"reason"`
 	URL              string  `json:"url"`
 	RemoteURL        string  `json:"remoteUrl"`
+	FinishTime       int64   `json:"finishTime"`
 	CompletionTokens float64 `json:"completionTokens"`
 	TotalTokens      float64 `json:"totalTokens"`
 	State            any     `json:"state"`

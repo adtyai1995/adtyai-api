@@ -55,19 +55,23 @@ function pendingSave() {
   return { promise, resolve, reject }
 }
 
-function DrawerHarness() {
+function DrawerHarness(props: { initialGroup?: string }) {
   const [open, setOpen] = useState(true)
   return (
     <>
       <Button type='button' onClick={() => setOpen(true)}>
         Open API key drawer
       </Button>
-      <ApiKeysMutateDrawer open={open} onOpenChange={setOpen} />
+      <ApiKeysMutateDrawer
+        open={open}
+        onOpenChange={setOpen}
+        initialGroup={props.initialGroup}
+      />
     </>
   )
 }
 
-describe('API key drawer save cancellation', () => {
+describe('API key drawer', () => {
   const i18n = createInstance()
   let queryClient: QueryClient
 
@@ -123,17 +127,40 @@ describe('API key drawer save cancellation', () => {
     vi.unstubAllGlobals()
   })
 
-  function renderDrawer() {
+  function renderDrawer(initialGroup?: string) {
     return render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
           <ApiKeysProvider>
-            <DrawerHarness />
+            <DrawerHarness initialGroup={initialGroup} />
           </ApiKeysProvider>
         </QueryClientProvider>
       </I18nextProvider>
     )
   }
+
+  it('requires an explicit choice when the linked group is no longer available', async () => {
+    const user = userEvent.setup()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue(response({ success: true }))
+    renderDrawer('retired')
+    expect(
+      await screen.findByText('Group retired is unavailable or unauthorized')
+    ).toBeVisible()
+    const save = screen.getByRole('button', { name: 'Save changes' })
+    expect(save).toBeDisabled()
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'My key')
+    const group = screen.getByRole('combobox', { name: /Group/ })
+    expect(group).toHaveTextContent('Select a group')
+    expect(group).toHaveAttribute('aria-invalid', 'true')
+    await user.click(group)
+    await user.click(await screen.findByRole('option', { name: /Default/ }))
+    expect(screen.queryByText(/retired is unavailable/)).toBeNull()
+    await user.click(save)
+    await waitFor(() => expect(post).toHaveBeenCalledOnce())
+    expect(post.mock.calls[0][1]).toMatchObject({ group: 'default' })
+  })
 
   it('restores editing and saving after closing an aborted save and reopening the mounted drawer', async () => {
     const user = userEvent.setup()

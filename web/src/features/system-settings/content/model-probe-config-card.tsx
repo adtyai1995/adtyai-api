@@ -25,16 +25,23 @@ import {
 } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
-import { SettingsSwitchField } from '@/components/settings/settings-form-layout'
+import {
+  SettingsFormGrid,
+  SettingsSwitchField,
+} from '@/components/settings/settings-form-layout'
 import { SettingsSection } from '@/components/settings/settings-section'
+import { Accordion } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
+import { SettingsAccordion } from '../components/settings-accordion'
 import { monitorSchema, type MonitorValues } from './model-probe-options'
 
 interface ConfigProps {
   form: UseFormReturn<MonitorValues>
+  advancedOpen: boolean
+  onAdvancedChange: (open: boolean) => void
   busy: boolean
   onProbeNow: () => void
   canProbe: boolean
@@ -100,11 +107,11 @@ export function ModelProbeConfigCard(props: ConfigProps) {
     )
   }
   return (
-    <>
-      <SettingsSection
-        title={t('Monitoring methods')}
-        bodyClassName='divide-y py-1 sm:py-1'
-      >
+    <SettingsSection
+      title={t('Channel Status Monitor')}
+      bodyClassName='divide-y py-1 sm:py-1'
+    >
+      <SettingsFormGrid className='gap-y-0'>
         {toggle(
           'uptime_kuma_enabled',
           t('Enable Channel Status Monitor'),
@@ -115,91 +122,101 @@ export function ModelProbeConfigCard(props: ConfigProps) {
           t('Official status'),
           t('Read provider status feeds without calling models.')
         )}
-        {toggle(
-          'traffic_enabled',
-          t('Real traffic'),
-          t(
-            'Use the results of actual requests without sending extra requests.'
-          )
+      </SettingsFormGrid>
+      <SettingsFormGrid className='py-4 sm:grid-cols-2'>
+        {numberField(
+          'official_status_interval_minutes',
+          t('Official refresh interval (minutes)')
         )}
-        {toggle(
-          'active_probe_enabled',
-          t('Paid active probes'),
-          t(
-            'Active groups send real model requests on a schedule. Image generation can incur additional costs.'
-          )
+        {numberField(
+          'status_stale_minutes',
+          t('Mark data stale after (minutes)')
         )}
-      </SettingsSection>
-      <SettingsSection title={t('Status rules')} bodyClassName='space-y-4'>
-        <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-3'>
-          {numberField(
-            'official_status_interval_minutes',
-            t('Official refresh interval (minutes)')
-          )}
-          {numberField(
-            'status_stale_minutes',
-            t('Mark data stale after (minutes)')
-          )}
-          {numberField('status_min_samples', t('Minimum traffic samples'))}
-          {numberField(
-            'status_failure_threshold',
-            t('Consecutive failures for degraded status')
-          )}
-          {numberField(
-            'status_recovery_threshold',
-            t('Consecutive successes for recovery')
-          )}
-        </div>
-        <p className='text-dim text-sm'>
-          {t(
-            'Below the sample minimum, success rates and latency are hidden. Consecutive failures can still trigger alerts.'
-          )}{' '}
-          {monitorSchema.shape.status_failure_threshold.safeParse(failure)
-            .success &&
-            t(
-              'Down after {{count}} consecutive failures, two more than degraded.',
-              { count: failure + 2 }
-            )}
-        </p>
-      </SettingsSection>
-      <SettingsSection
-        title={t('Active probe schedule')}
-        bodyClassName='space-y-4'
+      </SettingsFormGrid>
+      <Accordion
+        value={props.advancedOpen ? ['advanced'] : []}
+        onValueChange={(value) => props.onAdvancedChange(value.length > 0)}
       >
-        <div className='grid gap-4 sm:grid-cols-3'>
-          {numberField(
-            'model_probe_interval_minutes',
-            t('Probe Interval (minutes)')
-          )}
-          {numberField(
-            'image_probe_interval_minutes',
-            t('Image Probe Interval (minutes)')
-          )}
-          {numberField(
-            'model_probe_timeout_seconds',
-            t('Probe Timeout (seconds)')
-          )}
-        </div>
-        <div className='flex flex-wrap items-center gap-3'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            onClick={props.onProbeNow}
-            disabled={props.busy || !props.canProbe || props.hasChanges}
-          >
-            <Activity aria-hidden='true' />
-            {props.probing ? t('Probing...') : t('Probe all active groups')}
-          </Button>
-          <span className='text-dim text-xs'>
-            {props.hasChanges
-              ? t('Please save settings before probing')
-              : t(
-                  'Manual probes use enabled active groups and may incur charges.'
+        <SettingsAccordion
+          title={t('Advanced settings')}
+          value='advanced'
+          keepMounted
+        >
+          <div className='space-y-4 pb-2'>
+            {toggle(
+              'traffic_enabled',
+              t('Real traffic'),
+              t(
+                'Use the results of actual requests without sending extra requests.'
+              )
+            )}
+            <div className='grid gap-4 sm:grid-cols-3'>
+              {numberField('status_min_samples', t('Minimum traffic samples'))}
+              {numberField(
+                'status_failure_threshold',
+                t('Consecutive failures for degraded status')
+              )}
+              {numberField(
+                'status_recovery_threshold',
+                t('Consecutive successes for recovery')
+              )}
+            </div>
+            <p className='text-dim text-sm'>
+              {t(
+                'Below the sample minimum, success rates and latency are hidden. Consecutive failures can still trigger alerts.'
+              )}{' '}
+              {monitorSchema.shape.status_failure_threshold.safeParse(failure)
+                .success &&
+                t(
+                  'Down after {{count}} consecutive failures, two more than degraded.',
+                  { count: failure + 2 }
                 )}
-          </span>
-        </div>
-      </SettingsSection>
-    </>
+            </p>
+            <div className='border-t'>
+              {toggle(
+                'active_probe_enabled',
+                t('Paid active probes'),
+                t(
+                  'Active groups send real model requests on a schedule. Image generation can incur additional costs.'
+                )
+              )}
+            </div>
+            <div className='grid gap-4 sm:grid-cols-3'>
+              {numberField(
+                'model_probe_interval_minutes',
+                t('Probe Interval (minutes)')
+              )}
+              {numberField(
+                'image_probe_interval_minutes',
+                t('Image Probe Interval (minutes)')
+              )}
+              {numberField(
+                'model_probe_timeout_seconds',
+                t('Probe Timeout (seconds)')
+              )}
+            </div>
+            <div className='flex flex-wrap items-center gap-3'>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={props.onProbeNow}
+                disabled={props.busy || !props.canProbe || props.hasChanges}
+              >
+                <Activity aria-hidden='true' />
+                {props.probing ? t('Probing...') : t('Probe all active groups')}
+              </Button>
+              <span className='text-dim text-xs'>
+                {props.hasChanges
+                  ? t('Please save settings before probing')
+                  : t(
+                      'Manual probes use enabled active groups and may incur charges.'
+                    )}
+              </span>
+            </div>
+          </div>
+        </SettingsAccordion>
+      </Accordion>
+    </SettingsSection>
   )
 }

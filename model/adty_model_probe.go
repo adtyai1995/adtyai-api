@@ -72,13 +72,24 @@ func AdtyProbeProtocol(channelType int) string {
 	return ""
 }
 
-// AdtyProbeModelsByGroup lists assigned model names even when every channel
-// serving a model is temporarily disabled. It reads no upstream credentials.
+// AdtyProbeModelsByGroup includes all assigned models for status and traffic,
+// even when every channel serving a model is temporarily disabled.
 func AdtyProbeModelsByGroup(db *gorm.DB) (map[string][]string, error) {
-	return adtyProbeModelsByGroup(db, false)
+	catalog, err := LoadAdtyProbeModelCatalog(db, false)
+	if err != nil {
+		return nil, err
+	}
+	return catalog.Assigned, nil
 }
 
-func adtyProbeModelsByGroup(db *gorm.DB, paidOnly bool) (map[string][]string, error) {
+type AdtyProbeModelCatalog struct {
+	Assigned map[string][]string `json:"assigned"`
+	Active   map[string][]string `json:"active"`
+}
+
+// LoadAdtyProbeModelCatalog derives both lists from the same assignments. Only
+// the active representative needs a supported protocol, not legacy secondaries.
+func LoadAdtyProbeModelCatalog(db *gorm.DB, includeActive bool) (*AdtyProbeModelCatalog, error) {
 	var channels []Channel
 	if err := db.Select("Group", "Models", "Type").Find(&channels).Error; err != nil {
 		return nil, err
@@ -87,31 +98,50 @@ func adtyProbeModelsByGroup(db *gorm.DB, paidOnly bool) (map[string][]string, er
 	if err != nil {
 		return nil, err
 	}
-	byGroup := make(map[string][]string)
+	catalog := &AdtyProbeModelCatalog{Assigned: make(map[string][]string, len(groups))}
+	if includeActive {
+		catalog.Active = make(map[string][]string, len(groups))
+	}
 	for id := range groups {
-		byGroup[id] = []string{}
+		catalog.Assigned[id] = []string{}
+		if includeActive {
+			catalog.Active[id] = []string{}
+		}
 	}
 	for _, ch := range channels {
-		if paidOnly && AdtyProbeProtocol(ch.Type) == "" {
-			continue
-		}
+		supported := includeActive && AdtyProbeProtocol(ch.Type) != ""
 		models := ch.GetModels()
 		for _, groupID := range ch.GetGroups() {
-			if _, active := groups[groupID]; !active {
+			if _, ok := groups[groupID]; !ok {
 				continue
 			}
 			for _, name := range models {
-				if name = strings.TrimSpace(name); name != "" {
-					byGroup[groupID] = append(byGroup[groupID], name)
+				name = strings.TrimSpace(name)
+				if name == "" {
+					continue
+				}
+				catalog.Assigned[groupID] = append(catalog.Assigned[groupID], name)
+				if supported {
+					catalog.Active[groupID] = append(catalog.Active[groupID], name)
 				}
 			}
 		}
 	}
-	for groupID, names := range byGroup {
-		slices.Sort(names)
-		byGroup[groupID] = slices.Compact(names)
+	for _, byGroup := range []map[string][]string{catalog.Assigned, catalog.Active} {
+		for groupID, names := range byGroup {
+			slices.Sort(names)
+			byGroup[groupID] = slices.Compact(names)
+		}
 	}
-	return byGroup, nil
+	return catalog, nil
+}
+
+func legacyMonitorWithoutModel(g console_setting.UptimeKumaGroup) bool {
+	if !g.IsEnabled() || g.EffectiveProbeModel() != "" {
+		return false
+	}
+	return g.MonitorMode == "official" ||
+		((g.MonitorMode == "traffic" || g.MonitorMode == "hybrid") && g.TrafficScope == "group")
 }
 
 func validateAdtyProbeModelAssignments(tx *gorm.DB, raw string) error {
@@ -119,38 +149,48 @@ func validateAdtyProbeModelAssignments(tx *gorm.DB, raw string) error {
 		return err
 	}
 	groups := console_setting.ParseUptimeKumaGroups(raw)
-	if !slices.ContainsFunc(groups, console_setting.UptimeKumaGroup.IsEnabled) {
-		return nil
+	// The save hook runs before the upsert. Use the stored groups in this
+	// transaction so disabling a group or selecting a model ends its exemption.
+	var legacy map[string]bool
+	if slices.ContainsFunc(groups, legacyMonitorWithoutModel) {
+		stored, _, err := ReadOptionInTx(tx, monitorGroupsKey)
+		if err != nil {
+			return err
+		}
+		legacy = make(map[string]bool)
+		for _, old := range console_setting.ParseUptimeKumaGroups(stored) {
+			legacy[monitorGroupID(old)] = legacyMonitorWithoutModel(old)
+		}
 	}
-	byGroup, err := AdtyProbeModelsByGroup(tx)
-	if err != nil {
-		return err
-	}
-	var paid map[string][]string
+	var catalog *AdtyProbeModelCatalog
+	var err error
 	for _, group := range groups {
 		if !group.IsEnabled() {
 			continue
 		}
 		groupID := monitorGroupID(group)
-		if len(byGroup[groupID]) == 0 {
-			return common.NewMessage("Group {{group}} has no assigned models", map[string]any{"group": groupID})
-		}
-		if group.EffectiveProbeModel() == "" && (group.MonitorMode == "active" || (group.MonitorMode != "official" && group.TrafficScope != "group")) {
+		modelName := group.EffectiveProbeModel()
+		if modelName == "" {
+			if legacy[groupID] && legacyMonitorWithoutModel(group) {
+				continue
+			}
 			return common.NewMessage("Select a model for this monitoring mode.")
 		}
-		if group.MonitorMode == "active" {
-			if paid == nil {
-				paid, err = adtyProbeModelsByGroup(tx, true)
-				if err != nil {
-					return err
-				}
-			}
-			if !slices.Contains(paid[groupID], group.EffectiveProbeModel()) {
-				return common.NewMessage("Model {{model}} is not supported by group {{group}}", map[string]any{"model": group.EffectiveProbeModel(), "group": groupID})
+		if catalog == nil {
+			catalog, err = LoadAdtyProbeModelCatalog(tx, true)
+			if err != nil {
+				return err
 			}
 		}
+		assigned := catalog.Assigned[groupID]
+		if len(assigned) == 0 {
+			return common.NewMessage("Group {{group}} has no assigned models", map[string]any{"group": groupID})
+		}
+		if group.MonitorMode == "active" && !slices.Contains(catalog.Active[groupID], modelName) {
+			return common.NewMessage("Model {{model}} is not supported by group {{group}}", map[string]any{"model": modelName, "group": groupID})
+		}
 		for _, name := range append(group.Models, group.ProbeModel) {
-			if name != "" && !slices.Contains(byGroup[groupID], name) {
+			if name != "" && !slices.Contains(assigned, name) {
 				return common.NewMessage("Model {{model}} is not supported by group {{group}}", map[string]any{"model": name, "group": groupID})
 			}
 		}

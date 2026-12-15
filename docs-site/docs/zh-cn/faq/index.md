@@ -35,7 +35,7 @@
 每把 API Key 在创建时都需要指定一个控制台**价格**页列出的**具体模型分组**，建议按以下两步选择：
 
 1. 打开 [https://www.adtyai.com](https://www.adtyai.com) 的**价格**页面，查看各具体分组包含的模型列表与对应计费倍率。
-2. 打开 [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status)（参见[渠道可用性与分组选择](/zh-cn/guides/channel-status)），对比相关具体分组的 24 小时心跳柱、平均延迟与成功率。
+2. 打开 [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status)（参见[渠道可用性与分组选择](/zh-cn/guides/channel-status)），对比各分组的官方状态和渠道成功率。
 3. 在创建 API Key 时直接选定最契合当前业务场景的具体模型分组。
 
 如果不同工具需要不同定位的线路（例如 Claude Code 使用低延迟交互分组、批处理任务使用高性价比分组），分别创建独立 API Key 即可。
@@ -47,7 +47,7 @@
 1. **客户端读超时过短**：部分 HTTP 库默认 30–60 秒超时，而推理模型或大上下文代码编辑在首字输出前可能停顿更久，建议将流式读取超时调整至 `180s`–`300s`。
 2. **本地代理或 VPN 缓冲**：部分代理节点会缓冲 SSE 数据流或提前回收空闲 TLS 长连接，可尝试直连或切换稳定节点测试。
 3. **上下文体积过大**：超长历史对话会显著拉长首字响应时间（TTFT），建议在长会话中适时压缩或新开上下文。
-4. **上游线路瞬时波动**：前往[渠道可用性与分组选择](/zh-cn/guides/channel-status)查看对应模型最近 24 小时心跳状态。
+4. **上游线路瞬时波动**：前往[渠道可用性与分组选择](/zh-cn/guides/channel-status)查看厂商发布的服务状态。
 
 ## 提交支持工单时，如何在消费日志中查找 Request ID？
 

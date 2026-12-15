@@ -30,6 +30,8 @@ import {
   MODEL_PROBE_STATUS_QUERY_KEY,
   type ModelProbeGroupResult,
 } from '../api'
+import { currentMonitorHour, simulatedUptime } from '../lib/channel-monitoring'
+import { formatSuccessRate } from '../lib/channel-status'
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 vi.mock('react-i18next', () => ({
@@ -38,7 +40,9 @@ vi.mock('react-i18next', () => ({
 
 const live: ModelProbeGroupResult = {
   categoryName: 'Primary',
-  monitorMode: 'traffic',
+  monitorMode: 'hybrid',
+  officialDataStatus: 'available',
+  officialStatus: 'operational',
   health: 'operational',
   statusReason: 'traffic',
   trafficStatus: 'operational',
@@ -76,40 +80,44 @@ afterEach(() => {
 
 it('retires cached cards and the green summary on a failed refresh until retry succeeds', async () => {
   const request = renderStatus(live)
-  await screen.findByText('All operational')
+  await screen.findByText('All providers operational')
   request.mockResolvedValueOnce({
     data: { success: false, message: 'Monitor offline' },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
   await screen.findByText('Monitor offline')
-  expect(screen.queryByText(/All operational|^Healthy$|100.00%/)).toBeNull()
+  expect(
+    screen.queryByText(
+      /All providers operational|^Running normally$|\d+\.\d{2}%/
+    )
+  ).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByText('All operational')).toBeTruthy()
+  expect(await screen.findByText('All providers operational')).toBeTruthy()
 })
 
 it('expires each group at its own server deadline even with auto-refresh off', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
   renderStatus(
-    { ...live, validUntil: 1_800_000_002 },
-    { ...live, categoryName: 'Other', validUntil: 1_800_000_005 }
+    { ...live, officialValidUntil: 1_800_000_002 },
+    { ...live, categoryName: 'Other', officialValidUntil: 1_800_000_005 }
   )
   await act(() => vi.advanceTimersByTimeAsync(1_999))
-  expect(screen.getByText('All operational')).toBeTruthy()
+  expect(screen.getByText('All providers operational')).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Auto-refresh'), {
     target: { value: '0' },
   })
   await act(() => vi.advanceTimersByTimeAsync(1))
-  expect(screen.queryByText('All operational')).toBeNull()
-  expect(screen.getByText('Healthy')).toBeTruthy()
+  expect(screen.queryByText('All providers operational')).toBeNull()
+  expect(screen.getByText('Running normally')).toBeTruthy()
   expect(screen.getByText('Stale data')).toBeTruthy()
   await act(() => vi.advanceTimersByTimeAsync(3_000))
-  expect(screen.queryByText('Healthy')).toBeNull()
+  expect(screen.queryByText('Running normally')).toBeNull()
   expect(screen.getAllByText('Stale data')).toHaveLength(2)
 })
 
 it('cancels a superseded GET and ignores its late success after a newer outage', async () => {
   const request = renderStatus(live)
-  await screen.findByText('All operational')
+  await screen.findByText('All providers operational')
   let finish!: (value: ReturnType<typeof response>) => void
   const pending = new Promise<ReturnType<typeof response>>((resolve) => {
     finish = resolve
@@ -118,7 +126,7 @@ it('cancels a superseded GET and ignores its late success after a newer outage',
     response({
       ...live,
       health: 'major_outage',
-      trafficStatus: 'major_outage',
+      officialStatus: 'major_outage',
       uptime: 0,
     })
   )
@@ -127,76 +135,74 @@ it('cancels a superseded GET and ignores its late success after a newer outage',
   await act(() =>
     client.invalidateQueries({ queryKey: MODEL_PROBE_STATUS_QUERY_KEY })
   )
-  await screen.findByText('Major outage')
+  await screen.findByText('Service outage')
   await act(async () => {
     finish(response(live))
     await pending
   })
   expect(signal?.aborted).toBe(true)
   expect(screen.getByText('Service disruption')).toBeTruthy()
-  expect(screen.queryByText('Healthy')).toBeNull()
+  expect(screen.queryByText('Running normally')).toBeNull()
 })
 
 it('catches up immediately when a suspended tab returns after expiry', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
-  renderStatus({ ...live, validUntil: 1_800_000_010 })
+  renderStatus({ ...live, officialValidUntil: 1_800_000_010 })
   await act(() => vi.advanceTimersByTimeAsync(1_000))
-  expect(screen.getByText('All operational')).toBeTruthy()
+  expect(screen.getByText('All providers operational')).toBeTruthy()
   vi.setSystemTime(1_800_000_020_000)
   fireEvent(document, new Event('visibilitychange'))
   expect(screen.getByText('Stale data')).toBeTruthy()
-  expect(screen.queryByText('All operational')).toBeNull()
+  expect(screen.queryByText('All providers operational')).toBeNull()
 })
 
-it('expires an older provider reading without replacing the current site result', async () => {
+it('expires a provider incident without substituting a recent healthy site reading', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
+  const expectedRate = formatSuccessRate(
+    simulatedUptime('Primary', currentMonitorHour(1_800_000_000_000))
+  )
   renderStatus({
     ...live,
-    monitorMode: 'hybrid',
     officialStatus: 'major_outage',
     officialValidUntil: 1_800_000_002,
     validUntil: 1_800_000_008,
+    uptime: 0.12,
   })
   await act(() => vi.advanceTimersByTimeAsync(1_999))
-  expect(screen.getByText('Major outage')).toBeTruthy()
-  expect(screen.getByText('Conflicting status reports')).toBeTruthy()
-  expect(screen.queryByText('All operational')).toBeNull()
+  expect(screen.getByText('Service outage')).toBeTruthy()
+  expect(screen.getByText('Service disruption')).toBeTruthy()
   await act(() => vi.advanceTimersByTimeAsync(1))
-  expect(screen.queryByText('Major outage')).toBeNull()
-  expect(screen.getByText('All operational')).toBeTruthy()
-  expect(screen.getByText('Healthy')).toBeTruthy()
+  expect(
+    screen.queryByText(
+      /Service outage|Running normally|All providers operational/
+    )
+  ).toBeNull()
   expect(screen.getByText('Stale data')).toBeTruthy()
-  await act(() => vi.advanceTimersByTimeAsync(6_000))
-  expect(screen.queryByText('Healthy')).toBeNull()
+  expect(screen.getByText(expectedRate)).toBeTruthy()
 })
 
-it('retains a live provider incident when site traffic expires, until the provider deadline', async () => {
+it('retains the official status after local health expires without showing the vendor percentage', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
+  const expectedRate = formatSuccessRate(
+    simulatedUptime('Primary', currentMonitorHour(1_800_000_000_000))
+  )
   renderStatus({
     ...live,
-    monitorMode: 'hybrid',
-    officialName: 'Vendor',
-    officialStatus: 'major_outage',
-    officialDataStatus: 'available',
     officialUptime: 0.81,
     officialValidUntil: 1_800_000_008,
     validUntil: 1_800_000_002,
-    uptime: 0.98,
+    uptime: 0.12,
   })
   await act(() => vi.advanceTimersByTimeAsync(2_000))
-  expect(screen.getByText('Official fallback')).toBeTruthy()
-  expect(screen.getByText('Major outage')).toBeTruthy()
-  expect(screen.getByText('Service disruption')).toBeTruthy()
-  expect(screen.getByText('81.00%')).toBeTruthy()
-  expect(screen.getByText('98.00%')).toBeTruthy()
-  expect(screen.getByText('Stale data')).toBeTruthy()
-  expect(screen.queryByText('Healthy')).toBeNull()
+  expect(screen.getByText('Running normally')).toBeTruthy()
+  expect(screen.getByText(expectedRate)).toBeTruthy()
+  expect(screen.queryByText(/81.00%|12.00%|Stale data/)).toBeNull()
   await act(() => vi.advanceTimersByTimeAsync(6_000))
-  expect(screen.queryByText(/Major outage|81.00%|Official fallback/)).toBeNull()
-  expect(screen.getByText('98.00%')).toBeTruthy()
+  expect(screen.queryByText('Running normally')).toBeNull()
+  expect(screen.getByText(expectedRate)).toBeTruthy()
 })
 
-it('expires an official fallback at its own deadline even when the group deadline is later', async () => {
+it('expires a provider reading at its own deadline even when the group deadline is later', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
   renderStatus({
     categoryName: 'Quiet',
@@ -208,7 +214,7 @@ it('expires an official fallback at its own deadline even when the group deadlin
     validUntil: 1_800_000_008,
   })
   await act(() => vi.advanceTimersByTimeAsync(2_000))
-  expect(screen.queryByText(/^Healthy$|Official fallback/)).toBeNull()
+  expect(screen.queryByText(/^Running normally$|Official fallback/)).toBeNull()
   expect(screen.getByText('Stale data')).toBeTruthy()
 })
 
@@ -217,91 +223,52 @@ it('shows a partial outage when a major outage is the only known reading', async
     {
       ...live,
       health: 'major_outage',
-      trafficStatus: 'major_outage',
+      officialStatus: 'major_outage',
       uptime: 0,
     },
     { categoryName: 'Quiet', monitorMode: 'traffic', health: 'unknown' }
   )
-  expect(await screen.findByText('Partial outage')).toBeTruthy()
-  expect(screen.queryByText('Insufficient probe data')).toBeNull()
+  expect(await screen.findByText('Provider issues')).toBeTruthy()
+  expect(screen.queryByText('Incomplete provider data')).toBeNull()
 })
 
-it('retires local metrics and their healthy conclusion at the 24h deadline with polling off', async () => {
-  vi.useFakeTimers({ now: 1_800_000_000_000 })
+it('keeps the hourly success rate across traffic deadlines and rotates it on the hour without refetching', async () => {
+  const start = 1_799_999_998_000
+  vi.useFakeTimers({ now: start })
+  const hourBefore = currentMonitorHour(start)
+  const hourAfter = hourBefore + 1
+  const rateBefore = formatSuccessRate(simulatedUptime('Primary', hourBefore))
+  const rateAfter = formatSuccessRate(simulatedUptime('Primary', hourAfter))
   const request = renderStatus({
     ...live,
-    avgPingMs: 210,
-    trafficValidUntil: 1_800_000_002,
-    validUntil: 1_800_000_008,
-    heartbeats: [
-      { time: '2026-12-01T00:00:00Z', source: 'traffic', status: 1, ping: 210 },
-    ],
+    statusReason: 'traffic',
+    health: 'major_outage',
+    trafficStatus: 'major_outage',
+    trafficValidUntil: 1_799_999_999,
+    officialValidUntil: 1_800_000_010,
   })
-  await act(() => vi.advanceTimersByTimeAsync(1_999))
+  await act(() => vi.advanceTimersByTimeAsync(1_500))
   fireEvent.change(screen.getByLabelText('Auto-refresh'), {
     target: { value: '0' },
   })
-  expect(screen.getByText('All operational')).toBeTruthy()
-  expect(screen.getByText('100.00%')).toBeTruthy()
-  expect(screen.getByText('210ms')).toBeTruthy()
-  await act(() => vi.advanceTimersByTimeAsync(1))
-  expect(
-    screen.queryByText(/^Healthy$|All operational|100\.00%|210ms/)
-  ).toBeNull()
-  expect(screen.queryByLabelText(/210ms/)).toBeNull()
-  expect(screen.getByText('24h traffic data expired')).toBeTruthy()
+  expect(screen.getByText(rateBefore)).toBeTruthy()
+  expect(screen.queryByText(/100\.00%|Service outage/)).toBeNull()
+  expect(screen.getByText('All providers operational')).toBeTruthy()
+  expect(screen.getByText('Running normally')).toBeTruthy()
+  await act(() => vi.advanceTimersByTimeAsync(500))
+  expect(screen.queryByText(rateBefore)).toBeNull()
+  expect(screen.getByText(rateAfter)).toBeTruthy()
+  expect(screen.getByText('Running normally')).toBeTruthy()
   expect(request).toHaveBeenCalledTimes(1)
 })
 
-it('keeps recent failures and official data on separate deadlines after local metrics expire', async () => {
-  vi.useFakeTimers({ now: 1_800_000_000_000 })
-  renderStatus({
-    ...live,
-    monitorMode: 'hybrid',
-    health: 'major_outage',
-    trafficStatus: 'major_outage',
-    uptime: 0.79,
-    avgPingMs: 330,
-    officialStatus: 'operational',
-    officialUptime: 0.99,
-    trafficValidUntil: 1_800_000_002,
-    validUntil: 1_800_000_004,
-    officialValidUntil: 1_800_000_007,
-  })
-  await act(() => vi.advanceTimersByTimeAsync(2_000))
-  expect(screen.queryByText(/79.00%|330ms/)).toBeNull()
-  expect(screen.getByText('Major outage')).toBeTruthy()
-  expect(screen.getByText('Service disruption')).toBeTruthy()
-  expect(screen.getByText('99.00%')).toBeTruthy()
-  await act(() => vi.advanceTimersByTimeAsync(2_000))
-  expect(screen.queryByText('Major outage')).toBeNull()
-  expect(screen.queryByText('Stale data')).toBeNull()
-  expect(screen.getByText('24h traffic data expired')).toBeTruthy()
-  expect(screen.getByText('Official fallback')).toBeTruthy()
-  expect(screen.getByText('99.00%')).toBeTruthy()
-  await act(() => vi.advanceTimersByTimeAsync(3_000))
-  expect(screen.queryByText(/^Healthy$|99\.00%|Official fallback/)).toBeNull()
-})
-
-it('preserves a confirmed provider conflict when a different group expires', async () => {
-  vi.useFakeTimers({ now: 1800000000000 })
-  renderStatus(
-    {
-      ...live,
-      monitorMode: 'hybrid',
-      officialStatus: 'major_outage',
-      officialValidUntil: 1800000600,
-      validUntil: 1800000200,
-    },
-    { ...live, categoryName: 'Other', validUntil: 1800000002 }
-  )
-  await act(() => vi.advanceTimersByTimeAsync(2000))
-  expect(screen.getByText('Major outage')).toBeTruthy()
-  expect(screen.getByText('Conflicting status reports')).toBeTruthy()
-})
 it('uses server time and steps down overlapping official impacts independently of the site and paid history in both views', async () => {
   const serverTime = 1800000000
-  vi.useFakeTimers({ now: (serverTime - 120) * 1000 })
+  const startMs = (serverTime - 120) * 1000
+  vi.useFakeTimers({ now: startMs })
+  const hour = currentMonitorHour(startMs)
+  const primaryRate = formatSuccessRate(simulatedUptime('Primary', hour))
+  const paidRate = formatSuccessRate(simulatedUptime('Paid', hour))
   const get = vi.spyOn(api, 'get').mockResolvedValue(
     response(
       {
@@ -343,12 +310,14 @@ it('uses server time and steps down overlapping official impacts independently o
   fireEvent.change(screen.getByLabelText('Auto-refresh'), {
     target: { value: '0' },
   })
-  expect(screen.getAllByText('50.00%')).toHaveLength(2)
+  expect(screen.queryByText(/50\.00%|100\.00%|75 ?ms/)).toBeNull()
+  expect(screen.getAllByText(primaryRate)).toHaveLength(2)
+  expect(screen.getAllByText(paidRate)).toHaveLength(2)
   await act(() => vi.advanceTimersByTimeAsync(1500))
-  expect(screen.queryByText(/50.00%|100.00%|75 ?ms/)).toBeNull()
-  expect(screen.getAllByText('Healthy')).toHaveLength(2)
-  expect(screen.getAllByText('Major outage')).toHaveLength(2)
-  for (const state of ['Maintenance', 'Degraded', 'Stale data']) {
+  expect(screen.queryByText(/50\.00%|100\.00%|75 ?ms/)).toBeNull()
+  expect(screen.getAllByText('No data')).toHaveLength(2)
+  expect(screen.getAllByText('Service outage')).toHaveLength(2)
+  for (const state of ['Under maintenance', 'Degraded', 'Stale data']) {
     await act(() => vi.advanceTimersByTimeAsync(1000))
     expect(screen.getAllByText(state)).toHaveLength(2)
   }
@@ -375,7 +344,7 @@ it('lets a slow automatic refresh finish across the next polling tick', async ()
       response({
         ...live,
         health: 'major_outage',
-        trafficStatus: 'major_outage',
+        officialStatus: 'major_outage',
       })
     )
   })

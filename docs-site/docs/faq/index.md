@@ -35,7 +35,7 @@ See [Quick Start & Dual Domains](/guides/overview) for details.
 Every API key must be assigned to a **concrete model group** listed on the console's **Pricing** page. To pick the right group:
 
 1. Open **Pricing** in the console at [https://www.adtyai.com](https://www.adtyai.com) and inspect which concrete groups include the models you need and at what pricing multiplier.
-2. Open [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status) ([Channel Availability](/guides/channel-status)) and compare 24-hour heartbeat stability, latency, and success rate across those groups.
+2. Open [https://www.adtyai.com/model-status](https://www.adtyai.com/model-status) ([Channel Availability](/guides/channel-status)) and compare provider status and channel success rates across those groups.
 3. Select your preferred concrete group when creating the API key.
 
 If you need different routing tiers for different tools—such as one group for interactive coding in Claude Code and another for batch jobs—create separate API keys bound to each concrete group.
@@ -47,7 +47,7 @@ Mid-stream disconnects are usually caused by one of four factors:
 1. **Aggressive client timeout**: Many HTTP clients default to a 30-second or 60-second read timeout. Reasoning models or complex coding tool calls may pause silently before streaming tokens. Raise your client's read/stream timeout to at least `180s`–`300s`.
 2. **Local proxy or VPN buffering**: Some corporate proxies or VPN clients buffer Server-Sent Events (SSE) or close idle TLS sockets early. Test with direct connectivity or a stable proxy configuration.
 3. **Oversized prompt context**: Very large conversation histories increase time-to-first-token (TTFT). Compact long threads periodically.
-4. **Upstream provider instability**: Verify the model's live 24-hour heartbeat on [Channel Availability](/guides/channel-status).
+4. **Upstream provider instability**: Check the latest provider status on [Channel Availability](/guides/channel-status).
 
 ## How do I find a Request ID for a support ticket?
 

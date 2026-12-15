@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -227,17 +228,18 @@ func TestMonitorTrafficTaskTerminalCAS(t *testing.T) {
 	assert.Equal(t, TrafficMinute{Time: rows[0].Time, FirstAt: rows[0].LastAt, LastAt: rows[0].LastAt, Failure: 1, Streak: []bool{false}}, rows[0])
 	task.Status = model.TaskStatusSuccess
 	task.Properties.OriginModelName = "generated"
-	task.SubmitTime, task.FinishTime = 1800000000, 1800000007
+	finish := time.Now().Add(-time.Minute).Unix()
+	task.SubmitTime, task.FinishTime = finish-7, finish
 	RecordTerminalTaskTraffic(&task, time.Time{})
-	rows, err = ReadMonitorTraffic(t.Context(), 8, "all", "generated", time.Now().Unix())
+	rows, err = ReadMonitorTraffic(t.Context(), 8, "all", "generated", finish)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, TrafficMinute{Time: rows[0].Time, FirstAt: rows[0].LastAt, LastAt: rows[0].LastAt, Success: 1, LatencyKind: "task", LatencySumMs: 7000, LatencyCount: 1, Streak: []bool{true}}, rows[0])
+	assert.Equal(t, TrafficMinute{Time: finish - finish%60, FirstAt: finish, LastAt: finish, Success: 1, LatencyKind: "task", LatencySumMs: 7000, LatencyCount: 1, Streak: []bool{true}}, rows[0])
 	task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestPath: "/v1/images/generations"}
 	task.Properties.OriginModelName = "photos"
-	task.SubmitTime, task.FinishTime = 1800000000000, 1800000000450
+	task.SubmitTime, task.FinishTime = finish*1000, finish*1000+450
 	RecordTerminalTaskTraffic(&task, time.Time{})
-	rows, err = ReadMonitorTraffic(t.Context(), 8, "all", "photos", time.Now().Unix())
+	rows, err = ReadMonitorTraffic(t.Context(), 8, "all", "photos", finish)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "image", rows[0].LatencyKind)
@@ -245,6 +247,105 @@ func TestMonitorTrafficTaskTerminalCAS(t *testing.T) {
 	rows, err = ReadMonitorTraffic(t.Context(), 0, "all", "", time.Now().Unix())
 	require.NoError(t, err)
 	assert.Empty(t, rows)
+}
+
+func TestMonitorTrafficPolledTaskWindows(t *testing.T) {
+	setupTraffic(t)
+	// Read as of :30, before the poll. Both boundaries split a minute.
+	now := time.Now().Truncate(time.Minute).Add(-30 * time.Second)
+	day := now.Add(-24 * time.Hour)
+	health := now.Add(-TrafficHealthSeconds * time.Second)
+	record := func(status model.TaskStatus, submit, finish int64) {
+		RecordTerminalTaskTraffic(&model.Task{
+			Group: "all", Properties: model.Properties{OriginModelName: "video"},
+			PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{SiteId: 8}},
+			Status:      status, SubmitTime: submit, FinishTime: finish,
+		}, time.Time{})
+	}
+	// Poll order is reversed, including two completions in the same second.
+	record(model.TaskStatusSuccess, health.Unix(), health.UnixMilli()+1750)
+	record(model.TaskStatusFailure, health.UnixMilli(), health.UnixMilli()+1250)
+	record(model.TaskStatusFailure, health.Unix()-1, health.Unix())
+	record(model.TaskStatusSuccess, day.UnixMilli()+750, day.Unix()+1)
+	record(model.TaskStatusFailure, day.Unix()-1, day.Unix())
+
+	for _, name := range []string{"video", ""} {
+		rows, err := ReadMonitorTraffic(t.Context(), 8, "all", name, now.Unix())
+		require.NoError(t, err)
+		require.Len(t, rows, 3)
+		// Keep the two sides of the 24h cutoff distinct in the 48h history.
+		assert.Equal(t, TrafficMinute{Time: day.Unix(), FirstAt: day.Unix(), Failure: 1}, rows[0])
+		assert.Equal(t, TrafficMinute{Time: day.Unix() + 1, FirstAt: day.Unix() + 1, Success: 1, LatencyKind: "task", LatencyCount: 1, LatencySumMs: 250}, rows[1])
+		assert.Equal(t, TrafficMinute{
+			Time: health.Truncate(time.Minute).Unix(), FirstAt: health.Unix(), LastAt: health.Unix() + 1,
+			Success: 1, Failure: 2, LatencyKind: "task", LatencyCount: 1, LatencySumMs: 1750,
+			Streak: []bool{false, true},
+		}, rows[2])
+	}
+}
+
+func TestMonitorTrafficTaskTimeFallback(t *testing.T) {
+	setupTraffic(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		sec := now.Unix()
+		for _, tc := range []struct {
+			name           string
+			submit, finish int64
+			start          time.Time
+			at             int64
+			ms             float64
+		}{
+			{"missing submit", 0, sec - 30, time.Time{}, sec - 30, 0},
+			{"equal times", sec - 5, sec - 5, time.Time{}, sec - 5, 0},
+			{"missing finish", sec - 2, 0, time.Time{}, sec, 2000},
+			{"negative finish", sec - 2, -1, time.Time{}, sec, 0},
+			{"before submit", sec - 2, sec - 3, time.Time{}, sec, 0},
+			{"future finish", sec - 2, sec + 1, time.Time{}, sec, 0},
+			{"future submit", sec + 1, 0, time.Time{}, sec, 0},
+			{"immediate", sec - 1, sec - 1, now.Add(-1250 * time.Microsecond), sec, 1.25},
+		} {
+			RecordTerminalTaskTraffic(&model.Task{
+				Group: "all", Properties: model.Properties{OriginModelName: tc.name},
+				PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{}},
+				Status:      model.TaskStatusSuccess, SubmitTime: tc.submit, FinishTime: tc.finish,
+			}, tc.start)
+			rows, err := ReadMonitorTraffic(t.Context(), 0, "all", tc.name, sec)
+			require.NoError(t, err, tc.name)
+			require.Len(t, rows, 1, tc.name)
+			want := TrafficMinute{Time: tc.at - tc.at%60, FirstAt: tc.at, LastAt: tc.at, Success: 1, Streak: []bool{true}}
+			if tc.ms > 0 {
+				want.LatencyKind, want.LatencyCount, want.LatencySumMs = "task", 1, tc.ms
+			}
+			assert.Equal(t, want, rows[0], tc.name)
+		}
+	})
+}
+
+func TestMonitorTrafficMidjourneyFinishTime(t *testing.T) {
+	setupTraffic(t)
+	now := time.Now().Truncate(time.Minute).Add(-time.Minute)
+	finish := now.Add(-11*time.Minute + 15*time.Second)
+	price, err := model.EncodeRequestPriceSnapshot(&model.RequestPriceSnapshot{
+		ModelName: "mj_imagine", BillingGroup: "all", SiteId: 8, AcceptedAt: finish.Unix() - 1,
+		ModelBasePrice: "1", FinalPrice: "1", GroupRatio: "1", SiteCostFactor: "1", SiteMarkupRatio: "1",
+		Currency: model.RequestPriceCurrencyUSD, BillingUnit: model.BillingUnitPerCall, RuleVersion: model.RequestPriceSnapshotVersion,
+	})
+	require.NoError(t, err)
+	RecordMidjourneyTraffic(&model.Midjourney{
+		Code: 1, Action: constant.MjActionImagine, Status: model.TaskStatusSuccess, BillingPriceSnapshot: price,
+		SubmitTime: finish.UnixMilli() - 125, FinishTime: finish.UnixMilli(),
+	})
+	RecordTerminalTaskTraffic(&model.Task{
+		Platform: constant.TaskPlatformMidjourney, Action: constant.MjActionImagine, Status: model.TaskStatusFailure,
+		PrivateData: model.TaskPrivateData{MidjourneyBilling: &model.MidjourneyBillingPrivateData{BillingPriceSnapshot: price}},
+		SubmitTime:  finish.UnixMilli(), FinishTime: now.Unix() - 5,
+	}, time.Time{})
+	rows, err := ReadMonitorTraffic(t.Context(), 8, "all", "mj_imagine", now.Unix())
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, TrafficMinute{Time: finish.Truncate(time.Minute).Unix(), FirstAt: finish.Unix(), Success: 1, LatencyKind: "image", LatencyCount: 1, LatencySumMs: 125}, rows[0])
+	assert.Equal(t, TrafficMinute{Time: now.Unix() - 60, FirstAt: now.Unix() - 5, LastAt: now.Unix() - 5, Failure: 1, Streak: []bool{false}}, rows[1])
 }
 
 func TestMonitorTrafficCompletionAndSettlement(t *testing.T) {

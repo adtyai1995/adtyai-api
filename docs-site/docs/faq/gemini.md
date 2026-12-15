@@ -93,4 +93,4 @@ Large uncompressed PNGs expand by ~33% when base64-encoded and can trigger HTTP 
 
 - **Thinking / reasoning models** (such as `gemini-2.5-pro` and `gemini-2.5-flash`): Spend part of `maxOutputTokens` on internal reasoning. Raise `maxOutputTokens` (for example, `4096` or higher) and allow generous read timeouts for complex analytical prompts.
 - **Native Gemini image generation models**: Require the native `/v1beta` endpoint with image output enabled (`responseModalities` including `IMAGE`) rather than `/v1/chat/completions`. Follow the dedicated walkthrough in [Gemini Image Generation](/integrations/paint/banana).
-- **Availability check**: Confirm the exact Gemini model ID is enabled in your API key's concrete model group on the console's **Pricing** page and healthy on [Channel Availability](/guides/channel-status).
+- **Availability check**: Confirm the exact Gemini model ID is enabled in your API key's concrete model group on the console's **Pricing** page. Review provider status and channel success rates on [Channel Availability](/guides/channel-status).

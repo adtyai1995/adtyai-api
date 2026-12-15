@@ -1,5 +1,18 @@
 {
   "translation": {
+    "No official source": "No official source",
+    "This group has no monitoring model. Select one before re-enabling it.": "This group has no monitoring model. Select one before re-enabling it.",
+    "Simulated success rate preview: {{rate}}": "Simulated success rate preview: {{rate}}",
+    "Select a monitoring model supported by this group.": "Select a monitoring model supported by this group.",
+    "Monitored model": "Monitored model",
+    "Running normally": "Running normally",
+    "Service outage": "Service outage",
+    "Under maintenance": "Under maintenance",
+    "Create API Key for {{group}}": "Create API Key for {{group}}",
+    "Official status · channel success rate": "Official status · channel success rate",
+    "All providers operational": "All providers operational",
+    "Provider issues": "Provider issues",
+    "Incomplete provider data": "Incomplete provider data",
     "Team ID unavailable. Refresh the ticket list before submitting.": "Team ID unavailable. Refresh the ticket list before submitting.",
     "Images remaining: {{images}} · Space left: {{size}}": "Images remaining: {{images}} · Space left: {{size}}",
     "Max per image: {{size}}": "Max per image: {{size}}",
@@ -8824,6 +8837,8 @@
     "Use server values": "Use server values",
     "Emergency disable live chat": "Emergency disable live chat",
     "Customers can still use live chat while the site is closing. Disable it immediately?": "Customers can still use live chat while the site is closing. Disable it immediately?",
-    "Account tickets cannot link to team requests. Remove the reference or change the issue type.": "Account tickets cannot link to team requests. Remove the reference or change the issue type."
+    "Account tickets cannot link to team requests. Remove the reference or change the issue type.": "Account tickets cannot link to team requests. Remove the reference or change the issue type.",
+    "No models in this group support active probes. Change the monitoring mode or assign a supported model.": "No models in this group support active probes. Change the monitoring mode or assign a supported model.",
+    "This model does not support active probes in this group. Select another model or change the monitoring mode.": "This model does not support active probes in this group. Select another model or change the monitoring mode."
   }
 }

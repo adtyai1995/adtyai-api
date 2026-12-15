@@ -46,7 +46,10 @@ export type ApiKeyGroupOption = {
   ratio?: number | string
 }
 
-type ApiKeyGroupComboboxProps = {
+type ApiKeyGroupComboboxProps = Pick<
+  React.ComponentProps<typeof Button>,
+  'id' | 'aria-invalid' | 'aria-describedby'
+> & {
   options: ApiKeyGroupOption[]
   value?: string
   onValueChange: (value: string) => void
@@ -60,6 +63,7 @@ export function ApiKeyGroupCombobox({
   onValueChange,
   placeholder,
   disabled,
+  ...controlProps
 }: ApiKeyGroupComboboxProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -93,6 +97,7 @@ export function ApiKeyGroupCombobox({
       <PopoverTrigger
         render={
           <Button
+            {...controlProps}
             type='button'
             variant='outline'
             role='combobox'

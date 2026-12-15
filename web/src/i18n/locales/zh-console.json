@@ -1,5 +1,18 @@
 {
   "translation": {
+    "No official source": "无官方来源",
+    "This group has no monitoring model. Select one before re-enabling it.": "该分组尚未指定监控模型，重新启用前请补选。",
+    "Simulated success rate preview: {{rate}}": "成功率预览（模拟） {{rate}}",
+    "Select a monitoring model supported by this group.": "请选择该分组支持的监控模型。",
+    "Monitored model": "监控模型",
+    "Running normally": "运行正常",
+    "Service outage": "服务中断",
+    "Under maintenance": "系统维护",
+    "Create API Key for {{group}}": "为 {{group}} 创建 API Key",
+    "Official status · channel success rate": "官方状态 · 渠道成功率",
+    "All providers operational": "官方服务全部正常",
+    "Provider issues": "部分官方服务异常",
+    "Incomplete provider data": "官方数据不完整",
     "Team ID unavailable. Refresh the ticket list before submitting.": "无法获取团队 ID，请刷新工单列表后再提交。",
     "Images remaining: {{images}} · Space left: {{size}}": "还可上传 {{images}} 张 · 剩余空间 {{size}}",
     "Max per image: {{size}}": "单张上限 {{size}}",
@@ -7856,6 +7869,8 @@
     "Use server values": "使用服务器上的配置",
     "Emergency disable live chat": "紧急关闭在线客服",
     "Customers can still use live chat while the site is closing. Disable it immediately?": "关站公示期间客户仍可在线咨询。确定要立即关闭在线客服吗？",
-    "Account tickets cannot link to team requests. Remove the reference or change the issue type.": "账号工单不能关联团队请求。请移除关联或更改问题类型。"
+    "Account tickets cannot link to team requests. Remove the reference or change the issue type.": "账号工单不能关联团队请求。请移除关联或更改问题类型。",
+    "No models in this group support active probes. Change the monitoring mode or assign a supported model.": "本组没有支持主动探活的模型。请切换监控模式，或为本组分配支持主动探活的模型。",
+    "This model does not support active probes in this group. Select another model or change the monitoring mode.": "所选模型在本组不支持主动探活。请选择其他模型或切换监控模式。"
   }
 }

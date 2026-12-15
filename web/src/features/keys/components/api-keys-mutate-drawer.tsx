@@ -125,6 +125,8 @@ export function ApiKeysMutateDrawer({
     data: groupsData,
     isFetched: groupsFetched,
     isFetching: groupsFetching,
+    isError: groupsError,
+    refetch: refetchGroups,
   } = useAuthQuery({
     queryKey: ['user-groups', userId],
     queryFn: async ({ signal }) =>
@@ -171,13 +173,8 @@ export function ApiKeysMutateDrawer({
       '',
     [groups]
   )
-  const preferredCreateGroup = useMemo(() => {
-    const candidate = initialGroup?.trim()
-    if (candidate && groups.some((group) => group.value === candidate)) {
-      return candidate
-    }
-    return defaultConcreteGroup
-  }, [defaultConcreteGroup, groups, initialGroup])
+  const requestedGroup = initialGroup?.trim()
+  const preferredCreateGroup = requestedGroup || defaultConcreteGroup
   const schema = useMemo(() => getApiKeyFormSchema(t), [t])
 
   const form = useForm<ApiKeyFormValues>({
@@ -224,7 +221,7 @@ export function ApiKeysMutateDrawer({
       setInitializedQuota(undefined)
       return
     }
-    if (!groupsFetched || groupsFetching) {
+    if (!groupsFetched || groupsFetching || groupsError) {
       return
     }
     if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
@@ -265,6 +262,7 @@ export function ApiKeysMutateDrawer({
     preferredCreateGroup,
     groupsFetched,
     groupsFetching,
+    groupsError,
     apiKeyData,
     apiKeyFetched,
     apiKeyFetching,
@@ -277,18 +275,44 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow
       ? `update:${currentRow.id}`
       : `create:${preferredCreateGroup}`
-  const isFormInitialized = initializedTarget === formTarget
+  const isFormInitialized = initializedTarget === formTarget && !groupsError
   const selectedGroup = form.watch('group')
+  const groupAvailable = groups.some((group) => group.value === selectedGroup)
 
-  // Correct group after groups load: require an available concrete group
+  // A stale link must never turn into a request for the default group.
   useEffect(() => {
-    if (groups.length === 0) return
-    if (!selectedGroup || !groups.some((g) => g.value === selectedGroup)) {
+    if (!isFormInitialized) return
+    if (groupAvailable) {
+      if (form.getFieldState('group').error?.type === 'unavailable') {
+        form.clearErrors('group')
+      }
+    } else if (requestedGroup && !isUpdate) {
+      form.setError('group', {
+        type: 'unavailable',
+        message: t('Group {{group}} is unavailable or unauthorized', {
+          group: selectedGroup || requestedGroup,
+        }),
+      })
+    } else if (defaultConcreteGroup) {
       form.setValue('group', defaultConcreteGroup, { shouldValidate: true })
     }
-  }, [groups, form, selectedGroup, defaultConcreteGroup])
+  }, [
+    isFormInitialized,
+    groupAvailable,
+    defaultConcreteGroup,
+    isUpdate,
+    requestedGroup,
+    selectedGroup,
+    form,
+    t,
+  ])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (
+      !isFormInitialized ||
+      !groups.some((group) => group.value === data.group)
+    )
+      return
     submitAbortRef.current?.abort()
     const controller = new AbortController()
     submitAbortRef.current = controller
@@ -411,6 +435,13 @@ export function ApiKeysMutateDrawer({
               : t('Add a new API key by providing necessary info.')}
           </SheetDescription>
         </SheetHeader>
+        {groupsError && (
+          <ErrorState
+            className='min-h-40'
+            title={t('Failed to load')}
+            onRetry={() => void refetchGroups()}
+          />
+        )}
         {isUpdate && apiKeyError && (
           <ErrorState
             className='min-h-40'
@@ -459,7 +490,7 @@ export function ApiKeysMutateDrawer({
             variant='brand'
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || !groupAvailable || isSubmitting}
             className='w-full sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}

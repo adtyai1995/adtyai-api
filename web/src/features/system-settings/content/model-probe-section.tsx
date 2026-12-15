@@ -345,9 +345,8 @@ function MonitorEditor(props: {
   )
   const [draft, setDraft] = useState<EditableProbeGroup[]>()
   const groups = draft ?? baseline
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() =>
-    baseline[0] ? { [baseline[0].localId]: true } : {}
-  )
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [showAddGroupDialog, setShowAddGroupDialog] = useState(false)
   const [groupSearch, setGroupSearch] = useState('')
   const [confirmation, setConfirmation] = useState<
@@ -376,6 +375,8 @@ function MonitorEditor(props: {
   const systemModelsQuery = useAuthQuery({
     queryKey: ['model-probe', 'available-models'],
     queryFn: fetchAvailableProbeModels,
+    retry: false,
+    meta: { errorToast: false },
     // A conflict reload can switch the saved target and its assigned models.
     refetchOnMount: 'always',
     staleTime: 60 * 1000,
@@ -426,13 +427,15 @@ function MonitorEditor(props: {
     })
   }, [contentLang, groupSearch, unaddedAdminGroups])
 
+  // Never reuse a previous catalog while refreshing or after a failed reload.
+  const catalog =
+    systemModelsQuery.isSuccess && systemModelsQuery.fetchStatus === 'idle'
+      ? systemModelsQuery.data
+      : undefined
   const modelsReady =
-    systemModelsQuery.isSuccess &&
-    !systemModelsQuery.isFetching &&
-    adminGroupsQuery.isSuccess &&
-    !adminGroupsQuery.isFetching
+    !!catalog && adminGroupsQuery.isSuccess && !adminGroupsQuery.isFetching
   const assigned = unaddedAdminGroups.filter(
-    (group) => systemModelsQuery.data?.[group.id]?.length
+    (group) => catalog?.assigned[group.id]?.length
   )
   function suggestedBinding(id: string) {
     const suggestion = data.suggestions?.[id]
@@ -465,17 +468,15 @@ function MonitorEditor(props: {
   }
 
   const handleSelectAdminGroup = (adminGroup: AdminGroup) => {
-    const groupModels = systemModelsQuery.data?.[adminGroup.id] ?? []
+    const groupModels = catalog?.assigned[adminGroup.id] ?? []
     if (!modelsReady || !groupModels.length) return
     const newGroup = buildEditableGroupFromAdmin(
       adminGroup,
       contentLang,
-      groupModels,
       0,
       suggestedBinding(adminGroup.id)
     )
     setDraft([...groups, newGroup])
-    setExpandedIds((prev) => ({ ...prev, [newGroup.localId]: true }))
     setShowAddGroupDialog(false)
   }
 
@@ -496,15 +497,11 @@ function MonitorEditor(props: {
         buildEditableGroupFromAdmin(
           adminGroup,
           contentLang,
-          systemModelsQuery.data?.[adminGroup.id] ?? [],
           idx,
           suggestedBinding(adminGroup.id)
         )
       )
     setDraft([...groups, ...batch])
-    if (batch[0]) {
-      setExpandedIds((prev) => ({ ...prev, [batch[0].localId]: true }))
-    }
     setShowAddGroupDialog(false)
     toast.success(
       t('Added {{count}} groups. Click Save Settings to apply.', {
@@ -513,31 +510,26 @@ function MonitorEditor(props: {
     )
   }
 
-  const modelsByGroup = systemModelsQuery.data ?? {}
   const enabled = saved.uptime_kuma_enabled && saved.active_probe_enabled
-  const canProbe =
-    !probe.receipt &&
-    enabled &&
-    !!snapshot.version &&
-    systemModelsQuery.isSuccess &&
-    !systemModelsQuery.isFetching
-  const savedTargets = baseline.filter(
-    (group) =>
-      group.enabled && group.monitorMode === 'active' && group.probeModel
+  const canProbe = !probe.receipt && enabled && !!snapshot.version && !!catalog
+  const activeGroups = groups.filter(
+    (group) => group.enabled && group.monitorMode === 'active'
   )
-  const allTargetsReady =
-    savedTargets.length > 0 &&
-    savedTargets.every((group) =>
-      modelsByGroup[group.groupId || group.categoryName]?.includes(
-        group.probeModel
-      )
-    )
+  const activeTargetsReady = activeGroups.every((group) =>
+    catalog?.active[group.groupId]?.includes(group.probeModel)
+  )
+  const allTargetsReady = activeGroups.length > 0 && activeTargetsReady
   function confirmProbe(probe: ModelProbeRequest) {
     setConfirmation({ probe, idempotencyKey: createIdempotencyKey() })
   }
   function confirmGroupProbe(group: EditableProbeGroup) {
-    const target = savedTargets.find((item) => item.localId === group.localId)
-    if (!canProbe || hasChanges || !target?.groupId || !target.probeModel) {
+    const target = activeGroups.find((item) => item.localId === group.localId)
+    if (
+      !canProbe ||
+      hasChanges ||
+      !target?.groupId ||
+      !catalog.active[target.groupId]?.includes(target.probeModel)
+    ) {
       return
     }
     confirmProbe({
@@ -549,8 +541,13 @@ function MonitorEditor(props: {
   let confirmationText = t(
     'Scheduled probes send real model requests and may incur charges, including image generation. Save these settings?'
   )
+  let confirmationDisabled = busy || !activeTargetsReady
   if (confirmation && 'probe' in confirmation) {
     const request = confirmation.probe
+    const ready = request.all
+      ? allTargetsReady
+      : catalog?.active[request.group_id]?.includes(request.model)
+    confirmationDisabled = busy || hasChanges || !canProbe || !ready
     confirmationText = request.all
       ? t(
           'Probe all enabled active groups now? Each request may incur charges.'
@@ -595,52 +592,102 @@ function MonitorEditor(props: {
     }
   }
 
-  const submit = form.handleSubmit(async (values) => {
-    if (busy || !hasChanges) return
-    if (draft) {
-      if (groups.length > MAX_GROUPS) {
-        toast.error(
-          t('Monitored groups cannot exceed {{count}} entries', {
-            count: MAX_GROUPS,
-          })
-        )
-        return
-      }
-      for (const group of sortedProbeGroups) {
-        const error = groupError(
-          group,
-          sortedProbeGroups,
-          data.sources,
-          systemModelsQuery.isSuccess ? systemModelsQuery.data : undefined,
-          t,
-          baseline
-        )
-        if (error) {
-          setExpandedIds((prev) => ({ ...prev, [group.localId]: true }))
-          toast.error(error)
+  const submit = form.handleSubmit(
+    async (values) => {
+      if (busy || !hasChanges) return
+      // Activation and cadence changes revalidate saved targets too. A switch-only
+      // stop must remain available even if a model disappeared or loading failed.
+      const enablingPaid =
+        values.active_probe_enabled && !saved.active_probe_enabled
+      const paidIntervalChanged =
+        values.model_probe_interval_minutes !==
+          saved.model_probe_interval_minutes ||
+        values.image_probe_interval_minutes !==
+          saved.image_probe_interval_minutes
+      const checkTargets =
+        !!draft ||
+        enablingPaid ||
+        paidIntervalChanged ||
+        (values.uptime_kuma_enabled && !saved.uptime_kuma_enabled) ||
+        (values.traffic_enabled && !saved.traffic_enabled) ||
+        (values.official_status_enabled && !saved.official_status_enabled) ||
+        values.official_status_interval_minutes !==
+          saved.official_status_interval_minutes
+      if (checkTargets) {
+        if (groups.length > MAX_GROUPS) {
+          toast.error(
+            t('Monitored groups cannot exceed {{count}} entries', {
+              count: MAX_GROUPS,
+            })
+          )
           return
         }
+        for (const group of sortedProbeGroups) {
+          if (!catalog && group.enabled && group.probeModel) {
+            const previous = baseline.find(
+              (item) => item.localId === group.localId
+            )
+            if (
+              group.monitorMode === 'active' ||
+              !previous?.enabled ||
+              previous.probeModel !== group.probeModel
+            ) {
+              toast.error(
+                systemModelsQuery.isError
+                  ? t('Failed to load group models')
+                  : t('Loading...')
+              )
+              return
+            }
+          }
+          const error = groupError(
+            group,
+            sortedProbeGroups,
+            data.sources,
+            catalog,
+            t,
+            baseline
+          )
+          if (error) {
+            if (group.probeModel) {
+              setExpandedIds((prev) => ({ ...prev, [group.localId]: true }))
+            } else {
+              document
+                .querySelector<HTMLInputElement>(
+                  `#${CSS.escape(group.localId)}-probe-model`
+                )
+                ?.focus()
+            }
+            toast.error(error)
+            return
+          }
+        }
+      }
+      const willRun =
+        values.uptime_kuma_enabled &&
+        values.active_probe_enabled &&
+        activeGroups.length > 0
+      if (
+        enablingPaid ||
+        (willRun && (!enabled || !!draft || paidIntervalChanged))
+      ) {
+        setConfirmation({ save: values })
+        return
+      }
+      await saveSettings(values)
+    },
+    (errors) => {
+      if (
+        Object.keys(errors).some(
+          (field) =>
+            field !== 'official_status_interval_minutes' &&
+            field !== 'status_stale_minutes'
+        )
+      ) {
+        setAdvancedOpen(true)
       }
     }
-    const willRun =
-      values.uptime_kuma_enabled &&
-      values.active_probe_enabled &&
-      groups.some((g) => g.enabled && g.monitorMode === 'active')
-    if (
-      (values.active_probe_enabled && !saved.active_probe_enabled) ||
-      (willRun &&
-        (!enabled ||
-          !!draft ||
-          values.model_probe_interval_minutes !==
-            saved.model_probe_interval_minutes ||
-          values.image_probe_interval_minutes !==
-            saved.image_probe_interval_minutes))
-    ) {
-      setConfirmation({ save: values })
-      return
-    }
-    await saveSettings(values)
-  })
+  )
 
   return (
     <>
@@ -692,6 +739,8 @@ function MonitorEditor(props: {
       <fieldset disabled={busy} className='flex min-w-0 flex-col gap-4'>
         <ModelProbeConfigCard
           form={form}
+          advancedOpen={advancedOpen}
+          onAdvancedChange={setAdvancedOpen}
           busy={busy}
           probing={probe.isPending}
           canProbe={canProbe && allTargetsReady}
@@ -707,24 +756,13 @@ function MonitorEditor(props: {
             onRetry={props.retryDiagnostics}
           />
         )}
-        <SourceList
-          data={data}
-          conflict={
-            conflict ? (
-              <MonitorConflict
-                busy={props.refreshing}
-                onReload={props.onReload}
-              />
-            ) : undefined
-          }
-          referenced={referenced}
-          busy={busy}
-          diagnosticsAvailable={!!props.diagnostics}
-          syncEnabled={
-            saved.uptime_kuma_enabled && saved.official_status_enabled
-          }
-          save={saveSources}
-        />
+        {systemModelsQuery.isError && !showAddGroupDialog && (
+          <ErrorState
+            className='min-h-0'
+            title={t('Failed to load group models')}
+            onRetry={() => void systemModelsQuery.refetch()}
+          />
+        )}
         {statistics.isError && (
           <ErrorState
             className='min-h-0'
@@ -746,8 +784,7 @@ function MonitorEditor(props: {
           activeEnabled={enabled}
           groupDisplayNames={groupDisplayNames}
           expandedIds={expandedIds}
-          modelsLoaded={systemModelsQuery.isSuccess}
-          modelsByGroup={modelsByGroup}
+          catalog={catalog}
           probing={probe.isPending}
           canProbe={canProbe}
           hasChanges={hasChanges}
@@ -772,13 +809,31 @@ function MonitorEditor(props: {
           }
           onProbeGroup={confirmGroupProbe}
         />
+        <SourceList
+          data={data}
+          conflict={
+            conflict ? (
+              <MonitorConflict
+                busy={props.refreshing}
+                onReload={props.onReload}
+              />
+            ) : undefined
+          }
+          referenced={referenced}
+          busy={busy}
+          diagnosticsAvailable={!!props.diagnostics}
+          syncEnabled={
+            saved.uptime_kuma_enabled && saved.official_status_enabled
+          }
+          save={saveSources}
+        />
       </fieldset>
       <ConfirmDialog
         open={!!confirmation}
         onOpenChange={(open) => {
           if (!open) setConfirmation(undefined)
         }}
-        disabled={busy}
+        disabled={confirmationDisabled}
         title={t('Confirm paid probes')}
         desc={confirmationText}
         confirmText={
@@ -787,7 +842,7 @@ function MonitorEditor(props: {
             : t('Run paid probe')
         }
         handleConfirm={() => {
-          if (!confirmation || busy) return
+          if (!confirmation || confirmationDisabled) return
           setConfirmation(undefined)
           if ('save' in confirmation) void saveSettings(confirmation.save)
           else probe.run(confirmation)
@@ -809,7 +864,7 @@ function MonitorEditor(props: {
         hasUnaddedGroups={
           unaddedAdminGroups.length > 0 && (!modelsReady || assigned.length > 0)
         }
-        modelsByGroup={modelsByGroup}
+        modelsByGroup={catalog?.assigned ?? {}}
         contentLang={contentLang}
         onSelectAdminGroup={handleSelectAdminGroup}
         onAddAllGroups={handleAddAllGroups}

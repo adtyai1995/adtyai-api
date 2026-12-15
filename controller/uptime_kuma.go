@@ -376,15 +376,9 @@ func resolveUptimeGroupRatios(c *gin.Context, siteID int, items []UptimeGroupRes
 		if gID == "" || gID == "auto" {
 			continue
 		}
-		if _, exists := groupRatio[gID]; exists {
-			continue
-		}
+		// Like GetUserGroups, quote only groups present in GroupRatio. Zero is a valid price.
 		if r, ok := baseRatios[gID]; ok {
 			groupRatio[gID] = r
-		} else if model.DB != nil {
-			if adtyGroup, err := model.GetAdtyGroup(gID); err == nil && adtyGroup != nil && !adtyGroup.Deleted() {
-				groupRatio[gID] = 1
-			}
 		}
 	}
 	if len(groupRatio) == 0 {
@@ -482,12 +476,17 @@ func GetUptimeKumaStatus(c *gin.Context) {
 }
 
 func GetAdtyProbeModelsByGroup(c *gin.Context) {
-	models, err := model.AdtyProbeModelsByGroup(model.DB.WithContext(c.Request.Context()))
+	includeActive := c.Query("include_active") == "true"
+	catalog, err := model.LoadAdtyProbeModelCatalog(model.DB.WithContext(c.Request.Context()), includeActive)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, models)
+	if includeActive {
+		common.ApiSuccess(c, catalog)
+		return
+	}
+	common.ApiSuccess(c, catalog.Assigned)
 }
 
 // A missing selector must never widen a single paid request to every group.

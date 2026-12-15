@@ -93,4 +93,4 @@ ADTY AI 同时提供两种协议访问 Gemini 模型，请结合客户端与功�
 
 - **思考 / 推理模型**（如 `gemini-2.5-pro`、`gemini-2.5-flash`）：内部推理过程消耗 `maxOutputTokens`，复杂分析任务建议将 `maxOutputTokens` 设为 `4096` 以上并预留充足的读取超时。
 - **Gemini 原生图像生成模型**：需要通过 `/v1beta` 原生接口并开启图像输出模态（如 `responseModalities` 包含 `IMAGE`），而非 `/v1/chat/completions`。完整示例请见 [Gemini 图像生成](/zh-cn/integrations/paint/banana)。
-- **模型分组核验**：调用前请在控制台**价格**页确认目标 Gemini 模型 ID 已包含在当前 API Key 绑定的具体模型分组中，并在[渠道可用性与分组选择](/zh-cn/guides/channel-status)查看实时心跳状态。
+- **模型分组核验**：调用前请在控制台**价格**页确认目标 Gemini 模型 ID 已包含在当前 API Key 绑定的具体模型分组中，并在[渠道可用性与分组选择](/zh-cn/guides/channel-status)查看官方状态和渠道成功率。

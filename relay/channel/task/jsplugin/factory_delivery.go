@@ -163,10 +163,11 @@ func (a *TaskAdaptor) NativeView(task *model.Task) (dto.TaskView, error) {
 
 // Verify evidence before SUCCESS becomes a durable billing and traffic fact.
 // The archived driver still owns status decoding, accounting and query mode.
-func (a *TaskAdaptor) delivered(task *model.Task, data map[string]any, result *relaycommon.TaskInfo) bool {
+func (a *TaskAdaptor) delivered(task *model.Task, payload any, result *relaycommon.TaskInfo) bool {
 	if a.factory == "" {
-		return true
+		return a.pluginDelivered(task, payload, result)
 	}
+	data, _ := payload.(map[string]any)
 	switch a.factory {
 	case "vertex-ai":
 		return a.vertexDelivery(data, result)
@@ -184,6 +185,72 @@ func (a *TaskAdaptor) delivered(task *model.Task, data map[string]any, result *r
 		}
 	}
 	return mediaURL(result.Url) != ""
+}
+
+// Custom drivers can expose a normalized location or a typed artifact. Check
+// only this task's terminal snapshot, never a URL left by an earlier poll.
+func (a *TaskAdaptor) pluginDelivered(task *model.Task, payload any, result *relaycommon.TaskInfo) bool {
+	if task == nil {
+		return true
+	}
+	kind := task.RequestedMediaKind()
+	// Older rows can predate execution snapshots and normalized actions.
+	if kind == "" && task.Action == "" && (task.PrivateData.Execution == nil || task.PrivateData.Execution.RequestPath == "") && len(a.plugin.Meta.Protocols) == 1 {
+		switch a.plugin.Meta.Protocols[0].Name {
+		case "openai_image":
+			kind = "image"
+		case "openai_video":
+			kind = "video"
+		}
+	}
+	if kind == "" {
+		return true
+	}
+	if direct := mediaURL(result.Url); direct != "" {
+		u, _ := url.Parse(direct)
+		if !strings.HasSuffix(u.Path, "/v1/videos/"+task.TaskID+"/content") {
+			return true
+		}
+	}
+	if strings.HasPrefix(result.Url, "data:"+kind+"/") && validInline(result.Url) || storageURI(result.Url) != "" {
+		return true
+	}
+	if kind == "image" {
+		data, _ := payload.(map[string]any)
+		if imageEntry(data) {
+			return true
+		}
+		entries, _ := data["data"].([]any)
+		for _, entry := range entries {
+			if imageEntry(entry) {
+				return true
+			}
+		}
+	}
+	if payload == nil && len(result.PluginState) == 0 {
+		return false
+	}
+	candidate := *task
+	candidate.Status = model.TaskStatusSuccess
+	candidate.SetData(payload)
+	if len(result.PluginState) > 0 {
+		candidate.PrivateData.PluginState = result.PluginState
+	}
+	artifacts, err := a.ListArtifacts(&candidate)
+	if err != nil {
+		return false
+	}
+	for _, artifact := range artifacts {
+		if artifact.Type == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func imageEntry(value any) bool {
+	item, _ := value.(map[string]any)
+	return mediaURL(item["url"]) != "" || validInline(fieldText(item["b64_json"]))
 }
 
 func validInline(raw string) bool {
