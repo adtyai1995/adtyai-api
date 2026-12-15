@@ -311,8 +311,9 @@ export function ApiKeysMutateDrawer({
     if (
       !isFormInitialized ||
       !groups.some((group) => group.value === data.group)
-    )
+    ) {
       return
+    }
     submitAbortRef.current?.abort()
     const controller = new AbortController()
     submitAbortRef.current = controller
