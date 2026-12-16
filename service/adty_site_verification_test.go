@@ -64,3 +64,21 @@ func TestLegacyOwnerWithdrawalProofAcceptsOriginalPayoutField(t *testing.T) {
 		assert.Equal(t, original, AdtyOwnerActionRequestDigest(action, input))
 	}
 }
+
+func TestModeF_P2_01_StaffRequestDigestExcludesPlaintextPassword(t *testing.T) {
+	withPassword := AdtyStaffInput{
+		Username:        "staff_a",
+		DisplayName:     "Staff A",
+		Password:        "SuperSecretPass123!",
+		Role:            "support",
+		Status:          "enabled",
+		ExpectedVersion: 3,
+	}
+	withoutPassword := withPassword
+	withoutPassword.Password = ""
+	assert.Equal(t, AdtyStaffRequestDigest(withoutPassword), AdtyStaffRequestDigest(withPassword))
+	assert.Equal(t,
+		AdtyStaffRequestDigest(map[string]any{"expected_version": 3}),
+		AdtyStaffRequestDigest(AdtyStaffInput{Password: "AnotherSecret999!", ExpectedVersion: 3}),
+	)
+}

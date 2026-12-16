@@ -42,11 +42,6 @@ func adtyReferralAfterCreditTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 	return nil
 }
 
-// ProcessAdtyTopUpCommission is retired by R-49 hourly consumption settlement.
-func ProcessAdtyTopUpCommission(tradeNo string) error {
-	return common.NewMessage("Top-up commission jobs have been replaced by hourly consumption settlement")
-}
-
 // ReferralSettlementCursor tracks keyset pagination over (settle_at, id) so
 // poison-pill rows at the head of the queue never starve later due settlements.
 type ReferralSettlementCursor struct {

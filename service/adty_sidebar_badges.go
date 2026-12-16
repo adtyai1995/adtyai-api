@@ -196,7 +196,9 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 		)
 	}
 	collectAdtyTicketBadgesInto(counts, actor, requestSite, seenMap, tokenScopes...)
-	if requestSite == nil && tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceManualCredit)) {
+	if requestSite == nil &&
+		tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceRead)) &&
+		tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceManualCredit)) {
 		collectAdtyPaymentOrphanBadge(counts, actor, seenMap)
 	}
 	return counts, nil
@@ -596,7 +598,9 @@ func collectAdtyPaymentOrphanBadge(counts map[string]int64, actor adtyTicketActo
 	if actor.User.Role < common.RoleAdminUser {
 		return
 	}
-	if AdtyAdminPermissionsEnabled() && actor.User.Role < common.RoleRootUser && !AdtyAdminRoleCan(actor.User.Id, actor.User.Role, authz.AdtyFinanceManualCredit) {
+	if AdtyAdminPermissionsEnabled() && actor.User.Role < common.RoleRootUser &&
+		(!AdtyAdminRoleCan(actor.User.Id, actor.User.Role, authz.AdtyFinanceRead) ||
+			!AdtyAdminRoleCan(actor.User.Id, actor.User.Role, authz.AdtyFinanceManualCredit)) {
 		return
 	}
 	// Payment orphans pending review are state-driven and skip badgeAfterSeen (10.2 #14).

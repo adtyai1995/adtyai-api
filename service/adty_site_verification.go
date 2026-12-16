@@ -315,6 +315,8 @@ func AdtyStaffRequestDigest(v any) string {
 			return hex.EncodeToString(sum[:])
 		}
 	}
+	// Never bind or require plaintext staff passwords inside Step-Up /api/verify context payloads.
+	input.Password = ""
 	raw, err := common.Marshal(input)
 	if err != nil {
 		return ""

@@ -413,18 +413,22 @@ func GetUnusedBackupCodeCount(userId int) (int, error) {
 // DisableTwoFAWithAuthVersion atomically removes the factor and invalidates
 // every access token issued against the previous security configuration.
 func DisableTwoFAWithAuthVersion(userId int) error {
-	return disableTwoFAWithAuthVersion(userId, nil, common.RoleRootUser, false)
+	return disableTwoFAWithAuthVersion(userId, nil, common.RoleRootUser, false, nil)
 }
 
 func DisableTwoFAWithAuthVersionForActor(userId int, actorRole int, denyAdminTarget bool, actorID ...int) error {
-	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, actorID...)
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, nil, actorID...)
+}
+
+func DisableTwoFAWithAuthVersionForActorWithAudit(userId int, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, actorID ...int) error {
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, auditEvent, actorID...)
 }
 
 func DisableTwoFAForSession(identity AuthSessionIdentity) error {
-	return disableTwoFAWithAuthVersion(identity.UserID, &identity, 0, false)
+	return disableTwoFAWithAuthVersion(identity.UserID, &identity, 0, false, nil)
 }
 
-func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool, actorIDs ...int) error {
+func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, actorIDs ...int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := PreLockScopedEmployeeRowsTx(tx, userId); err != nil {
 			return err
@@ -503,7 +507,13 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 		if _, err := DeleteUserAccessTokensWithTx(tx, userId); err != nil {
 			return err
 		}
-		return tx.Unscoped().Delete(&twoFA).Error
+		if err := tx.Unscoped().Delete(&twoFA).Error; err != nil {
+			return err
+		}
+		if auditEvent != nil {
+			return AppendAuditIntentTx(tx, *auditEvent)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}

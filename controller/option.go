@@ -440,11 +440,6 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if service.IsSecurityBoundaryOptionKey(option.Key) {
-		if middleware.RequireSecurityProof(c, service.OptionSecurityUpdateOperation(option.Key)) == nil {
-			return
-		}
-	}
 	if len(option.Value.(string)) > maxOptionValueBytes {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Option value exceeds maximum allowed size"))
 		return
@@ -455,6 +450,100 @@ func UpdateOption(c *gin.Context) {
 	if option.Key == "TaskPublicAddress" && option.Value.(string) != "" {
 		if err := service.ValidateTaskPublicAddressURL(option.Value.(string)); err != nil {
 			common.ApiError(c, err)
+			return
+		}
+	}
+	// Pure stateless syntax/range validation runs before consuming a single-use
+	// Step-Up proof so malformed input never wastes verification proofs (F-P2-06).
+	switch option.Key {
+	case "adty_site_setting.wallet_notice":
+		trimmed := strings.TrimSpace(option.Value.(string))
+		if utf8.RuneCountInString(trimmed) > 2000 {
+			common.ApiError(c, common.NewMessage("Wallet notice must be at most 2000 characters"))
+			return
+		}
+		option.Value = trimmed
+	case "adty_site_setting.voucher_purchase_url":
+		rawURL := strings.TrimSpace(option.Value.(string))
+		if rawURL != "" {
+			parsed, parseErr := url.Parse(rawURL)
+			if parseErr != nil || strings.ContainsAny(rawURL, " \t\r\n") ||
+				(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+				strings.TrimSpace(parsed.Host) == "" || len(rawURL) > 500 {
+				common.ApiError(c, common.NewMessage("Voucher purchase link must be a valid http:// or https:// URL"))
+				return
+			}
+		}
+		option.Value = rawURL
+	case adty_setting.TopupSettingKeyUSDTOrderMinutes:
+		normalized, valErr := adty_setting.ValidateUSDTOrderMinutes(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
+	case adty_setting.TopupSettingKeyEpayOrderMinutes:
+		normalized, valErr := adty_setting.ValidateEpayOrderMinutes(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
+	case adty_setting.TopupSettingKeyMaxBonusPendingOrders:
+		normalized, valErr := adty_setting.ValidateMaxBonusPendingOrders(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
+	case setting.BEpusdtOptionKeyBaseURL:
+		normalized, valErr := setting.ValidateBEpusdtBaseURL(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
+	case setting.BEpusdtOptionKeyTradeTypes:
+		normalized, valErr := setting.ValidateBEpusdtTradeTypes(option.Value.(string))
+		if valErr != nil {
+			common.ApiError(c, valErr)
+			return
+		}
+		option.Value = normalized
+	case setting.BEpusdtOptionKeySecret:
+		option.Value = strings.TrimSpace(option.Value.(string))
+	case "Logo":
+		rawLogo := strings.TrimSpace(option.Value.(string))
+		if rawLogo != "" {
+			if len(rawLogo) > 500 || strings.ContainsAny(rawLogo, " \t\r\n\x00") {
+				common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
+				return
+			}
+			if strings.HasPrefix(rawLogo, "/") {
+				if strings.HasPrefix(rawLogo, "//") || strings.Contains(rawLogo, "\\") {
+					common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
+					return
+				}
+			} else {
+				parsed, parseErr := url.Parse(rawLogo)
+				if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+					common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
+					return
+				}
+			}
+		}
+		option.Value = rawLogo
+	}
+	if err := adty_setting.ValidateEpaySettingOption(option.Key, option.Value.(string)); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := performance_setting.ValidatePerformanceSettingOption(option.Key, option.Value.(string)); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	if service.IsSecurityBoundaryOptionKey(option.Key) {
+		if middleware.RequireSecurityProof(c, service.OptionSecurityUpdateOperation(option.Key)) == nil {
 			return
 		}
 	}
@@ -577,86 +666,9 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-	case "adty_site_setting.wallet_notice":
-		trimmed := strings.TrimSpace(option.Value.(string))
-		if utf8.RuneCountInString(trimmed) > 2000 {
-			common.ApiError(c, common.NewMessage("Wallet notice must be at most 2000 characters"))
-			return
-		}
-		option.Value = trimmed
-	case "adty_site_setting.voucher_purchase_url":
-		rawURL := strings.TrimSpace(option.Value.(string))
-		if rawURL != "" {
-			parsed, parseErr := url.Parse(rawURL)
-			if parseErr != nil || strings.ContainsAny(rawURL, " \t\r\n") ||
-				(parsed.Scheme != "http" && parsed.Scheme != "https") ||
-				strings.TrimSpace(parsed.Host) == "" || len(rawURL) > 500 {
-				common.ApiError(c, common.NewMessage("Voucher purchase link must be a valid http:// or https:// URL"))
-				return
-			}
-		}
-		option.Value = rawURL
-	case "Logo":
-		rawLogo := strings.TrimSpace(option.Value.(string))
-		if rawLogo != "" {
-			if len(rawLogo) > 500 || strings.ContainsAny(rawLogo, " \t\r\n\x00") {
-				common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
-				return
-			}
-			if strings.HasPrefix(rawLogo, "/") {
-				if strings.HasPrefix(rawLogo, "//") || strings.Contains(rawLogo, "\\") {
-					common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
-					return
-				}
-			} else {
-				parsed, parseErr := url.Parse(rawLogo)
-				if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
-					common.ApiError(c, common.NewMessage("Logo URL must be a valid http://, https://, or root-relative / path"))
-					return
-				}
-			}
-		}
-		option.Value = rawLogo
 	case "BEpusdtSecretConfigured":
 		common.ApiErrorT(c, "BEpusdt secret configuration status is read-only")
 		return
-	case adty_setting.TopupSettingKeyUSDTOrderMinutes:
-		normalized, valErr := adty_setting.ValidateUSDTOrderMinutes(option.Value.(string))
-		if valErr != nil {
-			common.ApiError(c, valErr)
-			return
-		}
-		option.Value = normalized
-	case adty_setting.TopupSettingKeyEpayOrderMinutes:
-		normalized, valErr := adty_setting.ValidateEpayOrderMinutes(option.Value.(string))
-		if valErr != nil {
-			common.ApiError(c, valErr)
-			return
-		}
-		option.Value = normalized
-	case adty_setting.TopupSettingKeyMaxBonusPendingOrders:
-		normalized, valErr := adty_setting.ValidateMaxBonusPendingOrders(option.Value.(string))
-		if valErr != nil {
-			common.ApiError(c, valErr)
-			return
-		}
-		option.Value = normalized
-	case setting.BEpusdtOptionKeyBaseURL:
-		normalized, valErr := setting.ValidateBEpusdtBaseURL(option.Value.(string))
-		if valErr != nil {
-			common.ApiError(c, valErr)
-			return
-		}
-		option.Value = normalized
-	case setting.BEpusdtOptionKeyTradeTypes:
-		normalized, valErr := setting.ValidateBEpusdtTradeTypes(option.Value.(string))
-		if valErr != nil {
-			common.ApiError(c, valErr)
-			return
-		}
-		option.Value = normalized
-	case setting.BEpusdtOptionKeySecret:
-		option.Value = strings.TrimSpace(option.Value.(string))
 	case "HomePageContent":
 		if valErr := service.ValidateAdtyHomePageContent(option.Value.(string)); valErr != nil {
 			common.ApiError(c, valErr)
@@ -664,14 +676,6 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	valueStr := option.Value.(string)
-	if err := adty_setting.ValidateEpaySettingOption(option.Key, valueStr); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, err)
-		return
-	}
-	if err := performance_setting.ValidatePerformanceSettingOption(option.Key, valueStr); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, err)
-		return
-	}
 	var auditEvent model.AuditLog
 	var chatVersion string
 	if option.Key == model.SiteChatOptionKey || option.Key == "adty_site_setting.tawk_property_id" || option.Key == "adty_site_setting.tawk_widget_id" {

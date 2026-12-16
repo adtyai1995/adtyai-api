@@ -226,7 +226,7 @@ var adtyPlatformAdminAPIPrefixes = []string{
 	"/api/plugin/task", "/api/task_plugin_options",
 	"/api/system-task", "/api/system-info", "/api/vendors",
 	"/api/group", "/api/prefill_group", "/api/setup",
-	"/api/models/", "/api/status/test", "/api/uptime/probe",
+	"/api/models/", "/api/status/test", "/api/uptime/probe", "/api/uptime/sources", "/api/uptime/statistics",
 }
 
 func adtyIsPlatformUserAdminAPI(path string) bool {

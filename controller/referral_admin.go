@@ -693,41 +693,6 @@ func GetAdminReferralCommissions(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// GetReferralCommissionJobs 列出计佣任务（R-49 已迁移为整点消费结算，兼容返回空分页）。
-func GetReferralCommissionJobs(c *gin.Context) {
-	if _, ok := referralAdminScopeOrError(c); !ok {
-		return
-	}
-	pageInfo := common.GetPageQuery(c)
-	pageInfo.SetTotal(0)
-	pageInfo.SetItems([]model.ReferralCommissionJob{})
-	common.ApiSuccess(c, pageInfo)
-}
-
-// RetryReferralCommissionJob 立即重试一个计佣任务。
-func RetryReferralCommissionJob(c *gin.Context) {
-	siteID, ok := referralAdminScopeOrError(c)
-	if !ok {
-		return
-	}
-	var body struct {
-		TradeNo string `json:"trade_no"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil || body.TradeNo == "" {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if err := service.EnsureAdtyReferralTradeScope(siteID, body.TradeNo); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if err := service.ProcessAdtyTopUpCommission(body.TradeNo); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, nil)
-}
-
 // PostAdminReferralCommissionRelease 放行风控暂扣的推广佣金（转入可提现）。
 func PostAdminReferralCommissionRelease(c *gin.Context) {
 	siteID, ok := referralAdminScopeOrError(c)

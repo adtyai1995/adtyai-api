@@ -40,9 +40,13 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: top level
-	"GET /api/uptime/status":            accessTokenAnyRule,
+	"GET /api/uptime/status":            accessTokenScopeRule("profile:read"),
 	"GET /api/uptime/probe/models":      accessTokenScopeRule("option:read"),
 	"POST /api/uptime/probe":            accessTokenScopeRule("option:write"),
+	"GET /api/uptime/sources":           accessTokenSessionRule,
+	"POST /api/uptime/sources/test":     accessTokenSessionRule,
+	"POST /api/uptime/sources/sync":     accessTokenSessionRule,
+	"GET /api/uptime/statistics":        accessTokenSessionRule,
 	"GET /api/models":                   accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":              accessTokenScopeRule("log:read"),
 	"GET /api/pricing":                  accessTokenAnyRule,
@@ -96,6 +100,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/option
 	"GET /api/option/":                          accessTokenScopeRule("option:read"),
+	"GET /api/option/monitor":                   accessTokenSessionRule,
+	"PATCH /api/option/monitor":                 accessTokenSessionRule,
 	"GET /api/option/request_policy":            accessTokenScopeRule("option:read"),
 	"PATCH /api/option/request_policy":          accessTokenSessionRule,
 	"PUT /api/option/":                          accessTokenScopeRule("option:write"),

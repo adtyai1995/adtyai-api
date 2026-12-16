@@ -137,11 +137,15 @@ func localizeOfficial(lang, key string, data map[string]any) (string, bool) {
 		return "", false
 	}
 	var rendered string
-	if entry.tmpl == nil || data == nil {
+	if entry.tmpl == nil {
 		rendered = entry.raw
 	} else {
+		execData := data
+		if execData == nil {
+			execData = map[string]any{}
+		}
 		var buf bytes.Buffer
-		if err := entry.tmpl.Execute(&buf, data); err != nil {
+		if err := entry.tmpl.Execute(&buf, execData); err != nil {
 			return "", false
 		}
 		rendered = buf.String()

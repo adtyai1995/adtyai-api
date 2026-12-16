@@ -290,8 +290,12 @@ func AdminDisable2FA(c *gin.Context) {
 		return
 	}
 
-	// 禁用2FA
-	err = model.DisableTwoFAWithAuthVersionForActor(userId, myRole, isAccessTokenRequest(c), c.GetInt("id"))
+	auditEvent := prepareManageAudit(c, userId, "user.2fa_disable", map[string]any{
+		"username":            targetUser.Username,
+		"verification_method": authorization.Method,
+	})
+	// 禁用2FA（与官方审计意图同事务原子提交，审计失败则整笔回滚）
+	err = model.DisableTwoFAWithAuthVersionForActorWithAudit(userId, myRole, isAccessTokenRequest(c), &auditEvent, c.GetInt("id"))
 	cacheSyncFailed := errors.Is(err, model.ErrTwoFACommittedCacheSync)
 	if err != nil && !cacheSyncFailed {
 		if errors.Is(err, model.ErrRootTwoFARequired) {
@@ -313,6 +317,7 @@ func AdminDisable2FA(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
+	deliverCommittedAudits(c, []model.AuditLog{auditEvent})
 	if cacheSyncFailed {
 		common.SysError(common.LogText("failed to publish auth cache after admin 2FA reset user=%d: %v", userId, err))
 	}
@@ -320,11 +325,6 @@ func AdminDisable2FA(c *gin.Context) {
 	if revokeErr != nil {
 		common.SysError(common.LogText("failed to revoke sessions after admin 2FA reset user=%d: %v", userId, revokeErr))
 	}
-
-	recordManageAuditFor(c, userId, "user.2fa_disable", map[string]any{
-		"username":            targetUser.Username,
-		"verification_method": authorization.Method,
-	})
 
 	if cacheSyncFailed || revokeErr != nil {
 		common.ApiSuccessT(c, "Two-factor authentication reset", gin.H{

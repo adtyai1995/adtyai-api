@@ -760,6 +760,10 @@ func (user *User) EditWithOptionsTx(tx *gorm.DB, updatePassword bool, updateGrou
 }
 
 func (user *User) ClearBindingForActor(bindingType string, actorRole int, denyAdminTarget bool) error {
+	return user.ClearBindingForActorWithAudit(bindingType, actorRole, denyAdminTarget, nil)
+}
+
+func (user *User) ClearBindingForActorWithAudit(bindingType string, actorRole int, denyAdminTarget bool, auditEvent *AuditLog) error {
 	if user.Id == 0 {
 		return errors.New("user id is empty")
 	}
@@ -787,6 +791,9 @@ func (user *User) ClearBindingForActor(bindingType string, actorRole int, denyAd
 		}
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
 			return err
+		}
+		if auditEvent != nil {
+			return AppendAuditIntentTx(tx, *auditEvent)
 		}
 		return nil
 	}); err != nil {

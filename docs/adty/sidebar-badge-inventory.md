@@ -88,7 +88,7 @@
 ### 7. 推广风控待审佣金 — 平台推广（`referral_commissions_frozen`）
 
 - **待办定义**：平台推广佣金因风控暂停结算而进入 **`risk_held`**（`ReferralCommissionStatusRiskHeld`）待管理员核查释放或作废的记录（注：`ReferralCommissionStatusFrozen` 为提现冻结现行状态而非废弃状态，侧边栏风控待审角标口径统一按 `risk_held` 统计，API 键名暂保持兼容；三条返佣链路处于正常可配置冻结期默认 7 天的 `pending`/`covered` 待到期释放佣金**不计入**本角标）。
-- **数据来源**：`referral_commissions`（`program_kind IN ('', 'main')` 且 `status = 'risk_held'`，关联 `users.site_id`）。
+- **数据来源**：`referral_commissions`（`program_kind IN ('', 'main_referral')` 且 `status = 'risk_held'`，关联 `users.site_id`）。
 - **角色范围**：与第 2 项一致（Root 全局；具推广读取权限的普通管理员限主站）。
 - **计数规则**：范围内当前 `risk_held` 条数（**状态驱动，不吃 `seen_at`**）。
 - **清零条件**：管理员在「佣金明细」执行释放或作废使状态离开 `risk_held` 后自然归零（访问 `/admin-referral` 不清零）。
@@ -143,7 +143,7 @@
 
 - **待办定义**：订单管理异常队列中处于 `PaymentOrphanStatusPendingReview` 的待人工核实支付事件。
 - **数据来源**：`adty_payment_orphan_events.status`；按 `reference_id` 关联 `payment_orders.trade_no` 确定 `site_id`，未关联到订单的事件仅 Root 可见。
-- **角色范围**：Root（全部）；具财务读取权限的普通管理员（仅主站订单）。站长、员工、普通用户省略。
+- **角色范围**：Root（全部）；同时具备财务读取与人工核查权限（`adty_finance:read` + `adty_finance:manual_credit`）的普通管理员（仅主站订单）。站长、员工、普通用户省略。
 - **计数规则**：范围内当前 `pending_review` 条数（**状态驱动，不吃 `seen_at`**）。
 - **清零条件**：结案/补单/忽略后离开 `pending_review` 自然归零（访问 `/recharge-audit` 不清零）。
 - **刷新机制**：通用规则。

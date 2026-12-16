@@ -671,7 +671,12 @@ func AdminClearUserBinding(c *gin.Context) {
 		return
 	}
 
-	if err := user.ClearBindingForActor(bindingType, myRole, isAccessTokenRequest(c)); err != nil {
+	auditEvent := prepareManageAudit(c, user.Id, "user.binding_clear", map[string]any{
+		"bindingType":         bindingType,
+		"username":            user.Username,
+		"verification_method": authorization.Method,
+	})
+	if err := user.ClearBindingForActorWithAudit(bindingType, myRole, isAccessTokenRequest(c), &auditEvent); err != nil {
 		if errors.Is(err, model.ErrAdminTargetSessionRequired) {
 			denyAdtyAdminAction(c)
 			return
@@ -683,18 +688,13 @@ func AdminClearUserBinding(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	deliverCommittedAudits(c, []model.AuditLog{auditEvent})
 	if bindingType == "telegram" {
 		if err := service.RevokeAllAdtyTelegramBindings(user.Id); err != nil {
 			common.ApiError(c, err)
 			return
 		}
 	}
-
-	recordManageAuditFor(c, user.Id, "user.binding_clear", map[string]any{
-		"bindingType":         bindingType,
-		"username":            user.Username,
-		"verification_method": authorization.Method,
-	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
