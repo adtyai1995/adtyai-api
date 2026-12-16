@@ -715,7 +715,11 @@ function imageContent(body) {
   }
   for (const choice of Array.isArray(output.choices) ? output.choices : []) {
     for (const part of choice && choice.message && Array.isArray(choice.message.content) ? choice.message.content : []) {
-      if (part && typeof part.image === "string" && (mediaURL(part.image) || /^(?:data:image\/[a-z0-9.+-]+;base64,)?[A-Za-z0-9+/]{2,}={0,2}$/i.test(part.image.trim())))
+      if (
+        part &&
+        typeof part.image === "string" &&
+        (mediaURL(part.image) || /^(?:data:image\/[a-z0-9.+-]+;base64,)?[A-Za-z0-9+/]{2,}={0,2}$/i.test(part.image.trim()))
+      )
         content.push({ image: part.image.trim() });
       else if (part && typeof part.text === "string") content.push({ text: part.text });
     }
@@ -1250,7 +1254,8 @@ export function parseSubmitResponse(ctx, resp) {
     // allocated a public ID; retain that identity without inventing a pollable ID.
     const taskId = ctx.publicTaskId || body.request_id;
     if (!taskId) throw new Error("missing synchronous image request id");
-    if (!images.length) return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image task succeeded without any images" } };
+    if (!images.length)
+      return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image task succeeded without any images" } };
     return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: images[0].image } };
   }
   if (!body.output || !body.output.task_id) throw new Error("task_id is empty");

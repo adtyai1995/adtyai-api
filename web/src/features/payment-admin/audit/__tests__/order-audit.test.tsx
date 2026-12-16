@@ -590,11 +590,9 @@ describe('Order audit details and payment reviews', () => {
       useAuthStore
         .getState()
         .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-      const post = vi
-        .spyOn(api, 'post')
-        .mockResolvedValue({
-          data: { success: true, data: { status: 'reversal_reconciled' } },
-        })
+      const post = vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { status: 'reversal_reconciled' } },
+      })
       const onDone = vi.fn()
       try {
         renderWithQuery(

@@ -91,10 +91,6 @@ export type ChannelStatusCardItem = ReturnType<typeof resolveMonitoring> & {
   trafficScope?: ModelProbeTrafficScope
 }
 
-export function isKnownPlatform(value: unknown): value is ModelProbePlatform {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
 export function getPlatformMeta(
   platform: ModelProbePlatform
 ): ChannelPlatformMeta {

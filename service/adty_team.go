@@ -487,11 +487,21 @@ func reserveAdtyTeamQuotaHook(tx *gorm.DB, teamId int64, userId, delta int, ref 
 		if err := validateNewAdtyTeamReserveTx(tx, &team, userId, ref); err != nil {
 			return true, err
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: team.SiteId, AccountID: userId, OrderRef: ref}); err != nil {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:                        team.SiteId,
+			AccountID:                     userId,
+			OrderRef:                      ref,
+			AllowOperatingShortfallReview: true,
+		}); err != nil {
 			return true, err
 		}
 		if team.LeaderUserId > 0 && team.LeaderUserId != userId {
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: team.SiteId, AccountID: team.LeaderUserId, OrderRef: ref}); err != nil {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:                        team.SiteId,
+				AccountID:                     team.LeaderUserId,
+				OrderRef:                      ref,
+				AllowOperatingShortfallReview: true,
+			}); err != nil {
 				return true, err
 			}
 		}

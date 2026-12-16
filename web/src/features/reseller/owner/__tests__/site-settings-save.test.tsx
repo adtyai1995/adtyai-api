@@ -77,20 +77,18 @@ it('acknowledges a committed brand on partial readback and recovers the latest s
     .mockResolvedValueOnce({ data: { success: true, data: site } })
     .mockRejectedValueOnce(new Error('Cannot read site details'))
     .mockResolvedValueOnce({ data: { success: true, data: fresh } })
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: {
+      success: true,
       data: {
-        success: true,
-        data: {
-          id: 7,
-          status: 'active',
-          seo_index: true,
-          brand: saved,
-          refresh_required: true,
-        },
+        id: 7,
+        status: 'active',
+        seo_index: true,
+        brand: saved,
+        refresh_required: true,
       },
-    })
+    },
+  })
   const warn = vi.spyOn(toast, 'warning')
   const error = vi.spyOn(toast, 'error')
   render(

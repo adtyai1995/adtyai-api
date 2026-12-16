@@ -55,7 +55,10 @@ vi.mock('@/hooks/use-draft-navigation', () => ({ useDraftNavigation: vi.fn() }))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: Record<string, unknown>) =>
+      values
+        ? key.replaceAll(/\{\{(\w+)\}\}/g, (_, name) => String(values[name]))
+        : key,
     i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
 }))
@@ -241,4 +244,46 @@ it('keeps restoration unavailable while the separate settlement hold remains', a
   expect(resume.disabled).toBe(true)
   await userEvent.setup().click(resume)
   expect(requestVerification).not.toHaveBeenCalled()
+})
+
+it('distinguishes pre-cutover legacy mode from funded mode and shows the Shanghai cutover time', async () => {
+  renderReferralSettings(
+    referralPolicy({
+      enabled: true,
+      funding_status: 'ready',
+      funding_mode: 'pre_cutover',
+      invite_funding_started_at_us: 0,
+      available_funding_usd: '10',
+    })
+  )
+
+  expect(await screen.findByText('Legacy mode (pre-cutover)')).toBeTruthy()
+  expect(screen.queryByText('Enabled')).toBeNull()
+  expect(
+    screen.getByText(
+      'Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.'
+    )
+  ).toBeTruthy()
+  expect(screen.queryByText(/Funded mode active since/)).toBeNull()
+
+  cleanup()
+  // 2026-12-16T00:00:00Z = 2026-12-16 08:00:00 Asia/Shanghai
+  const cutoverUs = Date.UTC(2026, 11, 16, 0, 0, 0) * 1000
+  renderReferralSettings(
+    referralPolicy({
+      enabled: true,
+      funding_status: 'ready',
+      funding_mode: 'funded',
+      invite_funding_started_at_us: cutoverUs,
+      available_funding_usd: '10',
+    })
+  )
+
+  expect(await screen.findByText('Enabled')).toBeTruthy()
+  expect(screen.queryByText('Legacy mode (pre-cutover)')).toBeNull()
+  expect(
+    screen.getByText(
+      'Funded mode active since 2026-12-16 08:00:00 (Asia/Shanghai)'
+    )
+  ).toBeTruthy()
 })

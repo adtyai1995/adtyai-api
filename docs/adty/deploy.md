@@ -64,6 +64,9 @@ sudo cp .env.example .env && sudo chmod 600 .env
 | `ADTY_EDGE_ALLOW_IPS` | 否 | 空 | 可选：允许访问边缘清单接口的边缘节点公网 IP/CIDR 白名单（逗号分隔，与 `ADTY_EDGE_TOKEN` 和 Nginx 构成双保险） |
 | `ADTY_ALLOW_PG_NEWER` | 否 | `false` | 启动默认强校验 PostgreSQL 18 主版本（`180000 <= server_version_num < 190000`）；仅向未来 PostgreSQL 19+ 演进时显式设置 `ADTY_ALLOW_PG_NEWER=true` 逃生开关 |
 | `ADTY_DOCS_DIR` | 否 | `/data/docs` | 可选：全站同域 `/docs/` 白标静态文档目录（优先读取宿主机 `./data/docs` 热覆盖，为空时自动回退使用随 `Dockerfile` 构建打入镜像的 `/app/docs` VitePress 产物；设 `off` 强制关闭） |
+| `ADTY_CHAT_ORIGIN` | 否 | 空 | 可选：在线客服独立聊天域 HTTPS Origin（`service/adty_chat.go`，配置后允许主站及分站启用 SaleSmartly / Tawk.to 独立域 iframe，见 [live-chat.md](live-chat.md)） |
+| `ADTY_HOME_SHARED_CACHE` | 否 | `false` | 可选：公开预渲染首页 HTML 是否允许边缘共享缓存（`router/adty_seo.go`） |
+| `ADTY_OFFICIAL_STATUS_HOSTS` | 否 | 空 | 可选：渠道监控自定义上游官方状态源额外允许的域名白名单（逗号分隔，`setting/console_setting/monitor.go` 中的 `OfficialHosts`） |
 | `LOG_SQL_DSN` | 否 | 空（用主库） | 独立日志库，必须是 PostgreSQL 18 |
 | `ADTY_TELEGRAM_ALLOW_NETWORK` | 否 | `0` | Telegram 双 Bot **本期暂缓**；默认 `0` 禁用 Telegram 外部网络投递且不启动空转协程 |
 | `NODE_NAME` | 否 | `adtyai-node-1` | 节点名，多节点时区分 |

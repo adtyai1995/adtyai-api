@@ -576,7 +576,12 @@ export function listArtifacts(task) {
   }
   const video = firstVideo(task && task.data);
   if (task.status !== "SUCCESS" || storageURI(video.gcsUri)) return [];
-  if (!(task.state && task.state.inline) && !inlineVideo(video.bytesBase64Encoded) && !/^video\//.test(typeof video.mimeType === "string" ? video.mimeType : "")) return [];
+  if (
+    !(task.state && task.state.inline) &&
+    !inlineVideo(video.bytesBase64Encoded) &&
+    !/^video\//.test(typeof video.mimeType === "string" ? video.mimeType : "")
+  )
+    return [];
   return [{ key: "video", type: "video", mimeType: trimmed(video.mimeType) || "video/mp4" }];
 }
 export function buildContentRequest(ctx) {

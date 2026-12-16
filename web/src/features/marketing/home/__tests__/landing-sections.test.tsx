@@ -138,4 +138,18 @@ describe('adty home landing sections', () => {
       )
     ).toBeTruthy()
   })
+
+  it('describes live group status cards truthfully without claiming 24-hour probing or latency', () => {
+    renderLanding('https://api.example.com')
+
+    expect(screen.queryByText(/probed around the clock/i)).toBeNull()
+    expect(screen.queryByText('Latency · success rate')).toBeNull()
+    expect(screen.getByText('Official status')).toBeTruthy()
+    expect(screen.getByText('Missing or stale: No data')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.'
+      )
+    ).toBeTruthy()
+  })
 })

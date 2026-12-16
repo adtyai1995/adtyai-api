@@ -2753,7 +2753,6 @@
     "Event": "Event",
     "Event watermark": "Event watermark",
     "Eligible individual customers can find their referral link and QR code on the Referrals page.": "Eligible individual customers can find their referral link and QR code on the Referrals page.",
-    "Every group is probed around the clock. Signed in, you see 24-hour latency and success rate; an hour with no sample shows a dash, never a green bar.": "Every group is probed around the clock. Signed in, you see 24-hour latency and success rate; an hour with no sample shows a dash, never a green bar.",
     "Every live billing group": "Every live billing group",
     "Every model on the Pricing page. Use the model name exactly as shown there.": "Every model on the Pricing page. Use the model name exactly as shown there.",
     "Every other device will lose access immediately. This device will remain signed in.": "Every other device will lose access immediately. This device will remain signed in.",
@@ -3791,7 +3790,6 @@
     "Language Preferences": "Language Preferences",
     "Language preference saved": "Language preference saved",
     "Language preferences sync across your signed-in devices and affect API error messages.": "Language preferences sync across your signed-in devices and affect API error messages.",
-    "Last 24 hours": "Last 24 hours",
     "Last 24h": "Last 24h",
     "Last 30 days": "Last 30 days",
     "Last Login": "Last Login",
@@ -3814,7 +3812,6 @@
     "Late-Bind Referrer (7-day window)": "Late-Bind Referrer (7-day window)",
     "Late-bound": "Late-bound",
     "Latency": "Latency",
-    "Latency · success rate": "Latency · success rate",
     "Later": "Later",
     "Later requests follow the new channel.": "Later requests follow the new channel.",
     "Latest": "Latest",
@@ -4545,7 +4542,6 @@
     "No review has been recorded yet.": "No review has been recorded yet.",
     "No root domain is configured": "No root domain is configured",
     "No rules yet": "No rules yet",
-    "No sample: —": "No sample: —",
     "No settlement sheet yet": "No settlement sheet yet",
     "No site levels": "No site levels",
     "No source available": "No source available",
@@ -8839,6 +8835,11 @@
     "Customers can still use live chat while the site is closing. Disable it immediately?": "Customers can still use live chat while the site is closing. Disable it immediately?",
     "Account tickets cannot link to team requests. Remove the reference or change the issue type.": "Account tickets cannot link to team requests. Remove the reference or change the issue type.",
     "No models in this group support active probes. Change the monitoring mode or assign a supported model.": "No models in this group support active probes. Change the monitoring mode or assign a supported model.",
-    "This model does not support active probes in this group. Select another model or change the monitoring mode.": "This model does not support active probes in this group. Select another model or change the monitoring mode."
+    "This model does not support active probes in this group. Select another model or change the monitoring mode.": "This model does not support active probes in this group. Select another model or change the monitoring mode.",
+    "Missing or stale: No data": "Missing or stale: No data",
+    "Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.": "Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.",
+    "Legacy mode (pre-cutover)": "Legacy mode (pre-cutover)",
+    "Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.": "Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.",
+    "Funded mode active since {{time}} (Asia/Shanghai)": "Funded mode active since {{time}} (Asia/Shanghai)"
   }
 }

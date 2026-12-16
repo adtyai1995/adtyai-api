@@ -24,7 +24,7 @@ import { useAuthStore } from '@/stores/auth-store'
 export const TICKET_UPLOAD_TOAST = 'ticket-upload-failure'
 
 export type Audience = 'personal' | 'team'
-export type PendingCreateFile = { id: string; file: File }
+type PendingCreateFile = { id: string; file: File }
 
 export type DraftFields = {
   type?: string

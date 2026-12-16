@@ -95,3 +95,42 @@ func TestTaskSubmissionInheritsOnlyOnePassFromDistributor(t *testing.T) {
 		})
 	}
 }
+
+func TestDecideTaskRetryLocalErrorTakesPrecedenceOverStatusCodes(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		localError bool
+		wantAction string
+		wantReason string
+	}{
+		{name: "local 429 stops without retry", statusCode: http.StatusTooManyRequests, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 307 stops without retry", statusCode: http.StatusTemporaryRedirect, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 500 stops without retry", statusCode: http.StatusInternalServerError, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 502 stops without retry", statusCode: http.StatusBadGateway, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 503 stops without retry", statusCode: http.StatusServiceUnavailable, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 504 stops as local_rejection", statusCode: http.StatusGatewayTimeout, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "local 400 stops as local_rejection", statusCode: http.StatusBadRequest, localError: true, wantAction: "stop", wantReason: "local_rejection"},
+		{name: "upstream 429 retries", statusCode: http.StatusTooManyRequests, localError: false, wantAction: "retry", wantReason: "retry_status_matched"},
+		{name: "upstream 307 retries", statusCode: http.StatusTemporaryRedirect, localError: false, wantAction: "retry", wantReason: "retry_status_matched"},
+		{name: "upstream 502 retries", statusCode: http.StatusBadGateway, localError: false, wantAction: "retry", wantReason: "retry_status_matched"},
+		{name: "upstream 504 stops as ambiguous timeout", statusCode: http.StatusGatewayTimeout, localError: false, wantAction: "stop", wantReason: "system_retry_exclusion"},
+		{name: "upstream 524 stops as ambiguous timeout", statusCode: 524, localError: false, wantAction: "stop", wantReason: "system_retry_exclusion"},
+		{name: "upstream 400 stops as status_not_retryable", statusCode: http.StatusBadRequest, localError: false, wantAction: "stop", wantReason: "status_not_retryable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := decideTaskRetry(c, &taskdto.TaskError{
+				Code:       "test_err",
+				Message:    "test",
+				StatusCode: tc.statusCode,
+				LocalError: tc.localError,
+			}, 3, false)
+			assert.Equal(t, tc.wantAction, decision.Action)
+			assert.Equal(t, tc.wantReason, decision.Reason)
+			assert.Equal(t, "system", decision.Source)
+		})
+	}
+}

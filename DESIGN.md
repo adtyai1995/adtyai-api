@@ -163,7 +163,7 @@ ADTY AI is a white page with one blue line drawn across it. The ground is pure w
 
 Density runs in two registers. Public pages are spacious: 1320px container, 96 to 128px between sections, display type at up to 83px, large 24px-radius gray tiles. The console is compact: 14px system text, 32px controls, 12px radius, hairline rings. Both share the same palette, the same blue, the same ink, so a visitor moving from the home page into the console never feels a brand change.
 
-The build carries a factual tone into its visuals: illustrations are product mechanisms (a diff of the base URL, a hold/settle/return ledger, a 24-slot probe strip), labeled as examples, never invented metrics. Only the official Light and Dark themes are provided (no user-selectable theme presets); a subsite may only swap name, logo and favicon, never colours or taglines.
+The build carries a factual tone into its visuals: illustrations are product mechanisms (a diff of the base URL, a hold/settle/return ledger, a 4-row group status card), labeled as examples, never invented metrics. Only the official Light and Dark themes are provided (no user-selectable theme presets); a subsite may only swap name, logo and favicon, never colours or taglines.
 
 **Key Characteristics:**
 - White-dominant: white page, white cards, a white console work surface on a barely tinted frame; pale gray tiles carry grouping.
@@ -208,7 +208,7 @@ A white-and-ink palette with a single saturated blue; every neutral is tinted fa
 
 **The Locked Palette Rule.** A subsite swaps its name, logo and favicon only. It never changes colours or taglines; the palette above is the platform's, not the site's. Only the official Light and Dark themes are provided; there are no per-user theme presets.
 
-**The Honest Signal Rule.** Status visuals show only measured values. An hour, group or probe with no sample shows a dash or a dashed empty slot in neutral, never a green bar and never 100%.
+**The Honest Signal Rule.** Status visuals never fabricate green health. A group whose official provider status is missing or stale stays neutral ("No data" / "Stale data", or a dash when a metric is unavailable), never a green badge and never a fake 100%.
 
 ## Typography
 
@@ -265,7 +265,7 @@ Flat by default; depth comes from tonal layering (white page, gray tile, white s
 ### Named Rules
 **The One Night Rule.** A page has at most one near-black surface: on the home page, the closing terminal card (with its terminal window inside it). Everything else is white or tile gray.
 
-**The No Nested Cards Rule.** A card never contains another card. A tile may hold one product-UI specimen (a code diff, a ledger, a probe strip, a terminal) that has no heading of its own; it illustrates, it does not group.
+**The No Nested Cards Rule.** A card never contains another card. A tile may hold one product-UI specimen (a code diff, a ledger, a compact group status card, a terminal) that has no heading of its own; it illustrates, it does not group.
 
 ## Shapes
 
@@ -323,8 +323,8 @@ Three rows of vendor marks (28px icon, 15px / 500 name) that drift in alternatin
 - **Do** spend ADTY logo blue (≈ #1366f0) on one headline word, the primary action, the routes and at most one solid tile per bento.
 - **Do** set display, headline, statement and title type in Public Sans at 800 with negative tracking, and every Chinese headline line with `word-break: keep-all`.
 - **Do** reserve mono for URLs, auth headers, code and amounts, with tabular numerals for amounts.
-- **Do** illustrate with product mechanisms (base-URL diff, hold/settle/return ledger, probe strip) labeled as examples.
-- **Do** show a dash or a dashed neutral slot where a probe has no sample.
+- **Do** illustrate with product mechanisms (base-URL diff, hold/settle/return ledger, 4-row group status card) labeled as examples.
+- **Do** show neutral status ("No data" / "Stale data") or a dash where official status or a metric is unavailable.
 - **Do** let the console inherit this world through tokens first and layouts second, reusing the existing primitives.
 - **Do** gate every loop and draw animation behind reduced motion, and start from the finished state when motion is off.
 
@@ -333,7 +333,7 @@ Three rows of vendor marks (28px icon, 15px / 500 name) that drift in alternatin
 - **Don't** use mono for prose, labels or headings.
 - **Don't** add a second near-black surface to a page; the terminal card is the one.
 - **Don't** nest a card inside a card.
-- **Don't** show green, a full bar or 100% for a status that has no sample.
+- **Don't** show green or a fake 100% when official status is missing or stale.
 - **Don't** set English in all caps or title case; use sentence case.
 - **Don't** let a subsite change colours or taglines; it swaps name, logo and favicon only.
 - **Don't** build a second UI kit for the console; restyle through tokens and the existing components.

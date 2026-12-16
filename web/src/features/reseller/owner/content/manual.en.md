@@ -26,7 +26,7 @@ After receiving your approval email or admin-provisioned owner account and defau
 5. **Configure Outbound Email & Test** (`Email configuration`): Subsites do not use a platform default mail transport. Configure **Custom SMTP** or your own **Resend API**, click **Save**, and then send a test email to confirm delivery. Until configured, subsite operational emails return an error prompting configuration.
 6. **Configure Basic Authentication** (`Basic Authentication`): Password login remains permanently enabled (cannot be disabled to prevent site-wide lockouts). Independently manage new user sign-up, password registration, email verification (**disabled by default** and requires Step 5 outbound email first), email domain/alias restrictions, and the domain whitelist—completely isolated from main site settings.
 7. **Review Supply Cost Factor & Set Retail Multiplier** (`Site Overview` → `Pricing & Multiplier`): Verify your `cost_factor` and set the default retail multiplier and any group overrides (`1.0x – 10.0x`, default `1.0x` with zero markup).
-8. **Configure Marketing Tools (Optional)** (`Recharge Bonus` / `Promotion Management`): Check operating-available earnings and the Root-authorized 90% margin cycle allowance first. Insufficient bonus backing can still block a USDT top-up order. The approved referral upgrade instead reserves backing when a request is accepted; a funding shortage pauses new referral commitments without interrupting normal paid model calls (see §3.7).
+8. **Configure Marketing Tools (Optional)** (`Recharge Bonus` / `Promotion Management`): Check operating-available earnings and the Root-authorized 90% margin cycle allowance first. Insufficient bonus backing can still block a USDT top-up order. Referral commissions instead reserve backing when a request is accepted; a funding shortage pauses new referral commitments without interrupting normal paid model calls (see §3.7).
 
 ---
 
@@ -80,9 +80,9 @@ Provides three tabs (`Teams`, `Create team`, `Team registration links`) matching
 
 ### 3.7 Promotion Management
 
-> **Approved upgrade target, 2026-12-09; implementation in progress**: The focused PostgreSQL 18.1 funding regressions pass, but full billing-path, frontend and release-gate verification is incomplete. This is not evidence of a completed rollout. Existing commissions and requests accepted before activation keep their original settlement contract.
+> **Cutover & compatibility note**: Once enabled, the system records the funding-reservation cutover timestamp and applies reservation rules to new requests; existing commissions, historical pending coverage, and requests accepted before activation keep their original settlement contract.
 
-The interface is to show available referral funds, reserved backing and the program state: enabled, manually disabled or paused for insufficient funds. It keeps 5 tabs (`Withdrawals`, `Affiliates`, `Commissions`, `Audit Logs`, `Settings`). Historical pending coverage retains its amount and funding action while a backlog exists.
+The interface shows available referral funds, reserved backing, the active funding mode (pre-cutover legacy vs. funded mode with its cutover time), and the program state: enabled, manually disabled, or paused for insufficient funds. It keeps 5 tabs (`Withdrawals`, `Affiliates`, `Commissions`, `Audit Logs`, `Settings`). Historical pending coverage retains its amount and funding action while a backlog exists.
 
 - **Prerequisites**:
   1. `Default commission rate`: **`0% – 30%`** (hard cap 30%).
@@ -136,7 +136,7 @@ The interface is to show available referral funds, reserved backing and the prog
 
 ### 3.10 Settlement Sheets
 
-- Generated daily for the previous business day (default `Asia/Shanghai`). Post-settlement adjustments create versioned revisions you can compare side by side.
+- Generated daily for the previous business day in fixed `Asia/Shanghai` (Beijing time). Post-settlement adjustments create versioned revisions you can compare side by side.
 - Supports one-click **Export CSV** and clean A4 **Save as PDF**.
 
 ### 3.11 Owner Wallets, Margin Pools & Site Tiers

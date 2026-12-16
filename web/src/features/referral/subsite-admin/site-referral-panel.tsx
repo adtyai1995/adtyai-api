@@ -44,6 +44,7 @@ import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { siteOwnerKeys } from '@/lib/adty-query-keys'
 import { adtySiteQueryKey } from '@/lib/adty-site'
 import { getSelf } from '@/lib/api'
+import { formatShanghaiUnix } from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   formatUsdUnits,
@@ -420,6 +421,8 @@ export function SiteReferralPanel(props: {
   const settlementHeld = saved.funding_pause_reason === 'settlement_hold'
   const fundingPaused =
     saved.enabled === true && saved.funding_status === 'paused'
+  const isPreCutover = saved.funding_mode === 'pre_cutover'
+  const fundingStartedAtUs = saved.invite_funding_started_at_us ?? 0
   const cannotEnable =
     rateMissing || rateInvalid || !hasFunding || settlementHeld
   const fundingBadge: { label: string; variant: StatusVariant } = {
@@ -428,6 +431,9 @@ export function SiteReferralPanel(props: {
   }
   if (fundingPaused) {
     fundingBadge.label = t('Paused')
+    fundingBadge.variant = 'warning'
+  } else if (saved.enabled && isPreCutover) {
+    fundingBadge.label = t('Legacy mode (pre-cutover)')
     fundingBadge.variant = 'warning'
   } else if (saved.enabled) {
     fundingBadge.label = t('Enabled')
@@ -651,6 +657,22 @@ export function SiteReferralPanel(props: {
                 </h3>
                 <StatusBadge copyable={false} {...fundingBadge} />
               </div>
+              {saved.enabled && isPreCutover && (
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.'
+                  )}
+                </p>
+              )}
+              {fundingStartedAtUs > 0 && (
+                <p className='text-muted-foreground text-xs tabular-nums'>
+                  {t('Funded mode active since {{time}} (Asia/Shanghai)', {
+                    time: formatShanghaiUnix(
+                      Math.floor(fundingStartedAtUs / 1_000_000)
+                    ),
+                  })}
+                </p>
+              )}
               <dl className='grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4'>
                 <div>
                   <dt className='text-muted-foreground text-sm'>

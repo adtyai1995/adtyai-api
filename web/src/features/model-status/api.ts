@@ -19,15 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 
 export type ModelProbePlatform = string
-export type ModelProbeMonitorMode = 'official' | 'traffic' | 'hybrid' | 'active'
+type ModelProbeMonitorMode = 'official' | 'traffic' | 'hybrid' | 'active'
 export type ModelProbeTrafficScope = 'model' | 'group'
-export type MonitorDataStatus =
-  | 'disabled'
-  | 'no_data'
-  | 'unavailable'
-  | 'available'
+type MonitorDataStatus = 'disabled' | 'no_data' | 'unavailable' | 'available'
 export type TrafficDataStatus = MonitorDataStatus | 'insufficient_samples'
-export type ModelProbeSource = 'official' | 'traffic' | 'active' | 'unknown'
+type ModelProbeSource = 'official' | 'traffic' | 'active' | 'unknown'
 export type ModelProbeHealth =
   | 'operational'
   | 'degraded'
@@ -36,18 +32,13 @@ export type ModelProbeHealth =
   | 'maintenance'
   | 'unknown'
   | 'stale'
-export type ModelProbeLatencyKind =
-  | 'ttft'
-  | 'response'
-  | 'image'
-  | 'task'
-  | 'mixed'
+type ModelProbeLatencyKind = 'ttft' | 'response' | 'image' | 'task' | 'mixed'
 
 export type ModelProbeType = 'text' | 'image'
 
 type ModelProbeStatusLabel = 'up' | 'degraded' | 'down' | 'unknown'
 
-export interface ModelProbeHeartbeat {
+interface ModelProbeHeartbeat {
   status: number
   time: string
   ping: number | null

@@ -1049,6 +1049,8 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int,
 		stop.Reason, stop.Source = "attempt_budget_exhausted", "global"
 	case locked || service.GetChannelConstraints(c).SuppressesRetry():
 		stop.Reason, stop.Source = "pinned_channel", "channel_constraint"
+	case taskErr.LocalError:
+		stop.Reason = "local_rejection"
 	case taskErr.StatusCode == http.StatusTooManyRequests, taskErr.StatusCode == 307:
 		return retry
 	case taskErr.StatusCode/100 == 5:
@@ -1061,8 +1063,6 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int,
 	case taskErr.StatusCode == http.StatusBadRequest, taskErr.StatusCode == 408, taskErr.StatusCode == http.StatusGatewayTimeout:
 		// azure处理超时或网关超时不重试
 		stop.Reason = "status_not_retryable"
-	case taskErr.LocalError:
-		stop.Reason = "local_rejection"
 	case taskErr.StatusCode/100 == 2:
 		stop.Reason = "system_retry_exclusion"
 	default:

@@ -330,3 +330,149 @@ func TestTeamRegistrationLegalConsentAuditIsAtomic(t *testing.T) {
 		assert.Equal(t, cutover, view.InviteFundingStartedAtUS)
 	})
 }
+
+func TestTeamPreConsumeExemptsSiteOperatingShortfallReview(t *testing.T) {
+	db := setupB2ServiceTestDB(t,
+		&model.User{},
+		&model.Token{},
+		&model.Option{},
+		&model.AdtySite{},
+		&model.AdtySiteCustomer{},
+		&model.AdtyTeam{},
+		&model.AdtyTeamMember{},
+		&model.AdtyTeamLedger{},
+		&model.AdtyBalanceLedger{},
+		&model.AdtyFundBatch{},
+		&model.AdtyFundAllocation{},
+		&model.AdtyAnomalyDisposition{},
+		&model.BillingOperation{},
+		&model.BillingOperationMovement{},
+		&model.AdtySiteWallet{},
+		&model.ReferralBinding{},
+		&model.AdtySiteReferralRate{},
+		&model.AdtyCommissionOffset{},
+	)
+	oldReserve := model.AdtyTeamReserveHook
+	model.AdtyTeamReserveHook = reserveAdtyTeamQuotaHook
+	t.Cleanup(func() { model.AdtyTeamReserveHook = oldReserve })
+
+	site := model.AdtySite{
+		Id:          95,
+		OwnerUserId: 9501,
+		Subdomain:   "s95",
+		Status:      model.AdtySiteStatusActive,
+	}
+	leader := model.User{
+		Id:       9502,
+		SiteId:   site.Id,
+		Username: "team_shortfall_leader",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+	}
+	member := model.User{
+		Id:       9503,
+		SiteId:   site.Id,
+		Username: "team_shortfall_member",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+	}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&leader).Error)
+	require.NoError(t, db.Create(&member).Error)
+
+	team := model.AdtyTeam{
+		Id:           951,
+		SiteId:       site.Id,
+		Name:         "Subsite Shortfall Team",
+		LeaderUserId: leader.Id,
+		SharedQuota:  1000,
+		Discount:     decimal.NewFromInt(1),
+		Status:       model.AdtyTeamStatusActive,
+	}
+	require.NoError(t, db.Create(&team).Error)
+	require.NoError(t, db.Create(&model.AdtyTeamMember{
+		TeamId: team.Id, UserId: leader.Id, Role: model.AdtyTeamRoleLeader, Status: model.AdtyTeamMemberActive,
+	}).Error)
+	require.NoError(t, db.Create(&model.AdtyTeamMember{
+		TeamId: team.Id, UserId: member.Id, Role: model.AdtyTeamRoleMember, Status: model.AdtyTeamMemberActive,
+	}).Error)
+
+	token := model.Token{
+		UserId:         member.Id,
+		TeamId:         team.Id,
+		TeamKeyStatus:  model.AdtyTeamMemberActive,
+		Key:            "team-shortfall-exempt-key",
+		Name:           "team-shortfall-exempt-key",
+		Status:         common.TokenStatusEnabled,
+		UnlimitedQuota: true,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, db.Create(&token).Error)
+
+	// Site-level operating_shortfall reviewing must NOT block customer team API pre-consume.
+	require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{
+		Kind:   "operating_shortfall",
+		Ref:    "site:95:slot:2026121600",
+		Status: "reviewing",
+		SiteId: site.Id,
+	}).Error)
+
+	op, err := model.ReserveBillingOperationChecked(model.BillingOperation{
+		OperationKey:   "request:team-shortfall-exempt",
+		UserId:         member.Id,
+		SiteId:         site.Id,
+		TokenId:        token.Id,
+		TokenUnlimited: true,
+		PayerKind:      model.BillingPayerTeam,
+		PayerTeamId:    team.Id,
+	}, 120, true)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	assert.Equal(t, 120, op.ReservedQuota)
+
+	var updatedTeam model.AdtyTeam
+	require.NoError(t, db.First(&updatedTeam, team.Id).Error)
+	assert.Equal(t, int64(880), updatedTeam.SharedQuota)
+
+	// Account-level reviewing on the team leader must still block team pre-consume.
+	leaderAnomaly := model.AdtyAnomalyDisposition{
+		Kind:      "operating_shortfall",
+		Ref:       "acct:9502",
+		Status:    "reviewing",
+		SiteId:    site.Id,
+		AccountId: leader.Id,
+	}
+	require.NoError(t, db.Create(&leaderAnomaly).Error)
+	_, err = model.ReserveBillingOperationChecked(model.BillingOperation{
+		OperationKey:   "request:team-leader-acct-blocked",
+		UserId:         member.Id,
+		SiteId:         site.Id,
+		TokenId:        token.Id,
+		TokenUnlimited: true,
+		PayerKind:      model.BillingPayerTeam,
+		PayerTeamId:    team.Id,
+	}, 50, true)
+	require.ErrorIs(t, err, model.ErrAdtyFundWriteRestricted)
+	require.NoError(t, db.Model(&leaderAnomaly).Update("status", "closed").Error)
+
+	// Non-shortfall site-level reviewing must still block team pre-consume.
+	require.NoError(t, db.Create(&model.AdtyAnomalyDisposition{
+		Kind:   "balance_ledger_gap",
+		Ref:    "site:95:gap",
+		Status: "reviewing",
+		SiteId: site.Id,
+	}).Error)
+	_, err = model.ReserveBillingOperationChecked(model.BillingOperation{
+		OperationKey:   "request:team-site-gap-blocked",
+		UserId:         member.Id,
+		SiteId:         site.Id,
+		TokenId:        token.Id,
+		TokenUnlimited: true,
+		PayerKind:      model.BillingPayerTeam,
+		PayerTeamId:    team.Id,
+	}, 50, true)
+	require.ErrorIs(t, err, model.ErrAdtyFundWriteRestricted)
+
+	require.NoError(t, db.First(&updatedTeam, team.Id).Error)
+	assert.Equal(t, int64(880), updatedTeam.SharedQuota)
+}

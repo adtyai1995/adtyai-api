@@ -256,7 +256,6 @@
     "Estimated Monthly Volume": "预估月消耗规模",
     "Estimated volume must be at most 128 characters": "预估规模长度不能超过 128 个字符",
     "Eligible individual customers can find their referral link and QR code on the Referrals page.": "符合条件的个人客户可在「推广返佣」页找到自己的推广链接和二维码。",
-    "Every group is probed around the clock. Signed in, you see 24-hour latency and success rate; an hour with no sample shows a dash, never a green bar.": "每个分组都有内置探活。登录后可以看到近 24 小时的平均延迟和成功率；某个小时没有样本就显示“—”，不会显示成绿色。",
     "Every model on the Pricing page. Use the model name exactly as shown there.": "模型价格页里列出的所有模型，模型名照页面上的原样填写。",
     "Every request, with its model, tokens and cost.": "每一次请求的模型、tokens 和费用。",
     "Only eligible individual customers can participate. Team leaders and members cannot participate as referrers or referred customers.": "仅符合条件的个人客户可以参加。团队负责人和成员均不能作为邀请人或被邀请人参与返佣。",
@@ -372,8 +371,6 @@
     "Keep your SDK and change its base URL to this site’s API address. Anthropic and Gemini clients keep sending their own auth headers.": "SDK 不用换，把 base URL 改成本站的 API 地址即可。Anthropic 和 Gemini 客户端照常发送它们自己的鉴权头。",
     "Key controls": "密钥权限",
     "Kling": "Kling",
-    "Last 24 hours": "近 24 小时",
-    "Latency · success rate": "平均延迟 · 成功率",
     "Latest platform updates and notices": "最新平台更新和通知",
     "Launch Your Own AI API Platform": "打造您的专属 AI API 平台",
     "Legal": "法律",
@@ -438,7 +435,6 @@
     "No results for \"{{query}}\". Try adjusting your search or filters.": "未找到 \"{{query}}\" 的结果。请尝试调整搜索或筛选条件。",
     "No results found": "搜索无结果",
     "No results found.": "未找到结果。",
-    "No sample: —": "无样本：—",
     "No verification method is available for this action.": "此操作没有可用的验证方式。",
     "Not configured": "未配置",
     "Not configured for some providers": "部分服务方未配置定价",
@@ -967,6 +963,12 @@
     "Submit ticket": "提交工单",
     "Live chat is unavailable right now.": "在线客服暂时无法连接。",
     "Minimize chat": "收起聊天窗口",
-    "Try again": "重试"
+    "Try again": "重试",
+    "Monitored model": "监控模型",
+    "Official status": "官方状态",
+    "Running normally": "运行正常",
+    "Success rate": "成功率",
+    "Missing or stale: No data": "缺失或过期：暂无数据",
+    "Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.": "每个可见分组都会展示倍率、代表模型、上游官方状态和成功率；官方状态缺失或过期时保持中性提示，不会伪装成绿色。"
   }
 }

@@ -31,12 +31,6 @@ const PROTOCOL_ROUTES = [
   { path: 'POST /v1beta/models/…', auth: 'x-goog-api-key' },
 ]
 
-/** 24 hourly probe slots; the last four illustrate hours with no sample. */
-const PROBE_SLOTS = Array.from({ length: 24 }, (_, hour) => ({
-  hour,
-  sampled: hour < 20,
-}))
-
 function ProtocolVisual() {
   return (
     <ul className='flex w-full flex-col gap-2'>
@@ -101,27 +95,41 @@ function BillingVisual() {
 function StatusVisual() {
   const { t } = useTranslation()
   return (
-    <div className='bg-background shadow-foreground/30 w-full rounded-xl px-4 py-3.5 shadow-[0_6px_16px_-12px]'>
-      <div className='flex items-center justify-between text-xs'>
-        <span className='text-muted-foreground'>{t('Illustration')}</span>
-        <span className='text-muted-foreground'>{t('Last 24 hours')}</span>
+    <div className='bg-background shadow-foreground/30 w-full rounded-xl px-4 py-3 shadow-[0_6px_16px_-12px]'>
+      <div className='flex items-center justify-between gap-2'>
+        <div className='flex items-center gap-1.5'>
+          <span className='text-sm font-semibold tracking-tight'>OpenAI</span>
+          <span className='bg-muted text-foreground rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums'>
+            1×
+          </span>
+        </div>
+        <span className='text-muted-foreground text-xs'>
+          {t('Illustration')}
+        </span>
       </div>
-      <div className='mt-3 flex gap-[3px]'>
-        {PROBE_SLOTS.map((slot) => (
-          <span
-            key={slot.hour}
-            className={cn(
-              'h-9 flex-1 rounded-[3px]',
-              slot.sampled
-                ? 'bg-primary/75'
-                : 'border-border border border-dashed'
-            )}
-          />
-        ))}
-      </div>
-      <div className='text-muted-foreground mt-3 flex justify-between text-xs'>
-        <span>{t('Latency · success rate')}</span>
-        <span>{t('No sample: —')}</span>
+      <dl className='mt-2 divide-y text-sm'>
+        <div className='flex items-center justify-between gap-3 py-1.5'>
+          <dt className='text-foreground/75'>{t('Monitored model')}</dt>
+          <dd className='font-mono text-xs'>{DEFAULT_SNIPPET_MODEL}</dd>
+        </div>
+        <div className='flex items-center justify-between gap-3 py-1.5'>
+          <dt className='text-foreground/75'>{t('Status')}</dt>
+          <dd className='inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400'>
+            <span
+              className='size-1.5 rounded-full bg-emerald-500'
+              aria-hidden='true'
+            />
+            {t('Running normally')}
+          </dd>
+        </div>
+        <div className='flex items-center justify-between gap-3 py-1.5'>
+          <dt className='text-foreground/75'>{t('Success rate')}</dt>
+          <dd className='font-mono font-semibold tabular-nums'>99.9%</dd>
+        </div>
+      </dl>
+      <div className='text-muted-foreground mt-2 flex items-center justify-between gap-2 text-xs'>
+        <span>{t('Official status')}</span>
+        <span>{t('Missing or stale: No data')}</span>
       </div>
     </div>
   )
@@ -222,7 +230,7 @@ export function FeatureCards(props: { baseUrl: string }) {
             index='04'
             title={t('Status you can check')}
             body={t(
-              'Every group is probed around the clock. Signed in, you see 24-hour latency and success rate; an hour with no sample shows a dash, never a green bar.'
+              'Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.'
             )}
           >
             <StatusVisual />

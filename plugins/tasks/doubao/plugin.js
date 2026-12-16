@@ -1123,7 +1123,8 @@ export function parseSubmitResponse(ctx, resp) {
     // The synchronous API has no vendor task; keep the host-issued public id.
     const taskId = trimmed(ctx.publicTaskId);
     if (!taskId) throw new Error("missing gateway task id");
-    if (!urls.length) return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image generation returned no images" } };
+    if (!urls.length)
+      return { taskId: taskId, taskData: body, immediate: { status: "FAILURE", progress: "100%", reason: "image generation returned no images" } };
     return { taskId: taskId, taskData: body, immediate: { status: "SUCCESS", progress: "100%", url: trimmed(urls[0].url) } };
   }
   if (!resp.body || !resp.body.id) throw new Error("task_id is empty");
@@ -1210,8 +1211,7 @@ export function parseTaskResult(ctx, body) {
     const content = body.content || {};
     const modelFile = threeDProfile(ctx);
     const url = mediaURL(modelFile ? content.file_url : content.video_url);
-    if (!url)
-      return { status: "FAILURE", reason: modelFile ? "3D generation succeeded without a model file" : "video task succeeded without a video" };
+    if (!url) return { status: "FAILURE", reason: modelFile ? "3D generation succeeded without a model file" : "video task succeeded without a video" };
     const result = { status: "SUCCESS", progress: "100%", url: url.trim() };
     const usage = body.usage || {};
     const completionTokens = Number(usage.completion_tokens || 0);
