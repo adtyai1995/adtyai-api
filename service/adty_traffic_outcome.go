@@ -271,21 +271,20 @@ func RecordTerminalTaskTraffic(task *model.Task, start time.Time) {
 	}
 	series := trafficSeries{group: task.Group, model: taskModelName(task)}
 	bc := task.PrivateData.BillingContext
+	// Legacy rows without a billing context carry no site attribution.
 	if bc == nil {
 		return
 	}
-	if bc != nil {
-		series.site = bc.SiteId
-		if bc.PriceSnapshot != nil {
-			if series.site == 0 {
-				series.site = bc.PriceSnapshot.SiteId
-			}
-			if series.group == "" {
-				series.group = bc.PriceSnapshot.BillingGroup
-			}
-			if series.model == "" {
-				series.model = bc.PriceSnapshot.ModelName
-			}
+	series.site = bc.SiteId
+	if bc.PriceSnapshot != nil {
+		if series.site == 0 {
+			series.site = bc.PriceSnapshot.SiteId
+		}
+		if series.group == "" {
+			series.group = bc.PriceSnapshot.BillingGroup
+		}
+		if series.model == "" {
+			series.model = bc.PriceSnapshot.ModelName
 		}
 	}
 	if !series.enabled() {

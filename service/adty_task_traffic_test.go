@@ -182,7 +182,7 @@ func TestPG18PolledDeliveryOwnsUsageAndTraffic(t *testing.T) {
 	require.NoError(t, err)
 	old := time.Now().Add(-73 * time.Hour).Unix()
 	task := model.Task{TaskID: "poll-race", Platform: "plugin", Group: "all", Properties: model.Properties{OriginModelName: "video"}, UserId: user.Id, Status: model.TaskStatusInProgress, Quota: 200, CreatedAt: old, SubmitTime: old,
-		PrivateData: model.TaskPrivateData{BillingOperationKey: key, TokenId: token.Id, PollFailures: 5, PollReviewReason: "transient"}}
+		PrivateData: model.TaskPrivateData{BillingOperationKey: key, TokenId: token.Id, PollFailures: 5, PollReviewReason: "transient", BillingContext: &model.TaskBillingContext{}}}
 	require.NoError(t, task.Insert())
 	_, _, err = model.ApplyBillingSettlement(key)
 	require.NoError(t, err)

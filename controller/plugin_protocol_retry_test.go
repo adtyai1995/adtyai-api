@@ -62,7 +62,7 @@ export function parseSubmitResponse(ctx,res){
   return result;
 }
 export function buildQueryRequest(ctx){return {url:ctx.baseUrl+"/query/"+meta.key};}
-export function parseTaskResult(){return {status:"SUCCESS"};}
+export function parseTaskResult(ctx,body){return {status:"SUCCESS",url:"https://example.invalid/"+meta.key+"/"+body.vendor};}
 export function extractUsage(){return {units:1,premium:PREMIUM};}
 export function extractUsageOnComplete(){return {units:2};}`
 

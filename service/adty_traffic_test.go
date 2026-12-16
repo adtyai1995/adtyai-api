@@ -244,6 +244,10 @@ func TestMonitorTrafficTaskTerminalCAS(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "image", rows[0].LatencyKind)
 	assert.Equal(t, 450.0, rows[0].LatencySumMs)
+	RecordTerminalTaskTraffic(&model.Task{
+		Group: "all", Properties: model.Properties{OriginModelName: "legacy-no-billing-context"},
+		Status: model.TaskStatusSuccess,
+	}, time.Time{})
 	rows, err = ReadMonitorTraffic(t.Context(), 0, "all", "", time.Now().Unix())
 	require.NoError(t, err)
 	assert.Empty(t, rows)

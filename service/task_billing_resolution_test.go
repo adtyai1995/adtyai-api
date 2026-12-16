@@ -31,7 +31,7 @@ func TestPG18ManualTaskBillingResolution(t *testing.T) {
 				_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 200)
 				require.NoError(t, err)
 				task := model.Task{TaskID: "ambiguous-job", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200,
-					PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "task_submit_ambiguous", ResultURL: "https://cdn.example/manual.mp4"}}
+					PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "task_submit_ambiguous", ResultURL: "https://cdn.example/manual.mp4", BillingContext: &model.TaskBillingContext{}}}
 				require.NoError(t, task.Insert())
 				staleTask := task
 				if initialDead {
@@ -156,7 +156,7 @@ func TestPG18ManualBillingAuditFailureRollsBackMoneyAndCanRetry(t *testing.T) {
 	key := "request:audit-rollback"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 200)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "audit-rollback", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown outcome"}}
+	task := model.Task{TaskID: "audit-rollback", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown outcome", BillingContext: &model.TaskBillingContext{}}}
 	require.NoError(t, task.Insert())
 	view, err := GetTaskBillingReview(model.TaskBillingTarget{TaskID: task.ID})
 	require.NoError(t, err)
@@ -246,7 +246,7 @@ func TestPG18ManualMediaDeliveryRequired(t *testing.T) {
 			} else {
 				task := model.Task{TaskID: "job", UserId: user.Id, Platform: constant.TaskPlatform(tc.platform), Action: tc.action,
 					Status: "AMBIGUOUS", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, Quota: 200,
-					PrivateData: model.TaskPrivateData{UpstreamTaskID: "provider-job", BillingOperationKey: key, ResultURL: "https://gateway.example/v1/videos/job/content"}}
+					PrivateData: model.TaskPrivateData{UpstreamTaskID: "provider-job", BillingOperationKey: key, ResultURL: "https://gateway.example/v1/videos/job/content", BillingContext: &model.TaskBillingContext{}}}
 				task.SetData(map[string]any{"state": "success", "creations": []any{map[string]string{"url": " "}}})
 				if tc.name == "Vertex" {
 					task.Data = []byte(`{"done":false,"response":{"videos":[{"mimeType":"video/mp4"}]}}`)
@@ -306,7 +306,7 @@ func TestPG18ManualDecisionCannotReplacePluginDelivery(t *testing.T) {
 	require.NoError(t, err)
 	task := model.Task{TaskID: "second", Platform: "vidu", Action: constant.TaskActionTextToVideo, UserId: user.Id,
 		Status: "AMBIGUOUS", Quota: 200, Group: "all", Properties: model.Properties{OriginModelName: "manual-video"},
-		PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: "upstream", BillingOperationKey: key}}
+		PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: "upstream", BillingOperationKey: key, BillingContext: &model.TaskBillingContext{}}}
 	require.NoError(t, task.Insert())
 	target := model.TaskBillingTarget{TaskID: task.ID}
 	view, err := GetTaskBillingReview(target)
@@ -339,7 +339,7 @@ func TestPG18PluginDeadChargeDeliveryAndTimeoutPage(t *testing.T) {
 		key := "request:dead-plugin-" + decision
 		_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id, TaskDeliveryRequired: true}, 100)
 		require.NoError(t, err)
-		replay := model.Task{TaskID: "replay-" + decision, UserId: user.Id, Platform: "vidu", Status: model.TaskStatusSubmitted, Group: "all", Quota: 100, CreatedAt: cutoff - 1, SubmitTime: cutoff - 1, Properties: model.Properties{OriginModelName: "manual-video"}, PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: decision, BillingOperationKey: key}}
+		replay := model.Task{TaskID: "replay-" + decision, UserId: user.Id, Platform: "vidu", Status: model.TaskStatusSubmitted, Group: "all", Quota: 100, CreatedAt: cutoff - 1, SubmitTime: cutoff - 1, Properties: model.Properties{OriginModelName: "manual-video"}, PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: decision, BillingOperationKey: key, BillingContext: &model.TaskBillingContext{}}}
 		require.NoError(t, replay.Insert())
 		require.NoError(t, db.Model(&model.BillingOperation{}).Where("operation_key = ?", key).Update("state", model.BillingDead).Error)
 		first := model.Task{TaskID: "first-" + decision, UserId: user.Id, Platform: replay.Platform, Status: model.TaskStatusFailure, FinishTime: cutoff, PrivateData: model.TaskPrivateData{Key: "account", UpstreamTaskID: decision}}
@@ -401,7 +401,7 @@ func TestPG18ManualBillingConfirmsShortfallWithoutCollectingLaterDeposit(t *test
 	key := "request:shortfall-review"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 100)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "shortfall-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: model.TaskStatusSuccess, Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "verified charge needs confirmation"}}
+	task := model.Task{TaskID: "shortfall-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: model.TaskStatusSuccess, Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "verified charge needs confirmation", BillingContext: &model.TaskBillingContext{}}}
 	require.NoError(t, task.Insert())
 	op, _, err := model.ApplyBillingSettlement(key)
 	require.NoError(t, err)
@@ -430,7 +430,7 @@ func TestPG18ManualBillingSerializesConcurrentDecisions(t *testing.T) {
 	key := "request:race-review"
 	_, err := model.ReserveBillingOperation(model.BillingOperation{OperationKey: key, UserId: user.Id}, 200)
 	require.NoError(t, err)
-	task := model.Task{TaskID: "race-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown delivery", ResultURL: "https://cdn.example/race.mp4"}}
+	task := model.Task{TaskID: "race-review", Group: "all", Properties: model.Properties{OriginModelName: "manual-video"}, UserId: user.Id, Status: "AMBIGUOUS", Quota: 200, PrivateData: model.TaskPrivateData{BillingOperationKey: key, BillingReviewReason: "unknown delivery", ResultURL: "https://cdn.example/race.mp4", BillingContext: &model.TaskBillingContext{}}}
 	require.NoError(t, task.Insert())
 	view, err := GetTaskBillingReview(model.TaskBillingTarget{TaskID: task.ID})
 	require.NoError(t, err)
