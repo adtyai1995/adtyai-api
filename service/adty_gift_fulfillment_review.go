@@ -139,6 +139,20 @@ func confirmTopUpUnpaidBeforeExpireTx(tx *gorm.DB, ext *model.PaymentOrder, now 
 		if err != nil || pending > 0 {
 			return false, err
 		}
+		// Any open channel_deleted_unknown manual-review orphan (including a BEpusdt
+		// checkout writeback failure whose gateway_trade_id was never persisted on the
+		// order row) MUST block auto-expiry until Root resolves it as dismissed/never_credited.
+		var openUnknownCount int64
+		if err := tx.Model(&model.PaymentOrphanEvent{}).
+			Where("reference_id = ? AND provider = ? AND (event_type = ? OR event_id LIKE ?) AND status NOT IN ?",
+				ext.TradeNo, ext.Provider, "channel_deleted_unknown", "epay-status:%",
+				[]string{model.PaymentOrphanStatusDismissed, model.PaymentOrphanStatusNeverCredited}).
+			Count(&openUnknownCount).Error; err != nil {
+			return false, err
+		}
+		if openUnknownCount > 0 {
+			return false, nil
+		}
 	}
 	requiresRemote, err := adtyOrderRequiresRemoteUnpaidConfirmAt(tx, ext, now)
 	if err != nil {

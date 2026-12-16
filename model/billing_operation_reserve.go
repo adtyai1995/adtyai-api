@@ -98,10 +98,15 @@ func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target in
 			return ErrBillingOperationConflict
 		}
 		saveReservation := func() error {
+			// Canonical lock order: adty_site_wallets(earnings -> margin) MUST be acquired
+			// before adty_site_customers (locked by freezeBillingEarningRiskTx).
 			if inserted.RowsAffected == 1 && AdtyReserveSiteInviteFundingTx != nil && result.SiteId > 0 {
 				if err := AdtyReserveSiteInviteFundingTx(tx, &fundingSite, &result, spec.SiteInviteQuotaCeiling); err != nil {
 					return err
 				}
+			}
+			if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
+				return err
 			}
 			return tx.Save(&result).Error
 		}
@@ -167,9 +172,6 @@ func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target in
 					return err
 				}
 			}
-			if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
-				return err
-			}
 			return saveReservation()
 		}
 		delta := target - result.ReservedQuota
@@ -221,9 +223,6 @@ func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target in
 				tokenDelta = -delta
 			}
 			result.ReservedQuota = target
-			if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
-				return err
-			}
 			if tokenDelta != 0 {
 				if err := recordBillingMovementTx(tx, &result, fmt.Sprintf("reserve:%d", target), 0, tokenDelta); err != nil {
 					return err
@@ -288,9 +287,6 @@ func reserveBillingOperationCheckedWithSiteLock(spec BillingOperation, target in
 			return err
 		}
 		result.ReservedQuota = target
-		if err := freezeBillingEarningRiskTx(tx, &result); err != nil {
-			return err
-		}
 		tokenDelta := 0
 		if result.TokenId > 0 {
 			tokenDelta = -delta

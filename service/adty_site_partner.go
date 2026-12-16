@@ -1394,6 +1394,27 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 					if hasCommTable, tblErr := model.AdtyTableExists(tx, &model.ReferralCommission{}); tblErr != nil {
 						return tblErr
 					} else if hasCommTable {
+						// Canonical lock order: AdtySite(ASC) -> AdtySiteEarningEvent(operation_key ASC) -> ReferralCommission(id ASC).
+						// Both parent and referred AdtySite rows are already FOR UPDATE-locked above,
+						// so pre-locking the affected earning events by hour_slot before ReferralCommission
+						// matches external reversal and hourly partner posting.
+						var pendingSlots []string
+						if err := tx.Model(&model.ReferralCommission{}).
+							Distinct("hour_slot").
+							Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND status = ? AND hour_slot <> ''",
+								model.ReferralProgramSitePartner, site.ReferrerSiteId, site.Id, model.ReferralCommissionStatusPending).
+							Pluck("hour_slot", &pendingSlots).Error; err != nil {
+							return err
+						}
+						if len(pendingSlots) > 0 {
+							var prelockedEvents []model.AdtySiteEarningEvent
+							if err := model.AdtyLockForUpdate(tx).
+								Where("site_id = ? AND projected = ? AND hour_slot IN ? AND quota > 0", site.Id, true, pendingSlots).
+								Order("operation_key ASC").
+								Find(&prelockedEvents).Error; err != nil {
+								return err
+							}
+						}
 						var pendingRows []model.ReferralCommission
 						if err := model.AdtyLockForUpdate(tx).
 							Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND status = ?",
@@ -2629,70 +2650,105 @@ func VoidAdtySitePartnerCommissionWithAudit(commissionID int64, operatorID int, 
 		return "", common.NewMessage("A reason is required to void partner commission")
 	}
 	var auditEvent *model.AuditLog
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		var peek struct {
-			SiteId int
-		}
-		peekRes := tx.Model(&model.ReferralCommission{}).
-			Select("site_id").
-			Where("id = ? AND program_kind = ?", commissionID, model.ReferralProgramSitePartner).
-			Limit(1).Find(&peek)
-		if peekRes.Error != nil {
-			return peekRes.Error
-		}
-		if peekRes.RowsAffected == 0 {
-			return common.NewMessage("Partner commission record not found")
-		}
-		if peek.SiteId > 0 {
-			var s model.AdtySite
-			if siteRes := model.AdtyLockForUpdate(tx).Where("id = ?", peek.SiteId).Limit(1).Find(&s); siteRes.Error != nil {
-				return siteRes.Error
+	errRetryPartnerVoidLock := errors.New("retry partner void lock")
+	var err error
+	for attempt := range 3 {
+		_ = attempt
+		auditEvent = nil
+		err = model.DB.Transaction(func(tx *gorm.DB) error {
+			var peek struct {
+				SiteId         int
+				ReferredSiteId int
+				HourSlot       string
 			}
+			peekRes := tx.Model(&model.ReferralCommission{}).
+				Select("site_id", "referred_site_id", "hour_slot").
+				Where("id = ? AND program_kind = ?", commissionID, model.ReferralProgramSitePartner).
+				Limit(1).Find(&peek)
+			if peekRes.Error != nil {
+				return peekRes.Error
+			}
+			if peekRes.RowsAffected == 0 {
+				return common.NewMessage("Partner commission record not found")
+			}
+			// Canonical lock order: AdtySite(id ASC) -> AdtySiteEarningEvent(operation_key ASC) -> ReferralCommission(id ASC).
+			siteIDs := make([]int, 0, 2)
+			if peek.SiteId > 0 {
+				siteIDs = append(siteIDs, peek.SiteId)
+			}
+			if peek.ReferredSiteId > 0 && peek.ReferredSiteId != peek.SiteId {
+				siteIDs = append(siteIDs, peek.ReferredSiteId)
+			}
+			slices.Sort(siteIDs)
+			for _, sid := range siteIDs {
+				var s model.AdtySite
+				if siteRes := model.AdtyLockForUpdate(tx).Where("id = ?", sid).Limit(1).Find(&s); siteRes.Error != nil {
+					return siteRes.Error
+				}
+			}
+			if peek.ReferredSiteId > 0 && peek.HourSlot != "" {
+				var prelockedEvents []model.AdtySiteEarningEvent
+				if evErr := model.AdtyLockForUpdate(tx).
+					Where("site_id = ? AND projected = ? AND hour_slot = ? AND quota > 0", peek.ReferredSiteId, true, peek.HourSlot).
+					Order("operation_key ASC").
+					Find(&prelockedEvents).Error; evErr != nil {
+					return evErr
+				}
+			}
+			var row model.ReferralCommission
+			rowRes := model.AdtyLockForUpdate(tx).
+				Where("id = ? AND program_kind = ?", commissionID, model.ReferralProgramSitePartner).
+				Limit(1).Find(&row)
+			if rowRes.Error != nil {
+				return rowRes.Error
+			}
+			if rowRes.RowsAffected == 0 {
+				return common.NewMessage("Partner commission record not found")
+			}
+			if row.SiteId != peek.SiteId || row.ReferredSiteId != peek.ReferredSiteId || row.HourSlot != peek.HourSlot {
+				return errRetryPartnerVoidLock
+			}
+			if row.Status != model.ReferralCommissionStatusPending {
+				return common.NewMessage("Only pending frozen partner commission can be voided")
+			}
+			// P0-2: Voiding a pending row cancels only its unreleased portion; preserve
+			// offset_applied_usd and clawed_usd without clawing back real balances, and
+			// keep the released part reversible by the refunds of the sales that earned it.
+			voidedPendingNet, err := voidPendingPartnerCommissionRowTx(tx, row)
+			if err != nil {
+				return err
+			}
+			auditNew := map[string]any{
+				"status":                 model.ReferralCommissionStatusVoid,
+				"voided_pending_net_usd": voidedPendingNet.String(),
+				"reason":                 reason,
+			}
+			var auditErr error
+			auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(
+				tx, operatorID, row.SiteId, "partner_commission", strconv.Itoa(row.Id),
+				"adty.site.partner_commission.void", reason, "", firstAdtyAuditIP(clientIP...),
+				map[string]any{
+					"status":             row.Status,
+					"referrer_site_id":   row.SiteId,
+					"referred_site_id":   row.ReferredSiteId,
+					"hour_slot":          row.HourSlot,
+					"commission_amount":  row.CommissionAmount.String(),
+					"clawed_usd":         row.ClawedUSD.String(),
+					"offset_applied_usd": row.OffsetAppliedUSD.String(),
+					"credited_usd":       row.CreditedUSD.String(),
+				},
+				auditNew,
+				model.AuditResultSuccess,
+			)
+			return auditErr
+		})
+		if !errors.Is(err, errRetryPartnerVoidLock) {
+			break
 		}
-		var row model.ReferralCommission
-		rowRes := model.AdtyLockForUpdate(tx).
-			Where("id = ? AND program_kind = ?", commissionID, model.ReferralProgramSitePartner).
-			Limit(1).Find(&row)
-		if rowRes.Error != nil {
-			return rowRes.Error
-		}
-		if rowRes.RowsAffected == 0 {
-			return common.NewMessage("Partner commission record not found")
-		}
-		if row.Status != model.ReferralCommissionStatusPending {
-			return common.NewMessage("Only pending frozen partner commission can be voided")
-		}
-		// P0-2: Voiding a pending row cancels only its unreleased portion; preserve
-		// offset_applied_usd and clawed_usd without clawing back real balances, and
-		// keep the released part reversible by the refunds of the sales that earned it.
-		voidedPendingNet, err := voidPendingPartnerCommissionRowTx(tx, row)
-		if err != nil {
-			return err
-		}
-		auditNew := map[string]any{
-			"status":                 model.ReferralCommissionStatusVoid,
-			"voided_pending_net_usd": voidedPendingNet.String(),
-			"reason":                 reason,
-		}
-		var auditErr error
-		auditEvent, auditErr = appendAdtyOfficialAuditWithIPTx(
-			tx, operatorID, row.SiteId, "partner_commission", strconv.Itoa(row.Id),
-			"adty.site.partner_commission.void", reason, "", firstAdtyAuditIP(clientIP...),
-			map[string]any{
-				"status":             row.Status,
-				"referrer_site_id":   row.SiteId,
-				"referred_site_id":   row.ReferredSiteId,
-				"hour_slot":          row.HourSlot,
-				"commission_amount":  row.CommissionAmount.String(),
-				"clawed_usd":         row.ClawedUSD.String(),
-				"offset_applied_usd": row.OffsetAppliedUSD.String(),
-				"credited_usd":       row.CreditedUSD.String(),
-			},
-			auditNew,
-			model.AuditResultSuccess,
-		)
-		return auditErr
-	})
+	}
+	if errors.Is(err, errRetryPartnerVoidLock) {
+		return "", common.NewMessage("Partner commission changed concurrently; please retry")
+	}
 	if err != nil {
 		return "", err
 	}

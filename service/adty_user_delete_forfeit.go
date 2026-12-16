@@ -311,6 +311,7 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			pSites = append(pSites, sid)
 		}
 		sort.Ints(pSites)
+		now := time.Now().Unix()
 		for _, sid := range pSites {
 			q := principalBySite[sid]
 			if q <= 0 {
@@ -320,6 +321,20 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			if !requestedUSD.IsPositive() {
 				continue
 			}
+			// Flush unsettled operating principal events (consumes/refunds) for this site
+			// BEFORE debiting forfeited customer principal so pending refunds do not cause
+			// false operating_shortfall holds or leave ghost operating balance.
+			preflushShortfall, flushErr := flushPendingOperatingPrincipalEventsTx(
+				tx, sid, 0, now,
+				"account_delete_forfeit", fmt.Sprintf("user:%d", userId),
+				fmt.Sprintf("operating:del-forfeit-preflush:%d:s%d", userId, sid),
+				fmt.Sprintf("site:%d:del-forfeit-preflush:%d", sid, userId),
+				"Account delete forfeit in-flight operating principal flush",
+				"account delete forfeit in-flight operating debit exceeded operating wallet balance",
+			)
+			if flushErr != nil {
+				return flushErr
+			}
 			var opWallet model.AdtySiteWallet
 			res := model.AdtyLockForUpdate(tx).
 				Where("domain = ? AND site_id = ? AND kind = ?", model.AdtyAccountDomainSiteOwner, sid, model.AdtySiteWalletOperating).
@@ -328,8 +343,8 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 				return res.Error
 			}
 			avail := decimal.Zero
-			if res.RowsAffected > 0 && opWallet.Balance.IsPositive() {
-				avail = opWallet.Balance.Round(8)
+			if res.RowsAffected > 0 {
+				avail = decimal.Max(decimal.Zero, opWallet.Balance.Sub(opWallet.FrozenUSD).Sub(opWallet.ExcessFrozenUSD)).Round(8)
 			}
 			debitUSD := requestedUSD
 			if debitUSD.GreaterThan(avail) {
@@ -347,7 +362,8 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			}
 			// R9-P1-07: Never silently drop an operating principal deficit during account
 			// deletion forfeiture; surface any uncovered gap as an operating_shortfall anomaly.
-			if shortfall := requestedUSD.Sub(debitUSD).Round(8); shortfall.IsPositive() {
+			shortfall := requestedUSD.Sub(debitUSD).Round(8)
+			if shortfall.IsPositive() {
 				if hasAnom, anomErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); anomErr != nil {
 					return anomErr
 				} else if hasAnom {
@@ -368,6 +384,8 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 						return err
 					}
 				}
+			}
+			if shortfall.IsPositive() || preflushShortfall {
 				// Engage the operating_shortfall circuit breaker on the locked AdtySite row
 				// so positive earnings, 5% partner profits, withdrawals, and margin transfers
 				// cannot bypass the deficit until resolved.

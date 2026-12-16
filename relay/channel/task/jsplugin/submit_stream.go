@@ -48,11 +48,12 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 	defer timer.Stop()
 
 	scanner := helper.NewStreamScanner(resp.Body, int(stream.frameLimit)+1)
+	streamStateLimit := max(int(stream.frameLimit), maxTaskPluginPersistedJSONBytes)
 	hook := "parseSubmitEvent"
 	var accumulated *pluginruntime.JSONState
 	if pluginruntime.UsesSubmitEventDelta(a.plugin.Meta, a.plugin.Engine) {
 		hook = "parseSubmitEventDelta"
-		accumulated = pluginruntime.NewJSONState(maxTaskPluginPersistedJSONBytes)
+		accumulated = pluginruntime.NewJSONState(streamStateLimit)
 	}
 	var state any
 	var data []string
@@ -131,10 +132,6 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 			readErr = fmt.Errorf("invalid submit stream state: %w", err)
 			break
 		}
-		if len(encoded) > maxTaskPluginPersistedJSONBytes {
-			readErr = fmt.Errorf("task submit stream state exceeds size limit")
-			break
-		}
 		if accumulated != nil {
 			if len(result) != 3 {
 				readErr = fmt.Errorf("parseSubmitEventDelta must return only changes, state and done")
@@ -151,6 +148,9 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 				accumulated, state = nil, nil
 				break
 			}
+		} else if len(encoded) > streamStateLimit {
+			readErr = fmt.Errorf("task submit stream state exceeds size limit")
+			break
 		}
 		// Keep the exact encoded-byte limit above. Plain JSON state goes back
 		// to the next event as is; codec-specific values (for example exported

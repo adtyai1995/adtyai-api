@@ -236,15 +236,14 @@ func replaceBackupCodesWithAuthVersion(userId int, codes []string, identity *Aut
 		if _, err := IncrementUserAuthVersionWithTx(tx, userId); err != nil {
 			return err
 		}
+		if _, err := DeleteUserAccessTokensWithTx(tx, userId); err != nil {
+			return err
+		}
 		return replaceBackupCodesWithTx(tx, userId, codes)
 	}); err != nil {
 		return err
 	}
-	// 新码已经落库。缓存发布失败不能再把这次操作说成失败，否则明文不会交给用户。
-	if err := PublishUserAuthCache(userId); err != nil {
-		common.SysError(common.LogText("failed to publish auth cache after backup codes replaced user=%d: %s", userId, err.Error()))
-	}
-	return nil
+	return publishCommittedTwoFA(userId)
 }
 
 // ValidateBackupCode 验证并使用备用码。登录链路不要走这里：核销必须和会话提交在同一个事务里。

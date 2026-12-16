@@ -68,6 +68,15 @@ func SetRelayRouter(router *gin.Engine) {
 
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(corsMiddleware)
+	// :countTokens is not implemented. Answer it like an unregistered route
+	// before auth/channel selection on /v1/models/* as well as /v1beta/models/*,
+	// instead of silently relaying it as generateContent.
+	relayV1Router.Use(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/v1/models/") && strings.HasSuffix(c.Request.URL.Path, ":countTokens") {
+			controller.RelayNotFound(c)
+			c.Abort()
+		}
+	})
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())

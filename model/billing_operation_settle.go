@@ -401,9 +401,12 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 		}
 		if hasSiteWalletTable {
 			earningsSiteSet := make(map[int]struct{})
+			marginSiteSet := make(map[int]struct{})
 			// R-49: Earnings spread now settles hourly rather than per request, so normal
 			// principal requests do not contend on adty_accounts (domain='site_owner', kind='earnings'). Only pre-lock
-			// earnings wallets when the user has subsite bonus batches (gift_spend lock order).
+			// earnings wallets when the user has subsite bonus batches (gift_spend lock order)
+			// or an active unposted site-invite funding hold that finalizeAdtySiteInviteFundingTx
+			// will release after adty_site_customers is locked.
 			if !teamPaid && row.PayerKind != BillingPayerOwner {
 				hasFundBatchTable, err := AdtyTableExists(tx, &AdtyFundBatch{})
 				if err != nil {
@@ -429,6 +432,32 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 					}
 				}
 			}
+			if row.SiteId > 0 && AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task") {
+				inviteSiteID := row.SiteId
+				inviteSnap := row.SiteInviteFunding.Data
+				if row.Kind == "task" && row.EarningRootKey != "" {
+					var rootOp BillingOperation
+					if err := tx.Select("site_id", "site_invite_funding").
+						Where("operation_key = ? AND user_id = ?", row.EarningRootKey, row.UserId).
+						Limit(1).Find(&rootOp).Error; err != nil {
+						return err
+					}
+					if rootOp.SiteId > 0 {
+						inviteSiteID = rootOp.SiteId
+					}
+					inviteSnap = rootOp.SiteInviteFunding.Data
+				}
+				if inviteSiteID > 0 && inviteSnap != nil && inviteSnap.Reason == "" && !inviteSnap.Posted &&
+					(inviteSnap.EarningsUSD.IsPositive() || inviteSnap.MarginUSD.IsPositive()) {
+					earningsSiteSet[inviteSiteID] = struct{}{}
+					// Pre-lock margin across all involved sites (bonus origins + invite site) in
+					// ascending site_id order so later gift_spend / finalizeAdtySiteInviteFundingTx
+					// cannot invert margin locks or lock wallets after adty_site_customers.
+					for sid := range earningsSiteSet {
+						marginSiteSet[sid] = struct{}{}
+					}
+				}
+			}
 			if len(earningsSiteSet) > 0 {
 				siteIDs := make([]int, 0, len(earningsSiteSet))
 				for sid := range earningsSiteSet {
@@ -440,6 +469,20 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 					Where("site_id IN ? AND kind = ?", siteIDs, AdtySiteWalletEarnings).
 					Order("site_id ASC").
 					Find(&prelockedEarnings).Error; err != nil {
+					return err
+				}
+			}
+			if len(marginSiteSet) > 0 {
+				marginSiteIDs := make([]int, 0, len(marginSiteSet))
+				for sid := range marginSiteSet {
+					marginSiteIDs = append(marginSiteIDs, sid)
+				}
+				sort.Ints(marginSiteIDs)
+				var prelockedMargin []AdtySiteWallet
+				if err := lockForUpdate(tx).
+					Where("site_id IN ? AND kind = ?", marginSiteIDs, AdtySiteWalletMargin).
+					Order("site_id ASC").
+					Find(&prelockedMargin).Error; err != nil {
 					return err
 				}
 			}

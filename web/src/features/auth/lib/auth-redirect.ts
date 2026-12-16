@@ -22,6 +22,7 @@ const allowedRedirectProtocols = new Set(['http:', 'https:'])
 const authLoopPaths = [
   '/sign-in',
   '/sign-up',
+  '/register',
   '/otp',
   '/forgot-password',
   '/reset',
@@ -97,9 +98,12 @@ export function sanitizeAuthRedirect(
   return `${redirectURL.pathname}${redirectURL.search}${redirectURL.hash}`
 }
 
-export function authRedirectSearch(search: Record<string, unknown>): {
-  redirect?: string
+export function authRedirectSearch(
+  search: Record<string, unknown>,
+  origin = typeof window !== 'undefined' ? window.location.origin : ''
+): {
+  redirect: string | undefined
 } {
-  const redirect = sanitizeAuthRedirect(search.redirect, window.location.origin)
-  return redirect ? { redirect } : {}
+  const redirect = sanitizeAuthRedirect(search.redirect, origin)
+  return { redirect: redirect ?? undefined }
 }

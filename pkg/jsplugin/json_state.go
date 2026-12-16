@@ -228,7 +228,7 @@ func newJSONStateNode(value any, depth int, budget *jsonStateBudget) (*jsonState
 }
 
 func NewJSONState(limit int) *JSONState {
-	return &JSONState{root: &jsonStateNode{bytes: 4, nodes: 1}, limit: max(0, min(limit, MaxJSONToolBytes))}
+	return &JSONState{root: &jsonStateNode{bytes: 4, nodes: 1}, limit: max(0, limit)}
 }
 
 // Apply accepts a bounded batch of set, append and appendText operations.

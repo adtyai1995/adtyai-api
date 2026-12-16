@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -153,9 +154,10 @@ func RequestBEpusdtPay(c *gin.Context) {
 	updated, err := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields)
 	if err != nil {
 		cancelledRemote := false
+		var cancelErr error
 		if out != nil && out.Order != nil && out.Order.TradeId != "" {
 			cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-			cancelErr := service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
+			cancelErr = service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
 			cancelCleanup()
 			if cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel order after writeback error trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
@@ -163,23 +165,45 @@ func RequestBEpusdtPay(c *gin.Context) {
 				cancelledRemote = true
 			}
 		}
+		if errors.Is(cancelErr, service.ErrAdtyPaymentDetected) {
+			if recoverBEpusdtDetectedAfterWriteback(c, topUp, out, true) {
+				return
+			}
+			common.ApiErrorT(c, "A transfer has been detected. Please wait")
+			return
+		}
 		if cancelledRemote {
 			if failErr := model.FailPendingAdtyTopUp(topUp.TradeNo, model.PaymentProviderAdtyBEpusdt); failErr != nil {
 				common.SysError(common.LogText("bepusdt fail pending order %s after writeback error failed: %s", topUp.TradeNo, failErr.Error()))
 			}
 		} else {
+			recordBEpusdtWritebackUncertainOrphan(topUp, out, err, cancelErr)
 			common.SysLog(common.LogText("bepusdt keeping pending order %s after writeback error without confirmed remote cancel", topUp.TradeNo))
 		}
 		writeAdtyTopUpError(c, err)
 		return
 	}
 	if !updated {
+		var cancelErr error
 		if out != nil && out.Order != nil && out.Order.TradeId != "" {
 			cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-			cancelErr := service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
+			cancelErr = service.CancelBEpusdtOrderContext(cancelCtx, out.Order.TradeId)
 			cancelCleanup()
 			if cancelErr != nil {
 				common.SysError(common.LogText("bepusdt cancel stale order trade_no=%s gateway_id=%s failed: %s", topUp.TradeNo, out.Order.TradeId, cancelErr.Error()))
+			}
+		}
+		if errors.Is(cancelErr, service.ErrAdtyPaymentDetected) {
+			if recoverBEpusdtDetectedAfterWriteback(c, topUp, out, false) {
+				return
+			}
+			common.ApiErrorT(c, "A transfer has been detected. Please wait")
+			return
+		}
+		if cancelErr != nil {
+			latest, loadErr := model.GetPaymentOrderByTradeNo(topUp.TradeNo)
+			if loadErr != nil || latest == nil || latest.Status != common.TopUpStatusSuccess {
+				recordBEpusdtWritebackUncertainOrphan(topUp, out, errors.New("order status changed before checkout writeback"), cancelErr)
 			}
 		}
 		common.ApiErrorT(c, "Order status changed before checkout finished. Please try again")
@@ -288,6 +312,121 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 	}
 	common.SysError(common.LogText("bepusdt notify temporary failure trade_no=%s: %s", tradeNo, err.Error()))
 	c.String(http.StatusInternalServerError, "fail")
+}
+
+// applyBEpusdtCheckoutFields overlays in-memory BEpusdt checkout fields onto a
+// copy of base so recovery can query the gateway even when DB writeback failed.
+func applyBEpusdtCheckoutFields(base *model.PaymentOrder, fields map[string]any) *model.PaymentOrder {
+	if base == nil {
+		return nil
+	}
+	cp := *base
+	if len(fields) == 0 {
+		return &cp
+	}
+	if v, ok := fields["gateway_trade_id"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.GatewayTradeId = strings.TrimSpace(v)
+	}
+	if v, ok := fields["pay_address"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.PayAddress = strings.TrimSpace(v)
+	}
+	if v, ok := fields["pay_url"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.PayURL = strings.TrimSpace(v)
+	}
+	if v, ok := fields["checkout_gateway"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.CheckoutGateway = strings.TrimSpace(v)
+	}
+	switch v := fields["pay_amount"].(type) {
+	case decimal.Decimal:
+		if v.IsPositive() {
+			cp.PayAmount = v
+		}
+	case string:
+		if parsed, err := decimal.NewFromString(strings.TrimSpace(v)); err == nil && parsed.IsPositive() {
+			cp.PayAmount = parsed
+		}
+	}
+	switch v := fields["expire_at"].(type) {
+	case int64:
+		if v > 0 {
+			cp.ExpireAt = v
+		}
+	case int:
+		if v > 0 {
+			cp.ExpireAt = int64(v)
+		}
+	}
+	return &cp
+}
+
+func recoverBEpusdtDetectedAfterWriteback(c *gin.Context, topUp *model.PaymentOrder, out *service.AdtyBEpusdtCheckoutOutput, retryWriteback bool) bool {
+	if topUp == nil {
+		return false
+	}
+	var fields map[string]any
+	if out != nil {
+		fields = out.Fields
+	}
+	recoveryOrder := applyBEpusdtCheckoutFields(topUp, fields)
+	if retryWriteback && len(fields) > 0 {
+		if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, fields); updErr != nil {
+			common.SysError(common.LogText("bepusdt retry persist detected payment identity failed trade_no=%s: %s", topUp.TradeNo, updErr.Error()))
+		} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(topUp.TradeNo); loadErr == nil && reloaded != nil {
+			recoveryOrder = applyBEpusdtCheckoutFields(reloaded, fields)
+		}
+	} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(topUp.TradeNo); loadErr == nil && reloaded != nil {
+		recoveryOrder = applyBEpusdtCheckoutFields(reloaded, fields)
+	}
+	recCtx, recCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+	recErr := service.RecoverAdtyHostedPayment(recCtx, recoveryOrder)
+	recCancel()
+	if recErr != nil {
+		common.SysError(common.LogText("bepusdt immediate recovery after cancel payment_detected failed trade_no=%s: %s", topUp.TradeNo, recErr.Error()))
+	}
+	if view, viewErr := model.GetUserPaymentOrder(topUp.TradeNo, topUp.UserId); viewErr == nil {
+		sanitizePendingAdtyTopUpView(c, view, false)
+		common.ApiSuccess(c, view)
+		return true
+	}
+	return false
+}
+
+func recordBEpusdtWritebackUncertainOrphan(topUp *model.PaymentOrder, out *service.AdtyBEpusdtCheckoutOutput, writeErr, cancelErr error) {
+	if topUp == nil || out == nil || out.Order == nil || strings.TrimSpace(out.Order.TradeId) == "" {
+		return
+	}
+	payloadMap := map[string]any{
+		"trade_no":         topUp.TradeNo,
+		"gateway_trade_id": strings.TrimSpace(out.Order.TradeId),
+		"pay_address":      strings.TrimSpace(out.Order.Address),
+		"pay_amount":       out.Order.ActualAmount.String(),
+		"checkout_gateway": strings.TrimSpace(out.Order.GatewayBase),
+	}
+	if writeErr != nil {
+		payloadMap["writeback_error"] = writeErr.Error()
+	}
+	if cancelErr != nil {
+		payloadMap["cancel_error"] = cancelErr.Error()
+	}
+	payloadBytes, _ := common.Marshal(payloadMap)
+	errText := "checkout writeback failed without confirmed remote cancel"
+	if cancelErr != nil {
+		errText = errText + ": " + cancelErr.Error()
+	} else if writeErr != nil {
+		errText = errText + ": " + writeErr.Error()
+	}
+	if recErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+		Provider:    model.PaymentProviderAdtyBEpusdt,
+		EventID:     "bepusdt-writeback-uncertain:" + topUp.TradeNo,
+		EventType:   "channel_deleted_unknown",
+		ReferenceID: topUp.TradeNo,
+		SessionID:   strings.TrimSpace(out.Order.TradeId),
+		Reason:      "BEpusdt checkout writeback failed and remote cancel could not be confirmed",
+		Error:       errText,
+		Payload:     string(payloadBytes),
+	}); recErr != nil {
+		common.SysError(common.LogText("bepusdt record writeback uncertain orphan failed trade_no=%s: %s", topUp.TradeNo, recErr.Error()))
+	}
 }
 
 // recordAdtyPaymentReview 把入账失败的回调记进人工审核（充值对账页处理）。

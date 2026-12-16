@@ -263,6 +263,16 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 		if source.where != "" {
 			branchConds = append(branchConds, "("+source.where+")")
 		}
+		if source.sourceType == "balance_ledger" && ownerSiteID == nil && selfUserID == nil && c.GetInt("role") != common.RoleRootUser {
+			// Non-root main-site admins must not see historical subsite-origin ledger rows
+			// of migrated customers (whose users.site_id is now 0).
+			ledgerConds, err := model.AdtyMainSiteLedgerFilterConds(model.DB, "x")
+			if err != nil {
+				common.ApiError(c, err)
+				return nil, false
+			}
+			branchConds = append(branchConds, ledgerConds...)
+		}
 		if selfUserID != nil && source.userExpr != "" {
 			branchConds = append(branchConds, source.userExpr+" = ?")
 			unionArgs = append(unionArgs, *selfUserID)

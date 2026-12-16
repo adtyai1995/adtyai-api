@@ -178,17 +178,39 @@ func RegenerateBackupCodes(c *gin.Context) {
 		return
 	}
 
-	// 保存新的备用码并原子推进用户鉴权版本
-	if err := model.ReplaceBackupCodesForSession(identity, backupCodes); err != nil {
-		common.ApiErrorT(c, "Failed to save backup codes")
+	// 保存新的备用码并原子推进用户鉴权版本与吊销旧 PAT
+	err = model.ReplaceBackupCodesForSession(identity, backupCodes)
+	if err != nil && !errors.Is(err, model.ErrTwoFACommittedCacheSync) {
+		writeSecurityOperationError(c, err)
 		common.SysLog(common.LogText("failed to save backup codes: %s", err.Error()))
 		return
 	}
-	bundle, err := service.AdvanceCurrentSessionToUserVersion(identity, "twofa_backup_codes_regenerated")
+	var bundle *service.AuthBundle
+	if err == nil {
+		bundle, err = service.AdvanceCurrentSessionToUserVersion(identity, "twofa_backup_codes_regenerated")
+	}
 	if err != nil {
-		// 新码已经落库。会话推进失败也必须把明文交出去，否则用户手里没有恢复码。
-		common.SysError(common.LogText("failed to advance session after backup codes replaced user=%d: %s", userId, err.Error()))
-		bundle = nil
+		// 新码已经落库。缓存发布或会话推进失败时吊销全部旧会话并要求重登，
+		// 同时仍返回新生成的备用码明文，避免用户丢失已落库的恢复码。
+		common.SysError(common.LogText("failed to sync security state after backup codes replaced user=%d: %s", userId, err.Error()))
+		_, _ = model.RevokeAllUserSessions(userId, "twofa_backup_codes_regenerated")
+		service.ClearRefreshCookie(c)
+		setAuthNoStore(c)
+		recordUserSecurityAudit(c, userId, "user.2fa_backup_codes", map[string]any{"relogin_required": true})
+		c.JSON(http.StatusOK, gin.H{
+			"success":          true,
+			"committed":        true,
+			"relogin_required": true,
+			"code":             "CREDENTIAL_COMMITTED_RELOGIN_REQUIRED",
+			"message":          "Backup codes regenerated successfully",
+			"message_key":      "Backup codes regenerated successfully",
+			"data": gin.H{
+				"committed":        true,
+				"relogin_required": true,
+				"backup_codes":     backupCodes,
+			},
+		})
+		return
 	}
 	if bundle != nil && bundle.RefreshToken != "" {
 		service.WriteRefreshCookie(c, bundle.RefreshToken)

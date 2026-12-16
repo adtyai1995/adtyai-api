@@ -195,16 +195,30 @@ func voidPendingPartnerCommissionRowTx(tx *gorm.DB, row model.ReferralCommission
 		return decimal.Zero, err
 	}
 	var events []model.AdtySiteEarningEvent
-	if err := tx.Where("site_id = ? AND projected = ? AND hour_slot = ? AND quota > 0", row.ReferredSiteId, true, row.HourSlot).
-		Order("created_at DESC, operation_key DESC").Find(&events).Error; err != nil {
+	if err := model.AdtyLockForUpdate(tx).
+		Where("site_id = ? AND projected = ? AND hour_slot = ? AND quota > 0", row.ReferredSiteId, true, row.HourSlot).
+		Order("operation_key ASC").Find(&events).Error; err != nil {
 		return decimal.Zero, err
 	}
-	remaining := voided
+	// Apply LIFO cancellation in memory (newest sales first), then persist
+	// modified rows in canonical ascending operation_key order to prevent row-lock deadlocks.
+	lifoOrder := make([]int, len(events))
 	for i := range events {
+		lifoOrder[i] = i
+	}
+	slices.SortFunc(lifoOrder, func(a, b int) int {
+		if c := cmp.Compare(events[b].CreatedAt, events[a].CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(events[b].OperationKey, events[a].OperationKey)
+	})
+	modified := make([]bool, len(events))
+	remaining := voided
+	for _, idx := range lifoOrder {
 		if !remaining.IsPositive() {
 			break
 		}
-		data := events[i].PartnerAccounting.Data
+		data := events[idx].PartnerAccounting.Data
 		if data == nil || data.Basis == nil || data.Basis.CommissionID != row.Id {
 			continue
 		}
@@ -224,6 +238,12 @@ func voidPendingPartnerCommissionRowTx(tx *gorm.DB, row model.ReferralCommission
 		data.Basis.VoidReversedEligible = max(beforeEligible-data.Basis.AbsorbedEligible, 0)
 		data.Basis.VoidReversedGrossUSD = *data.Basis.ReversedGrossUSD
 		remaining = remaining.Sub(take)
+		modified[idx] = true
+	}
+	for i := range events {
+		if !modified[i] {
+			continue
+		}
 		if err := saveAdtyPartnerEventFactsTx(tx, &events[i]); err != nil {
 			return decimal.Zero, err
 		}

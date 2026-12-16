@@ -459,10 +459,19 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		failure.NoRetry = true
 		return nil, failure
 	}
+	// A route declaring retainResult: false discards taskData before DB insert
+	// when the submission already finished with an immediate terminal result, so
+	// allow inline payloads up to replyLimit while keeping retained/async tasks
+	// strictly bounded to maxTaskPluginPersistedJSONBytes.
+	taskDataLimit := maxTaskPluginPersistedJSONBytes
+	immediateTerminal := parsed.Immediate != nil && (parsed.Immediate.Status == model.TaskStatusSuccess || parsed.Immediate.Status == model.TaskStatusFailure)
+	if immediateTerminal && replyLimit > int64(taskDataLimit) {
+		taskDataLimit = int(replyLimit)
+	}
 	var taskData []byte
 	if parsed.TaskData != nil {
 		taskData, err = common.Marshal(parsed.TaskData)
-		if err != nil || len(taskData) > maxTaskPluginPersistedJSONBytes {
+		if err != nil || len(taskData) > taskDataLimit {
 			if err == nil {
 				err = fmt.Errorf("task data exceeds size limit")
 			}

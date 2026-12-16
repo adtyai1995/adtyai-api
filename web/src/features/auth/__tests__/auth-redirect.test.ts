@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import { sanitizeAuthRedirect } from '../lib/auth-redirect'
+import {
+  authRedirectSearch,
+  sanitizeAuthRedirect,
+} from '../lib/auth-redirect'
 
 const ORIGIN = 'https://console.example.com'
 
@@ -64,6 +67,8 @@ describe('sanitizeAuthRedirect', () => {
       '/sign-in?redirect=%2Fdashboard',
       '/sign-up',
       '/sign-up/invite',
+      '/register',
+      '/register?site_invite=abc',
       '/otp',
       '/forgot-password',
       '/OTP/',
@@ -83,5 +88,25 @@ describe('sanitizeAuthRedirect', () => {
       '/sign-in-guide'
     )
     expect(sanitizeAuthRedirect('/reset-guide', ORIGIN)).toBe('/reset-guide')
+  })
+
+  it('explicitly clears unsafe redirect in authRedirectSearch so parent search cannot leak through', () => {
+    const unsafe = { redirect: 'https://evil.com/phish' }
+    const validated = authRedirectSearch(unsafe, ORIGIN)
+    expect('redirect' in validated).toBe(true)
+    expect(validated.redirect).toBeUndefined()
+    // Simulate TanStack Router merging parentSearch + strictSearch
+    const merged = { ...unsafe, ...validated }
+    expect(merged.redirect).toBeUndefined()
+
+    const loop = { redirect: '/register?site_invite=abc' }
+    expect({ ...loop, ...authRedirectSearch(loop, ORIGIN) }.redirect).toBeUndefined()
+
+    const safe = { redirect: '/support#new-ticket' }
+    expect({ ...safe, ...authRedirectSearch(safe, ORIGIN) }.redirect).toBe(
+      '/support#new-ticket'
+    )
+    // Without window/origin (e.g. SSR), safely clears redirect instead of throwing
+    expect(authRedirectSearch(safe).redirect).toBeUndefined()
   })
 })
