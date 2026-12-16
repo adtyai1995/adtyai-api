@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -316,8 +317,9 @@ func ResetModelRatio(c *gin.Context) {
 		return
 	}
 	err := model.UpdateModelPricingOptions(map[string]string{
-		"billing_setting.billing_mode": "{}",
-		"billing_setting.billing_expr": "{}",
+		"billing_setting.billing_mode":          "{}",
+		"billing_setting.billing_expr":          "{}",
+		billing_setting.PluginBillingExprOption: "{}",
 	})
 	if err != nil {
 		common.ApiError(c, err)

@@ -1,7 +1,11 @@
 package vertex
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -46,6 +50,7 @@ type vertexEmbeddingResponse struct {
 	Embeddings []struct {
 		Values []float64 `json:"values"`
 	} `json:"embeddings"`
+	Error json.RawMessage `json:"error"`
 }
 
 // VertexEmbeddingHandler decodes Vertex AI `:predict` embedding responses (and
@@ -63,6 +68,16 @@ func VertexEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	var parsed vertexEmbeddingResponse
 	if err := common.Unmarshal(responseBody, &parsed); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if rawErr := bytes.TrimSpace(parsed.Error); len(rawErr) > 0 && !bytes.Equal(rawErr, []byte("null")) {
+		errMsg := "upstream vertex embedding error"
+		var googleErr struct {
+			Message string `json:"message"`
+		}
+		if common.Unmarshal(rawErr, &googleErr) == nil && strings.TrimSpace(googleErr.Message) != "" {
+			errMsg = strings.TrimSpace(googleErr.Message)
+		}
+		return nil, types.NewOpenAIError(errors.New(errMsg), types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
 
 	openAIResponse := dto.OpenAIEmbeddingResponse{
@@ -91,6 +106,10 @@ func VertexEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 				Index:     i,
 			})
 		}
+	}
+
+	if len(openAIResponse.Data) == 0 {
+		return nil, helper.EmptyResponse()
 	}
 
 	var usage *dto.Usage

@@ -496,6 +496,16 @@ func validateOptionValue(key string, value string) error {
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
 	}
+	if key == "grok.violation_deduction_amount" {
+		trimmed := strings.TrimSpace(value)
+		amount, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
+			return common.NewMessage("Invalid violation deduction amount")
+		}
+		if amount > 0 && amount*common.QuotaPerUnit > float64(common.MaxQuota) {
+			return common.NewMessage("Violation deduction amount exceeds maximum quota")
+		}
+	}
 	if key == "EmailProvider" || key == "ResendApiKey" || key == "ResendFrom" {
 		if key == "EmailProvider" && value != "smtp" && value != "resend" {
 			return common.NewMessage("Email sending method must be SMTP or Resend")

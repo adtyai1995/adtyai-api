@@ -168,7 +168,7 @@ func InitChannelCache() error {
 			for _, name := range models {
 				assigned[group][strings.TrimSpace(name)] = true
 			}
-			if channel.Status != common.ChannelStatusEnabled {
+			if channel.Status != common.ChannelStatusEnabled || channel.ValidateRoutingConfiguration() != nil {
 				continue
 			}
 			if newGroup2model2channels[group] == nil {

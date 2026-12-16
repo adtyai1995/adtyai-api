@@ -336,9 +336,17 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 			resp, err = channel.DoTaskApiRequest(a, c, info, body)
 		} else {
 			var client *http.Client
-			client, err = pluginOutboundClient(info.ChannelBaseUrl, info.ChannelSetting.Proxy, fullRequestURL, info.ChannelSetting)
+			var cleanup func()
+			client, cleanup, err = pluginOutboundClient(info.ChannelBaseUrl, info.ChannelSetting.Proxy, fullRequestURL, info.ChannelSetting)
 			if err == nil {
 				resp, err = channel.DoTaskApiRequestWithClient(a, c, info, body, client)
+				if err != nil {
+					if cleanup != nil {
+						cleanup()
+					}
+				} else {
+					wrapResponseBodyCleanup(resp, cleanup)
+				}
 			}
 		}
 	}

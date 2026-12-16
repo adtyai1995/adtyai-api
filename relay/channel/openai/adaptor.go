@@ -150,6 +150,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		if info.RelayFormat == types.RelayFormatClaude {
 			task = strings.TrimPrefix(task, "messages")
 			task = "chat/completions" + task
+		} else if info.RelayFormat == types.RelayFormatGemini {
+			task = "chat/completions?api-version=" + apiVersion
 		}
 
 		// 特殊处理 responses API（包含 compact）
@@ -204,7 +206,16 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			}
 			return fmt.Sprintf("%s/v1/chat/completions", info.ChannelBaseUrl), nil
 		}
-		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, info.RequestURLPath, info.ChannelType), nil
+		requestURL := info.RequestURLPath
+		if info.RelayMode == relayconstant.RelayModeRealtime && info.IsModelMapped && info.UpstreamModelName != "" {
+			if parsed, err := url.Parse(requestURL); err == nil {
+				q := parsed.Query()
+				q.Set("model", info.UpstreamModelName)
+				parsed.RawQuery = q.Encode()
+				requestURL = parsed.String()
+			}
+		}
+		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, requestURL, info.ChannelType), nil
 	}
 }
 

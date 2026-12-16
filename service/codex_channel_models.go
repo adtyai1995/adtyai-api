@@ -39,6 +39,7 @@ func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool
 		if pErr != nil {
 			return nil, common.SanitizeOutboundError(pErr, channel.Key)
 		}
+		defer pinnedReleaseClient.CloseIdleConnections()
 		pinnedReleaseClient.Timeout = 20 * time.Second
 		pinnedReleaseClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		releaseClient = pinnedReleaseClient
@@ -93,6 +94,7 @@ func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool
 			if cErr != nil {
 				return nil, common.SanitizeOutboundError(cErr, channel.Key)
 			}
+			closeClient = pinnedClient.CloseIdleConnections
 			pinnedClient.Timeout = 20 * time.Second
 			pinnedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			client = pinnedClient
@@ -104,6 +106,7 @@ func FetchCodexChannelModelsWithOptions(channel *model.Channel, ssrfProtect bool
 		}
 		closeClient = cleanup
 		ephemeral.Timeout = 20 * time.Second
+		ephemeral.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = ephemeral
 	} else {
 		baseClient, cErr := GetHttpClientWithProxySettings(proxy, setting)

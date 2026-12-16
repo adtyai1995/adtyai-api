@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -34,7 +35,36 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if info.RelayMode == relayconstant.RelayModeAlphaSearch {
 		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, "/v1/alpha/search", info.ChannelType), nil
 	}
-	return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, info.RequestURLPath, info.ChannelType), nil
+	requestPath := info.RequestURLPath
+	if info.RelayMode == relayconstant.RelayModeRealtime && info.IsModelMapped && info.UpstreamModelName != "" {
+		if parsed, err := url.Parse(requestPath); err == nil {
+			q := parsed.Query()
+			q.Set("model", info.UpstreamModelName)
+			parsed.RawQuery = q.Encode()
+			requestPath = parsed.String()
+		}
+	} else if info.RelayFormat == types.RelayFormatGemini && info.UpstreamModelName != "" {
+		requestPath = rewriteGeminiModelInPath(requestPath, info.UpstreamModelName)
+	}
+	return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, requestPath, info.ChannelType), nil
+}
+
+func rewriteGeminiModelInPath(rawPath, upstreamModel string) string {
+	pathPart, queryPart, hasQuery := strings.Cut(rawPath, "?")
+	idx := strings.Index(pathPart, "/models/")
+	if idx < 0 {
+		return rawPath
+	}
+	rest := pathPart[idx+len("/models/"):]
+	colon := strings.IndexByte(rest, ':')
+	if colon <= 0 {
+		return rawPath
+	}
+	rewritten := pathPart[:idx+len("/models/")] + url.PathEscape(upstreamModel) + rest[colon:]
+	if hasQuery {
+		return rewritten + "?" + queryPart
+	}
+	return rewritten
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {

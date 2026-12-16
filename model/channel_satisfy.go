@@ -24,6 +24,9 @@ func IsChannelEnabledForGroupModel(group string, modelName string, channelID int
 	if snap == nil || snap.group2model2channels == nil {
 		return false
 	}
+	if ch := snap.channelsIDM[channelID]; ch == nil || ch.Status != common.ChannelStatusEnabled || ch.ValidateRoutingConfiguration() != nil {
+		return false
+	}
 
 	if isChannelIDInList(snap.group2model2channels[group][modelName], channelID) {
 		return true
@@ -36,7 +39,7 @@ func IsChannelEnabledForGroupModel(group string, modelName string, channelID int
 
 func isChannelEnabledForGroupModelDB(group string, modelName string, channelID int) bool {
 	channel, err := GetChannelById(channelID, false)
-	if err != nil || channel.Status != common.ChannelStatusEnabled {
+	if err != nil || channel.Status != common.ChannelStatusEnabled || channel.ValidateRoutingConfiguration() != nil {
 		return false
 	}
 	var count int64

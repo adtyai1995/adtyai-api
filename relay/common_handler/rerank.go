@@ -1,7 +1,11 @@
 package common_handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -23,9 +27,36 @@ func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, readErr
 	}
 	logger.LogDebug(c, "reranker response body: %s", responseBody)
+	var envelope struct {
+		Error  json.RawMessage `json:"error"`
+		Detail json.RawMessage `json:"detail"`
+	}
+	if err := common.Unmarshal(responseBody, &envelope); err == nil {
+		if rawErr := bytes.TrimSpace(envelope.Error); len(rawErr) > 0 && !bytes.Equal(rawErr, []byte("null")) {
+			errMsg := "upstream rerank error"
+			var errObj struct {
+				Message string `json:"message"`
+			}
+			var errStr string
+			if common.Unmarshal(rawErr, &errObj) == nil && strings.TrimSpace(errObj.Message) != "" {
+				errMsg = strings.TrimSpace(errObj.Message)
+			} else if common.Unmarshal(rawErr, &errStr) == nil && strings.TrimSpace(errStr) != "" {
+				errMsg = strings.TrimSpace(errStr)
+			}
+			return nil, types.NewOpenAIError(errors.New(errMsg), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+	}
 	var jinaResp dto.RerankResponse
 	if err := common.Unmarshal(responseBody, &jinaResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if jinaResp.Results == nil {
+		if rawDetail := bytes.TrimSpace(envelope.Detail); len(rawDetail) > 0 && !bytes.Equal(rawDetail, []byte("null")) {
+			return nil, types.NewOpenAIError(errors.New("upstream rerank error"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+		if jinaResp.Usage.PromptTokens <= 0 && jinaResp.Usage.CompletionTokens <= 0 && jinaResp.Usage.TotalTokens <= 0 {
+			return nil, helper.EmptyResponse()
+		}
 	}
 	jinaResp.Usage.PromptTokens = max(jinaResp.Usage.PromptTokens, 0)
 	jinaResp.Usage.CompletionTokens = max(jinaResp.Usage.CompletionTokens, 0)

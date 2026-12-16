@@ -55,7 +55,7 @@ func TestPluginOutboundClientRoutesAllowedHostThroughChannelProxy(t *testing.T) 
 	// Enable SSRF protection while disallowing private IPs to verify private
 	// targets on allowedHosts are still blocked even when a channel proxy is set.
 	applyFetch(true, false, []string{"80", "443"})
-	_, err := pluginOutboundClient(
+	_, _, err := pluginOutboundClient(
 		"https://api.vendor.example",
 		proxySrv.URL,
 		"http://127.0.0.1/secret",
@@ -66,7 +66,7 @@ func TestPluginOutboundClientRoutesAllowedHostThroughChannelProxy(t *testing.T) 
 	// With public/allowed target, requests to allowedHosts must flow through
 	// the configured channel proxy instead of bypassing it.
 	applyFetch(true, true, []string{"80", "443"})
-	client, err := pluginOutboundClient(
+	client, cleanup, err := pluginOutboundClient(
 		"https://api.vendor.example",
 		"",
 		"http://93.184.216.34/asset.json",
@@ -74,6 +74,8 @@ func TestPluginOutboundClientRoutesAllowedHostThroughChannelProxy(t *testing.T) 
 	)
 	require.NoError(t, err)
 	require.NotNil(t, client)
+	require.NotNil(t, cleanup, "ephemeral SSRF proxy client must return a cleanup hook")
+	defer cleanup()
 
 	resp, err := client.Get("http://93.184.216.34/asset.json")
 	require.NoError(t, err)

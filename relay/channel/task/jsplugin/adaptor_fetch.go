@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -59,25 +60,60 @@ func (a *TaskAdaptor) FetchTask(pollCtx context.Context, baseURL, key string, ta
 	return a.doFetchDescriptor(pollCtx, baseURL, key, proxy, descriptor)
 }
 
-func pluginOutboundClient(baseURL, proxy, requestURL string, setting appdto.ChannelSettings) (*http.Client, error) {
+type cleanupReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	onClose func()
+}
+
+func (r *cleanupReadCloser) Close() error {
+	var err error
+	if r.ReadCloser != nil {
+		err = r.ReadCloser.Close()
+	}
+	r.once.Do(func() {
+		if r.onClose != nil {
+			r.onClose()
+		}
+	})
+	return err
+}
+
+func wrapResponseBodyCleanup(resp *http.Response, cleanup func()) {
+	if cleanup == nil {
+		return
+	}
+	if resp == nil || resp.Body == nil {
+		cleanup()
+		return
+	}
+	resp.Body = &cleanupReadCloser{ReadCloser: resp.Body, onClose: cleanup}
+}
+
+func pluginOutboundClient(baseURL, proxy, requestURL string, setting appdto.ChannelSettings) (*http.Client, func(), error) {
 	effectiveProxy := strings.TrimSpace(proxy)
 	if effectiveProxy == "" {
 		effectiveProxy = strings.TrimSpace(setting.Proxy)
 	}
 	if pluginruntime.RequestUsesChannelBase(requestURL, baseURL) {
-		return service.GetHttpClientWithProxySettings(effectiveProxy, setting)
+		client, err := service.GetHttpClientWithProxySettings(effectiveProxy, setting)
+		return client, nil, err
 	}
 	if err := service.ValidateSSRFProtectedFetchURL(requestURL); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if effectiveProxy != "" {
-		return service.NewSSRFProtectedProxyHTTPClient(effectiveProxy, setting)
+		client, err := service.NewSSRFProtectedProxyHTTPClient(effectiveProxy, setting)
+		if err != nil {
+			return nil, nil, err
+		}
+		return client, client.CloseIdleConnections, nil
 	}
 	client := service.GetSSRFProtectedHTTPClient()
 	if client == nil {
-		return nil, errors.New("ssrf protected client is not initialized")
+		return nil, nil, errors.New("ssrf protected client is not initialized")
 	}
-	return client, nil
+	return client, nil, nil
 }
 
 // hookFetcher sends a driver hook's utils.fetch requests to the hosts its
@@ -90,9 +126,12 @@ func (a *TaskAdaptor) hookFetcher(baseURL, proxy string) pluginruntime.Fetcher {
 		if err := pluginruntime.ValidateRequestHeaders(request.Headers); err != nil {
 			return pluginruntime.FetchResponse{}, err
 		}
-		client, err := pluginOutboundClient(baseURL, proxy, request.URL, a.channelSetting())
+		client, cleanup, err := pluginOutboundClient(baseURL, proxy, request.URL, a.channelSetting())
 		if err != nil {
 			return pluginruntime.FetchResponse{}, err
+		}
+		if cleanup != nil {
+			defer cleanup()
 		}
 		// A redirect reaches the plugin as it is; fetching its location is a
 		// new request, checked and counted again.
@@ -168,7 +207,7 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 		return nil, err
 	}
 	usesChannelBase := pluginruntime.RequestUsesChannelBase(descriptor.URL, baseURL)
-	client, err := pluginOutboundClient(baseURL, proxy, descriptor.URL, a.channelSetting())
+	client, cleanup, err := pluginOutboundClient(baseURL, proxy, descriptor.URL, a.channelSetting())
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +279,9 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 	started := time.Now()
 	resp, err := queryClient.Do(req)
 	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
 		logger.LogDebug(
 			pollCtx,
 			"task_plugin subsystem=adaptor event=query_request_failed plugin=%q method=%q reason=transport_error elapsed_ms=%d",
@@ -254,6 +296,7 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 		}
 		return nil, err
 	}
+	wrapResponseBodyCleanup(resp, cleanup)
 	logger.LogDebug(
 		pollCtx,
 		"task_plugin subsystem=adaptor event=query_response_received plugin=%q method=%q status=%d elapsed_ms=%d",

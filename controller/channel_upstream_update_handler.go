@@ -124,8 +124,8 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 			if err := common.UnmarshalJsonStr(rawConfig, &incoming); err != nil {
 				return nil, false, true, common.NewMessage("Invalid advanced_custom JSON")
 			}
-			savedBytes, _ := common.Marshal(savedChannel.GetOtherSettings().AdvancedCustom)
-			incomingBytes, _ := common.Marshal(&incoming)
+			savedBytes, _ := common.Marshal(normalizeAdvancedCustomForCompare(savedChannel.GetOtherSettings().AdvancedCustom))
+			incomingBytes, _ := common.Marshal(normalizeAdvancedCustomForCompare(&incoming))
 			overrideAdvCustom = string(savedBytes) != string(incomingBytes)
 		}
 		channel = savedChannel
@@ -181,10 +181,35 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		return nil, false, true, err
 	}
 
-	if err := validateChannel(channel, false); err != nil {
+	if err := channel.ValidateParamOverride(); err != nil {
 		return nil, false, true, err
 	}
+	if err := channel.ValidateSettings(); err != nil {
+		return nil, false, true, common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
+	}
 	return channel, usedSavedKey, unsavedTarget, nil
+}
+
+// normalizeAdvancedCustomForCompare normalizes empty/whitespace converters to
+// "none" (matching dto.AdvancedCustomConfig.Validate) so unchanged saved configs
+// do not falsely trigger overrideAdvCustom when comparing against form drafts.
+func normalizeAdvancedCustomForCompare(cfg *dto.AdvancedCustomConfig) *dto.AdvancedCustomConfig {
+	if cfg == nil {
+		return nil
+	}
+	normalized := *cfg
+	if len(cfg.Routes) > 0 {
+		normalized.Routes = make([]dto.AdvancedCustomRoute, len(cfg.Routes))
+		copy(normalized.Routes, cfg.Routes)
+		for i := range normalized.Routes {
+			conv := strings.TrimSpace(normalized.Routes[i].Converter)
+			if conv == "" {
+				conv = "none"
+			}
+			normalized.Routes[i].Converter = conv
+		}
+	}
+	return &normalized
 }
 
 // applyFetchModelsPreviewTransport copies the preview request's proxy and header

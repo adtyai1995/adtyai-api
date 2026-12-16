@@ -112,7 +112,7 @@ func resolveModelMetadata(records []Model, names []string) map[string]*Model {
 // to live routes, then aggregates concrete models for metadata rule rows.
 func FillModelSquareStates(rows []*Model, configured map[string][]int, connections []ModelConnection) error {
 	var metadata []Model
-	if err := DB.Find(&metadata).Error; err != nil {
+	if err := DB.Order("id ASC").Find(&metadata).Error; err != nil {
 		return err
 	}
 	nameSet := make(map[string]struct{}, len(configured))
