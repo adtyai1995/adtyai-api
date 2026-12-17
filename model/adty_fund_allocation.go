@@ -714,6 +714,19 @@ func adtyResolveFundBatchSiteIDTx(tx *gorm.DB, batch *AdtyFundBatch) (int, error
 		return 0, err
 	}
 	if len(orders) > 0 && orders[0].SiteId > 0 {
+		hasSiteTable, siteTblErr := AdtyTableExists(tx, &AdtySite{})
+		if siteTblErr != nil {
+			return 0, siteTblErr
+		}
+		if hasSiteTable {
+			var status string
+			if err := tx.Model(&AdtySite{}).Select("status").Where("id = ?", orders[0].SiteId).Limit(1).Scan(&status).Error; err != nil {
+				return 0, err
+			}
+			if status == AdtySiteStatusClosed {
+				return 0, nil
+			}
+		}
 		return orders[0].SiteId, nil
 	}
 	return 0, nil

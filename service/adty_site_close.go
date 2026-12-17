@@ -75,6 +75,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 	immediate := plan.Immediate
 	wasPending := false
 	replay := false
+	stillClosing := false
 	ownerUserID := 0
 	var receipt model.AdtySiteCloseMailBatch
 	var auditEvent *model.AuditLog
@@ -111,7 +112,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 			if !escalate {
 				q := tx.Where("channel = ? AND site_id = ?", model.AdtyOutboxChannelSiteCloseBatch, siteId)
 				if plan.ExecuteAt == 0 {
-					q = q.Where("revision = 1")
+					q = q.Order("revision DESC")
 				} else {
 					q = q.Where("execute_at = ? AND previous_execute_at = ?", plan.ExecuteAt, plan.ExpectedExecuteAt)
 				}
@@ -122,6 +123,7 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 				receipt = rawReceipt.ToAdtySiteCloseMailBatch()
 				if plan.ExecuteAt == 0 || receipt.Id != 0 {
 					replay = true
+					stillClosing = site.Status == model.AdtySiteStatusClosing
 					return nil
 				}
 				if site.Status == model.AdtySiteStatusClosed || plan.ExpectedExecuteAt != site.CloseExecuteAt || plan.ExecuteAt <= now || plan.ExecuteAt < now+int64(adty_setting.MinCloseNoticeDays)*86400 || immediate {
@@ -205,6 +207,11 @@ func scheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan,
 		return site, eventID, replay, err
 	}
 	if replay {
+		if immediate && stillClosing {
+			if err := ExecuteAdtySiteClose(siteId, now); err != nil {
+				return nil, eventID, true, err
+			}
+		}
 		return result()
 	}
 	InvalidateAdtySiteCache()
@@ -401,7 +408,7 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 				return err
 			}
 			var movedPrincipal int64
-			moved, movedPrincipal, revokedTokens, err = model.AdtySetUsersSiteWithMovedPrincipalTx(tx, site.Id, target)
+			moved, movedPrincipal, revokedTokens, err = model.AdtySetUsersSiteWithMovedPrincipalTx(tx, site.Id, target, site.OwnerUserId)
 			if err != nil {
 				return err
 			}
@@ -441,6 +448,9 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 					if _, err := model.DeleteUserAccessTokensWithTx(tx, site.OwnerUserId); err != nil {
 						return err
 					}
+				}
+				if err := model.IncrementUsersAuthVersionBatchWithTx(tx, []int{site.OwnerUserId}); err != nil {
+					return err
 				}
 			}
 			if err := InheritAdtyVouchersOnCloseTx(tx, site.Id, moved); err != nil {
@@ -660,6 +670,8 @@ func ExecuteAdtySiteClose(siteId int, now int64) error {
 	}
 	InvalidateAdtySiteCache()
 	if closed.OwnerUserId > 0 {
+		_, _ = model.RevokeAllUserSessions(closed.OwnerUserId, "site_closed")
+		model.InvalidateUserTokensCache(closed.OwnerUserId)
 		InvalidateAdtySiteOwnerCache(closed.OwnerUserId)
 	}
 	if closed.Id > 0 {

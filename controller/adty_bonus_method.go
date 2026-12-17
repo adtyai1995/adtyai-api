@@ -92,6 +92,10 @@ func saveAdtyBonusMethodOption(c *gin.Context, siteID int, key, action string, p
 			common.ApiErrorStatus(c, http.StatusForbidden, err)
 			return false
 		}
+		if errors.Is(err, service.ErrAdtyBonusMethodNotEnabled) {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
+			return false
+		}
 		if adty_setting.IsBonusMethodValidationError(err) {
 			common.ApiErrorStatus(c, http.StatusForbidden, err)
 			return false
@@ -279,6 +283,9 @@ func PutAdtySiteMethodBonus(c *gin.Context) {
 		beforeFn,
 		map[string]any{"site_id": site.Id, "method": method, "enabled": body.Enabled, "rate": body.Rate}, merge, func(tx *gorm.DB) error {
 			txRef = tx
+			if body.Enabled {
+				return service.EnsureMainSiteBonusMethodEnabledTx(tx, method)
+			}
 			return nil
 		}) {
 		return

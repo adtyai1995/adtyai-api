@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -17,6 +18,10 @@ var adtyCanonicalBonusMethods = []string{"usdt"}
 // owner bonus reserve cannot cover a top-up gift, without leaking internal
 // subsite earnings or margin wallet details.
 var ErrAdtySiteBonusQuotaUnavailable = common.NewMessage("Recharge bonus quota is temporarily unavailable on this site. Please contact the site administrator or try again later.")
+
+// ErrAdtyBonusMethodNotEnabled is returned when a subsite owner tries to enable
+// a recharge bonus method that is not enabled for main-site wallet top-ups.
+var ErrAdtyBonusMethodNotEnabled = common.NewMessage("This payment method is not enabled on the main site")
 
 // AdtyBonusMethod is the canonical payment-method key for gift rules.
 // Recharge bonus is only supported for USDT (all USDT chains share one "usdt" rule).
@@ -85,34 +90,18 @@ func adtyMethodBonusRule(site *model.AdtySite, key string) (adty_setting.MethodB
 	return adty_setting.MainMethodBonus(key)
 }
 
-// EnabledMainSiteBonusMethods returns the supported canonical bonus method keys
-// ("usdt") currently enabled on the main site across active wallet_topup
-// payment scenes and configured providers.
-func EnabledMainSiteBonusMethods() []string {
+func enabledMainSiteBonusMethodsFromScenes(scenes []model.AdtyPaymentScene) []string {
 	enabled := map[string]bool{}
-	usedScenes := false
-	if model.DB != nil {
-		if cfg, err := GetAdtyPaymentScenes(); err == nil {
-			usedScenes = true
-			for _, scene := range cfg.Scenes {
-				if !scene.Enabled || scene.Business != model.AdtyBusinessWalletTopup {
+	for _, scene := range scenes {
+		if !adtySceneAudience(scene, 0, "main_customer", model.AdtyBusinessWalletTopup) {
+			continue
+		}
+		for _, provider := range AdtyPaymentProviders() {
+			for _, method := range provider.Methods() {
+				key := AdtyBonusMethod(method.Id)
+				if key == "" || !method.Available || !adtySceneMethod(scene, provider.Name(), method.Id, method.Currency) {
 					continue
 				}
-				for _, provider := range AdtyPaymentProviders() {
-					for _, method := range provider.Methods() {
-						key := AdtyBonusMethod(method.Id)
-						if key == "" || !method.Available || !adtySceneMethod(scene, provider.Name(), method.Id, method.Currency) {
-							continue
-						}
-						enabled[key] = true
-					}
-				}
-			}
-		}
-	}
-	if !usedScenes {
-		for _, id := range AdtyAvailablePaymentMethodIDs() {
-			if key := AdtyBonusMethod(id); key != "" {
 				enabled[key] = true
 			}
 		}
@@ -124,6 +113,62 @@ func EnabledMainSiteBonusMethods() []string {
 		}
 	}
 	return out
+}
+
+// EnabledMainSiteBonusMethods returns the supported canonical bonus method keys
+// ("usdt") currently enabled on the main site across active wallet_topup
+// payment scenes and configured providers.
+func EnabledMainSiteBonusMethods() []string {
+	if model.DB != nil {
+		if cfg, err := GetAdtyPaymentScenes(); err == nil {
+			return enabledMainSiteBonusMethodsFromScenes(cfg.Scenes)
+		}
+	}
+	enabled := map[string]bool{}
+	for _, id := range AdtyAvailablePaymentMethodIDs() {
+		if key := AdtyBonusMethod(id); key != "" {
+			enabled[key] = true
+		}
+	}
+	out := make([]string, 0, len(adtyCanonicalBonusMethods))
+	for _, method := range adtyCanonicalBonusMethods {
+		if enabled[method] {
+			out = append(out, method)
+		}
+	}
+	return out
+}
+
+// EnsureMainSiteBonusMethodEnabledTx locks payment_scene_config inside tx
+// (matching CreateAdtyPaymentOrder canonical lock order) and verifies that
+// method is enabled for main-site wallet_topup customers.
+func EnsureMainSiteBonusMethodEnabledTx(tx *gorm.DB, method string) error {
+	key := AdtyBonusMethod(method)
+	if key == "" {
+		return ErrAdtyBonusMethodNotEnabled
+	}
+	if tx != nil {
+		row, err := model.GetAdtyPaymentSceneConfig(tx, true)
+		if err == nil {
+			var scenes []model.AdtyPaymentScene
+			if unmarshalErr := common.UnmarshalJsonStr(row.Payload, &scenes); unmarshalErr != nil {
+				return unmarshalErr
+			}
+			if !slices.Contains(enabledMainSiteBonusMethodsFromScenes(scenes), key) {
+				return ErrAdtyBonusMethodNotEnabled
+			}
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	for _, id := range AdtyAvailablePaymentMethodIDs() {
+		if AdtyBonusMethod(id) == key {
+			return nil
+		}
+	}
+	return ErrAdtyBonusMethodNotEnabled
 }
 
 // IsMainSiteBonusMethodEnabled reports whether method (raw or canonical) is

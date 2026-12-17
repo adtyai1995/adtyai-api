@@ -579,7 +579,7 @@ func authorizeAdtyPaymentScene(db *gorm.DB, config *AdtyPaymentScenes, userID in
 			var owned struct {
 				Id int
 			}
-			if err := db.Model(&model.AdtySite{}).Select("id").Where("owner_user_id = ? AND status = ?", userID, model.AdtySiteStatusActive).Order("id ASC").Limit(1).Scan(&owned).Error; err != nil {
+			if err := db.Model(&model.AdtySite{}).Select("id").Where("owner_user_id = ? AND status IN ?", userID, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).Order("id ASC").Limit(1).Scan(&owned).Error; err != nil {
 				return nil, nil, err
 			}
 			targetSiteID = owned.Id
@@ -678,14 +678,29 @@ func CreateAdtyPaymentOrder(ext *model.PaymentOrder, key string, selected ...*mo
 		if err := common.UnmarshalJsonStr(row.Payload, &config.Scenes); err != nil {
 			return err
 		}
-		if ext.SiteId > 0 {
-			// R5-003: Lock AdtySite BEFORE AdtyEpayChannel so CreateAdtyPaymentOrder matches
-			// CompleteAdtyTopUpTx's canonical AdtySite -> AdtyEpayChannel lock order.
-			var site model.AdtySite
-			if err := model.AdtyLockForUpdate(tx).First(&site, ext.SiteId).Error; err != nil {
+		lockSiteID := ext.SiteId
+		if lockSiteID <= 0 && ext.IsOwnerBusiness() {
+			var owned struct {
+				Id int
+			}
+			if err := tx.Model(&model.AdtySite{}).Select("id").
+				Where("owner_user_id = ? AND status IN ?", ext.UserId, []string{model.AdtySiteStatusActive, model.AdtySiteStatusClosing}).
+				Order("id ASC").Limit(1).Scan(&owned).Error; err != nil {
 				return err
 			}
-			lockedSiteStatus = site.Status
+			lockSiteID = owned.Id
+		}
+		if lockSiteID > 0 {
+			// R5-003 / F-P2-19: Lock AdtySite BEFORE AdtyEpayChannel so CreateAdtyPaymentOrder matches
+			// CompleteAdtyTopUpTx's canonical AdtySite -> AdtyEpayChannel lock order, including when
+			// owner margin top-up passes SiteId == 0.
+			var site model.AdtySite
+			if err := model.AdtyLockForUpdate(tx).First(&site, lockSiteID).Error; err != nil {
+				return err
+			}
+			if ext.SiteId > 0 {
+				lockedSiteStatus = site.Status
+			}
 		}
 		if ext.Provider == model.PaymentProviderAdtyEpay {
 			var channel model.AdtyEpayChannel

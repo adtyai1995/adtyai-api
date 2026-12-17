@@ -472,7 +472,7 @@ func AdtyInvalidateTokensCache(tokens []Token) error {
 // customer fund batches' site_id, and returns the moved user IDs, total non-legacy
 // principal quota remaining that left fromSite (R3-015), and revoked API tokens whose
 // cache entries must be invalidated after transaction commit.
-func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]int, int64, []Token, error) {
+func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int, extraLockUserIDs ...int) ([]int, int64, []Token, error) {
 	if fromSite == toSite {
 		return nil, 0, nil, nil
 	}
@@ -507,10 +507,20 @@ func AdtySetUsersSiteWithMovedPrincipalTx(tx *gorm.DB, fromSite, toSite int) ([]
 			}
 		}
 	}
+	var extraIDs []int
+	for _, uid := range extraLockUserIDs {
+		if uid > 0 {
+			extraIDs = append(extraIDs, uid)
+		}
+	}
 	var users []User
-	if err := lockForUpdate(tx).Select("id", "site_id", "staff_site_id", "auth_version").
-		Where("site_id = ? OR staff_site_id = ?", fromSite, fromSite).
-		Order("id").Find(&users).Error; err != nil {
+	userQuery := lockForUpdate(tx).Select("id", "site_id", "staff_site_id", "auth_version")
+	if len(extraIDs) > 0 {
+		userQuery = userQuery.Where("site_id = ? OR staff_site_id = ? OR id IN ?", fromSite, fromSite, extraIDs)
+	} else {
+		userQuery = userQuery.Where("site_id = ? OR staff_site_id = ?", fromSite, fromSite)
+	}
+	if err := userQuery.Order("id").Find(&users).Error; err != nil {
 		return nil, 0, nil, err
 	}
 	ids := make([]int, 0, len(users))

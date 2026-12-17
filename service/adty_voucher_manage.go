@@ -256,8 +256,8 @@ func cancelAdtyVoucherWithScope(actorId int, voucherId int64, ownerOnly bool, ex
 		if err := cancelAdtyVoucherTx(tx, &voucher); err != nil {
 			return err
 		}
-		// P1-16: Releasing ExcessFrozenUSD on an active/closing site increases effective
-		// qualifying margin (Balance - ExcessFrozenUSD), so refresh auto-tier after commit.
+		// P1-16 / F-P2-20: Releasing ExcessFrozenUSD on an active/closing site updates margin
+		// hold state; trigger a post-commit auto-tier refresh check (qualifying margin = Balance).
 		if voucher.SourceKind != model.AdtyVoucherSourcePlatform && voucher.SourceSiteId > 0 {
 			_, marginUSD, legacySingleMargin := adtyVoucherFrozenSplit(&voucher)
 			if marginUSD.IsPositive() && !legacySingleMargin {

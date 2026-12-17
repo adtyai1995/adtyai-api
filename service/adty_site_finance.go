@@ -613,7 +613,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				candidateAccum := cycleAccumBefore.Add(delta)
 				newThreshold := adtyMarginCycleResetBasis(wallet, newDeposit).Mul(decimal.RequireFromString("0.1"))
 				netFreeLatest := latest.Balance.Sub(latest.FrozenUSD).Sub(latest.ExcessFrozenUSD)
-				qualifyingMarginLatest := latest.Balance.Sub(latest.ExcessFrozenUSD)
+				qualifyingMarginLatest := latest.Balance
 				qualifiesOpen := candidateAccum.GreaterThanOrEqual(newThreshold) ||
 					(!wallet.CycleTierUSD.IsPositive() && wallet.CycleNumber == 0 && netFreeLatest.GreaterThanOrEqual(newDeposit))
 				if openedNewCycle {
@@ -799,12 +799,15 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 		var afterUpdate func(*gorm.DB) error
 		if lookup.RowsAffected == 0 {
 			var configured int64
-			if err := tx.Model(&model.AdtySiteTier{}).Where("code = ? AND enabled = ?", site.TierCode, true).Count(&configured).Error; err != nil {
+			tierQuery := tx.Model(&model.AdtySiteTier{}).Where("code = ?", site.TierCode)
+			if site.TierMode != AdtySiteTierModeManual {
+				tierQuery = tierQuery.Where("enabled = ?", true)
+			}
+			if err := tierQuery.Count(&configured).Error; err != nil {
 				return err
 			}
-			// GAP-P1-08: Allow zero-margin tiers (DepositUSD == 0) to transfer earnings
-			// into margin (for excess-margin / F_voucher funding) whenever the site's
-			// tier exists and is enabled.
+			// GAP-P1-08 / F-P2-21: Allow zero-margin tiers (DepositUSD == 0) to transfer earnings
+			// into margin whenever the site's tier exists and is enabled, or when assigned manually.
 			if configured == 0 {
 				return common.NewMessage("Margin tier is not configured")
 			}

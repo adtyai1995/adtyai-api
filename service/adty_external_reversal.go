@@ -327,15 +327,18 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 			shares = append(shares, bonusShares...)
 			for _, share := range shares {
 				if share.Kind == model.AdtyFundBatchKindPrincipal && share.SiteID > 0 {
-					if _, locked := lockedSites[share.SiteID]; !locked {
+					lockedSite, locked := lockedSites[share.SiteID]
+					if !locked {
 						return errExternalReversalParticipantsChanged
 					}
-					if err := adtyReduceOperatingPrincipalTx(tx, share.SiteID, order.UserId, share.Taken,
-						"financial_adjustment", strconv.FormatInt(adjustment.Id, 10),
-						fmt.Sprintf("external-reversal:%d:principal:%d", adjustment.Id, share.BatchID)); err != nil {
-						return err
+					if lockedSite.Status != model.AdtySiteStatusClosed {
+						if err := adtyReduceOperatingPrincipalTx(tx, share.SiteID, order.UserId, share.Taken,
+							"financial_adjustment", strconv.FormatInt(adjustment.Id, 10),
+							fmt.Sprintf("external-reversal:%d:principal:%d", adjustment.Id, share.BatchID)); err != nil {
+							return err
+						}
+						model.RecordAdtyPostCommitTierRefreshTx(tx, share.SiteID)
 					}
-					model.RecordAdtyPostCommitTierRefreshTx(tx, share.SiteID)
 				}
 				if share.Kind == model.AdtyFundBatchKindPrincipal {
 					facts.ReclaimedPrincipalQuota += share.Taken
@@ -445,7 +448,27 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 				}
 				var personal, partner, spread model.AdtyExternalReversalTrack
 				var quotaUser int
-				needsSale := hasSale || entry.Spend.SiteId > 0 || !hasReferral && order.SiteId > 0
+				needsSale := hasSale || entry.Spend.SiteId > 0
+				if !needsSale && !hasReferral && order.SiteId > 0 {
+					hasOpTable, opTblErr := model.AdtyTableExists(tx, &model.BillingOperation{})
+					if opTblErr != nil {
+						return opTblErr
+					}
+					if !hasOpTable {
+						needsSale = true
+					} else {
+						var op model.BillingOperation
+						if opErr := tx.Select("operation_key, site_id").
+							Where("operation_key = ?", share.OperationID).Limit(1).Find(&op).Error; opErr != nil {
+							return opErr
+						}
+						// Fail closed unless the billing operation proves the spend itself ran on the
+						// main site (for example, a permanent bonus carried over after subsite close).
+						if op.OperationKey == "" || op.SiteId > 0 {
+							needsSale = true
+						}
+					}
+				}
 				err := tx.Transaction(func(inner *gorm.DB) error {
 					if personalPrincipal {
 						if !hasReferral || entry.NeedsReview {
