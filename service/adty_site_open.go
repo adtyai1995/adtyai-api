@@ -766,7 +766,7 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 				if preset.PartnerLeadID > 0 {
 					marginKey = fmt.Sprintf("lead-approve-%d", preset.PartnerLeadID)
 				}
-				_, marginAudit, _, marginErr := creditAdtySiteMarginByRootTx(
+				_, marginAudit, _, marginErr := creditAdtySiteMarginByRootInternalTx(
 					tx,
 					site,
 					preset.OperatorId,
@@ -776,6 +776,11 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 					func(ev model.AuditLog) {
 						marginAudits = append(marginAudits, ev)
 					},
+					func(innerTx *gorm.DB) error {
+						_, _, refreshErr := refreshAdtySiteAutoTierTx(innerTx, site, lockedTiers, now)
+						return refreshErr
+					},
+					clientIP...,
 				)
 				if marginErr != nil {
 					return marginErr
@@ -822,13 +827,6 @@ func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySi
 		InvalidateAdtySiteCache()
 		if site.OwnerUserId > 0 {
 			InvalidateAdtySiteOwnerCache(site.OwnerUserId)
-		}
-		if preset.InitialMarginUSD != nil && preset.InitialMarginUSD.IsPositive() {
-			if refreshed, refreshErr := RefreshAdtySiteAutoTier(site.Id, time.Now().Unix()); refreshErr != nil {
-				common.SysLog(common.LogText("site tier: refresh after initial margin on site open %d: %s", site.Id, refreshErr.Error()))
-			} else if refreshed != nil {
-				site = refreshed
-			}
 		}
 	}
 	return site, eventID, replayed, nil

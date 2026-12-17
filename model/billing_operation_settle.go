@@ -432,10 +432,10 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 					}
 				}
 			}
-			if row.SiteId > 0 && AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task") {
+			if row.SiteId > 0 && AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task" || row.Kind == "mj_refund") {
 				inviteSiteID := row.SiteId
 				inviteSnap := row.SiteInviteFunding.Data
-				if row.Kind == "task" && row.EarningRootKey != "" {
+				if (row.Kind == "task" || row.Kind == "mj_refund") && row.EarningRootKey != "" {
 					var rootOp BillingOperation
 					if err := tx.Select("site_id", "site_invite_funding").
 						Where("operation_key = ? AND user_id = ?", row.EarningRootKey, row.UserId).
@@ -730,7 +730,7 @@ func applyBillingSettlementOn(db *gorm.DB, key string, postCommit bool) (*Billin
 		if refunding {
 			row.State = BillingRefunded
 		}
-		if AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task") {
+		if AdtyFinalizeSiteInviteFundingTx != nil && (row.SiteInviteFunding.Data != nil || row.Kind == "task" || row.Kind == "mj_refund") {
 			if err := AdtyFinalizeSiteInviteFundingTx(tx, &row); err != nil {
 				return err
 			}

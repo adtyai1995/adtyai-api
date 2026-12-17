@@ -1473,6 +1473,9 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			}
 			row.CoveredUSD = decimal.Zero
 		} else {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+				return err
+			}
 			target := siteCommissionNetTargetUSD(&row)
 			uncovered := target.Sub(row.CoveredUSD)
 			if uncovered.IsNegative() {
@@ -1494,6 +1497,9 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 					return err
 				}
 				if coveredRaw.AvailableAt <= now.Unix() {
+					if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+						return err
+					}
 					var relErr error
 					finalStatus, _, _, relErr = releaseMaturedSiteInviteCoveredRowTx(tx, site.Id, &coveredRaw, now.Unix(), fmt.Sprintf("closed-void-%d", now.Unix()))
 					if relErr != nil {

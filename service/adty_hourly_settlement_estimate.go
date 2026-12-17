@@ -545,19 +545,25 @@ func hasPendingLegacySiteInviteTermsTx(tx *gorm.DB, site *model.AdtySite, invite
 			return false, nil
 		}
 		lastOperationKey = events[len(events)-1].OperationKey
-		ops, err := siteInviteFundingOperationsTx(tx, site.Id, events[0].UserId, events)
-		if err != nil {
-			return false, err
-		}
+		byUser := make(map[int][]deliveredReferralEvent)
 		for _, event := range events {
-			operation := ops[event.OperationKey]
-			if root, ok := ops[operation.EarningRootKey]; ok {
-				operation = root
+			byUser[event.UserId] = append(byUser[event.UserId], event)
+		}
+		for uid, userEvents := range byUser {
+			ops, err := siteInviteFundingOperationsTx(tx, site.Id, uid, userEvents)
+			if err != nil {
+				return false, err
 			}
-			snapshot := operation.SiteInviteFunding.Data
-			if snapshot != nil && snapshot.Version == model.SiteInviteFundingLegacy &&
-				snapshot.TermsCaptured && snapshot.InviterID == inviterID {
-				return true, nil
+			for _, event := range userEvents {
+				operation := ops[event.OperationKey]
+				if root, ok := ops[operation.EarningRootKey]; ok {
+					operation = root
+				}
+				snapshot := operation.SiteInviteFunding.Data
+				if snapshot != nil && snapshot.Version == model.SiteInviteFundingLegacy &&
+					snapshot.TermsCaptured && snapshot.InviterID == inviterID {
+					return true, nil
+				}
 			}
 		}
 		if len(events) < batchSize {

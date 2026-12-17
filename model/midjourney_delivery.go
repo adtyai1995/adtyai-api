@@ -443,6 +443,13 @@ func (mj *Midjourney) writeProgressTx(tx *gorm.DB, fromStatus string) (bool, err
 	}
 	if mj.terminal() {
 		mj.BillingPending = mj.Status == TaskStatusFailure && (mj.Quota > 0 || mj.BillingTokenQuota > 0)
+		if !mj.BillingPending && mj.Status == TaskStatusSuccess && AdtyFinalizeSiteInviteFundingTx != nil && mj.BillingSiteId > 0 && mj.BillingOperationKey != "" {
+			pendingInvite, err := hasPendingMidjourneySiteInviteFundingTx(tx, mj.UserId, mj.BillingOperationKey)
+			if err != nil {
+				return false, err
+			}
+			mj.BillingPending = pendingInvite
+		}
 		updates["billing_pending"] = mj.BillingPending
 	}
 	query := TaskWithoutBillingResolution(tx.Model(&Task{})).Where("id = ? AND platform = ? AND status NOT IN ?", row.ID, constant.TaskPlatformMidjourney, []string{TaskStatusSuccess, TaskStatusFailure})
@@ -452,4 +459,23 @@ func (mj *Midjourney) writeProgressTx(tx *gorm.DB, fromStatus string) (bool, err
 	}
 	res := query.Updates(updates)
 	return res.RowsAffected == 1, res.Error
+}
+
+func hasPendingMidjourneySiteInviteFundingTx(tx *gorm.DB, userID int, opKey string) (bool, error) {
+	if tx == nil || userID <= 0 || opKey == "" {
+		return false, nil
+	}
+	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
+	if err != nil || !hasTable {
+		return false, err
+	}
+	var op BillingOperation
+	if err := tx.Select("site_invite_funding").
+		Where("operation_key = ? AND user_id = ?", opKey, userID).
+		Limit(1).Find(&op).Error; err != nil {
+		return false, err
+	}
+	snap := op.SiteInviteFunding.Data
+	return snap != nil && snap.Reason == "" && !snap.Posted &&
+		(snap.EarningsUSD.IsPositive() || snap.MarginUSD.IsPositive()), nil
 }

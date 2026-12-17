@@ -238,7 +238,7 @@ func siteInviteAmountForQuota(quota int64, rate decimal.Decimal) decimal.Decimal
 
 func finalizeAdtySiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation) error {
 	root := op
-	if op.Kind == "task" && op.EarningRootKey != "" {
+	if (op.Kind == "task" || op.Kind == "mj_refund") && op.EarningRootKey != "" {
 		// ApplyBillingSettlement has already locked the complete task billing
 		// family before its payer and wallet locks. Do not reverse that order.
 		root = &model.BillingOperation{}

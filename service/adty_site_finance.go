@@ -850,24 +850,12 @@ func TransferAdtyEarningToMargin(siteID, operator int, amount decimal.Decimal, k
 	return nil
 }
 
-// creditAdtySiteMarginByRootTx credits a site's margin wallet inside a caller-managed
-// transaction where site is already locked or newly created with wallets initialized.
-// It locks wallets in canonical earnings -> margin order, enforces idempotency, applies
-// the margin credit, and records the margin.root_credit audit intent without opening an
-// outer transaction or acquiring out-of-order tier locks.
-func creditAdtySiteMarginByRootTx(
-	tx *gorm.DB,
-	site *model.AdtySite,
-	rootUserID int,
-	amount decimal.Decimal,
-	reason string,
-	idempotencyKey string,
-	onAudit func(model.AuditLog),
-	clientIP ...string,
-) (*model.AdtySiteWalletLedger, *model.AuditLog, bool, error) {
-	return creditAdtySiteMarginByRootInternalTx(tx, site, rootUserID, amount, reason, idempotencyKey, onAudit, nil, clientIP...)
-}
-
+// creditAdtySiteMarginByRootInternalTx credits a site's margin wallet inside a
+// caller-managed transaction where site is already locked or newly created with
+// wallets initialized. It locks wallets in canonical earnings -> margin order,
+// enforces idempotency, applies the margin credit, and records the
+// margin.root_credit audit intent without opening an outer transaction or
+// acquiring out-of-order tier locks.
 func creditAdtySiteMarginByRootInternalTx(
 	tx *gorm.DB,
 	site *model.AdtySite,

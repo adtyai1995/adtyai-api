@@ -150,9 +150,11 @@ export function ModelDeleteDialog(props: ModelDeleteDialogProps) {
   return (
     <>
       <ConfirmDialog
-        open
+        open={!verification.isActive}
         onOpenChange={(open) => {
-          if (!open && !mutation.isPending) props.onClose()
+          if (!open && !mutation.isPending && !verification.isActive) {
+            props.onClose()
+          }
         }}
         title={t('Delete Models?')}
         desc={description}

@@ -58,7 +58,8 @@ const grokSchema = z.object({
     violation_deduction_enabled: z.boolean(),
     violation_deduction_amount: z.coerce
       .number({ error: 'Please enter a valid number' })
-      .min(0, 'Value must be at least 0'),
+      .min(0, 'Value must be at least 0')
+      .max(100, 'Violation deduction amount must be between 0 and 100 USD'),
   }),
 })
 
@@ -192,6 +193,7 @@ export function GrokSettingsCard(props: Props) {
                     type='number'
                     step={0.01}
                     min={0}
+                    max={100}
                     {...safeNumberFieldProps(field)}
                     disabled={!enabled}
                   />

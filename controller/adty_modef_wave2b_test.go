@@ -3,6 +3,7 @@ package controller
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
@@ -79,4 +80,66 @@ func TestModeF_B07_AdvancedCustomPreviewKeylessAllowsOverride(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Provide an explicit API key")
+}
+
+func TestModeF_R2_05_AdvancedCustomPreviewStripsSavedSecretsOnOverride(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+
+	origURL := "https://orig.example.com"
+	attackerURL := "https://attacker.example.com"
+	savedHeader := `{"Authorization":"Bearer saved-header-secret","X-Custom":"val"}`
+	savedAdv := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","converter":"none","auth":{"type":"header","name":"X-Route-Key","value":"Bearer literal-route-secret"}}]}`
+	safeAdv := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","converter":"none","auth":{"type":"header","name":"Authorization","value":"Bearer {api_key}"}}]}`
+
+	saved := model.Channel{
+		Name:           "adv-saved-secrets",
+		Type:           constant.ChannelTypeAdvancedCustom,
+		Key:            "",
+		BaseURL:        &origURL,
+		HeaderOverride: &savedHeader,
+	}
+	saved.SetSetting(dto.ChannelSettings{
+		Proxy:                 "http://proxyuser:proxypass@proxy.example.com:8080",
+		TLSInsecureSkipVerify: true,
+	})
+	var cfg dto.AdvancedCustomConfig
+	require.NoError(t, common.UnmarshalJsonStr(savedAdv, &cfg))
+	saved.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &cfg})
+	require.NoError(t, db.Create(&saved).Error)
+
+	// 1. Overriding base_url while omitting advanced_custom MUST fail when saved routes contain literal auth.
+	_, _, _, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+		ChannelID: saved.Id,
+		Type:      constant.ChannelTypeAdvancedCustom,
+		BaseURL:   &attackerURL,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Provide an explicit advanced_custom config")
+
+	// 2. Overriding base_url with explicit safe advanced_custom and omitted header_override/proxy
+	// MUST strip saved HeaderOverride, saved Proxy, and saved TLSInsecureSkipVerify.
+	ch, usedSaved, unsaved, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+		ChannelID:      saved.Id,
+		Type:           constant.ChannelTypeAdvancedCustom,
+		BaseURL:        &attackerURL,
+		AdvancedCustom: &safeAdv,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Nil(t, ch.HeaderOverride, "saved HeaderOverride must be stripped on override")
+	assert.Empty(t, ch.GetSetting().Proxy, "saved Proxy must be cleared when base_url is overridden and proxy omitted")
+	assert.False(t, ch.GetSetting().TLSInsecureSkipVerify, "TLSInsecureSkipVerify must be forced false on override")
+	assert.False(t, usedSaved)
+	assert.True(t, unsaved)
+
+	// 3. No override on keyless channel holding literal HeaderOverride/route/proxy secrets MUST mark usedSavedKey=true for audit.
+	ch2, usedSaved2, unsaved2, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+		ChannelID: saved.Id,
+		Type:      constant.ChannelTypeAdvancedCustom,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch2)
+	assert.True(t, usedSaved2, "persisted header/route/proxy secrets must trigger channel.fetch_models_saved audit")
+	assert.False(t, unsaved2)
 }

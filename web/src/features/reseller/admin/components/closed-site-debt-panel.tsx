@@ -283,9 +283,10 @@ function ClosedSiteDebtContents(props: { siteId: number }) {
         </>
       )}
       <Dialog
-        open={open}
+        open={open && !verification.isActive}
+        keepMounted={verification.isActive}
         onOpenChange={(next) => {
-          if (!write.isPending) setOpen(next)
+          if (!write.isPending && !verification.isActive) setOpen(next)
         }}
         title={t('Record offline repayment')}
         description={t(

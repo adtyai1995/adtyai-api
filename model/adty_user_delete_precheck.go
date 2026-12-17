@@ -671,7 +671,7 @@ func userDeleteHasRows(tx *gorm.DB, model any, query string, args ...any) (bool,
 	return adtyRowExists(tx.Model(model).Where(query, args...))
 }
 
-const pendingSiteInviteFundingPredicate = `kind = ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
+const pendingSiteInviteFundingPredicate = `kind IN ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
 	AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'
 	AND (
 		(COALESCE(site_invite_funding ->> 'version', '0') = ? AND COALESCE(site_invite_funding ->> 'reason', '') = ''
@@ -683,7 +683,7 @@ const pendingSiteInviteFundingPredicate = `kind = ? AND site_id > 0 AND state IN
 
 func pendingSiteInviteFundingArgs() []any {
 	return []any{
-		"request", []string{BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead, BillingSettled},
+		[]string{"request", "mj_charge"}, []string{BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead, BillingSettled},
 		fmt.Sprint(SiteInviteFundingV1), fmt.Sprint(SiteInviteFundingLegacy),
 	}
 }

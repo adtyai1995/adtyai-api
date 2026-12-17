@@ -364,7 +364,6 @@ export type VerificationOperation =
         | {
             action:
               | 'model_pricing'
-              | 'reset_model_ratio'
               | 'request_policy'
               | 'group_create'
               | 'group_update'

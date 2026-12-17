@@ -4898,6 +4898,7 @@
     "Protocol": "协议",
     "Provide a JSON object where each key maps to an endpoint definition.": "提供一个 JSON 对象，其中每个键映射到一个端点定义。",
     "Provide an explicit API key when overriding channel endpoint, proxy, headers, or custom config": "覆盖渠道地址、代理、请求头或自定义配置时，必须显式提供 API 密钥",
+    "Provide an explicit advanced_custom config when overriding channel endpoint, proxy, or headers": "覆盖渠道地址、代理或请求头时，必须显式提供高级自定义配置",
     "Provide details, steps to reproduce, error messages, or request timestamps.": "请提供详细说明、复现步骤、报错信息或请求时间。",
     "Provide per-category safety overrides as JSON. Use `default` for fallback values.": "以 JSON 格式提供按类别划分的安全覆盖。使用 `default` 作为回退值。",
     "Provide per-model header overrides as JSON. Useful for enabling beta features such as expanded context windows.": "以 JSON 格式提供按模型划分的标头覆盖。可用于启用测试功能，例如扩展上下文窗口。",

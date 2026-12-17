@@ -412,7 +412,11 @@ func RecoverBillingOperations(ctx context.Context, limit int) error {
 		if task.Status == model.TaskStatusFailure {
 			RefundMidjourneyQuota(ctx, task, task.FailReason)
 		} else if task.BillingPending {
-			if err := model.ClearMidjourneyBillingPending(ctx, int64(task.Id)); err != nil && first == nil {
+			if task.Status == model.TaskStatusSuccess && task.BillingSiteId > 0 && task.BillingOperationKey != "" && model.AdtyFinalizeSiteInviteFundingTx != nil {
+				if err := FinalizeMidjourneySiteInviteFunding(ctx, task); err != nil && first == nil {
+					first = err
+				}
+			} else if err := model.ClearMidjourneyBillingPending(ctx, int64(task.Id)); err != nil && first == nil {
 				first = err
 			}
 		}

@@ -58,8 +58,13 @@ type Adaptor struct {
 }
 
 func isUnsupportedGeminiNativeEmbedding(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	if info != nil && info.RelayFormat == types.RelayFormatGemini && info.RelayMode == constant.RelayModeEmbeddings {
-		return true
+	if info != nil {
+		if info.RelayFormat == types.RelayFormatGemini && info.RelayMode == constant.RelayModeEmbeddings {
+			return true
+		}
+		if info.IsGeminiBatchEmbedding || helper.IsGeminiEmbeddingPath(info.RequestURLPath) {
+			return true
+		}
 	}
 	if c != nil && c.Request != nil && helper.IsGeminiEmbeddingPath(c.Request.URL.Path) {
 		return true
@@ -224,7 +229,7 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	if info != nil && info.RelayFormat == types.RelayFormatGemini && info.RelayMode == constant.RelayModeEmbeddings {
+	if isUnsupportedGeminiNativeEmbedding(nil, info) {
 		return "", unsupportedVertexGeminiNativeEmbeddingError()
 	}
 	suffix := ""
@@ -462,6 +467,9 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 }
 
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (any, error) {
+	if isUnsupportedGeminiNativeEmbedding(c, info) {
+		return nil, unsupportedVertexGeminiNativeEmbeddingError()
+	}
 	if info != nil && (info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits) && info.IsStream {
 		return nil, types.NewErrorWithStatusCode(errors.New("streaming image generation is not supported for this channel"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}

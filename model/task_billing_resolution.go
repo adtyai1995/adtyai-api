@@ -496,7 +496,7 @@ func ApplyReviewedTaskBillingTx(tx *gorm.DB, task *Task, ops []BillingOperation,
 	if err := tx.Model(task).Select("status", "progress", "finish_time", "fail_reason", "private_data", "billing_pending", "billing_initial_pending").Updates(task).Error; err != nil {
 		return nil, nil, err
 	}
-	if AdtyFinalizeSiteInviteFundingTx != nil && (result.Kind == "task" || result.SiteInviteFunding.Data != nil) {
+	if AdtyFinalizeSiteInviteFundingTx != nil && (result.Kind == "task" || result.Kind == "mj_refund" || result.SiteInviteFunding.Data != nil) {
 		if err := AdtyFinalizeSiteInviteFundingTx(tx, result); err != nil {
 			return nil, nil, err
 		}

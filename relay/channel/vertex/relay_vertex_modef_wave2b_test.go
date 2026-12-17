@@ -80,3 +80,44 @@ func TestModeF_B06_VertexRejectsGeminiNativeEmbeddingEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestModeF_R2_06_VertexRejectsGeminiNativeEmbeddingOnRelayModeGeminiPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	adaptor := &Adaptor{RequestMode: RequestModeGemini}
+
+	for _, tc := range []struct {
+		path    string
+		isBatch bool
+	}{
+		{"/v1beta/models/text-embedding-005:embedContent", false},
+		{"/v1beta/models/text-embedding-005:batchEmbedContents", true},
+		{"/v1/models/gemini-embedding-001:embedContent", false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"content":{"parts":[{"text":"hi"}]}}`))
+			// Real runtime GeminiEmbeddingHandler uses RelayModeGemini (NOT RelayModeEmbeddings).
+			info := &relaycommon.RelayInfo{
+				RelayFormat:            types.RelayFormatGemini,
+				RelayMode:              constant.RelayModeGemini,
+				RequestURLPath:         tc.path,
+				IsGeminiBatchEmbedding: tc.isBatch,
+				ChannelMeta:            &relaycommon.ChannelMeta{UpstreamModelName: "text-embedding-005"},
+			}
+
+			_, urlErr := adaptor.GetRequestURL(info)
+			require.Error(t, urlErr)
+			var urlAPIErr *types.NewAPIError
+			require.True(t, errors.As(urlErr, &urlAPIErr))
+			assert.Equal(t, http.StatusBadRequest, urlAPIErr.StatusCode)
+			assert.True(t, types.IsSkipRetryError(urlAPIErr))
+
+			_, reqErr := adaptor.DoRequest(c, info, strings.NewReader(`{"content":{"parts":[{"text":"hi"}]}}`))
+			require.Error(t, reqErr)
+			var reqAPIErr *types.NewAPIError
+			require.True(t, errors.As(reqErr, &reqAPIErr))
+			assert.Equal(t, http.StatusBadRequest, reqAPIErr.StatusCode)
+			assert.True(t, types.IsSkipRetryError(reqAPIErr))
+		})
+	}
+}

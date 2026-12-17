@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func CovertMjpActionToModelName(mjAction string) string {
@@ -259,6 +260,12 @@ func settleDurableMidjourney(task *model.Midjourney) (bool, error) {
 	task.Quota, task.BillingTokenQuota = op.AppliedQuota, op.TokenAppliedQuota
 	task.BillingChargePending = false
 	task.BillingPending = task.Status == model.TaskStatusFailure && (task.Quota > 0 || task.BillingTokenQuota > 0)
+	if !task.BillingPending && task.Status == model.TaskStatusSuccess && task.BillingSiteId > 0 && task.BillingOperationKey != "" {
+		if snap := op.SiteInviteFunding.Data; snap != nil && snap.Reason == "" && !snap.Posted &&
+			(snap.EarningsUSD.IsPositive() || snap.MarginUSD.IsPositive()) {
+			task.BillingPending = true
+		}
+	}
 	projectBillingEarnings(key)
 	return applied && op.State == model.BillingSettled, nil
 }
@@ -283,8 +290,68 @@ func CompleteMidjourneyDeliveries(ctx context.Context, completed []*model.Midjou
 		RecordMidjourneyTraffic(task)
 		if task.Status == model.TaskStatusFailure && !task.BillingChargePending && (task.Quota > 0 || task.BillingTokenQuota > 0) {
 			RefundMidjourneyQuota(ctx, task, reason)
+		} else if task.Status == model.TaskStatusSuccess && !task.BillingChargePending && task.BillingSiteId > 0 && task.BillingOperationKey != "" {
+			if err := FinalizeMidjourneySiteInviteFunding(ctx, task); err != nil {
+				logger.LogWarn(ctx, common.LogText("failed to finalize Midjourney site invite funding, task %s: %s", task.MjId, err.Error()))
+			}
 		}
 	}
+}
+
+// FinalizeMidjourneySiteInviteFunding reconciles any unposted cutover site-invite
+// funding hold once a Midjourney task reaches terminal SUCCESS, releasing unused
+// owner wallet holds (including 100% voucher/bonus-paid tasks) under canonical lock order.
+func FinalizeMidjourneySiteInviteFunding(ctx context.Context, task *model.Midjourney) error {
+	if task == nil || task.Id <= 0 || task.BillingSiteId <= 0 || task.BillingOperationKey == "" || model.AdtyFinalizeSiteInviteFundingTx == nil {
+		return nil
+	}
+	cleared := false
+	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		lockedTask, ops, err := model.LockTaskBillingReviewTx(tx, model.TaskBillingTarget{
+			TaskID:       int64(task.Id),
+			OperationKey: task.BillingOperationKey,
+		})
+		if err != nil {
+			return err
+		}
+		if lockedTask == nil || lockedTask.Status != model.TaskStatusSuccess ||
+			lockedTask.BillingInitialPending || strings.TrimSpace(lockedTask.PrivateData.BillingReviewReason) != "" {
+			return nil
+		}
+		var rootOp *model.BillingOperation
+		for i := range ops {
+			if ops[i].OperationKey == task.BillingOperationKey {
+				rootOp = &ops[i]
+				break
+			}
+		}
+		if rootOp != nil && (rootOp.State == model.BillingReserved || rootOp.State == model.BillingSettlePending || rootOp.State == model.BillingDead) {
+			return nil
+		}
+		if lockedTask.BillingPending {
+			if err := tx.Model(lockedTask).Update("billing_pending", false).Error; err != nil {
+				return err
+			}
+			lockedTask.BillingPending = false
+		}
+		cleared = true
+		if rootOp == nil || rootOp.State != model.BillingSettled {
+			return nil
+		}
+		snap := rootOp.SiteInviteFunding.Data
+		if snap == nil || snap.Reason != "" || snap.Posted ||
+			(!snap.EarningsUSD.IsPositive() && !snap.MarginUSD.IsPositive()) {
+			return nil
+		}
+		return model.AdtyFinalizeSiteInviteFundingTx(tx, rootOp)
+	})
+	if err != nil {
+		return err
+	}
+	if cleared {
+		task.BillingPending = false
+	}
+	return nil
 }
 
 // FailMidjourneyTasksWithoutChannel 在渠道消失或没有 mj_id 时把任务收成失败并退预扣。

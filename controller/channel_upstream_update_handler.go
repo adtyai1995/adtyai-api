@@ -128,23 +128,44 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 			incomingBytes, _ := common.Marshal(normalizeAdvancedCustomForCompare(&incoming))
 			overrideAdvCustom = string(savedBytes) != string(incomingBytes)
 		}
+		savedAdvCustom := savedChannel.GetOtherSettings().AdvancedCustom
+		savedProxy := strings.TrimSpace(savedChannel.GetSetting().Proxy)
 		channel = savedChannel
 		if overrideBaseURL || overrideProxy || overrideHeader || overrideAdvCustom {
-			// Never send a persisted upstream key to caller-overridden endpoints,
-			// proxies, headers, or custom auth locations (R12-001).
+			// Never send persisted upstream credentials (key, sensitive headers,
+			// route literal auth, proxy credentials, or TLS skip-verify) to
+			// caller-overridden endpoints, proxies, headers, or custom configs (R12-001).
 			// B-07: Only require an explicit key when the saved channel actually holds one.
 			explicitKey := strings.TrimSpace(req.Key)
 			if explicitKey == "" && strings.TrimSpace(savedChannel.Key) != "" {
 				return nil, false, true, common.NewMessage("Provide an explicit API key when overriding channel endpoint, proxy, headers, or custom config")
+			}
+			if req.AdvancedCustom == nil && advancedCustomHasSavedLiteralAuth(savedAdvCustom) {
+				return nil, false, true, common.NewMessage("Provide an explicit advanced_custom config when overriding channel endpoint, proxy, or headers")
 			}
 			if explicitKey != "" {
 				channel.Key = strings.Split(explicitKey, "\n")[0]
 			} else {
 				channel.Key = ""
 			}
+			if req.HeaderOverride == nil {
+				channel.HeaderOverride = nil
+			}
+			channel.ParamOverride = nil
+			if overrideBaseURL || overrideProxy {
+				previewSetting := channel.GetSetting()
+				if overrideBaseURL && req.Proxy == nil {
+					previewSetting.Proxy = ""
+				}
+				previewSetting.TLSInsecureSkipVerify = false
+				channel.SetSetting(previewSetting)
+			}
 			unsavedTarget = true
 		} else {
-			usedSavedKey = strings.TrimSpace(channel.Key) != ""
+			usedSavedKey = strings.TrimSpace(channel.Key) != "" ||
+				headerOverrideHasSavedLiteralSecret(savedHeader) ||
+				advancedCustomHasSavedLiteralAuth(savedAdvCustom) ||
+				proxyHasSavedCredentials(savedProxy)
 			unsavedTarget = false
 		}
 	} else {
@@ -215,6 +236,54 @@ func normalizeAdvancedCustomForCompare(cfg *dto.AdvancedCustomConfig) *dto.Advan
 		}
 	}
 	return &normalized
+}
+
+func headerOverrideHasSavedLiteralSecret(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	var obj map[string]any
+	if err := common.UnmarshalJsonStr(trimmed, &obj); err != nil || obj == nil {
+		return true
+	}
+	for k, v := range obj {
+		if !isSensitiveChannelHeaderName(k) || v == nil {
+			continue
+		}
+		strVal, isStr := v.(string)
+		if !isStr {
+			return true
+		}
+		if !isSafeHeaderTemplateValue(strings.TrimSpace(strVal)) {
+			return true
+		}
+	}
+	return false
+}
+
+func advancedCustomHasSavedLiteralAuth(cfg *dto.AdvancedCustomConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, route := range cfg.Routes {
+		if route.Auth == nil || strings.EqualFold(strings.TrimSpace(route.Auth.Type), dto.AdvancedCustomAuthTypeNone) {
+			continue
+		}
+		val := strings.TrimSpace(route.Auth.Value)
+		if val != "" && !isSafeAdvancedCustomAuthValue(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func proxyHasSavedCredentials(proxy string) bool {
+	trimmed := strings.TrimSpace(proxy)
+	if trimmed == "" {
+		return false
+	}
+	return sanitizeProxyURLForRead(trimmed) != trimmed
 }
 
 // applyFetchModelsPreviewTransport copies the preview request's proxy and header

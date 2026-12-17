@@ -604,7 +604,7 @@ func LoadAdtyOwnerSiteReferral(siteID, ownerID int) (AdtySiteReferralView, error
 		// A posted commitment is carried by the commission's own holds.
 		// Count neither those funds twice nor money already released on refund.
 		return tx.Model(&model.BillingOperation{}).
-			Where("site_id = ? AND kind = ?", siteID, "request").
+			Where("site_id = ? AND kind IN ?", siteID, []string{"request", "mj_charge"}).
 			Where("state NOT IN ?", []string{model.BillingRefunded, model.BillingCanceled}).
 			Where("site_invite_funding IS NOT NULL AND COALESCE(site_invite_funding ->> 'reason', '') = '' AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'").
 			Select("COALESCE(SUM(CAST(site_invite_funding ->> 'earnings_usd' AS NUMERIC) + CAST(site_invite_funding ->> 'margin_usd' AS NUMERIC)), 0)").

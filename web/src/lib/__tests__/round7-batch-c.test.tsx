@@ -19,12 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
-import type { TFunction } from 'i18next'
+import i18next, { type TFunction } from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { HtmlContent } from '@/components/html-content'
 import { siteWalletLedgerTypeLabel } from '@/features/reseller/shared/site-wallet-labels'
 import { SiteWalletLedger } from '@/features/reseller/shared/site-wallet-ledger'
+import { getServerMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 vi.mock('react-i18next', () => ({
@@ -124,5 +125,61 @@ describe('Round 7 Batch C regressions', () => {
     )
     expect(await screen.findByText('Margin refund held')).toBeTruthy()
     expect(screen.getByText('site:7:margin-refund-abc123')).toBeTruthy()
+  })
+
+  it('preserves active margin-refund, orphan-reconciliation, gift-review, and delete-precheck errors while scrubbing retired refund text', () => {
+    const tSpy = vi
+      .spyOn(i18next, 't')
+      .mockImplementation(((key: string) => key) as never)
+    try {
+      expect(
+        getServerMessage({
+          message_key:
+            'Outstanding negative balance must be cleared before margin refund',
+          message:
+            'Outstanding negative balance must be cleared before margin refund',
+        })
+      ).toBe(
+        'Outstanding negative balance must be cleared before margin refund'
+      )
+
+      expect(
+        getServerMessage({
+          message_key:
+            'Terminate active manual refunds bound to this external reversal before resolving',
+          message:
+            'Terminate active manual refunds bound to this external reversal before resolving',
+        })
+      ).toBe(
+        'Terminate active manual refunds bound to this external reversal before resolving'
+      )
+
+      expect(
+        getServerMessage({
+          message_key:
+            'Complete or terminate the active refund before approving this gift',
+          message:
+            'Complete or terminate the active refund before approving this gift',
+        })
+      ).toBe(
+        'Complete or terminate the active refund before approving this gift'
+      )
+
+      expect(
+        getServerMessage({
+          message: 'Finish unfinished refunds before deleting this account',
+        })
+      ).toBe('Finish unfinished refunds before deleting this account')
+
+      // Retired manual customer top-up refund text remains scrubbed.
+      expect(
+        getServerMessage({
+          message_key: 'Only credited orders can be refunded',
+          message: 'Only credited orders can be refunded',
+        })
+      ).toBe('Please contact support about this order.')
+    } finally {
+      tSpy.mockRestore()
+    }
   })
 })

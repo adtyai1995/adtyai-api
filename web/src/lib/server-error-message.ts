@@ -128,7 +128,33 @@ export function isServerErrorCancelled(value: unknown): boolean {
   )
 }
 
-function messageText(value: unknown): string | undefined {
+/**
+ * Active backend error keys that intentionally reference margin refunds or
+ * legacy manual-refund reconciliation/deletion blockers and must not be
+ * rewritten into the generic retired customer-refund fallback.
+ */
+const activeRefundErrorMessageKeys = new Set<string>([
+  'Margin refund is only available after the site is closed',
+  'Margin refund must request the full remaining margin balance',
+  'Outstanding negative balance must be cleared before margin refund',
+  'Unredeemed customer vouchers must be resolved before margin refund',
+  'Pending site invite withdrawals must be resolved before margin refund',
+  'Pending site invite commissions must be resolved before margin refund',
+  'Pending partner referral commissions must be resolved before margin refund',
+  'A margin refund request is already in progress',
+  'Archived site owner accounts are restricted to historical billing, security, withdrawals, margin refund, and domain unbinding',
+  'Terminate active manual refunds bound to this external reversal before resolving',
+  'External reversal amount cannot be less than manual refunds already bound to it',
+  'A full external reversal and the original wallet refund are required',
+  'The original wallet refund ledger is required',
+  'Complete or terminate the active refund before approving this gift',
+  'Finish unfinished refunds before deleting this account',
+])
+
+function messageText(
+  value: unknown,
+  allowActiveRefund = false
+): string | undefined {
   if (
     typeof value !== 'string' ||
     !value.trim() ||
@@ -138,6 +164,9 @@ function messageText(value: unknown): string | undefined {
   }
   // A proxy's HTML error document is not an actionable API error message.
   if (/^\s*(?:<!doctype|<html[\s>])/i.test(value)) return undefined
+  if (allowActiveRefund || activeRefundErrorMessageKeys.has(value.trim())) {
+    return value
+  }
   return mentionsRefund(value)
     ? i18next.t('Please contact support about this order.')
     : value
@@ -155,7 +184,10 @@ export function getServerMessage(value: unknown): string | undefined {
       value.message_key,
       isRecord(value.message_params) ? value.message_params : undefined
     )
-    return messageText(message)
+    return messageText(
+      message,
+      activeRefundErrorMessageKeys.has(value.message_key)
+    )
   }
   return messageText(value.message)
 }

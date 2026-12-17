@@ -5482,6 +5482,7 @@
     "Protocol": "Protocol",
     "Provide a JSON object where each key maps to an endpoint definition.": "Provide a JSON object where each key maps to an endpoint definition.",
     "Provide an explicit API key when overriding channel endpoint, proxy, headers, or custom config": "Provide an explicit API key when overriding channel endpoint, proxy, headers, or custom config",
+    "Provide an explicit advanced_custom config when overriding channel endpoint, proxy, or headers": "Provide an explicit advanced_custom config when overriding channel endpoint, proxy, or headers",
     "Provide details, steps to reproduce, error messages, or request timestamps.": "Provide details, steps to reproduce, error messages, or request timestamps.",
     "Provide per-category safety overrides as JSON. Use `default` for fallback values.": "Provide per-category safety overrides as JSON. Use `default` for fallback values.",
     "Provide per-model header overrides as JSON. Useful for enabling beta features such as expanded context windows.": "Provide per-model header overrides as JSON. Useful for enabling beta features such as expanded context windows.",
