@@ -40,6 +40,8 @@ func TestModeF_P2_12_GrokViolationDeductionAmountValidation(t *testing.T) {
 	assert.Error(t, validateOptionValue("grok.violation_deduction_amount", "Inf"))
 	assert.Error(t, validateOptionValue("grok.violation_deduction_amount", "not-a-number"))
 	assert.Error(t, validateOptionValue("grok.violation_deduction_amount", "1e20"))
+	assert.Error(t, validateOptionValue("grok.violation_deduction_amount", "100.01"))
 	assert.NoError(t, validateOptionValue("grok.violation_deduction_amount", "0"))
 	assert.NoError(t, validateOptionValue("grok.violation_deduction_amount", "0.05"))
+	assert.NoError(t, validateOptionValue("grok.violation_deduction_amount", "100"))
 }

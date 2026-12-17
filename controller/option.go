@@ -403,7 +403,7 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 		// Model pricing and request policy options are owned by dedicated session-only
-		// Root 2FA Step-Up endpoints (PATCH /api/option/model_pricing, POST /api/option/rest_model_ratio,
+		// Root 2FA Step-Up endpoints (PATCH /api/option/model_pricing,
 		// PATCH /api/option/request_policy) and must never be bypassed via generic PUT /api/option/ (R5-P0-02).
 		if model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))

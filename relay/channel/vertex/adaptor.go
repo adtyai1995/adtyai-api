@@ -57,7 +57,29 @@ type Adaptor struct {
 	AccountCredentials Credentials
 }
 
+func isUnsupportedGeminiNativeEmbedding(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info != nil && info.RelayFormat == types.RelayFormatGemini && info.RelayMode == constant.RelayModeEmbeddings {
+		return true
+	}
+	if c != nil && c.Request != nil && helper.IsGeminiEmbeddingPath(c.Request.URL.Path) {
+		return true
+	}
+	return false
+}
+
+func unsupportedVertexGeminiNativeEmbeddingError() error {
+	return types.NewErrorWithStatusCode(
+		errors.New("Vertex AI channels do not support Gemini native embedding endpoints (:embedContent / :batchEmbedContents); use /v1/embeddings instead"),
+		types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
+	if isUnsupportedGeminiNativeEmbedding(c, info) {
+		return nil, unsupportedVertexGeminiNativeEmbeddingError()
+	}
 	// Vertex AI's generateContent schema does not expose the Gemini API's
 	// function-call identity fields. Strip both sides at this provider boundary.
 	if model_setting.GetGeminiSettings().RemoveFunctionResponseIdEnabled {
@@ -202,6 +224,9 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if info != nil && info.RelayFormat == types.RelayFormatGemini && info.RelayMode == constant.RelayModeEmbeddings {
+		return "", unsupportedVertexGeminiNativeEmbeddingError()
+	}
 	suffix := ""
 	if a.RequestMode == RequestModeGemini {
 		if info.IsStream {

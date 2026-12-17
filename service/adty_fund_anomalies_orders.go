@@ -335,11 +335,9 @@ func detectInsufficientGiftGuarantees(db *gorm.DB, siteID int) ([]adtyFundAnomal
 			if !required.IsPositive() {
 				continue
 			}
-			snapshot := ext.GiftReserveEarning.Add(ext.GiftReserveMargin)
-			held := snapshot
-			if ledgerCountByTrade[ext.TradeNo] > 0 {
-				held = holdByTrade[ext.TradeNo]
-			}
+			// B-02: Strictly trust actual site wallet ledger holds (zero when absent) rather
+			// than falling back to the order's reserve snapshot.
+			held := holdByTrade[ext.TradeNo]
 			if !held.LessThan(required) {
 				continue
 			}

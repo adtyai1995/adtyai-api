@@ -694,7 +694,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 			}
 			slices.Sort(context.ModelIDs)
 			context.ModelIDs = slices.Compact(context.ModelIDs)
-		case "model_pricing", "reset_model_ratio", "request_policy",
+		case "model_pricing", "request_policy",
 			"group_create", "group_update", "group_delete", "group_migrate",
 			"team_create", "team_registration_create", "site_referral_batch_policy":
 			if context.TargetID != 0 {

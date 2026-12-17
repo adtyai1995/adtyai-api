@@ -112,7 +112,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/model_pricing/preview":    accessTokenScopeRule("option:read"),
 	"GET /api/option/channel_affinity_cache":    accessTokenScopeRule("option:read"),
 	"DELETE /api/option/channel_affinity_cache": accessTokenScopeRule("option:write"),
-	"POST /api/option/rest_model_ratio":         accessTokenSessionRule,
 
 	"GET /api/ratio_sync/channels": accessTokenScopeRule("option:read"),
 	"POST /api/ratio_sync/fetch":   accessTokenScopeRule("option:write"),

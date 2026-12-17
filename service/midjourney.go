@@ -128,17 +128,18 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 
 func reserveMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, contexts ...*gin.Context) error {
 	spec := model.BillingOperation{
-		TaskDeliveryRequired: true,
-		OperationKey:         task.BillingOperationKey,
-		UserId:               task.UserId,
-		TokenId:              task.TokenId,
-		TokenUnlimited:       relayInfo != nil && relayInfo.TokenUnlimited,
-		SiteId:               task.BillingSiteId,
-		SiteMarkup:           task.BillingSiteMarkup,
-		SiteCostFactor:       task.BillingSiteCostFactor,
-		PriceSnapshot:        task.BillingPriceSnapshot,
-		EarningRootKey:       task.BillingOperationKey,
-		LeaseOwner:           billingProcessLeaseOwner,
+		TaskDeliveryRequired:   true,
+		OperationKey:           task.BillingOperationKey,
+		UserId:                 task.UserId,
+		TokenId:                task.TokenId,
+		TokenUnlimited:         relayInfo != nil && relayInfo.TokenUnlimited,
+		SiteId:                 task.BillingSiteId,
+		SiteMarkup:             task.BillingSiteMarkup,
+		SiteCostFactor:         task.BillingSiteCostFactor,
+		SiteInviteQuotaCeiling: int64(max(quota, 0)),
+		PriceSnapshot:          task.BillingPriceSnapshot,
+		EarningRootKey:         task.BillingOperationKey,
+		LeaseOwner:             billingProcessLeaseOwner,
 	}
 	row, err := model.ReserveBillingOperationChecked(spec, quota, true)
 	if err != nil {

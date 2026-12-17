@@ -147,6 +147,8 @@ describe('system instance and task labels', () => {
     })
     expect(within(masterRow).getByText('master')).toBeTruthy()
     expect(within(workerRow).getByText('worker')).toBeTruthy()
+    expect(screen.queryByRole('columnheader', { name: 'Version' })).toBeNull()
+    expect(screen.queryByText('v0.0.0')).toBeNull()
   })
 
   it('shows translated settlement and retention task names and updates them on language changes', async () => {

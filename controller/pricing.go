@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -310,20 +308,4 @@ func GetPricing(c *gin.Context) {
 		response["team_group_ratio"] = quotes.TeamGroupRatio
 	}
 	c.JSON(http.StatusOK, response)
-}
-
-func ResetModelRatio(c *gin.Context) {
-	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("reset_model_ratio", 0)) == nil {
-		return
-	}
-	err := model.UpdateModelPricingOptions(map[string]string{
-		"billing_setting.billing_mode":          "{}",
-		"billing_setting.billing_expr":          "{}",
-		billing_setting.PluginBillingExprOption: "{}",
-	})
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccessT(c, "Model ratios reset", nil)
 }

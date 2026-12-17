@@ -225,6 +225,44 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 		if orphan != nil && orphan.Status == model.PaymentOrphanStatusReversalReconciled {
 			return model.ErrAdtyIdempotencyConflict
 		}
+		// B-01: Block new external reversals while any reviewing fund anomaly covers
+		// the order, customer, team leader, involved site/owner, or referral affiliate.
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    order.SiteId,
+			AccountID: order.UserId,
+			OrderRef:  order.TradeNo,
+		}); err != nil {
+			return err
+		}
+		if order.TeamId > 0 && team.LeaderUserId > 0 && team.LeaderUserId != order.UserId {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    order.SiteId,
+				AccountID: team.LeaderUserId,
+				OrderRef:  order.TradeNo,
+			}); err != nil {
+				return err
+			}
+		}
+		for _, siteID := range orderedSites {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    siteID,
+				AccountID: lockedSites[siteID].OwnerUserId,
+				OrderRef:  order.TradeNo,
+			}); err != nil {
+				return err
+			}
+		}
+		for _, entry := range referral {
+			if entry.Commission.AffiliateUserId > 0 {
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    order.SiteId,
+					AccountID: entry.Commission.AffiliateUserId,
+					OrderRef:  order.TradeNo,
+				}); err != nil {
+					return err
+				}
+			}
+		}
 		facts := adjustment.ReversalDetails.Data
 		principalToReclaim := facts.ProcessingPrincipalQuota
 		bonusToReclaim := facts.ProcessingBonusQuota

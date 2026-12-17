@@ -132,11 +132,16 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		if overrideBaseURL || overrideProxy || overrideHeader || overrideAdvCustom {
 			// Never send a persisted upstream key to caller-overridden endpoints,
 			// proxies, headers, or custom auth locations (R12-001).
+			// B-07: Only require an explicit key when the saved channel actually holds one.
 			explicitKey := strings.TrimSpace(req.Key)
-			if explicitKey == "" {
+			if explicitKey == "" && strings.TrimSpace(savedChannel.Key) != "" {
 				return nil, false, true, common.NewMessage("Provide an explicit API key when overriding channel endpoint, proxy, headers, or custom config")
 			}
-			channel.Key = strings.Split(explicitKey, "\n")[0]
+			if explicitKey != "" {
+				channel.Key = strings.Split(explicitKey, "\n")[0]
+			} else {
+				channel.Key = ""
+			}
 			unsavedTarget = true
 		} else {
 			usedSavedKey = strings.TrimSpace(channel.Key) != ""

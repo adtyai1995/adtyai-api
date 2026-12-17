@@ -497,10 +497,14 @@ func validateOptionValue(key string, value string) error {
 		return err
 	}
 	if key == "grok.violation_deduction_amount" {
+		const maxGrokViolationDeductionUSD = 100.0
 		trimmed := strings.TrimSpace(value)
 		amount, err := strconv.ParseFloat(trimmed, 64)
 		if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount < 0 {
 			return common.NewMessage("Invalid violation deduction amount")
+		}
+		if amount > maxGrokViolationDeductionUSD {
+			return common.NewMessage("Violation deduction amount must be between 0 and 100 USD")
 		}
 		if amount > 0 && amount*common.QuotaPerUnit > float64(common.MaxQuota) {
 			return common.NewMessage("Violation deduction amount exceeds maximum quota")
