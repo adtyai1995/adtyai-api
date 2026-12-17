@@ -144,11 +144,20 @@ describe('adty home landing sections', () => {
 
     expect(screen.queryByText(/probed around the clock/i)).toBeNull()
     expect(screen.queryByText('Latency · success rate')).toBeNull()
-    expect(screen.getByText('Official status')).toBeTruthy()
+    expect(screen.queryByText('Probe window')).toBeNull()
+    expect(screen.queryByText(/Average latency/i)).toBeNull()
+    expect(
+      screen.getAllByText('Official status').length
+    ).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Missing or stale: No data')).toBeTruthy()
     expect(
       screen.getByText(
         'Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.'
+      )
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Multiplier, representative model, official provider status, and success rate for each visible group on the Channel status page once you sign in.'
       )
     ).toBeTruthy()
   })

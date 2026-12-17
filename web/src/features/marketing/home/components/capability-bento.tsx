@@ -62,7 +62,7 @@ function Tile(props: {
 
 /**
  * What a signed-in account controls, as a bento of tiles: key limits, the
- * usage log, team accounts, payment methods, the probe window, languages
+ * usage log, team accounts, payment methods, channel status, languages
  * and support tickets.
  */
 export function CapabilityBento() {
@@ -170,18 +170,23 @@ export function CapabilityBento() {
           </Tile>
 
           <Tile
-            title={t('Probe window')}
+            title={t('Channel Status')}
             className='md:col-span-3 lg:col-span-6'
           >
-            <p className='mt-5 flex items-start gap-1 font-extrabold tracking-[-0.04em]'>
-              <span className='text-[clamp(4rem,8vw,6rem)] leading-none'>
-                24
+            <div className='mt-5 flex flex-wrap items-center gap-2'>
+              <span className='bg-background text-foreground/80 rounded-full border px-3.5 py-1.5 text-sm font-medium'>
+                {t('Official status')}
               </span>
-              <span className='text-foreground/35 mt-2 text-3xl'>h</span>
-            </p>
+              <span className='bg-background text-foreground/80 rounded-full border px-3.5 py-1.5 text-sm font-medium'>
+                {t('Success rate')}
+              </span>
+              <span className='bg-background text-foreground/80 rounded-full border px-3.5 py-1.5 text-sm font-medium'>
+                {t('Monitored model')}
+              </span>
+            </div>
             <p className='text-muted-foreground mt-4 max-w-md text-[15px] leading-[1.7]'>
               {t(
-                'Average latency and success rate for each group, on the Channel status page once you sign in.'
+                'Multiplier, representative model, official provider status, and success rate for each visible group on the Channel status page once you sign in.'
               )}
             </p>
           </Tile>

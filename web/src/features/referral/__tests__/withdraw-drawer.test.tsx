@@ -29,6 +29,9 @@ import { AxiosError, AxiosHeaders } from 'axios'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+import { useAuthStore, type AuthUser } from '@/stores/auth-store'
+
 import { WithdrawDrawer } from '../components/withdraw-drawer'
 import type { ReferralProfile } from '../types'
 
@@ -126,12 +129,23 @@ function makeProfile(): ReferralProfile {
 }
 
 describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () => {
+  const initialAuth = useAuthStore.getState().auth
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState({
+      auth: { ...initialAuth, user: { id: 7 } as AuthUser },
+    })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { id: 0 } },
+    })
   })
 
   afterEach(() => {
     cleanup()
+    localStorage.clear()
+    useAuthStore.setState({ auth: initialAuth })
+    vi.restoreAllMocks()
   })
 
   it('shows a sub-cent withdrawable balance with its six-decimal commission precision', () => {
@@ -166,7 +180,7 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
         rate: '7.35',
         cnyAmount: '735.00',
       })
-      .mockResolvedValueOnce({ kind: 'created', id: 101 })
+      .mockResolvedValueOnce({ kind: 'ok', withdrawal: { id: 101 } })
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -254,7 +268,7 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
     )
     createReferralWithdrawalMock
       .mockRejectedValueOnce(conflictErr)
-      .mockResolvedValueOnce({ kind: 'created', id: 202 })
+      .mockResolvedValueOnce({ kind: 'ok', withdrawal: { id: 202 } })
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -289,5 +303,73 @@ describe('WithdrawDrawer rate change, 409 rotation, and qrUrl sanitization', () 
     )
     const key2 = createReferralWithdrawalMock.mock.calls[1][0].idempotency_key
     expect(key2).not.toBe(key1)
+  })
+
+  it('persists idempotency key and recovers accepted balance/alipay withdrawals via by-key', async () => {
+    createReferralWithdrawalMock.mockRejectedValueOnce(
+      new Error('Network down')
+    )
+    const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { id: 303 } },
+    })
+    const onDone = vi.fn()
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={makeProfile()}
+          onRefreshProfile={vi.fn()}
+          onDone={onDone}
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.change(screen.getByLabelText('Amount (USD)'), {
+      target: { value: '30' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+
+    await waitFor(() =>
+      expect(createReferralWithdrawalMock).toHaveBeenCalledTimes(1)
+    )
+    const savedKey =
+      createReferralWithdrawalMock.mock.calls[0][0].idempotency_key
+    expect(
+      localStorage.getItem('adty-withdrawal:7:0:/api/user/referral/withdrawals')
+    ).toContain(savedKey)
+
+    view.unmount()
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WithdrawDrawer
+          open
+          onOpenChange={vi.fn()}
+          profile={makeProfile()}
+          onRefreshProfile={vi.fn()}
+          onDone={onDone}
+        />
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Check previous request' })
+    )
+    await waitFor(() =>
+      expect(getSpy).toHaveBeenCalledWith(
+        '/api/user/referral/withdrawals/by-key',
+        expect.objectContaining({
+          headers: { 'Idempotency-Key': savedKey },
+        })
+      )
+    )
+    expect(
+      await screen.findByText('Previous request accepted: #303')
+    ).toBeTruthy()
+    expect(onDone).toHaveBeenCalledTimes(1)
   })
 })

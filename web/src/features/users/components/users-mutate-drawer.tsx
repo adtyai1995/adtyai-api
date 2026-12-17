@@ -56,7 +56,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import { createUser, getPermissionCatalog, getUser, updateUser } from '../api'
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
-  canManageTargetUser,
+  canResetTargetPassword,
+  isAnySiteOwner,
   transformFormDataToPayload,
   transformUserToFormDefaults,
   USER_FORM_DEFAULT_VALUES,
@@ -165,19 +166,39 @@ export function UsersMutateDrawer({
   const targetIsAdmin =
     (selectedRole ?? (isTargetLoaded ? loadedUser?.role : 0) ?? 0) >= ROLE.ADMIN
   const targetForReset = loadedUser ?? currentRow
+  const passwordLockedForSiteOwner =
+    isUpdate &&
+    Boolean(targetForReset) &&
+    currentUser?.role !== ROLE.SUPER_ADMIN &&
+    isAnySiteOwner(targetForReset)
   const canResetRandomPassword =
     isUpdate &&
     Boolean(targetForReset) &&
     canSubmit &&
     isTargetLoaded &&
-    Boolean(targetForReset && canManageTargetUser(currentUser, targetForReset))
+    Boolean(
+      targetForReset && canResetTargetPassword(currentUser, targetForReset)
+    )
 
   const onSubmit = async (data: UserFormValues) => {
     if (isUpdate && !isTargetLoaded) return
     const action = isUpdate
       ? ADTY_PERMISSIONS.USER_WRITE
       : ADTY_PERMISSIONS.USER_CREATE
-    if (!canAdmin(useAuthStore.getState().auth.user, action)) return
+    const latestOperator = useAuthStore.getState().auth.user
+    if (!canAdmin(latestOperator, action)) return
+    if (
+      isUpdate &&
+      data.password &&
+      latestOperator?.role !== ROLE.SUPER_ADMIN &&
+      isAnySiteOwner(targetForReset)
+    ) {
+      form.setError('password', {
+        type: 'manual',
+        message: t("Only Root can change a site owner's password."),
+      })
+      return
+    }
     if (!isUpdate || data.password) {
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
         form.setError('password', {
@@ -328,6 +349,7 @@ export function UsersMutateDrawer({
                 siteUser={siteUser}
                 canEditAdminPermissions={canEditAdminPermissions}
                 canResetRandomPassword={canResetRandomPassword}
+                passwordLockedForSiteOwner={passwordLockedForSiteOwner}
                 isSubmitting={isSubmitting}
                 onOpenResetPassword={() => setResetPasswordOpen(true)}
               />

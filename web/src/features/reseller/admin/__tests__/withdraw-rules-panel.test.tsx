@@ -178,6 +178,37 @@ describe('WithdrawRulesPanel', () => {
     )
   })
 
+  it('does not block saving when a disabled chain holds a legacy eight-decimal fee', async () => {
+    getAdminWithdrawRulesMock.mockResolvedValue({
+      revision: 14,
+      min_usd: '20',
+      networks: ['TRC20'],
+      usdt_network_fees: { TRC20: '1', BEP20: '0.12345678' },
+    })
+    saveAdminWithdrawRulesMock.mockResolvedValue(undefined)
+    renderPanel()
+    const min = await screen.findByLabelText<HTMLInputElement>(
+      'Minimum withdrawal (USD)'
+    )
+    await waitFor(() => expect(min.value).toBe('20'))
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    expect(save.disabled).toBe(false)
+
+    fireEvent.change(min, { target: { value: '25' } })
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(saveAdminWithdrawRulesMock).toHaveBeenCalledWith(
+        {
+          expected_revision: 14,
+          min_usd: '25',
+          networks: ['TRC20'],
+          usdt_network_fees: { TRC20: '1', BEP20: '0.12345678' },
+        },
+        'proof-1'
+      )
+    )
+  })
+
   it.each([
     ['keeps edits across different chains', '2', true],
     ['requires explicit confirmation for a same-chain conflict', '4', false],

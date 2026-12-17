@@ -233,6 +233,9 @@ export function useWithdrawalIntent(
       const pending = current()
       if (pending?.key === key) write({ ...pending, accepted: true, receipt })
     },
-    check: () => (saved ? lookup(saved) : Promise.resolve(0)),
+    check: () => {
+      const latest = current()
+      return latest ? lookup(latest) : Promise.resolve(0)
+    },
   }
 }

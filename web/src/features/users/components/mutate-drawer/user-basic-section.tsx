@@ -51,6 +51,7 @@ interface UserBasicSectionProps {
   siteUser?: User
   canEditAdminPermissions: boolean
   canResetRandomPassword: boolean
+  passwordLockedForSiteOwner?: boolean
   isSubmitting: boolean
   onOpenResetPassword: () => void
 }
@@ -61,6 +62,7 @@ export function UserBasicSection({
   siteUser,
   canEditAdminPermissions,
   canResetRandomPassword,
+  passwordLockedForSiteOwner = false,
   isSubmitting,
   onOpenResetPassword,
 }: UserBasicSectionProps) {
@@ -203,6 +205,7 @@ export function UserBasicSection({
               <PasswordInput
                 {...field}
                 value={field.value ?? ''}
+                disabled={passwordLockedForSiteOwner}
                 autoComplete='new-password'
                 placeholder={
                   isUpdate
@@ -211,6 +214,11 @@ export function UserBasicSection({
                 }
               />
             </FormControl>
+            {passwordLockedForSiteOwner && (
+              <FormDescription>
+                {t("Only Root can change a site owner's password.")}
+              </FormDescription>
+            )}
             <PasswordStrength
               id='user-password-strength'
               value={field.value ?? ''}

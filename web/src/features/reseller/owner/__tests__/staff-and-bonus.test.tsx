@@ -178,4 +178,45 @@ describe('subsite staff presets and BonusPanel high-bonus confirmation', () => {
       )
     })
   })
+
+  it('omits plaintext staff password from Step-Up verify payload while sending it to the staff API', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { id: 91 } },
+    } as never)
+    verifyMock.mockResolvedValue('owner-staff-proof')
+
+    renderWithQuery(
+      <StaffDialog siteId={7} staff={null} mode='create' onClose={vi.fn()} />
+    )
+
+    fireEvent.change(screen.getByLabelText('Username'), {
+      target: { value: 'support_one' },
+    })
+    fireEvent.change(screen.getByLabelText('Display name'), {
+      target: { value: 'Support One' },
+    })
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'SuperSecretStaffPass123!' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1))
+    expect(verifyMock).toHaveBeenCalledWith(
+      'staff.create',
+      7,
+      expect.not.objectContaining({ password: expect.anything() })
+    )
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/adty/site/staff',
+      expect.objectContaining({
+        username: 'support_one',
+        password: 'SuperSecretStaffPass123!',
+      }),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-Security-Proof': 'owner-staff-proof',
+        }),
+      })
+    )
+  })
 })

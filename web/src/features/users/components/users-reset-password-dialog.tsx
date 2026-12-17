@@ -37,6 +37,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ERROR_MESSAGES } from '../constants'
+import { isAnySiteOwner } from '../lib'
 import { notifyUserMutation } from '../lib/mutation-feedback'
 import type { ApiResponse, User } from '../types'
 import { useUsers } from './users-context'
@@ -125,6 +126,10 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
       toast.error(
         t('No permission to update users of same or higher permission level')
       )
+      return
+    }
+    if (operator?.role !== ROLE.SUPER_ADMIN && isAnySiteOwner(targetUser)) {
+      toast.error(t("Only Root can change a site owner's password."))
       return
     }
 

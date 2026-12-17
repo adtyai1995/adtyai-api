@@ -440,3 +440,49 @@ it('shows the one-time generated password and normal revocation confirmation aft
     )
   ).toBeTruthy()
 })
+
+it('blocks non-root admins from resetting a site owner password before Step-Up', async () => {
+  const siteOwner: User = {
+    ...user,
+    id: 202,
+    username: 'owner_bob',
+    adty_site_owner: true,
+  }
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'sub_admin',
+    role: 10,
+    permissions: {
+      admin_permissions: { adty_user: { read: true, write: true } },
+    },
+  })
+  const postSpy = vi.spyOn(api, 'post')
+
+  const rowView = render(
+    <FeedbackHarness>
+      <DataTableRowActions row={{ original: siteOwner } as Row<User>} />
+    </FeedbackHarness>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+  const resetMenuItem = await screen.findByRole('menuitem', {
+    name: 'Reset random password',
+  })
+  expect(resetMenuItem.getAttribute('aria-disabled')).toBe('true')
+  rowView.unmount()
+
+  render(
+    <FeedbackHarness>
+      <UsersResetPasswordDialog open user={siteOwner} onOpenChange={vi.fn()} />
+    </FeedbackHarness>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reset random password' }))
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "Only Root can change a site owner's password."
+    )
+  )
+  expect(verification).not.toHaveBeenCalled()
+  expect(postSpy).not.toHaveBeenCalled()
+})

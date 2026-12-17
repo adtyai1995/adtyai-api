@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, it } from 'vitest'
 
-import {
-  authRedirectSearch,
-  sanitizeAuthRedirect,
-} from '../lib/auth-redirect'
+import { authRedirectSearch, sanitizeAuthRedirect } from '../lib/auth-redirect'
 
 const ORIGIN = 'https://console.example.com'
 
@@ -100,7 +97,9 @@ describe('sanitizeAuthRedirect', () => {
     expect(merged.redirect).toBeUndefined()
 
     const loop = { redirect: '/register?site_invite=abc' }
-    expect({ ...loop, ...authRedirectSearch(loop, ORIGIN) }.redirect).toBeUndefined()
+    expect(
+      { ...loop, ...authRedirectSearch(loop, ORIGIN) }.redirect
+    ).toBeUndefined()
 
     const safe = { redirect: '/support#new-ticket' }
     expect({ ...safe, ...authRedirectSearch(safe, ORIGIN) }.redirect).toBe(

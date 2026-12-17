@@ -134,7 +134,7 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
       kind: 'preview',
       data: {
         type: currentType,
-        key: isEditing ? undefined : previewKey,
+        key: previewKey?.trim() ? previewKey : undefined,
         channel_id: isEditing ? channelId || undefined : undefined,
         base_url: currentBaseUrl || '',
         advanced_custom: currentAdvancedCustom,

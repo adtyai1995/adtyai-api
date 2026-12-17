@@ -60,8 +60,14 @@ export function useVerifiedOwnerMutation<TVars, TResult = unknown>(options: {
       const target = options.target(vars)
       const staffRequest =
         options.staffRequest && structuredClone(options.staffRequest(vars))
+      let staffVerifyPayload: Omit<StaffInput, 'password'> | undefined
+      if (staffRequest) {
+        const cloned = structuredClone(staffRequest)
+        delete cloned.password
+        staffVerifyPayload = cloned
+      }
       const requestPayload =
-        staffRequest ??
+        staffVerifyPayload ??
         (options.request ? structuredClone(options.request(vars)) : undefined)
       const proof = await owner.verify(options.action, target, requestPayload)
       if (!proof) return { done: false }

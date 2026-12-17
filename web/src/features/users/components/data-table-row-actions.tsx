@@ -55,7 +55,12 @@ import {
   ERROR_MESSAGES,
   isUserDeleted,
 } from '../constants'
-import { canManageTargetUser, getUserActionMessage } from '../lib'
+import {
+  canManageTargetUser,
+  canResetTargetPassword,
+  getUserActionMessage,
+  isAnySiteOwner,
+} from '../lib'
 import { notifyUserMutation } from '../lib/mutation-feedback'
 import type { User } from '../types'
 import { useUsers } from './users-context'
@@ -72,17 +77,6 @@ const MANAGE_ACTION_ERRORS: Record<AdminUserManageAction, string> = {
   enable: 'Failed to enable user',
   promote: 'Failed to promote user',
   demote: 'Failed to demote user',
-}
-
-function isAnySiteOwner(user: {
-  id: number
-  adty_site_owner?: boolean
-  adty_archived_site_owner?: boolean
-  is_site_owner?: boolean
-}): boolean {
-  return Boolean(
-    user.adty_site_owner || user.adty_archived_site_owner || user.is_site_owner
-  )
 }
 
 interface DataTableRowActionsProps {
@@ -165,7 +159,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     !isAnySiteOwner(user)
   const canToggleStatus = canWrite && canManageTarget
   const canManageBindings = canWrite && canManageTarget
-  const canResetPassword = canWrite && canManageTarget
+  const canResetPassword = canWrite && canResetTargetPassword(operator, user)
   const canResetTwoFA = canWrite && canManageTarget
   const canDeleteTarget = canDelete && canManageTarget
 

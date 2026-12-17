@@ -39,6 +39,22 @@ export function getUserActionMessage(action: ManageUserAction): string {
   return ACTION_MESSAGES[action]
 }
 
+export function isAnySiteOwner(
+  user:
+    | {
+        adty_site_owner?: boolean
+        adty_archived_site_owner?: boolean
+        is_site_owner?: boolean
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false
+  return Boolean(
+    user.adty_site_owner || user.adty_archived_site_owner || user.is_site_owner
+  )
+}
+
 /**
  * Determine whether `operator` is allowed to perform sensitive management
  * actions (disable, enable, reset 2FA, reset password, clear bindings, delete)
@@ -54,4 +70,26 @@ export function canManageTargetUser(
   if (operator.id === target.id) return false
   if (operator.role >= USER_ROLE.ROOT) return true
   return operator.role > target.role
+}
+
+/**
+ * Determine whether `operator` may reset or manually change `target`'s
+ * password. Matches backend `adtyGuardSiteOwnerPasswordChange`: only Root may
+ * change any active or archived site owner's password.
+ */
+export function canResetTargetPassword(
+  operator: { id: number; role: number } | null | undefined,
+  target: {
+    id: number
+    role: number
+    adty_site_owner?: boolean
+    adty_archived_site_owner?: boolean
+    is_site_owner?: boolean
+  }
+): boolean {
+  if (!canManageTargetUser(operator, target)) return false
+  if (isAnySiteOwner(target) && (operator?.role ?? 0) < USER_ROLE.ROOT) {
+    return false
+  }
+  return true
 }

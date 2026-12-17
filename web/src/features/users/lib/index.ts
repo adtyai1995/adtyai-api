@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 // ============================================================================
 // User Actions
 // ============================================================================
-export { canManageTargetUser, getUserActionMessage } from './user-actions'
+export {
+  canManageTargetUser,
+  canResetTargetPassword,
+  getUserActionMessage,
+  isAnySiteOwner,
+} from './user-actions'
 
 // ============================================================================
 // Form Utilities

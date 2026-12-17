@@ -146,7 +146,7 @@ export function WithdrawRulesPanel() {
   const minValue = (rules?.min_usd ?? '').trim()
   const minValid = isValidDecimal(minValue, false)
   const minInvalid = minValue !== '' && !minValid
-  const invalidFees = USDT_NETWORKS.filter((network) => {
+  const invalidFees = networks.filter((network) => {
     const fee = networkFees[network]?.trim()
     return fee && !isValidDecimal(fee, true, FEE_DECIMAL_PLACES)
   })
@@ -283,13 +283,31 @@ export function WithdrawRulesPanel() {
             fees={networkFees}
             feeDecimalPlaces={FEE_DECIMAL_PLACES}
             invalidFees={invalidFees}
-            onToggleNetwork={(network, checked) =>
-              update({
-                networks: checked
-                  ? [...networks, network]
-                  : networks.filter((item) => item !== network),
-              })
-            }
+            onToggleNetwork={(network, checked) => {
+              const nextNetworks = checked
+                ? [...networks, network]
+                : networks.filter((item) => item !== network)
+              if (!checked) {
+                const rawFee = networkFees[network]?.trim()
+                const baselineFee = (draft?.baseline ?? current.data)
+                  ?.usdt_network_fees[network]
+                if (
+                  rawFee &&
+                  !isValidDecimal(rawFee, true, FEE_DECIMAL_PLACES) &&
+                  !equalAmount(rawFee, baselineFee?.trim() || '0')
+                ) {
+                  const nextFees = { ...networkFees }
+                  if (baselineFee === undefined) delete nextFees[network]
+                  else nextFees[network] = baselineFee
+                  update({
+                    networks: nextNetworks,
+                    usdt_network_fees: nextFees,
+                  })
+                  return
+                }
+              }
+              update({ networks: nextNetworks })
+            }}
             onFeeChange={(network, value) =>
               update({
                 usdt_network_fees: { ...networkFees, [network]: value },

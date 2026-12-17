@@ -102,7 +102,7 @@ export function authRedirectSearch(
   search: Record<string, unknown>,
   origin = typeof window !== 'undefined' ? window.location.origin : ''
 ): {
-  redirect: string | undefined
+  redirect?: string | undefined
 } {
   const redirect = sanitizeAuthRedirect(search.redirect, origin)
   return { redirect: redirect ?? undefined }

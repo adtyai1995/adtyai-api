@@ -44,7 +44,6 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { createIdempotencyKey } from '@/lib/idempotency'
 import {
   formatUsd,
   formatUsdUnits,
@@ -172,7 +171,6 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const [rateChange, setRateChange] = useState<
     (RateChange & { draft: () => boolean }) | null
   >(null)
-  const localIntent = useRef<{ signature: string; key: string } | null>(null)
   const intent = useWithdrawalIntent('/api/user/referral/withdrawals', 0)
   const qrFileRef = useRef<HTMLInputElement | null>(null)
   const safeQrUrl = toSafeAssetOrHttpUrl(qrUrl)
@@ -304,7 +302,6 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
   const error = validate()
 
   const reset = () => {
-    localIntent.current = null
     setConfirmation(null)
     setRateChange(null)
     setChangedFees(null)
@@ -351,28 +348,35 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         expected_usdt_net: target === 'usdt' ? netDisplay : undefined,
         expected_cny_rate: normalizedExpectedRate,
       }
-      if (target === 'usdt' || intent.saved) {
-        const key = await intent.prepare({
-          amount: normalizedAmount,
-          method: target,
-        })
-        if (!key) return { kind: 'recovered' as const }
-        if (!submitted()) return null
+      const key = await intent.prepare({
+        amount: normalizedAmount,
+        method: target,
+      })
+      if (!key) return { kind: 'recovered' as const }
+      if (!submitted()) return null
+      try {
         const result = await createReferralWithdrawal({
           ...request,
           idempotency_key: key,
         })
-        if (result.kind === 'ok') intent.accept(key, result.withdrawal.id)
+        if (result.kind === 'ok') {
+          intent.accept(key, result.withdrawal.id)
+        } else if (result.kind === 'rate_changed') {
+          intent.clear(key)
+        }
         return result
+      } catch (err) {
+        if (isAxiosError(err) && err.response?.status === 409) {
+          try {
+            const existingId = await intent.check()
+            if (existingId) return { kind: 'recovered' as const }
+            intent.clear(key)
+          } catch {
+            // Keep the saved key so WithdrawalRecovery can check it later.
+          }
+        }
+        throw err
       }
-      const signature = JSON.stringify(request)
-      if (localIntent.current?.signature !== signature) {
-        localIntent.current = { signature, key: createIdempotencyKey() }
-      }
-      return createReferralWithdrawal({
-        ...request,
-        idempotency_key: localIntent.current.key,
-      })
     },
     onSuccess: (result, { draft: submitted }) => {
       if (!result) return
@@ -399,7 +403,6 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         return
       }
       if (result.kind === 'rate_changed') {
-        localIntent.current = null
         setRateChange({ ...result, draft: submitted })
         return
       }
@@ -418,9 +421,6 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
       props.onOpenChange(false)
     },
     onError: (err) => {
-      if (isAxiosError(err) && err.response?.status === 409) {
-        localIntent.current = null
-      }
       handleServerError(err)
     },
   })

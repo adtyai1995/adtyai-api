@@ -180,7 +180,7 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
   const previewKey = useWatch({
     control: form.control,
     name: 'key',
-    disabled: isEditing,
+    disabled: !previewModels,
   })
   const currentHeaderOverride = useWatch({
     control: form.control,
