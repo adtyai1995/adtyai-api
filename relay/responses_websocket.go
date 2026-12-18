@@ -17,6 +17,7 @@ import (
 	appconstant "github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	appmodel "github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -765,7 +766,33 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				terminalAt = received
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 				state.terminal = &incoming
-				return settle()
+				var postAcceptViolationErr *types.NewAPIError
+				if event.Type == "error" || event.Type == "response.failed" || event.Type == "response.error" {
+					oaiErr, statusCode := service.ObserveResponsesFailure(nil, &event.ResponsesStreamResponse, incoming.body)
+					if statusCode == 0 {
+						statusCode = http.StatusBadGateway
+						if oaiErr.Type == "invalid_request_error" || event.Type == "error" && oaiErr.Type == "" {
+							statusCode = http.StatusBadRequest
+						}
+					}
+					if oaiErr.Type == "" {
+						oaiErr.Type = "server_error"
+						if statusCode == http.StatusBadRequest {
+							oaiErr.Type = "invalid_request_error"
+						}
+					}
+					if strings.TrimSpace(oaiErr.Message) == "" {
+						oaiErr.Message = "upstream responses stream failed"
+					}
+					postAcceptViolationErr = service.NormalizeViolationFeeError(types.WithOpenAIError(oaiErr, statusCode, types.ErrOptionWithSkipRetry()))
+				}
+				settleErr := settle()
+				if postAcceptViolationErr != nil {
+					if _, vfErr := service.ChargeViolationFeeIfNeeded(c, info, postAcceptViolationErr); vfErr != nil {
+						logger.LogError(c, common.LogText("failed to record violation-fee shortfall hold: %s", vfErr.Error()))
+					}
+				}
+				return settleErr
 			}
 			if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 				s.shutdown(websocket.CloseInternalServerErr, "")

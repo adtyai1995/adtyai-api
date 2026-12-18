@@ -704,6 +704,50 @@ func releaseHourlyReferralCommissions(releaseThrough time.Time) (mainReleased in
 	return mainReleased, firstErr
 }
 
+// adtyReferredChildrenToFlushForClose returns referred child site IDs whose
+// unprojected events must be flushed before/after referrer siteID closes: all
+// active referred children (when includeActive is true) plus any stopped child
+// sites that still hold unprojected pre-stop positive or negative earning events.
+func adtyReferredChildrenToFlushForClose(siteID int, includeActive bool) ([]int, error) {
+	var children []model.AdtySite
+	if err := model.DB.Select("id", "referrer_bound_at", "referrer_stopped_at").
+		Where("referrer_site_id = ? AND id <> ?", siteID, siteID).
+		Order("id ASC").
+		Find(&children).Error; err != nil {
+		return nil, err
+	}
+	if len(children) == 0 {
+		return nil, nil
+	}
+	hasEarnEvents, err := model.AdtyTableExists(model.DB, &model.AdtySiteEarningEvent{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(children))
+	for _, ch := range children {
+		if ch.ReferrerStoppedAt == 0 {
+			if includeActive {
+				out = append(out, ch.Id)
+			}
+			continue
+		}
+		if !hasEarnEvents {
+			continue
+		}
+		var cnt int64
+		if err := model.DB.Model(&model.AdtySiteEarningEvent{}).
+			Where("site_id = ? AND projected = ? AND (quota < 0 OR (created_at >= ? AND created_at <= ?))",
+				ch.Id, false, ch.ReferrerBoundAt, ch.ReferrerStoppedAt).
+			Count(&cnt).Error; err != nil {
+			return nil, err
+		}
+		if cnt > 0 {
+			out = append(out, ch.Id)
+		}
+	}
+	return out, nil
+}
+
 // FlushAdtySiteBeforeClose immediately flushes all unsettled operating events, earning events,
 // partner referral commissions (both as referred site B paying A and for all child sites B1..Bn
 // paying A), and site invite commissions for siteID right before the site closes.
@@ -731,14 +775,12 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 		firstErr = pErr
 	}
 
-	// 2. Flush all child sites B1..Bn referred by siteID so siteID collects partner commission up to close.
-	var childIDs []int
-	if err := model.DB.Model(&model.AdtySite{}).
-		Where("referrer_site_id = ? AND referrer_stopped_at = 0 AND id <> ?", siteID, siteID).
-		Order("id ASC").
-		Pluck("id", &childIDs).Error; err != nil {
+	// 2. Flush all child sites B1..Bn referred by siteID (active OR stopped with
+	// unprojected pre-stop events) so siteID collects partner commission up to close.
+	childIDs, childErr := adtyReferredChildrenToFlushForClose(siteID, true)
+	if childErr != nil {
 		if firstErr == nil {
-			firstErr = err
+			firstErr = childErr
 		}
 	} else {
 		for _, childID := range childIDs {
@@ -819,10 +861,26 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 		firstErr = pErr
 	}
 
-	for _, childID := range referredChildIDs {
-		if childID <= 0 || childID == siteID {
-			continue
+	flushChildIDs := make([]int, 0, len(referredChildIDs))
+	for _, cid := range referredChildIDs {
+		if cid > 0 && cid != siteID && !slices.Contains(flushChildIDs, cid) {
+			flushChildIDs = append(flushChildIDs, cid)
 		}
+	}
+	if extraStopped, extraErr := adtyReferredChildrenToFlushForClose(siteID, false); extraErr != nil {
+		if firstErr == nil {
+			firstErr = extraErr
+		}
+	} else {
+		for _, cid := range extraStopped {
+			if cid > 0 && cid != siteID && !slices.Contains(flushChildIDs, cid) {
+				flushChildIDs = append(flushChildIDs, cid)
+			}
+		}
+	}
+	slices.Sort(flushChildIDs)
+
+	for _, childID := range flushChildIDs {
 		if _, cErr := settleAdtySiteHourStep1(childID, slot, windowEnd, now); cErr != nil {
 			common.SysError(common.LogText("post-close tail flush child site=%d for referrer=%d failed: %s", childID, siteID, cErr.Error()))
 			if firstErr == nil {
@@ -835,6 +893,13 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 			if firstErr == nil {
 				firstErr = pErr
 			}
+		}
+	}
+	// Reconcile any previously deferred historical child partner hours (active or stopped) after close commit.
+	if _, pErr := reconcileDeferredPartnerHoursForReferrerLocked(siteID, now); pErr != nil {
+		common.SysError(common.LogText("post-close tail flush deferred partner reconciliation referrer=%d failed: %s", siteID, pErr.Error()))
+		if firstErr == nil {
+			firstErr = pErr
 		}
 	}
 

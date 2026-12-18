@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +72,7 @@ func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, not
 		return "", common.NewMessage("Invalid parameters")
 	}
 	var auditEvent *model.AuditLog
+	var closedRow model.AdtyAnomalyDisposition
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var row model.AdtyAnomalyDisposition
 		if err := model.AdtyLockForUpdate(tx).First(&row, id).Error; err != nil {
@@ -130,6 +132,9 @@ func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, not
 			map[string]any{"status": beforeStatus, "note": beforeNote},
 			map[string]any{"status": status, "note": effectiveNote, "kind": row.Kind, "order_ref": row.OrderRef},
 			model.AuditResultSuccess)
+		if auditErr == nil && status == "closed" {
+			closedRow = row
+		}
 		return auditErr
 	})
 	if err != nil {
@@ -140,7 +145,51 @@ func ReviewAdtyAnomalyDispositionWithAudit(id int64, operatorID int, status, not
 		eventID = auditEvent.EventId
 		deliverAdtyCommittedAudit(*auditEvent)
 	}
+	if status == "closed" {
+		reconcileDeferredPartnerAfterAnomalyClose(closedRow)
+	}
 	return eventID, nil
+}
+
+// reconcileDeferredPartnerAfterAnomalyClose best-effort settles any deferred partner
+// commission hours that were held back while a reviewing fund anomaly restricted writes
+// on the referrer site, referrer owner, or partner order_ref (<slot>:<ref>:<child>).
+func reconcileDeferredPartnerAfterAnomalyClose(row model.AdtyAnomalyDisposition) {
+	if model.DB == nil {
+		return
+	}
+	siteIDs := make([]int, 0, 4)
+	addSiteID := func(id int) {
+		if id > 0 && !slices.Contains(siteIDs, id) {
+			siteIDs = append(siteIDs, id)
+		}
+	}
+	addSiteID(row.SiteId)
+	if row.AccountId > 0 {
+		if hasSites, err := model.AdtyTableExists(model.DB, &model.AdtySite{}); err == nil && hasSites {
+			var owned []int
+			if err := model.DB.Model(&model.AdtySite{}).Where("owner_user_id = ?", row.AccountId).Pluck("id", &owned).Error; err == nil {
+				for _, sid := range owned {
+					addSiteID(sid)
+				}
+			}
+		}
+	}
+	if parts := strings.Split(strings.TrimSpace(row.OrderRef), ":"); len(parts) == 3 {
+		if refID, err := strconv.Atoi(parts[1]); err == nil && refID > 0 {
+			addSiteID(refID)
+		}
+	}
+	if len(siteIDs) == 0 {
+		return
+	}
+	slices.Sort(siteIDs)
+	now := time.Now().Unix()
+	for _, sid := range siteIDs {
+		if _, err := reconcileDeferredPartnerHoursForReferrer(sid, now); err != nil {
+			common.SysError(common.LogText("anomaly close deferred partner reconciliation failed site=%d: %s", sid, err.Error()))
+		}
+	}
 }
 
 func notifyAdtyAnomalyDispositionTx(tx *gorm.DB, row model.AdtyAnomalyDisposition, operatorID int, status, note string) error {

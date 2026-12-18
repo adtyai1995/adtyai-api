@@ -161,7 +161,7 @@ func lockCodexRefreshAcrossProcesses(ctx context.Context, channelID int) (*gorm.
 	for {
 		var locked bool
 		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockKey).Scan(&locked); err != nil {
-			_ = conn.Close()
+			discardCodexRefreshConn(conn)
 			return nil, nil, err
 		}
 		if locked {

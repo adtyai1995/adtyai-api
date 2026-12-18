@@ -452,7 +452,10 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 	updated := make(map[string]model.AdtySiteEarningEvent)
 	allowances := make(map[int]decimal.Decimal)
 	sourceDeficits := make(map[int]decimal.Decimal)
+	directPendingClaws := make(map[int]decimal.Decimal)
+	pendingUnreleased := make(map[int]decimal.Decimal)
 	newSales := make(map[string]bool)
+	slotVoid := commission.Id > 0 && commission.Status == model.ReferralCommissionStatusVoid
 	var supply, gross, newAllowance decimal.Decimal
 	var keys []string
 	for _, event := range events {
@@ -513,8 +516,13 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 				share = share.Sub(basis.GrossUSD.Mul(decimal.NewFromInt(reversed)).Div(decimal.NewFromInt(basis.EligibleQuota)).Round(8))
 			}
 			newSales[event.OperationKey] = true
-			newAllowance = newAllowance.Add(share)
-			supply, gross = supply.Add(base), gross.Add(share)
+			supply = supply.Add(base)
+			if !slotVoid {
+				// Late positive sales on an already-voided partner hour slot are never paid;
+				// keep them out of gross/newAllowance so they cannot offset refund clawbacks.
+				newAllowance = newAllowance.Add(share)
+				gross = gross.Add(share)
+			}
 		} else {
 			sources, err := adtyPartnerRefundSourcesTx(tx, event)
 			if err != nil {
@@ -526,8 +534,10 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 			originals := make(map[string]model.AdtySiteEarningEvent)
 			nextAllowances := maps.Clone(allowances)
 			nextSourceDeficits := maps.Clone(sourceDeficits)
+			nextDirectPendingClaws := maps.Clone(directPendingClaws)
+			nextPendingUnreleased := maps.Clone(pendingUnreleased)
 			nextNewAllowance := newAllowance
-			var refundSupply, refundGross decimal.Decimal
+			var refundSupply, refundGross, netRefundGross decimal.Decimal
 			complete := true
 			for _, source := range sources {
 				quota := source.Quota - source.ExternalOverlapQuota
@@ -577,7 +587,9 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 				if basis.EligibleQuota > 0 {
 					// Initial netting and later voids never created paid responsibility.
 					if newSales[source.OperationKey] {
-						take = originalPartnerReversalGross(&basis, reversedEligible, eligible)
+						if !slotVoid {
+							take = originalPartnerReversalGross(&basis, reversedEligible, eligible)
+						}
 					} else {
 						var err error
 						take, err = postedPartnerReversalGross(&basis, reversedEligible, eligible)
@@ -588,12 +600,15 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 					sourceSupply = basis.SupplyUSD.Mul(decimal.NewFromInt(reversedEligible + eligible)).Div(decimal.NewFromInt(basis.EligibleQuota)).Round(8).
 						Sub(basis.SupplyUSD.Mul(decimal.NewFromInt(reversedEligible)).Div(decimal.NewFromInt(basis.EligibleQuota)).Round(8))
 				}
+				directClaw := decimal.Zero
 				if !facts.Settled && !newSales[source.OperationKey] {
 					// No commission was paid: cancel its future base, without
 					// creating debt or taking another order's money.
 					take, sourceSupply = decimal.Zero, decimal.Zero
 				} else if newSales[source.OperationKey] {
-					nextNewAllowance = nextNewAllowance.Sub(take)
+					if !slotVoid {
+						nextNewAllowance = nextNewAllowance.Sub(take)
+					}
 				} else if basis.CommissionID > 0 {
 					var originalCommission model.ReferralCommission
 					if err := tx.Where("id = ? AND program_kind = ? AND site_id = ? AND referred_site_id = ?", basis.CommissionID, model.ReferralProgramSitePartner, parent.Id, child.Id).First(&originalCommission).Error; err != nil {
@@ -614,7 +629,26 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 					take = decimal.Max(decimal.Zero, decimal.Min(take, allowance))
 					nextAllowances[basis.CommissionID] = allowance.Sub(take)
 					if take.IsPositive() {
-						nextSourceDeficits[basis.CommissionID] = nextSourceDeficits[basis.CommissionID].Add(take).Round(8)
+						// Cross-hour refunds targeting a still-pending earlier commission row must
+						// directly cancel that row's unreleased balance rather than netting against
+						// this hour's new sales (preserves per-row refundable conservation and freeze windows).
+						if basis.CommissionID != commission.Id && originalCommission.Status == model.ReferralCommissionStatusPending {
+							remPending, ok := nextPendingUnreleased[basis.CommissionID]
+							if !ok {
+								remPending = decimal.Max(
+									originalCommission.CommissionAmount.Sub(originalCommission.OffsetAppliedUSD).Sub(originalCommission.CreditedUSD).Sub(originalCommission.ClawedUSD).Round(8),
+									decimal.Zero,
+								)
+							}
+							if remPending.IsPositive() {
+								directClaw = decimal.Min(take, remPending).Round(8)
+								nextPendingUnreleased[basis.CommissionID] = remPending.Sub(directClaw).Round(8)
+								nextDirectPendingClaws[basis.CommissionID] = nextDirectPendingClaws[basis.CommissionID].Add(directClaw).Round(8)
+							}
+						}
+						if residualTake := take.Sub(directClaw).Round(8); residualTake.IsPositive() {
+							nextSourceDeficits[basis.CommissionID] = nextSourceDeficits[basis.CommissionID].Add(residualTake).Round(8)
+						}
 					}
 				} else if take.IsPositive() {
 					complete = false
@@ -628,6 +662,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 				basis.ReturnedEligible += eligible
 				originals[source.OperationKey] = original
 				refundGross = refundGross.Sub(take)
+				netRefundGross = netRefundGross.Sub(take.Sub(directClaw))
 				refundSupply = refundSupply.Sub(sourceSupply)
 			}
 			if !complete {
@@ -635,8 +670,9 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 			}
 			maps.Copy(updated, originals)
 			allowances, sourceDeficits, newAllowance = nextAllowances, nextSourceDeficits, nextNewAllowance
+			directPendingClaws, pendingUnreleased = nextDirectPendingClaws, nextPendingUnreleased
 			data.SourcesKnown, data.Sources, data.RefundGross, data.RefundSupply = true, sources, refundGross, refundSupply
-			supply, gross = supply.Add(refundSupply), gross.Add(refundGross)
+			supply, gross = supply.Add(refundSupply), gross.Add(netRefundGross)
 		}
 		data.Settled = true
 		updated[event.OperationKey] = event
@@ -646,7 +682,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 		return false, nil
 	}
 	ok, err := settleSitePartnerHourTxWithCutoff(tx, parent, child, slot, supply.Round(8), adtyHourlyStringBatchHash(keys), now, true, adtyPartnerHourSnapshot{
-		GrossUSD: gross.Round(8), RatePercent: rate, PreferredTargets: sourceDeficits,
+		GrossUSD: gross.Round(8), RatePercent: rate, PreferredTargets: sourceDeficits, DirectPendingClaws: directPendingClaws,
 	})
 	if err != nil || !ok {
 		return false, err

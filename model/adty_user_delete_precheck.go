@@ -415,12 +415,31 @@ func rejectUnsettledSiteEarningsForDelete(tx *gorm.DB, userId int) error {
 	if hasChildNeg {
 		return ErrUserDeleteUnsettledSiteEarning
 	}
+	hasChildPos, err := HasAdtyEligibleUnsettledChildPositivesTx(tx, ownedSiteIDs)
+	if err != nil {
+		return err
+	}
+	if hasChildPos {
+		return ErrUserDeleteUnsettledSiteEarning
+	}
 	return nil
 }
 
+func adtyUnsettledPartnerEventSQL(tx *gorm.DB, alias string) string {
+	col := "partner_accounting"
+	if alias != "" {
+		col = alias + ".partner_accounting"
+	}
+	if tx != nil && tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+		return `COALESCE(` + col + ` ->> 'settled', 'false') <> 'true'`
+	}
+	return `COALESCE(CAST(json_extract(` + col + `, '$.settled') AS TEXT), 'false') NOT IN ('true', '1')`
+}
+
 // HasAdtyEligibleUnprojectedChildNegativesTx reports whether any child site referred by
-// referrerSiteIDs has unprojected negative earning events that could still claw back
-// historical partner commissions earned before the referral stopped or referrer closed.
+// referrerSiteIDs has unprojected OR deferred-unsettled (projected=true with unsettled
+// partner_accounting) negative earning events that could still claw back historical
+// partner commissions earned before the referral stopped or referrer closed.
 func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []int) (bool, error) {
 	if tx == nil || len(referrerSiteIDs) == 0 {
 		return false, nil
@@ -471,21 +490,21 @@ func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []i
 			k := pairKey{referrer: r.SiteId, child: r.ReferredSiteId}
 			cur := netCapByPair[k]
 			if r.Status == ReferralCommissionStatusVoid {
-				// Match settleSitePartnerHourTxWithCutoff: include prior clawed_usd on void rows
-				// (capped at gross commission_amount) so post-void child refunds remain detected.
+				// Match settleSitePartnerHourTxWithCutoff: include prior clawed_usd and
+				// offset_applied_usd on void rows (capped at gross commission_amount).
 				delivered := r.CreditedUSD.Add(r.OffsetAppliedUSD).Add(r.ClawedUSD)
 				if delivered.GreaterThan(r.CommissionAmount) {
 					delivered = r.CommissionAmount
 				}
-				if delivered.IsPositive() {
-					cur = cur.Add(delivered)
-				}
+				cur = cur.Add(delivered)
 			} else {
 				cur = cur.Add(r.CommissionAmount)
 			}
 			netCapByPair[k] = cur
 		}
 	}
+	unsettledPartnerCond := adtyUnsettledPartnerEventSQL(tx, "")
+	skippedStatuses := []string{AdtyEarningOriginalSkipped, AdtyEarningTaskUnearned}
 	for _, ch := range children {
 		cutoff := ch.ReferrerStoppedAt
 		if refClosed := closedAtByReferrer[ch.ReferrerSiteId]; refClosed > 0 && (cutoff == 0 || refClosed < cutoff) {
@@ -498,21 +517,10 @@ func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []i
 				continue
 			}
 		}
-		if cutoff <= 0 {
-			var childNeg int64
-			if err := tx.Model(&AdtySiteEarningEvent{}).
-				Where("site_id = ? AND projected = ? AND quota < 0", ch.Id, false).
-				Count(&childNeg).Error; err != nil {
-				return false, err
-			}
-			if childNeg > 0 {
-				return true, nil
-			}
-			continue
-		}
 		var negEvents []AdtySiteEarningEvent
-		if err := tx.Select("operation_key", "root_operation_key", "created_at").
-			Where("site_id = ? AND projected = ? AND quota < 0", ch.Id, false).
+		if err := tx.Select("operation_key", "root_operation_key", "created_at", "projected", "partner_accounting").
+			Where("site_id = ? AND quota < 0 AND (projected = ? OR (projected = ? AND hour_slot <> '' AND partner_accounting IS NOT NULL AND (review_status IS NULL OR review_status NOT IN ?) AND "+unsettledPartnerCond+"))",
+				ch.Id, false, true, skippedStatuses).
 			Find(&negEvents).Error; err != nil {
 			return false, err
 		}
@@ -521,41 +529,137 @@ func HasAdtyEligibleUnprojectedChildNegativesTx(tx *gorm.DB, referrerSiteIDs []i
 		}
 		rootKeys := make([]string, 0, len(negEvents))
 		seenRoot := make(map[string]struct{}, len(negEvents))
-		for _, evt := range negEvents {
-			if evt.CreatedAt <= cutoff {
-				return true, nil
-			}
-			rk := strings.TrimSpace(evt.RootOperationKey)
-			if rk == "" || strings.HasPrefix(rk, "legacy:") {
-				return true, nil
+		addRootKey := func(rk string) {
+			if rk == "" {
+				return
 			}
 			if _, ok := seenRoot[rk]; !ok {
 				seenRoot[rk] = struct{}{}
 				rootKeys = append(rootKeys, rk)
 			}
 		}
+		hasUnprojectedWithRoot := make(map[string]bool)
+		for _, evt := range negEvents {
+			rk := strings.TrimSpace(evt.RootOperationKey)
+			hasExplicitSources := evt.PartnerAccounting.Data != nil && len(evt.PartnerAccounting.Data.Sources) > 0
+			if !evt.Projected {
+				if cutoff <= 0 {
+					return true, nil
+				}
+				if evt.CreatedAt <= cutoff {
+					return true, nil
+				}
+				if rk == "" || strings.HasPrefix(rk, "legacy:") || rk == evt.OperationKey {
+					return true, nil
+				}
+				addRootKey(rk)
+				hasUnprojectedWithRoot[rk] = true
+				continue
+			}
+			// Projected=true deferred partner negative event: evaluate actual source/root
+			// timestamps against [ReferrerBoundAt, cutoff] so out-of-window projected refunds
+			// (which settleAdtyPartnerEventsTx intentionally skips) never cause false blocks.
+			if hasExplicitSources {
+				for _, src := range evt.PartnerAccounting.Data.Sources {
+					if srcKey := strings.TrimSpace(src.OperationKey); srcKey != "" {
+						addRootKey(srcKey)
+					}
+				}
+				continue
+			}
+			if rk == "" || strings.HasPrefix(rk, "legacy:") || rk == evt.OperationKey {
+				continue
+			}
+			addRootKey(rk)
+		}
 		if len(rootKeys) == 0 {
 			continue
 		}
 		var roots []AdtySiteEarningEvent
-		if err := tx.Select("operation_key", "created_at").
+		if err := tx.Select("operation_key", "created_at", "review_status").
 			Where("site_id = ? AND operation_key IN ?", ch.Id, rootKeys).
 			Find(&roots).Error; err != nil {
 			return false, err
 		}
-		rootCreated := make(map[string]int64, len(roots))
+		rootByKey := make(map[string]AdtySiteEarningEvent, len(roots))
 		for _, r := range roots {
-			rootCreated[r.OperationKey] = r.CreatedAt
+			rootByKey[r.OperationKey] = r
 		}
 		for _, rk := range rootKeys {
-			rc, ok := rootCreated[rk]
+			root, ok := rootByKey[rk]
 			if !ok {
-				// Conservative: if original root consumption cannot be resolved, keep blocking.
-				return true, nil
+				if hasUnprojectedWithRoot[rk] {
+					// Conservative for unprojected refunds whose original root cannot be resolved.
+					return true, nil
+				}
+				continue
 			}
-			if rc <= cutoff && (ch.ReferrerBoundAt <= 0 || rc >= ch.ReferrerBoundAt) {
-				return true, nil
+			if AdtyEarningIsSkipped(root.ReviewStatus) {
+				continue
 			}
+			if ch.ReferrerBoundAt > 0 && root.CreatedAt < ch.ReferrerBoundAt {
+				continue
+			}
+			if cutoff > 0 && root.CreatedAt > cutoff {
+				continue
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasAdtyEligibleUnsettledChildPositivesTx reports whether any child site referred by
+// referrerSiteIDs has unprojected, needs_review, or deferred-unsettled positive earning
+// events within [ReferrerBoundAt, min(ReferrerStoppedAt, referrer.ClosedAt)] that could
+// still settle into partner commissions after the referrer owner deletes their account.
+func HasAdtyEligibleUnsettledChildPositivesTx(tx *gorm.DB, referrerSiteIDs []int) (bool, error) {
+	if tx == nil || len(referrerSiteIDs) == 0 {
+		return false, nil
+	}
+	hasEarnEvents, err := AdtyTableExists(tx, &AdtySiteEarningEvent{})
+	if err != nil || !hasEarnEvents {
+		return false, err
+	}
+	var referrers []AdtySite
+	if err := tx.Select("id", "closed_at").Where("id IN ?", referrerSiteIDs).Find(&referrers).Error; err != nil {
+		return false, err
+	}
+	closedAtByReferrer := make(map[int]int64, len(referrers))
+	for _, ref := range referrers {
+		closedAtByReferrer[ref.Id] = ref.ClosedAt
+	}
+	var children []AdtySite
+	if err := tx.Select("id", "referrer_site_id", "referrer_bound_at", "referrer_stopped_at").
+		Where("referrer_site_id IN ?", referrerSiteIDs).
+		Find(&children).Error; err != nil {
+		return false, err
+	}
+	if len(children) == 0 {
+		return false, nil
+	}
+	unsettledPartnerCond := adtyUnsettledPartnerEventSQL(tx, "")
+	skippedStatuses := []string{AdtyEarningOriginalSkipped, AdtyEarningTaskUnearned}
+	for _, ch := range children {
+		cutoff := ch.ReferrerStoppedAt
+		if refClosed := closedAtByReferrer[ch.ReferrerSiteId]; refClosed > 0 && (cutoff == 0 || refClosed < cutoff) {
+			cutoff = refClosed
+		}
+		q := tx.Model(&AdtySiteEarningEvent{}).
+			Where("site_id = ? AND quota > 0 AND (review_status IS NULL OR review_status NOT IN ?) AND (projected = ? OR review_status = ? OR (projected = ? AND hour_slot <> '' AND partner_accounting IS NOT NULL AND "+unsettledPartnerCond+"))",
+				ch.Id, skippedStatuses, false, AdtyEarningNeedsReview, true)
+		if ch.ReferrerBoundAt > 0 {
+			q = q.Where("created_at >= ?", ch.ReferrerBoundAt)
+		}
+		if cutoff > 0 {
+			q = q.Where("created_at <= ?", cutoff)
+		}
+		var cnt int64
+		if err := q.Count(&cnt).Error; err != nil {
+			return false, err
+		}
+		if cnt > 0 {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -1024,6 +1128,13 @@ func rejectArchivedSiteNotClearedForDelete(tx *gorm.DB, userId int) error {
 			return err
 		}
 		if hasChildNeg {
+			return ErrUserDeleteArchivedSiteNotCleared
+		}
+		hasChildPos, err := HasAdtyEligibleUnsettledChildPositivesTx(tx, closedSiteIDs)
+		if err != nil {
+			return err
+		}
+		if hasChildPos {
 			return ErrUserDeleteArchivedSiteNotCleared
 		}
 	}

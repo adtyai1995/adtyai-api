@@ -518,6 +518,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	var lastParseErr error
 	var streamErr *types.NewAPIError
+	var upstreamFailure *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		raw := common.StringToByteSlice(data)
@@ -554,8 +555,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		if streamResponse.Type == "error" || streamResponse.Type == "response.failed" || streamResponse.Type == "response.error" {
+			extracted := extractResponsesStreamError(&streamResponse, raw)
+			upstreamFailure = extracted
 			if !helper.HasWrittenStreamPayload(c) && info.SendResponseCount == 0 {
-				streamErr = extractResponsesStreamError(&streamResponse, raw)
+				streamErr = extracted
 				sr.Stop(streamErr)
 				return
 			}
@@ -620,6 +623,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		if outcome.Response == relaycommon.ResponseOutcomeFailed {
 			info.StreamErrorSent = true
+			if upstreamFailure != nil {
+				return nil, upstreamFailure
+			}
 		}
 		return nil, helper.EmptyResponse()
 	}

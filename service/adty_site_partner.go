@@ -1862,8 +1862,62 @@ func clawbackSitePartnerDeficitTx(
 
 type adtyPartnerHourSnapshot struct {
 	GrossUSD         decimal.Decimal
-	RatePercent      decimal.Decimal
-	PreferredTargets map[int]decimal.Decimal
+	RatePercent        decimal.Decimal
+	PreferredTargets   map[int]decimal.Decimal
+	DirectPendingClaws map[int]decimal.Decimal
+}
+
+func applyDirectPartnerPendingClawsTx(tx *gorm.DB, referrerSiteID, referredSiteID int, excludeCommissionID int64, targets map[int]decimal.Decimal, now int64) (decimal.Decimal, error) {
+	if len(targets) == 0 {
+		return decimal.Zero, nil
+	}
+	ids := make([]int, 0, len(targets))
+	for id, amt := range targets {
+		if id > 0 && int64(id) != excludeCommissionID && amt.IsPositive() {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return decimal.Zero, nil
+	}
+	slices.Sort(ids)
+	var rows []model.ReferralCommission
+	if err := model.AdtyLockForUpdate(tx).
+		Where("program_kind = ? AND site_id = ? AND referred_site_id = ? AND status = ? AND id IN ?",
+			model.ReferralProgramSitePartner, referrerSiteID, referredSiteID, model.ReferralCommissionStatusPending, ids).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return decimal.Zero, err
+	}
+	rowByID := make(map[int]*model.ReferralCommission, len(rows))
+	for i := range rows {
+		rowByID[rows[i].Id] = &rows[i]
+	}
+	totalClawed := decimal.Zero
+	for _, id := range ids {
+		want := targets[id].Round(8)
+		p := rowByID[id]
+		if p == nil {
+			return decimal.Zero, model.ErrBillingOperationConflict
+		}
+		unreleased := p.CommissionAmount.Sub(p.OffsetAppliedUSD).Sub(p.CreditedUSD).Sub(p.ClawedUSD).Round(8)
+		if unreleased.LessThan(want) {
+			return decimal.Zero, model.ErrBillingOperationConflict
+		}
+		newClawed := p.ClawedUSD.Add(want).Round(8)
+		pUpdates := map[string]any{
+			"clawed_usd": newClawed,
+		}
+		if unreleased.Sub(want).Round(8).LessThanOrEqual(decimal.Zero) {
+			pUpdates["status"] = "settled"
+			pUpdates["available_at"] = now
+		}
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", p.Id).Updates(pUpdates).Error; err != nil {
+			return decimal.Zero, err
+		}
+		totalClawed = totalClawed.Add(want).Round(8)
+	}
+	return totalClawed, nil
 }
 
 func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool, exact ...adtyPartnerHourSnapshot) (bool, error) {
@@ -2094,9 +2148,20 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		idemKey = fmt.Sprintf("site-partner:%d:%d:%s:%s", referrerSite.Id, referredSite.Id, hourSlot, batchHash)
 	}
 
+	var directPendingClaws map[int]decimal.Decimal
+	totalDirectPendingClaw := decimal.Zero
+	if hasExactGross && len(exact[0].DirectPendingClaws) > 0 {
+		directPendingClaws = exact[0].DirectPendingClaws
+		for id, amt := range directPendingClaws {
+			if id > 0 && int64(id) != existing.Id && amt.IsPositive() {
+				totalDirectPendingClaw = totalDirectPendingClaw.Add(amt.Round(8)).Round(8)
+			}
+		}
+	}
+
 	// ModeF-R9-04 / R11-01: Defer negative partner hours cleanly under referrer
 	// reviewing anomalies BEFORE netCap capping or any commission row mutation.
-	if grossUSD.IsNegative() {
+	if grossUSD.IsNegative() || totalDirectPendingClaw.IsPositive() {
 		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
 			SiteID:    referrerSite.Id,
@@ -2114,7 +2179,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	// and absorbing same-hour late refunds against voidedResidual first.
 	if res.RowsAffected > 0 && existing.Status == model.ReferralCommissionStatusVoid {
 		newBase := existing.SupplyNetUSD.Add(rawDeltaSupply).Round(8)
-		if grossUSD.IsZero() {
+		if grossUSD.IsZero() && !totalDirectPendingClaw.IsPositive() {
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("id = ?", existing.Id).
 				Updates(map[string]any{
@@ -2125,7 +2190,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			}
 			return true, nil
 		}
-		if grossUSD.IsPositive() {
+		if grossUSD.IsPositive() && !totalDirectPendingClaw.IsPositive() {
 			// Never resurrect a voided hour slot, but advance base_amount and settle_at
 			// so reconcileAllDeferredPartnerHoursLocked does not spin forever.
 			existingDelivered := existing.CreditedUSD.Add(existing.OffsetAppliedUSD).Add(existing.ClawedUSD).Round(8)
@@ -2143,12 +2208,19 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			}
 			return true, nil
 		}
+		directClawed, dcErr := applyDirectPartnerPendingClawsTx(tx, referrerSite.Id, referredSite.Id, existing.Id, directPendingClaws, now)
+		if dcErr != nil {
+			return false, dcErr
+		}
 		// Same-hour late refund on a void row: absorb against unpaid voidedResidual first.
 		voidedResidual := existing.GrossCommissionUSD.Sub(existing.OffsetAppliedUSD).Sub(existing.CreditedUSD).Sub(existing.ClawedUSD).Round(8)
 		if voidedResidual.IsNegative() {
 			voidedResidual = decimal.Zero
 		}
-		deficit := grossUSD.Abs().Round(8)
+		deficit := decimal.Zero
+		if grossUSD.IsNegative() {
+			deficit = grossUSD.Abs().Round(8)
+		}
 		selfAbsorb := decimal.Min(deficit, voidedResidual).Round(8)
 		if hasExactGross {
 			// Exact original-event accounting already excluded unissued voids.
@@ -2160,13 +2232,14 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			if histErr != nil {
 				return false, histErr
 			}
-			if !netCap.IsPositive() {
+			availCap := netCap.Sub(directClawed).Round(8)
+			if !availCap.IsPositive() {
 				remainingDeficit = decimal.Zero
-			} else if remainingDeficit.GreaterThan(netCap) {
-				remainingDeficit = netCap.Round(8)
+			} else if remainingDeficit.GreaterThan(availCap) {
+				remainingDeficit = availCap.Round(8)
 			}
 		}
-		newComm := existing.GrossCommissionUSD.Sub(selfAbsorb).Round(8)
+		newComm := existing.GrossCommissionUSD.Sub(selfAbsorb).Sub(directClawed).Round(8)
 		newOffset := existing.OffsetAppliedUSD
 		newCredited := existing.CreditedUSD
 		newClawed := existing.ClawedUSD
@@ -2174,6 +2247,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			"base_amount": newBase,
 			"settle_at":   now,
 		}
+		nonWalletDeficit := directClawed
 		if remainingDeficit.IsPositive() {
 			var preferredTargets map[int]decimal.Decimal
 			if hasExactGross {
@@ -2199,16 +2273,16 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			// P1-06: Adjust credited_usd by exact wallet cashflow (-walletDeducted) so
 			// TotalEarnedUSD never drifts when wallet balance is insufficient.
 			newCredited = existing.CreditedUSD.Sub(walletDeducted).Round(8)
-			nonWalletDeficit := remainingDeficit.Sub(walletDeducted).Round(8)
-			if nonWalletDeficit.IsPositive() && newClawed.IsPositive() {
-				reduceClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
-				newClawed = newClawed.Sub(reduceClawed).Round(8)
-				nonWalletDeficit = nonWalletDeficit.Sub(reduceClawed).Round(8)
-			}
-			if nonWalletDeficit.IsPositive() {
-				newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
-			}
+			nonWalletDeficit = nonWalletDeficit.Add(remainingDeficit.Sub(walletDeducted)).Round(8)
 			newComm = newComm.Sub(remainingDeficit).Round(8)
+		}
+		if nonWalletDeficit.IsPositive() && newClawed.IsPositive() {
+			reduceClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
+			newClawed = newClawed.Sub(reduceClawed).Round(8)
+			nonWalletDeficit = nonWalletDeficit.Sub(reduceClawed).Round(8)
+		}
+		if nonWalletDeficit.IsPositive() {
+			newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
 		}
 		updates["commission_amount"] = newComm
 		updates["offset_applied_usd"] = newOffset
@@ -2232,14 +2306,15 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		if histErr != nil {
 			return false, histErr
 		}
-		if !netCap.IsPositive() {
+		availCap := netCap.Sub(totalDirectPendingClaw).Round(8)
+		if !availCap.IsPositive() {
 			grossUSD = decimal.Zero
 			cappedNegativeToZero = true
-		} else if grossUSD.Abs().GreaterThan(netCap) {
-			grossUSD = netCap.Neg().Round(8)
+		} else if grossUSD.Abs().GreaterThan(availCap) {
+			grossUSD = availCap.Neg().Round(8)
 		}
 	}
-	if grossUSD.IsZero() {
+	if grossUSD.IsZero() && !totalDirectPendingClaw.IsPositive() {
 		if res.RowsAffected > 0 {
 			if err := tx.Model(&model.ReferralCommission{}).
 				Where("id = ?", existing.Id).
@@ -2276,8 +2351,10 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		}
 		return false, nil
 	}
-	// GAP-P0-03: Block positive partner commission payouts when the referrer site is
-	// held (e.g. operating_shortfall or earning review hold) or still pending.
+	freezeDays := AdtyPartnerFreezeDays()
+	// GAP-P0-03 / ModeF-R15-06: Block positive partner commission payouts (both frozen pending
+	// and immediate credit) when the referrer site is held, pending, owner-deleted, or restricted
+	// BEFORE applying any cross-hour direct pending claws.
 	if grossUSD.IsPositive() {
 		referrerHeld := referrerSite.HasAdtySettlementHold()
 		hasReferrerReview := false
@@ -2298,9 +2375,41 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		if referrerSite.Status == model.AdtySiteStatusPending || referrerHeld || hasReferrerReview {
 			return false, nil
 		}
+		if referrerSite.OwnerUserId <= 0 {
+			return false, nil
+		}
+		if hasUserTable, uTblErr := model.AdtyTableExists(tx, &model.User{}); uTblErr != nil {
+			return false, uTblErr
+		} else if hasUserTable {
+			var owner model.User
+			ownerRes := tx.Unscoped().Select("id", "deleted_at").Where("id = ?", referrerSite.OwnerUserId).Limit(1).Find(&owner)
+			if ownerRes.Error != nil {
+				return false, ownerRes.Error
+			}
+			if ownerRes.RowsAffected == 0 || owner.DeletedAt.Valid {
+				return false, nil
+			}
+		}
+		if freezeDays <= 0 {
+			sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    referrerSite.Id,
+				AccountID: referrerSite.OwnerUserId,
+				OrderRef:  sourceTradeNo,
+			}); err != nil {
+				if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+					return false, nil
+				}
+				return false, err
+			}
+		}
 	}
 
-	freezeDays := AdtyPartnerFreezeDays()
+	directClawed, dcErr := applyDirectPartnerPendingClawsTx(tx, referrerSite.Id, referredSite.Id, existing.Id, directPendingClaws, now)
+	if dcErr != nil {
+		return false, dcErr
+	}
+
 	ownerKey := fmt.Sprintf("partner:%d:%d", referrerSite.Id, referredSite.Id)
 
 	effective := decimal.Zero
@@ -2355,90 +2464,66 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				credited = walletDeducted.Neg().Round(8)
 			}
 		}
-	} else if freezeDays > 0 {
-		// P0-2: Do NOT prematurely offset commission debts while the commission is frozen (pending);
-		// cross-bucket debt offset happens atomically upon release in ReleaseAdtySitePartnerCommissions.
-		effective = grossUSD
-		offsetApplied = decimal.Zero
-		credited = decimal.Zero
-	} else {
-		// P1-07: Match ReleaseAdtySitePartnerCommissions owner check before immediate crediting.
-		if referrerSite.OwnerUserId <= 0 {
-			return false, nil
-		}
-		if hasUserTable, uTblErr := model.AdtyTableExists(tx, &model.User{}); uTblErr != nil {
-			return false, uTblErr
-		} else if hasUserTable {
-			var owner model.User
-			ownerRes := tx.Unscoped().Select("id", "deleted_at").Where("id = ?", referrerSite.OwnerUserId).Limit(1).Find(&owner)
-			if ownerRes.Error != nil {
-				return false, ownerRes.Error
-			}
-			if ownerRes.RowsAffected == 0 || owner.DeletedAt.Valid {
-				return false, nil
-			}
-		}
-		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
-			SiteID:    referrerSite.Id,
-			AccountID: referrerSite.OwnerUserId,
-			OrderRef:  sourceTradeNo,
-		}); err != nil {
-			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
-				return false, nil
-			}
-			return false, err
-		}
-		var err error
-		effective, offsetApplied, err = applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
-		if err != nil {
-			return false, err
-		}
-		effective = effective.Round(8)
-		offsetApplied = offsetApplied.Round(8)
-		if effective.IsPositive() {
-			if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
-				Type:           "site_referral_earning",
-				RefType:        "site_partner",
-				RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
-				Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
-				IdempotencyKey: idemKey,
-				AllowOverdraft: true,
-			}); err != nil {
+	} else if grossUSD.IsPositive() {
+		if freezeDays > 0 {
+			// P0-2: Do NOT prematurely offset commission debts while the commission is frozen (pending);
+			// cross-bucket debt offset happens atomically upon release in ReleaseAdtySitePartnerCommissions.
+			effective = grossUSD
+			offsetApplied = decimal.Zero
+			credited = decimal.Zero
+		} else {
+			var err error
+			effective, offsetApplied, err = applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
+			if err != nil {
 				return false, err
 			}
-			credited = effective
-		}
-		if referrerSite.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || credited.IsPositive()) {
-			recSuffix := fmt.Sprintf("partner-immediate-%d-%s", referredSite.Id, hourSlot)
-			if batchHash != "" {
-				recSuffix += "-" + batchHash
+			effective = effective.Round(8)
+			offsetApplied = offsetApplied.Round(8)
+			if effective.IsPositive() {
+				if _, err := applyAdtySiteWalletChangeTx(tx, referrerSite.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
+					Type:           "site_referral_earning",
+					RefType:        "site_partner",
+					RefID:          fmt.Sprintf("%d:%s", referredSite.Id, hourSlot),
+					Reason:         fmt.Sprintf("Partner referral commission (%s)", hourSlot),
+					IdempotencyKey: idemKey,
+					AllowOverdraft: true,
+				}); err != nil {
+					return false, err
+				}
+				credited = effective
 			}
-			if recErr := reconcileClosedSiteNegativeAnomalyTx(tx, referrerSite, recSuffix); recErr != nil {
-				return false, recErr
+			if referrerSite.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || credited.IsPositive()) {
+				recSuffix := fmt.Sprintf("partner-immediate-%d-%s", referredSite.Id, hourSlot)
+				if batchHash != "" {
+					recSuffix += "-" + batchHash
+				}
+				if recErr := reconcileClosedSiteNegativeAnomalyTx(tx, referrerSite, recSuffix); recErr != nil {
+					return false, recErr
+				}
 			}
 		}
 	}
 
 	if res.RowsAffected > 0 {
-		newComm := existing.GrossCommissionUSD.Add(grossUSD).Round(8)
+		newComm := existing.GrossCommissionUSD.Add(grossUSD).Sub(directClawed).Round(8)
 		newOffset := existing.OffsetAppliedUSD.Add(offsetApplied).Round(8)
 		newCredited := existing.CreditedUSD.Add(credited).Round(8)
 		newClawed := existing.ClawedUSD
+		nonWalletDeficit := directClawed
 		if grossUSD.IsNegative() && hadExternalClawback {
+			nonWalletDeficit = nonWalletDeficit.Add(externalDeficit.Sub(externalWalletDeducted)).Round(8)
+		}
+		if nonWalletDeficit.IsPositive() {
 			// Record every externally collected non-wallet deficit (other pending rows / carry-forward
 			// offset) on this row's settled-side accounting so late same-hour positive catch-up is
 			// never double-deducted, whether existing was pending or settled (or had ClawedUSD == 0).
-			nonWalletDeficit := externalDeficit.Sub(externalWalletDeducted).Round(8)
+			if existing.Status == model.ReferralCommissionStatusPending && newClawed.IsPositive() {
+				movedClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
+				newClawed = newClawed.Sub(movedClawed).Round(8)
+				nonWalletDeficit = nonWalletDeficit.Sub(movedClawed).Round(8)
+			}
 			if nonWalletDeficit.IsPositive() {
-				if existing.Status == model.ReferralCommissionStatusPending && newClawed.IsPositive() {
-					movedClawed := decimal.Min(nonWalletDeficit, newClawed).Round(8)
-					newClawed = newClawed.Sub(movedClawed).Round(8)
-					nonWalletDeficit = nonWalletDeficit.Sub(movedClawed).Round(8)
-				}
-				if nonWalletDeficit.IsPositive() {
-					newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
-				}
+				newOffset = newOffset.Sub(nonWalletDeficit).Round(8)
 			}
 		}
 		newPendingNet := newComm.Sub(newOffset).Sub(newCredited).Sub(newClawed).Round(8)
@@ -2490,7 +2575,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		rowStatus = model.ReferralCommissionStatusPending
 		rowAvailableAt = now + int64(freezeDays)*86400
 	}
-	newRowOffset := offsetApplied
+	newRowOffset := offsetApplied.Sub(directClawed).Round(8)
 	if grossUSD.IsNegative() && hadExternalClawback {
 		if nonWalletDeficit := externalDeficit.Sub(externalWalletDeducted).Round(8); nonWalletDeficit.IsPositive() {
 			newRowOffset = newRowOffset.Sub(nonWalletDeficit).Round(8)
@@ -2502,7 +2587,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		ReferredSiteId:     referredSite.Id,
 		SupplyNetUSD:       rawDeltaSupply.Round(8),
 		RatePercent:        storedRate,
-		GrossCommissionUSD: grossUSD,
+		GrossCommissionUSD: grossUSD.Sub(directClawed).Round(8),
 		OffsetAppliedUSD:   newRowOffset,
 		CreditedUSD:        credited,
 		Status:             rowStatus,

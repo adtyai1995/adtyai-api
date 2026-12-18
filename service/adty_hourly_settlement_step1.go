@@ -748,15 +748,23 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 	if isPG {
 		unsettledPartnerCond = `COALESCE(e.partner_accounting ->> 'settled', 'false') <> 'true'`
 	}
+	hasUserTable, err := model.AdtyTableExists(model.DB, &model.User{})
+	if err != nil {
+		return 0, err
+	}
+	positiveReferrerCond := "NOT " + model.AdtySettlementHeldSQL("r") + " AND (s.referrer_stopped_at = 0 OR e.created_at <= s.referrer_stopped_at) AND (r.closed_at = 0 OR e.created_at <= r.closed_at)"
+	if hasUserTable {
+		positiveReferrerCond += " AND r.owner_user_id > 0 AND EXISTS (SELECT 1 FROM users u WHERE u.id = r.owner_user_id AND u.deleted_at IS NULL)"
+	}
 	var pairs []deferredPair
 	if err := model.DB.Table("adty_site_earning_events e").
 		Select("DISTINCT s.referrer_site_id AS referrer_site_id, e.site_id AS site_id, e.hour_slot AS hour_slot").
 		Joins("JOIN adty_sites s ON s.id = e.site_id AND s.referrer_site_id > 0 AND s.referrer_site_id <> s.id").
-		Joins("JOIN adty_sites r ON r.id = s.referrer_site_id AND r.status NOT IN ? AND NOT "+model.AdtySettlementHeldSQL("r"),
+		Joins("JOIN adty_sites r ON r.id = s.referrer_site_id AND r.status NOT IN ?",
 			[]string{model.AdtySiteStatusPending, model.AdtySiteStatusDeleting}).
 		Joins("LEFT JOIN referral_commissions rc ON rc.program_kind = ? AND rc.site_id = s.referrer_site_id AND rc.referred_site_id = e.site_id AND rc.hour_slot = e.hour_slot",
 			model.ReferralProgramSitePartner).
-		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND "+unsettledPartnerCond+" AND (rc.id IS NULL OR e.partner_accounting IS NOT NULL OR e.settled_at > rc.settle_at OR e.created_at > rc.settle_at) AND e.created_at >= s.referrer_bound_at AND (e.quota < 0 OR ((s.referrer_stopped_at = 0 OR e.created_at <= s.referrer_stopped_at) AND (r.closed_at = 0 OR e.created_at <= r.closed_at)))",
+		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND "+unsettledPartnerCond+" AND (rc.id IS NULL OR e.partner_accounting IS NOT NULL OR e.settled_at > rc.settle_at OR e.created_at > rc.settle_at) AND e.created_at >= s.referrer_bound_at AND (e.quota < 0 OR ("+positiveReferrerCond+"))",
 			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}).
 		Order("e.hour_slot ASC, e.site_id ASC").
 		Scan(&pairs).Error; err != nil {
