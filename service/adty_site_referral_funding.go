@@ -263,14 +263,19 @@ func finalizeAdtySiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation) er
 		}
 	}
 	snapshot := root.SiteInviteFunding.Data
-	if snapshot == nil || snapshot.Reason != "" || snapshot.Posted {
+	if snapshot == nil || snapshot.Posted {
+		return nil
+	}
+	isLegacy := snapshot.Version == model.SiteInviteFundingLegacy && snapshot.TermsCaptured && snapshot.Eligible
+	if !isLegacy && snapshot.Reason != "" {
 		return nil
 	}
 	if root.StreamWalletQuota != 0 {
 		return model.ErrBillingOperationConflict
 	}
 	taskBilling := root.TaskDeliveryRequired || root.ReferenceId > 0
-	if taskBilling && op.State != model.BillingRefunded {
+	taskFailed := false
+	if taskBilling && root.State != model.BillingRefunded {
 		if root.ReferenceId == 0 {
 			// The upstream may have accepted a task whose local insert failed.
 			return nil
@@ -283,9 +288,10 @@ func finalizeAdtySiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation) er
 			(task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure) {
 			return nil
 		}
+		taskFailed = task.Status == model.TaskStatusFailure
 	}
 	var paidQuota int64
-	if op.State == model.BillingSettled {
+	if root.State == model.BillingSettled && !taskFailed {
 		q := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
 			Where("event_type = ? AND site_id = ? AND user_id = ?", model.AdtyPrincipalEventTypeConsume, root.SiteId, root.UserId)
 		if taskBilling {
@@ -298,6 +304,13 @@ func finalizeAdtySiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation) er
 		if err := q.Select("COALESCE(SUM(quota), 0)").Scan(&paidQuota).Error; err != nil {
 			return err
 		}
+	}
+	if isLegacy {
+		if root.State == model.BillingRefunded || taskFailed || paidQuota <= 0 {
+			snapshot.Posted = true
+			return tx.Model(root).Update("site_invite_funding", root.SiteInviteFunding).Error
+		}
+		return nil
 	}
 	if paidQuota < 0 || paidQuota > snapshot.QuotaCeiling {
 		return model.ErrBillingOperationConflict

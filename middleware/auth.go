@@ -135,8 +135,22 @@ func TryUserAuth() func(c *gin.Context) {
 		var lookup *accessTokenLookup
 		if credentialKind == dashboardCredentialPAT {
 			lookup = requestAccessTokenLookup(c)
-			if user.Status != common.UserStatusEnabled || !enforceAccessTokenRoute(c, lookup, false) {
+			if !enforceAccessTokenRoute(c, lookup, false) {
 				credentialKind = dashboardCredentialUnmatched
+			}
+		}
+		if credentialKind != dashboardCredentialUnmatched && (user.Status != common.UserStatusEnabled || user.MustChangePassword || user.TwoFARebindRequired) {
+			credentialKind = dashboardCredentialUnmatched
+		}
+		if credentialKind != dashboardCredentialUnmatched && user.Role < common.RoleAdminUser && user.StaffSiteId == 0 && model.DB != nil {
+			hasSiteTable, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{})
+			if tblErr != nil {
+				credentialKind = dashboardCredentialUnmatched
+			} else if hasSiteTable {
+				archivedOnly, archErr := service.AdtyIsArchivedSiteOwnerOnlyStrict(user.Id)
+				if archErr != nil || (archivedOnly && (credentialKind == dashboardCredentialPAT || !adtyArchivedOwnerPathAllowed(c.Request.Method, c.Request.URL.Path, c.FullPath()))) {
+					credentialKind = dashboardCredentialUnmatched
+				}
 			}
 		}
 		if credentialKind != dashboardCredentialUnmatched && !adtyDashboardSiteBound(c, user, identity) {

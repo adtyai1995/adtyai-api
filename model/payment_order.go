@@ -67,9 +67,9 @@ type PaymentOrder struct {
 	PaymentSceneVersion    int64                                `json:"payment_scene_version"`
 	PaymentSceneSnapshot   string                               `json:"-" gorm:"type:text"`
 	BonusMethod            string                               `json:"bonus_method" gorm:"type:varchar(16)"`
-	GiftReserveSource      string                               `json:"gift_reserve_source" gorm:"type:varchar(32)"`
-	GiftReserveEarning     decimal.Decimal                      `json:"gift_reserve_earning" gorm:"type:decimal(20,8);not null;default:0"`
-	GiftReserveMargin      decimal.Decimal                      `json:"gift_reserve_margin" gorm:"type:decimal(20,8);not null;default:0"`
+	GiftReserveSource      string                               `json:"-" gorm:"type:varchar(32)"`
+	GiftReserveEarning     decimal.Decimal                      `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
+	GiftReserveMargin      decimal.Decimal                      `json:"-" gorm:"type:decimal(20,8);not null;default:0"`
 	GiftFulfillmentStatus  string                               `json:"gift_fulfillment_status" gorm:"type:varchar(32)"`
 	FaceUSD                decimal.Decimal                      `json:"face_usd" gorm:"column:face_usd;type:decimal(20,8);not null;default:0"`
 	BonusRate              decimal.Decimal                      `json:"bonus_rate" gorm:"type:decimal(20,8);not null;default:0"`
@@ -233,6 +233,13 @@ func (order *PaymentOrder) View() PaymentOrderView {
 	}
 	copied := *order
 	copied.PopulateSubmitForm()
+	// Redact internal Root payment-channel name and manual-completion proof
+	// from customer/owner PaymentOrderView (matching admin_finance & order_trace).
+	copied.ChannelName = ""
+	if copied.PaidSource == AdtyPaymentSourceManual {
+		copied.PaidTxHash = ""
+		copied.PaidSource = ""
+	}
 	// GAP-P1-15: External non-admin order views never project internal "refunded"
 	// status (which is reserved for Root payment-reversal reconciliation).
 	if copied.Status == TopUpStatusRefunded {

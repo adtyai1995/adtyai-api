@@ -671,55 +671,119 @@ func userDeleteHasRows(tx *gorm.DB, model any, query string, args ...any) (bool,
 	return adtyRowExists(tx.Model(model).Where(query, args...))
 }
 
-const pendingSiteInviteFundingPredicate = `kind IN ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
-	AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'
-	AND (
-		(COALESCE(site_invite_funding ->> 'version', '0') = ? AND COALESCE(site_invite_funding ->> 'reason', '') = ''
-			AND CAST(COALESCE(site_invite_funding ->> 'earnings_usd', '0') AS NUMERIC) + CAST(COALESCE(site_invite_funding ->> 'margin_usd', '0') AS NUMERIC) > 0)
-		OR (COALESCE(site_invite_funding ->> 'version', '0') = ?
-			AND COALESCE(site_invite_funding ->> 'terms_captured', 'false') = 'true'
-			AND COALESCE(site_invite_funding ->> 'eligible', 'false') = 'true')
-	)`
-
-func pendingSiteInviteFundingArgs() []any {
-	return []any{
-		[]string{"request", "mj_charge"}, []string{BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead, BillingSettled},
-		fmt.Sprint(SiteInviteFundingV1), fmt.Sprint(SiteInviteFundingLegacy),
+func pendingSiteInviteFundingQuery(tx *gorm.DB, inviterID int) (*gorm.DB, bool, error) {
+	if tx == nil || inviterID <= 0 {
+		return nil, false, nil
 	}
+	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
+	if err != nil || !hasTable {
+		return nil, false, err
+	}
+	hasEvents, err := AdtyTableExists(tx, &AdtyOperatingPrincipalEvent{})
+	if err != nil {
+		return nil, false, err
+	}
+	hasTasks, err := AdtyTableExists(tx, &Task{})
+	if err != nil {
+		return nil, false, err
+	}
+	isPG := tx.Dialector != nil && tx.Dialector.Name() == "postgres"
+	legacySettledParts := []string{
+		"(billing_operations.task_delivery_required = true AND billing_operations.reference_id = 0)",
+	}
+	legacyArgs := []any{
+		fmt.Sprint(SiteInviteFundingLegacy),
+		BillingSettled,
+	}
+	if hasEvents {
+		legacySettledParts = append(legacySettledParts,
+			`EXISTS (
+				SELECT 1 FROM adty_operating_principal_events e
+				WHERE e.event_type = ? AND e.site_id = billing_operations.site_id AND e.user_id = billing_operations.user_id AND e.settled = false
+				AND (
+					e.operation_key = billing_operations.operation_key
+					OR e.operation_key IN (
+						SELECT c.operation_key FROM billing_operations c
+						WHERE c.user_id = billing_operations.user_id AND c.earning_root_key = billing_operations.operation_key
+					)
+				)
+			)`)
+		legacyArgs = append(legacyArgs, AdtyPrincipalEventTypeConsume)
+	}
+	if hasTasks {
+		reviewCond := `(t.private_data IS NOT NULL AND t.private_data <> '' AND TRIM(COALESCE(json_extract(t.private_data, '$.billing_review_reason'), '')) <> '')`
+		if isPG {
+			reviewCond = `TRIM(COALESCE(t.private_data::jsonb ->> 'billing_review_reason', '')) <> ''`
+		}
+		legacySettledParts = append(legacySettledParts,
+			`(billing_operations.reference_id > 0 AND EXISTS (
+				SELECT 1 FROM tasks t
+				WHERE t.id = billing_operations.reference_id AND t.user_id = billing_operations.user_id
+				AND (
+					t.billing_pending = true
+					OR t.billing_initial_pending = true
+					OR t.status NOT IN ?
+					OR `+reviewCond+`
+				)
+			))`)
+		legacyArgs = append(legacyArgs, []string{TaskStatusSuccess, TaskStatusFailure})
+	}
+	var predicate string
+	if isPG {
+		predicate = `kind IN ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
+			AND COALESCE(site_invite_funding ->> 'posted', 'false') <> 'true'
+			AND site_invite_funding ->> 'inviter_id' = ?
+			AND (
+				(COALESCE(site_invite_funding ->> 'version', '0') = ? AND COALESCE(site_invite_funding ->> 'reason', '') = ''
+					AND CAST(COALESCE(site_invite_funding ->> 'earnings_usd', '0') AS NUMERIC) + CAST(COALESCE(site_invite_funding ->> 'margin_usd', '0') AS NUMERIC) > 0)
+				OR (COALESCE(site_invite_funding ->> 'version', '0') = ?
+					AND COALESCE(site_invite_funding ->> 'terms_captured', 'false') = 'true'
+					AND COALESCE(site_invite_funding ->> 'eligible', 'false') = 'true'
+					AND (state <> ? OR (` + strings.Join(legacySettledParts, " OR ") + `)))
+			)`
+	} else {
+		predicate = `kind IN ? AND site_id > 0 AND state IN ? AND site_invite_funding IS NOT NULL
+			AND COALESCE(CAST(json_extract(site_invite_funding, '$.posted') AS TEXT), 'false') NOT IN ('true', '1')
+			AND CAST(json_extract(site_invite_funding, '$.inviter_id') AS TEXT) = ?
+			AND (
+				(COALESCE(CAST(json_extract(site_invite_funding, '$.version') AS TEXT), '0') = ? AND COALESCE(CAST(json_extract(site_invite_funding, '$.reason') AS TEXT), '') = ''
+					AND CAST(COALESCE(json_extract(site_invite_funding, '$.earnings_usd'), '0') AS REAL) + CAST(COALESCE(json_extract(site_invite_funding, '$.margin_usd'), '0') AS REAL) > 0)
+				OR (COALESCE(CAST(json_extract(site_invite_funding, '$.version') AS TEXT), '0') = ?
+					AND COALESCE(CAST(json_extract(site_invite_funding, '$.terms_captured') AS TEXT), 'false') IN ('true', '1')
+					AND COALESCE(CAST(json_extract(site_invite_funding, '$.eligible') AS TEXT), 'false') IN ('true', '1')
+					AND (state <> ? OR (` + strings.Join(legacySettledParts, " OR ") + `)))
+			)`
+	}
+	args := make([]any, 0, 6+len(legacyArgs))
+	args = append(args,
+		[]string{"request", "mj_charge"},
+		[]string{BillingReserved, BillingSettlePending, BillingRefundPending, BillingDead, BillingSettled},
+		fmt.Sprint(inviterID),
+		fmt.Sprint(SiteInviteFundingV1),
+	)
+	args = append(args, legacyArgs...)
+	return tx.Model(&BillingOperation{}).Where(predicate, args...), true, nil
 }
 
 // HasPendingSiteInviteFundingForInviterTx keeps an inviter from being deleted
 // while a funded request or a captured legacy entitlement is unposted.
 func HasPendingSiteInviteFundingForInviterTx(tx *gorm.DB, inviterID int) (bool, error) {
-	if tx == nil || inviterID <= 0 {
-		return false, nil
-	}
-	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
-	if err != nil || !hasTable {
+	q, ok, err := pendingSiteInviteFundingQuery(tx, inviterID)
+	if err != nil || !ok {
 		return false, err
 	}
-	args := pendingSiteInviteFundingArgs()
-	return adtyRowExists(tx.Model(&BillingOperation{}).
-		Where(pendingSiteInviteFundingPredicate, args...).
-		Where("site_invite_funding ->> 'inviter_id' = ?", fmt.Sprint(inviterID)))
+	return adtyRowExists(q)
 }
 
 // PendingSiteInviteFundingSitesTx returns the site locks needed before user
 // deletion rechecks unposted inviter commitments inside its write transaction.
 func PendingSiteInviteFundingSitesTx(tx *gorm.DB, inviterID int) ([]int, error) {
-	if tx == nil || inviterID <= 0 {
-		return nil, nil
-	}
-	hasTable, err := AdtyTableExists(tx, &BillingOperation{})
-	if err != nil || !hasTable {
+	q, ok, err := pendingSiteInviteFundingQuery(tx, inviterID)
+	if err != nil || !ok {
 		return nil, err
 	}
-	args := pendingSiteInviteFundingArgs()
 	var siteIDs []int
-	err = tx.Model(&BillingOperation{}).
-		Where(pendingSiteInviteFundingPredicate, args...).
-		Where("site_invite_funding ->> 'inviter_id' = ?", fmt.Sprint(inviterID)).
-		Distinct("site_id").Order("site_id ASC").Pluck("site_id", &siteIDs).Error
+	err = q.Distinct("site_id").Order("site_id ASC").Pluck("site_id", &siteIDs).Error
 	return siteIDs, err
 }
 
