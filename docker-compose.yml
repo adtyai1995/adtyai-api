@@ -1,6 +1,6 @@
 # This file is not the ADTY AI production compose.
 # Production is deploy/adty/docker-compose.yml. See docs/adty/deploy.md.
-# The example below will not start until POSTGRES_PASSWORD and REDIS_PASSWORD are set.
+# The example below will not start until POSTGRES_PASSWORD, REDIS_PASSWORD, SESSION_SECRET, CRYPTO_SECRET, and ADTY_FLUSH_TOKEN are set.
 #
 # Local only:
 #   1. export POSTGRES_PASSWORD, REDIS_PASSWORD, SESSION_SECRET, CRYPTO_SECRET, ADTY_FLUSH_TOKEN
@@ -62,7 +62,8 @@ services:
 #      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en or zh-CN; en if unset)
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认 300 秒，如果出现空补全可以尝试改为更大值 (Streaming idle timeout in seconds, default is 300s. Increase if experiencing empty completions)
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
-#      - SESSION_COOKIE_SECURE=true  # 生产未设置时也默认 true（启用 Secure Refresh Cookie 和严格 OriginGuard）；本地 HTTP 须配合 DEBUG=true 或 DEV_INSECURE_COOKIES=true 才可设 false（跨源 Origin/Sec-Fetch-Site 仍会校验）
+      - DEV_INSECURE_COOKIES=${DEV_INSECURE_COOKIES:-}
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-true}  # 生产未设置时也默认 true（启用 Secure Refresh Cookie 和严格 OriginGuard）；本地 HTTP 须配合 DEBUG=true 或 DEV_INSECURE_COOKIES=true 才可设 false（跨源 Origin/Sec-Fetch-Site 仍会校验）
 #      - SESSION_COOKIE_TRUSTED_URL=https://www.adtyai.com  # Secure=true 反代场景建议填写的精确 HTTPS Origin（生产 deploy/adty/docker-compose.yml 强制必填；不支持通配符/路径）
 #      - TRUSTED_PROXIES=172.20.0.0/16  # 留空或 none 为严格直连模式（不信任任何代理）；private 信任回环/RFC1918/fc00::/7；生产建议填写精确代理 IP/CIDR (Unset/none trusts no proxies; private trusts loopback/RFC 1918/fc00::/7; production should specify exact proxy IPs/CIDRs)
 #      - USER_SESSION_ACTIVE_LIMIT=50

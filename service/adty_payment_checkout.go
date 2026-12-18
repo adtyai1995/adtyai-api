@@ -168,6 +168,9 @@ func AdtyPendingOrderMatchesReuse(ext *model.PaymentOrder, spec AdtyPendingReuse
 	if ext.PaymentDeadline() < spec.Now+AdtyReusablePendingMinRemaining {
 		return false
 	}
+	if ext.IsConfirmingTransfer() {
+		return false
+	}
 	if !AdtyOrderCheckoutReady(ext) {
 		return false
 	}

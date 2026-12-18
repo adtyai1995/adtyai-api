@@ -138,19 +138,22 @@ func applyPartnerConsumeReversalTx(tx *gorm.DB, original *model.AdtySiteEarningE
 			if err != nil {
 				return decimal.Zero, decimal.Zero, err
 			}
-			reversed := basis.ReversedGrossUSD.Add(gross).Round(8)
-			basis.ReversedGrossUSD = &reversed
 			supply = proportion(basis.SupplyUSD, beforeEligible+eligible).Sub(proportion(basis.SupplyUSD, beforeEligible))
 		}
 		allowance := decimal.Max(commission.CommissionAmount, decimal.Zero)
 		if commission.RefundableCommissionUSD != nil {
 			allowance = *commission.RefundableCommissionUSD
-		}
-		if commission.Status == model.ReferralCommissionStatusVoid {
+		} else if commission.Status == model.ReferralCommissionStatusVoid {
+			// Legacy pre-upgrade voided row never recorded refundable_commission_usd:
+			// only already credited, offset-applied, or clawed amounts stay reversible.
 			delivered := decimal.Max(commission.CreditedUSD.Add(commission.OffsetAppliedUSD).Add(commission.ClawedUSD), decimal.Zero)
 			allowance = decimal.Min(allowance, delivered)
 		}
 		gross = decimal.Max(decimal.Zero, decimal.Min(gross, allowance))
+		if basis.EligibleQuota > 0 {
+			reversed := basis.ReversedGrossUSD.Add(gross).Round(8)
+			basis.ReversedGrossUSD = &reversed
+		}
 		remaining := allowance.Sub(gross)
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("refundable_commission_usd", remaining).Error; err != nil {
 			return decimal.Zero, decimal.Zero, err
@@ -581,8 +584,6 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 						if err != nil {
 							return false, err
 						}
-						reversed := basis.ReversedGrossUSD.Add(take).Round(8)
-						basis.ReversedGrossUSD = &reversed
 					}
 					sourceSupply = basis.SupplyUSD.Mul(decimal.NewFromInt(reversedEligible + eligible)).Div(decimal.NewFromInt(basis.EligibleQuota)).Round(8).
 						Sub(basis.SupplyUSD.Mul(decimal.NewFromInt(reversedEligible)).Div(decimal.NewFromInt(basis.EligibleQuota)).Round(8))
@@ -603,12 +604,9 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 						allowance = decimal.Max(originalCommission.CommissionAmount, decimal.Zero)
 						if originalCommission.RefundableCommissionUSD != nil {
 							allowance = *originalCommission.RefundableCommissionUSD
-						}
-						if originalCommission.Status == model.ReferralCommissionStatusVoid {
-							// A voided row only cancelled its unreleased part. What was already
-							// credited, applied against debt, or absorbed by cross-hour clawback
-							// stays reversible, and nothing beyond that can be, whatever an older
-							// void left in the allowance.
+						} else if originalCommission.Status == model.ReferralCommissionStatusVoid {
+							// Legacy pre-upgrade voided row never recorded refundable_commission_usd:
+							// only already credited, offset-applied, or clawed amounts stay reversible.
 							paid := decimal.Max(originalCommission.CreditedUSD.Add(originalCommission.OffsetAppliedUSD).Add(originalCommission.ClawedUSD), decimal.Zero)
 							allowance = decimal.Min(allowance, paid)
 						}
@@ -621,6 +619,10 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 				} else if take.IsPositive() {
 					complete = false
 					break
+				}
+				if basis.EligibleQuota > 0 && !newSales[source.OperationKey] {
+					reversed := basis.ReversedGrossUSD.Add(take).Round(8)
+					basis.ReversedGrossUSD = &reversed
 				}
 				basis.ReturnedQuota += quota
 				basis.ReturnedEligible += eligible
@@ -661,6 +663,9 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 		allowance = decimal.Max(commission.CommissionAmount, decimal.Zero)
 		if commission.RefundableCommissionUSD != nil {
 			allowance = *commission.RefundableCommissionUSD
+		} else if commission.Status == model.ReferralCommissionStatusVoid {
+			paid := decimal.Max(commission.CreditedUSD.Add(commission.OffsetAppliedUSD).Add(commission.ClawedUSD), decimal.Zero)
+			allowance = decimal.Min(allowance, paid)
 		}
 	}
 	if commission.Status == model.ReferralCommissionStatusVoid {

@@ -1,9 +1,12 @@
 package model
 
 import (
+	"context"
+	"database/sql/driver"
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -334,23 +337,39 @@ func FixAbility() (int, int, error) {
 	}
 
 	if DB.Dialector != nil && DB.Dialector.Name() == "postgres" {
-		var successCount, failCount int
-		err := DB.Connection(func(conn *gorm.DB) error {
-			var acquired bool
-			if err := conn.Raw("SELECT pg_try_advisory_lock(hashtext('adty:channel:fix_ability'))").Scan(&acquired).Error; err != nil {
-				return err
+		sqlDB, dbErr := DB.DB()
+		if dbErr != nil {
+			return 0, 0, dbErr
+		}
+		lockCtx, lockCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		conn, connErr := sqlDB.Conn(lockCtx)
+		if connErr != nil {
+			lockCancel()
+			return 0, 0, connErr
+		}
+		var acquired bool
+		lockErr := conn.QueryRowContext(lockCtx, "SELECT pg_try_advisory_lock(hashtext('adty:channel:fix_ability'))").Scan(&acquired)
+		lockCancel()
+		if lockErr != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			_ = conn.Close()
+			return 0, 0, lockErr
+		}
+		if !acquired {
+			_ = conn.Close()
+			return 0, 0, common.NewMessage("A repair task is already running. Please try again later")
+		}
+		defer func() {
+			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var unlocked bool
+			unlockErr := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock(hashtext('adty:channel:fix_ability'))").Scan(&unlocked)
+			unlockCancel()
+			if unlockErr != nil || !unlocked {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			}
-			if !acquired {
-				return common.NewMessage("A repair task is already running. Please try again later")
-			}
-			defer func() {
-				_ = conn.Exec("SELECT pg_advisory_unlock(hashtext('adty:channel:fix_ability'))").Error
-			}()
-			var runErr error
-			successCount, failCount, runErr = runRepair()
-			return runErr
-		})
-		return successCount, failCount, err
+			_ = conn.Close()
+		}()
+		return runRepair()
 	}
 
 	return runRepair()

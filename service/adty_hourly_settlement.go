@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
@@ -103,17 +105,35 @@ func acquireAdtyHourlySettlementLock() (func(), error) {
 		return nil, err
 	}
 	if _, err := conn.ExecContext(lockCtx, "SELECT pg_advisory_lock(hashtext($1))", adtyHourlySettlementPGAdvisoryKey); err != nil {
-		_ = conn.Close()
+		discardHourlySettlementLockConn(conn)
 		adtyHourlySettlementMu.Unlock()
 		return nil, err
 	}
 	return func() {
 		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock(hashtext($1))", adtyHourlySettlementPGAdvisoryKey)
+		var unlocked bool
+		unlockErr := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock(hashtext($1))", adtyHourlySettlementPGAdvisoryKey).Scan(&unlocked)
 		unlockCancel()
-		_ = conn.Close()
+		if unlockErr != nil || !unlocked {
+			if unlockErr != nil {
+				common.SysError(common.LogText("hourly settlement: pg_advisory_unlock failed: %s", unlockErr.Error()))
+			}
+			discardHourlySettlementLockConn(conn)
+		} else {
+			_ = conn.Close()
+		}
 		adtyHourlySettlementMu.Unlock()
 	}, nil
+}
+
+// discardHourlySettlementLockConn marks the physical connection bad so database/sql
+// closes it instead of returning a potentially session-locked connection to the pool.
+func discardHourlySettlementLockConn(conn *sql.Conn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
 }
 
 func lockAdtyHourlySiteTx(tx *gorm.DB, siteID int) error {

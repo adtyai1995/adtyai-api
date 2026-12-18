@@ -69,9 +69,6 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		return err
 	}
 
-	if streamResponse.Usage != nil {
-		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
-	}
 	prevCount := 0
 	if info != nil {
 		prevCount = info.SendResponseCount

@@ -142,7 +142,7 @@ Verify the image digest, PostgreSQL 18, Redis, payment callback URLs, session se
 
 ### Local Development Compose
 
-The root [`docker-compose.yml`](./docker-compose.yml) is for local development only (not production). Set `POSTGRES_PASSWORD` and `REDIS_PASSWORD`, then run:
+The root [`docker-compose.yml`](./docker-compose.yml) is for local development only (not production). Set the required environment variables `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `SESSION_SECRET`, `CRYPTO_SECRET`, and `ADTY_FLUSH_TOKEN` (also set a 32+ char `ADTY_SETUP_TOKEN` for initial `/api/setup`, and optionally `DEV_INSECURE_COOKIES=true` + `SESSION_COOKIE_SECURE=false` for local plain-HTTP cookies), then run:
 
 ```bash
 docker compose up -d --build

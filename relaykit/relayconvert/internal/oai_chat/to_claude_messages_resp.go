@@ -379,9 +379,10 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		}
 
 		if doneChunk || state.Done {
-			if openAIResponse.Usage == nil {
-				// Some upstreams emit finish_reason first, then send a final usage-only chunk.
-				// Keep content blocks open until Finalize so later usage chunks are merged.
+			if !dto.HasOpenAIUsageTokens(openAIResponse.Usage) {
+				// Some upstreams emit finish_reason first (with nil or zeroed usage),
+				// then send a final usage-only chunk. Keep content blocks open until
+				// Finalize so later usage chunks are merged instead of emitting 0/0.
 				return claudeResponses
 			}
 			oaiUsage := clientVisibleClaudeStreamUsage(state, openAIResponse.Usage)

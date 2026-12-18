@@ -138,7 +138,7 @@ func HandleFinalStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, rawD
 	}
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
-		info.EnsureClaudeConvertInfo().Usage = usage
+		info.EnsureClaudeConvertInfo().Usage = dto.MergeUsageNonZero(info.EnsureClaudeConvertInfo().Usage, usage)
 		prevCount := 0
 		if info != nil {
 			prevCount = info.SendResponseCount
@@ -227,9 +227,6 @@ func handleClaudeFormatParsed(c *gin.Context, rawData string, parsed *dto.ChatCo
 			return err
 		}
 		streamResponse = &decoded
-	}
-	if streamResponse.Usage != nil {
-		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
 	}
 	prevCount := 0
 	if info != nil {

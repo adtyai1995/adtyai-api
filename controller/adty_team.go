@@ -367,7 +367,7 @@ func writeAdtyTeamTopupError(c *gin.Context, err error) {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Order not found"))
 	case errors.Is(err, model.ErrPaymentMethodMismatch):
 		common.ApiErrorT(c, "This payment method is not available")
-	case errors.Is(err, service.ErrAdtyPaymentDetected):
+	case errors.Is(err, service.ErrAdtyPaymentDetected) || errors.Is(err, service.ErrAdtyPaymentConfirming):
 		common.ApiErrorT(c, "A transfer has been detected. Please wait")
 	case errors.As(err, &bepusdtErr) || errors.Is(err, service.ErrAdtyPaymentGatewayUnavailable):
 		common.SysLog(common.LogText("adty team topup gateway error: %s", err.Error()))

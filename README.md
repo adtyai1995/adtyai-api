@@ -142,7 +142,7 @@ ADTY_IMAGE=ghcr.io/adtyai1995/adtyai-api:sha-1a2b3c4
 
 ### 本地编排（仅开发与联调）
 
-仓库根目录的 [`docker-compose.yml`](./docker-compose.yml) 用于本地构建联调（非生产部署）。设置 `POSTGRES_PASSWORD` 与 `REDIS_PASSWORD` 后运行：
+仓库根目录的 [`docker-compose.yml`](./docker-compose.yml) 用于本地构建联调（非生产部署）。设置必填环境变量 `POSTGRES_PASSWORD`、`REDIS_PASSWORD`、`SESSION_SECRET`、`CRYPTO_SECRET`、`ADTY_FLUSH_TOKEN`（首次初始化 `/api/setup` 需同时提供 32 位以上 `ADTY_SETUP_TOKEN`；纯本地 HTTP 联调如需放宽 Cookie 标志可额外设置 `DEV_INSECURE_COOKIES=true` 与 `SESSION_COOKIE_SECURE=false`）后运行：
 
 ```bash
 docker compose up -d --build

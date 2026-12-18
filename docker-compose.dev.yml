@@ -1,7 +1,7 @@
 # Frontend Development - Backend built from local source
 #
 # Usage:
-#   1. export POSTGRES_PASSWORD=... REDIS_PASSWORD=...
+#   1. export POSTGRES_PASSWORD=... REDIS_PASSWORD=... ADTY_SETUP_TOKEN=<32+ random chars for initial /api/setup>
 #   2. docker compose -f docker-compose.dev.yml up -d
 #   3. make dev-web
 #   4. Open http://localhost:5173 (Rsbuild dev server, API auto-proxied to :3000)
@@ -42,6 +42,7 @@ services:
     environment:
       - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/new-api
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
+      - ADTY_SETUP_TOKEN=${ADTY_SETUP_TOKEN:-}
       - TZ=${TZ:-Asia/Shanghai}
       - BATCH_UPDATE_ENABLED=true
       # Local HTTP dev mode: enable DEBUG + DEV_INSECURE_COOKIES alongside SESSION_COOKIE_SECURE=false so cookies and the :5173 -> :3000 dev proxy work locally. Never set these in production.

@@ -33,22 +33,16 @@ func OaiResponsesCompactionHandler(c *gin.Context, info *relaycommon.RelayInfo, 
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	usage := dto.Usage{}
-	if compactResp.Usage != nil {
-		usage.PromptTokens = max(compactResp.Usage.InputTokens, 0)
-		usage.CompletionTokens = max(compactResp.Usage.OutputTokens, 0)
-		usage.TotalTokens = max(compactResp.Usage.TotalTokens, 0)
-		if compactResp.Usage.InputTokensDetails != nil {
-			usage.PromptTokensDetails.CachedTokens = max(compactResp.Usage.InputTokensDetails.CachedTokens, 0)
-			usage.PromptTokensDetails.CacheWriteTokens = max(compactResp.Usage.InputTokensDetails.CacheWriteTokens, 0)
-			usage.PromptTokensDetails.CacheWriteTokensDetails = compactResp.Usage.InputTokensDetails.CacheWriteTokensDetails
-		}
-	}
+	service.ApplyResponsesUsage(&usage, compactResp.Usage)
 	clampNonNegativeUsage(&usage)
 
 	// Upstream may omit usage, send it as null, or report negative tokens: the compacted
 	// body has already been delivered, so settle the input instead of a zero bill (R10-015).
 	if usage.PromptTokens <= 0 {
 		usage.PromptTokens = info.GetEstimatePromptTokens()
+		if usage.BillingUsage != nil && usage.PromptTokens > 0 {
+			usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+		}
 	}
 	if usage.TotalTokens < usage.PromptTokens+usage.CompletionTokens {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens

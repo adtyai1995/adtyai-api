@@ -469,6 +469,9 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	if view.Status != common.TopUpStatusPending {
 		return nil, adtyTeamTopupTerminalStatusError(view.Status)
 	}
+	if view.Confirming || ext.IsConfirmingTransfer() {
+		return nil, ErrAdtyPaymentDetected
+	}
 	if AdtyTopupOrderExpired(ext, time.Now().Unix()) {
 		return nil, common.NewMessage("Order expired")
 	}
@@ -525,6 +528,9 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		}
 		if ext.Status != common.TopUpStatusPending {
 			return adtyTeamTopupTerminalStatusError(ext.Status)
+		}
+		if ext.IsConfirmingTransfer() {
+			return ErrAdtyPaymentDetected
 		}
 		if ext.Provider == model.PaymentProviderAdtyEpay && ext.ExpireAt == 0 {
 			ext.ExpireAt = AdtyEpayExpiry(ext.CreatedAt)
@@ -587,14 +593,18 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		if err != nil || latest == nil {
 			return latest, err
 		}
+		if latest.IsConfirmingTransfer() {
+			return nil, ErrAdtyPaymentDetected
+		}
 		if err := validateReadyTeamTopupCheckout(latest); err != nil {
 			return nil, err
 		}
 		if err := refreshTeamEpaySubmitURLIfNeeded(latest, clientIP, dev); err != nil {
 			return nil, err
 		}
-		latest.PopulateSubmitForm()
-		return latest, nil
+		redacted := latest.View().Ext
+		redacted.PopulateSubmitForm()
+		return redacted, nil
 	}
 	fields, recoverErr := recoverTeamCheckout(ctx, &extSnapshot, epayChannel, clientIP, dev, isReplay)
 	if errors.Is(recoverErr, ErrAdtyPaymentDetected) {
@@ -609,7 +619,14 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 		if err := RecoverAdtyHostedPayment(ctx, recoveryOrder); err != nil {
 			return nil, err
 		}
-		return model.GetPaymentOrderByTradeNo(tradeNo)
+		latest, loadErr := model.GetPaymentOrderByTradeNo(tradeNo)
+		if loadErr != nil || latest == nil {
+			return latest, loadErr
+		}
+		if latest.IsConfirmingTransfer() {
+			return nil, ErrAdtyPaymentDetected
+		}
+		return latest.View().Ext, nil
 	}
 	if recoverErr != nil {
 		if errors.Is(recoverErr, ErrAdtyBEpusdtOrderTerminal) || (!isReplay && !AdtyCheckoutIsUncertainError(recoverErr)) {
@@ -764,21 +781,30 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 			if loadErr != nil || latest == nil {
 				return latest, loadErr
 			}
+			if latest.IsConfirmingTransfer() {
+				return nil, ErrAdtyPaymentDetected
+			}
 			if valErr := validateReadyTeamTopupCheckout(latest); valErr != nil {
 				return nil, valErr
 			}
 			if refErr := refreshTeamEpaySubmitURLIfNeeded(latest, clientIP, dev); refErr != nil {
 				return nil, refErr
 			}
-			latest.PopulateSubmitForm()
-			return latest, nil
+			redacted := latest.View().Ext
+			redacted.PopulateSubmitForm()
+			return redacted, nil
 		}
 	}
 	latest, loadErr := model.GetPaymentOrderByTradeNo(tradeNo)
-	if latest != nil {
-		latest.PopulateSubmitForm()
+	if loadErr != nil || latest == nil {
+		return latest, loadErr
 	}
-	return latest, loadErr
+	if latest.IsConfirmingTransfer() {
+		return nil, ErrAdtyPaymentDetected
+	}
+	redacted := latest.View().Ext
+	redacted.PopulateSubmitForm()
+	return redacted, nil
 }
 
 func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *model.AdtyEpayChannel, clientIP, device string, replay bool) (map[string]any, error) {
