@@ -74,10 +74,12 @@ func relayRawToolRequest(
 	info.InitChannelMeta(c)
 
 	if !slices.Contains(allowedChannels, info.ChannelType) {
-		// Allow retry onto another channel that may support this endpoint.
-		return nil, types.NewError(
+		// Allow retry onto another channel that supports this endpoint without
+		// disabling or cooling down this healthy channel.
+		return nil, types.NewErrorWithStatusCode(
 			errors.New(unsupportedMsg),
-			types.ErrorCodeInvalidRequest,
+			types.ErrorCodeChannelEndpointUnsupported,
+			http.StatusNotImplemented,
 		)
 	}
 

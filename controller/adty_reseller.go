@@ -5,14 +5,70 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
+
+const (
+	adtyDomainCheckRateWindow = time.Minute
+	adtyDomainCheckRateBurst  = 6
+)
+
+var (
+	adtyDomainCheckRateMu     sync.Mutex
+	adtyDomainCheckRateEvents = make(map[int][]time.Time)
+	adtyDomainCheckRateNow    = time.Now
+)
+
+func allowAdtyDomainCheckByOwner(ownerUserID int) (allowed bool, retryAfterSeconds int) {
+	now := adtyDomainCheckRateNow()
+	cutoff := now.Add(-adtyDomainCheckRateWindow)
+
+	adtyDomainCheckRateMu.Lock()
+	defer adtyDomainCheckRateMu.Unlock()
+
+	if len(adtyDomainCheckRateEvents) > 256 {
+		for uid, ts := range adtyDomainCheckRateEvents {
+			pruned := ts[:0]
+			for _, t := range ts {
+				if t.After(cutoff) {
+					pruned = append(pruned, t)
+				}
+			}
+			if len(pruned) == 0 {
+				delete(adtyDomainCheckRateEvents, uid)
+			} else {
+				adtyDomainCheckRateEvents[uid] = pruned
+			}
+		}
+	}
+
+	ts := adtyDomainCheckRateEvents[ownerUserID]
+	pruned := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			pruned = append(pruned, t)
+		}
+	}
+	if len(pruned) >= adtyDomainCheckRateBurst {
+		adtyDomainCheckRateEvents[ownerUserID] = pruned
+		wait := int(pruned[0].Add(adtyDomainCheckRateWindow).Sub(now).Seconds()) + 1
+		if wait < 1 {
+			wait = 1
+		}
+		return false, wait
+	}
+	adtyDomainCheckRateEvents[ownerUserID] = append(pruned, now)
+	return true, 0
+}
 
 // 站长侧的分站接口（P11）。站长中心的其余接口在 11.6。
 // 方案里写的 controller/adty_site.go 已经是主站站点配置接口，分站的站长侧接口放这个文件。
@@ -106,6 +162,14 @@ func CheckAdtySiteDomainNow(c *gin.Context) {
 	mode := strings.ToLower(strings.TrimSpace(body.Mode))
 	if mode != "" && mode != "dns" && mode != "edge_cert" {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if allowed, retryAfter := allowAdtyDomainCheckByOwner(c.GetInt("id")); !allowed {
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"success": false,
+			"message": i18n.T(c, "Too many domain check requests. Please try again later."),
+		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 75*time.Second)

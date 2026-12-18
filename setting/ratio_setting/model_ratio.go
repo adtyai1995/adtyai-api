@@ -12,11 +12,31 @@ const (
 	RMB     = USD / USD2RMB
 )
 
-func handleThinkingBudgetModel(name, prefix, wildcard string) string {
-	if strings.HasPrefix(name, prefix) && strings.Contains(name, "-thinking-") {
-		return wildcard
+func isSafeWildcardModelName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "..") {
+		return false
 	}
-	return name
+	for _, r := range name {
+		ok := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '-' || r == '_' || r == '.' || r == ':' || r == '@' || r == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func handleThinkingBudgetModel(name, prefix, wildcard string) string {
+	if !isSafeWildcardModelName(name) || !strings.HasPrefix(name, prefix) {
+		return name
+	}
+	marker := strings.Index(name, "-thinking-")
+	if marker < len(prefix) || marker+len("-thinking-") >= len(name) {
+		return name
+	}
+	return wildcard
 }
 
 // RoutingMatchModelName returns the name used for channel-ability and token-limit
@@ -28,6 +48,9 @@ func RoutingMatchModelName(name string) string {
 
 // FormatMatchingModelName normalizes thinking-budget and gizmo wildcard model names.
 func FormatMatchingModelName(name string) string {
+	if !isSafeWildcardModelName(name) {
+		return name
+	}
 	if strings.HasPrefix(name, "gemini-2.5-flash-lite") {
 		name = handleThinkingBudgetModel(name, "gemini-2.5-flash-lite", "gemini-2.5-flash-lite-thinking-*")
 	} else if strings.HasPrefix(name, "gemini-2.5-flash") {
@@ -36,10 +59,10 @@ func FormatMatchingModelName(name string) string {
 		name = handleThinkingBudgetModel(name, "gemini-2.5-pro", "gemini-2.5-pro-thinking-*")
 	}
 
-	if strings.HasPrefix(name, "gpt-4-gizmo") {
+	if name == "gpt-4-gizmo" || strings.HasPrefix(name, "gpt-4-gizmo-") {
 		name = "gpt-4-gizmo-*"
 	}
-	if strings.HasPrefix(name, "gpt-4o-gizmo") {
+	if name == "gpt-4o-gizmo" || strings.HasPrefix(name, "gpt-4o-gizmo-") {
 		name = "gpt-4o-gizmo-*"
 	}
 	return name

@@ -32,7 +32,7 @@ func ChannelFailureCooldownDuration() time.Duration {
 // trigger global cooldown so a single bad client request cannot poison healthy
 // channels for other users (upstream 400 still triggers per-request failover).
 func ShouldCooldownChannelOnError(c *gin.Context, err *types.NewAPIError) bool {
-	if err == nil || isClientCancellationError(c, err) || IsViolationFeeCode(err.GetErrorCode()) {
+	if err == nil || isClientCancellationError(c, err) || IsViolationFeeCode(err.GetErrorCode()) || err.GetErrorCode() == types.ErrorCodeChannelEndpointUnsupported {
 		return false
 	}
 	switch RelayErrorSource(err) {

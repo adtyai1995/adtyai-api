@@ -199,6 +199,11 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 	if info.ChannelOtherSettings.VertexAPIVersion != "" {
 		googleAPIVersion = info.ChannelOtherSettings.VertexAPIVersion
 	}
+	if a.RequestMode == RequestModeGemini || a.RequestMode == RequestModeClaude {
+		if err := relaycommon.ValidateURLPathModelSegment(modelName); err != nil {
+			return "", err
+		}
+	}
 	if info.ChannelOtherSettings.VertexKeyType != appdto.VertexKeyTypeAPIKey {
 		adc := &Credentials{}
 		if err := common.Unmarshal([]byte(info.ApiKey), adc); err != nil {

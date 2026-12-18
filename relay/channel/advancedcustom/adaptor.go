@@ -425,7 +425,11 @@ func (a *Adaptor) routeURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 func buildRouteURL(route appdto.AdvancedCustomRoute, converter string, info *relaycommon.RelayInfo) (string, error) {
-	parsedURL, err := resolveUpstreamTargetURL(applyUpstreamPathTemplate(strings.TrimSpace(route.UpstreamPath), info), info)
+	upstreamPath, err := applyUpstreamPathTemplate(strings.TrimSpace(route.UpstreamPath), info)
+	if err != nil {
+		return "", err
+	}
+	parsedURL, err := resolveUpstreamTargetURL(upstreamPath, info)
 	if err != nil {
 		return "", err
 	}
@@ -469,6 +473,9 @@ func resolveUpstreamTargetURL(upstreamPath string, info *relaycommon.RelayInfo) 
 	if !strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https") {
 		return nil, errors.New("advanced custom upstream path must use http or https")
 	}
+	if strings.Contains(parsedURL.Path, "\\") || hasDotDotPathSegment(parsedURL.Path) {
+		return nil, errors.New("advanced custom upstream path must not contain traversal segments")
+	}
 	return parsedURL, nil
 }
 
@@ -488,18 +495,37 @@ func joinBaseURLAndUpstreamPath(baseURL string, upstreamPath string) (*url.URL, 
 	if err != nil {
 		return nil, err
 	}
+	if strings.Contains(parsedPath.Path, "\\") || hasDotDotPathSegment(parsedPath.Path) {
+		return nil, errors.New("advanced custom upstream path must not contain traversal segments")
+	}
+	escapedBase := strings.TrimRight(parsedBaseURL.EscapedPath(), "/")
+	escapedRel := strings.TrimLeft(parsedPath.EscapedPath(), "/")
+	hasRawPath := parsedBaseURL.RawPath != "" || parsedPath.RawPath != ""
 	parsedBaseURL.Path = strings.TrimRight(parsedBaseURL.Path, "/") + "/" + strings.TrimLeft(parsedPath.Path, "/")
-	parsedBaseURL.RawPath = ""
+	if hasRawPath {
+		parsedBaseURL.RawPath = escapedBase + "/" + escapedRel
+	} else {
+		parsedBaseURL.RawPath = ""
+	}
 	parsedBaseURL.RawQuery = parsedPath.RawQuery
 	parsedBaseURL.Fragment = parsedPath.Fragment
 	return parsedBaseURL, nil
 }
 
-func applyUpstreamPathTemplate(upstreamPath string, info *relaycommon.RelayInfo) string {
-	if info == nil {
-		return upstreamPath
+func hasDotDotPathSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
 	}
-	return strings.ReplaceAll(upstreamPath, advancedCustomModelPlaceholder, url.PathEscape(info.UpstreamModelName))
+	return false
+}
+
+func applyUpstreamPathTemplate(upstreamPath string, info *relaycommon.RelayInfo) (string, error) {
+	if info == nil {
+		return upstreamPath, nil
+	}
+	return relaycommon.ApplyURLModelPlaceholder(upstreamPath, advancedCustomModelPlaceholder, info.UpstreamModelName)
 }
 
 func shouldUseGeminiStreamURL(converter string, info *relaycommon.RelayInfo) bool {

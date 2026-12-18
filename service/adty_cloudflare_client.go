@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -27,11 +28,19 @@ import (
 
 const adtyCloudflareDefaultBaseURL = "https://api.cloudflare.com/client/v4"
 
+type adtyCloudflareZoneNameCacheEntry struct {
+	name      string
+	expiresAt time.Time
+}
+
 // AdtyCloudflareClient 调 Cloudflare 的 REST API。字段都可以在测试里换掉。
 type AdtyCloudflareClient struct {
 	BaseURL string
 	HTTP    *http.Client
 	Token   func() string
+
+	zoneCacheMu sync.RWMutex
+	zoneCache   map[string]adtyCloudflareZoneNameCacheEntry
 }
 
 // AdtyCloudflare 是业务代码用的客户端，Token 读分站设置里的 cloudflare_apiToken。

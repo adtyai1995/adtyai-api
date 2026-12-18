@@ -532,11 +532,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	logModel := summary.ModelName
-	if strings.HasPrefix(logModel, "gpt-4-gizmo") {
+	if logModel == "gpt-4-gizmo" || strings.HasPrefix(logModel, "gpt-4-gizmo-") {
 		logModel = "gpt-4-gizmo-*"
 		extraContent = append(extraContent, common.NewMessage("Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}
-	if strings.HasPrefix(logModel, "gpt-4o-gizmo") {
+	if logModel == "gpt-4o-gizmo" || strings.HasPrefix(logModel, "gpt-4o-gizmo-") {
 		logModel = "gpt-4o-gizmo-*"
 		extraContent = append(extraContent, common.NewMessage("Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}

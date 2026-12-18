@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -92,11 +93,11 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		if filter.RequestPath == "" {
 			return true
 		}
-		if !constant.IsAdvancedCustomChannel(ch.Type) {
-			return true
+		if constant.IsAdvancedCustomChannel(ch.Type) {
+			config := ch.GetOtherSettings().AdvancedCustom
+			return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 		}
-		config := ch.GetOtherSettings().AdvancedCustom
-		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
+		return channelTypeSupportsRequestPath(ch.Type, filter.RequestPath)
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {
 			return ch.Type != constant.ChannelTypeTaskPlugin
@@ -134,6 +135,44 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 			return ok && route.IsNative()
 		default:
 			return false
+		}
+	default:
+		return true
+	}
+}
+
+func channelTypeSupportsRequestPath(channelType int, requestPath string) bool {
+	path, _, _ := strings.Cut(strings.TrimSpace(requestPath), "?")
+	switch path {
+	case "/v1/alpha/search":
+		switch channelType {
+		case constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI, constant.ChannelTypeCodex:
+			return true
+		default:
+			return false
+		}
+	case "/v1/tools/search", "/v1/tools/fetch":
+		switch channelType {
+		case constant.ChannelTypeDeepSeek, constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API:
+			return true
+		default:
+			return false
+		}
+	case "/v1/rerank":
+		switch channelType {
+		case constant.ChannelTypeAws,
+			constant.ChannelTypeAnthropic,
+			constant.ChannelTypeCodex,
+			constant.ChannelTypeDeepSeek,
+			constant.ChannelTypeGemini,
+			constant.ChannelTypeMiniMax,
+			constant.ChannelTypeNewAPI,
+			constant.ChannelTypeSub2API,
+			constant.ChannelTypeVertexAi,
+			constant.ChannelTypeTaskPlugin:
+			return false
+		default:
+			return true
 		}
 	default:
 		return true

@@ -182,17 +182,22 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		if info.ChannelCreateTime < constant.AzureNoRemoveDotTime {
 			model_ = strings.Replace(model_, ".", "", -1)
 		}
+		if err := relaycommon.ValidateURLPathModelSegment(model_); err != nil {
+			return "", err
+		}
 		// https://github.com/songquanpeng/one-api/issues/67
-		requestURL = fmt.Sprintf("/openai/deployments/%s/%s", model_, task)
+		requestURL = fmt.Sprintf("/openai/deployments/%s/%s", url.PathEscape(model_), task)
 		if info.RelayMode == relayconstant.RelayModeRealtime {
-			requestURL = fmt.Sprintf("/openai/realtime?deployment=%s&api-version=%s", model_, apiVersion)
+			requestURL = fmt.Sprintf("/openai/realtime?deployment=%s&api-version=%s", url.QueryEscape(model_), url.QueryEscape(apiVersion))
 		}
 		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, requestURL, info.ChannelType), nil
 	//case constant.ChannelTypeMiniMax:
 	//	return minimax.GetRequestURL(info)
 	case constant.ChannelTypeCustom:
-		rawURL := info.ChannelBaseUrl
-		rawURL = strings.ReplaceAll(rawURL, "{model}", url.PathEscape(info.UpstreamModelName))
+		rawURL, err := relaycommon.ApplyURLModelPlaceholder(info.ChannelBaseUrl, "{model}", info.UpstreamModelName)
+		if err != nil {
+			return "", err
+		}
 		return rawURL, nil
 	default:
 		if claudeBase, ok := zhipuSpecialClaudeBase(info); ok {

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -50,6 +51,12 @@ func Distribute() func(c *gin.Context) {
 			status, msg := safeBodyReadError(c, "distributor.get_model_request", err)
 			abortWithOpenAiMessage(c, status, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": msg}))
 			return
+		}
+		if modelRequest.Model != "" {
+			if err := relaycommon.ValidateClientModelName(modelRequest.Model); err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+				return
+			}
 		}
 		checkModelPolicy := shouldSelectChannel || (c.Request.Method == http.MethodPost && modelRequest.Model != "")
 		if checkModelPolicy && !model.CatalogModelCallable(modelRequest.Model) {
@@ -569,7 +576,11 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			}
 		}
 		relayMode := relayconstant.RelayModeGemini
-		modelName := extractModelNameFromGeminiPath(c.Request.URL.Path)
+		requireAction := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead
+		modelName, _, err := relaycommon.ParseGeminiModelPath(c.Request.URL.Path, c.Request.URL.RawPath, requireAction)
+		if err != nil {
+			return nil, false, err
+		}
 		if modelName != "" {
 			modelRequest.Model = modelName
 		}
@@ -727,26 +738,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 // 输入格式: /v1beta/models/gemini-2.0-flash:generateContent
 // 输出: gemini-2.0-flash
 func extractModelNameFromGeminiPath(path string) string {
-	// 查找 "/models/" 的位置
-	modelsPrefix := "/models/"
-	modelsIndex := strings.Index(path, modelsPrefix)
-	if modelsIndex == -1 {
+	modelName, _, err := relaycommon.ParseGeminiModelPath(path, "", false)
+	if err != nil {
 		return ""
 	}
-
-	// 从 "/models/" 之后开始提取
-	startIndex := modelsIndex + len(modelsPrefix)
-	if startIndex >= len(path) {
-		return ""
-	}
-
-	// 查找 ":" 的位置，模型名在 ":" 之前
-	colonIndex := strings.Index(path[startIndex:], ":")
-	if colonIndex == -1 {
-		// 如果没有找到 ":"，返回从 "/models/" 到路径结尾的部分
-		return path[startIndex:]
-	}
-
-	// 返回模型名部分
-	return path[startIndex : startIndex+colonIndex]
+	return modelName
 }

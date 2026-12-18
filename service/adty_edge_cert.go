@@ -30,6 +30,8 @@ const (
 	adtyEdgeCertBatchLimit         = 10
 	adtyEdgeCertCleanupGrace       = 7 * 24 * time.Hour
 	adtyEdgeStateKeyStaleCertSince = "stale_cert_since"
+	adtyEdgeCertCheckCooldown      = 30 * time.Second
+	adtyEdgeRateLimitErrorMarker   = "Certificate issuance is temporarily rate-limited by the CA. Please try again later."
 )
 
 var (
@@ -305,8 +307,14 @@ func adtyEdgeCertUserError(err error) string {
 	if errors.As(err, &cfErr) {
 		return adtyTruncateRunes(adtyCloudflareUserError(err).Error(), 220)
 	}
+	if d, ok := acme.RateLimit(err); ok && d > 0 {
+		return adtyEdgeRateLimitErrorMarker
+	}
 	var acmeErr *acme.Error
 	if errors.As(err, &acmeErr) {
+		if acmeErr.StatusCode == http.StatusTooManyRequests {
+			return adtyEdgeRateLimitErrorMarker
+		}
 		detail := strings.TrimSpace(acmeErr.Detail)
 		// Strip any embedded URL credentials or newlines before exposing ACME error details.
 		detail = strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " ")
@@ -1044,6 +1052,11 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	if liveRes.RowsAffected == 0 {
 		return nil
 	}
+	now := time.Now()
+	lastCheckedAt := max(domain.LastCheckedAt, liveDomain.LastCheckedAt)
+	if !onlyIfCNAMEConfigured && lastCheckedAt > 0 && now.Sub(time.Unix(lastCheckedAt, 0)) < adtyEdgeCertCheckCooldown {
+		return common.NewMessage("Please wait a moment before checking this domain's certificate again.")
+	}
 	alias := strings.TrimSpace(liveDomain.EdgeACMEAlias)
 	if alias == "" {
 		generated, genErr := adtyGenerateEdgeACMEAlias(domain.Id)
@@ -1084,7 +1097,7 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 	if err := adtyUpsertEdgeCertRow(ctx, certName, model.AdtyEdgeCertKindCustom, domain.Id, aliasFQDN, env); err != nil {
 		return err
 	}
-	now := time.Now()
+	now = time.Now()
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
@@ -1147,6 +1160,19 @@ func CheckAdtyCustomEdgeCertNow(ctx context.Context, domain *model.AdtySiteDomai
 			_ = model.DB.WithContext(saveCtx).Model(&model.AdtySiteDomain{}).Where("id = ?", domain.Id).Update("last_checked_at", now.Unix()).Error
 		}
 		return nil
+	}
+	if fresh.Status == model.AdtyEdgeCertStatusFailed && fresh.NextRunAt > now.Unix() && fresh.LastError == adtyEdgeRateLimitErrorMarker {
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer saveCancel()
+		if err := model.DB.WithContext(saveCtx).Model(&model.AdtyEdgeCert{}).
+			Where("id = ? AND lease_token = ?", fresh.Id, leaseToken).
+			Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error; err == nil {
+			leaseHeld = false
+		}
+		if onlyIfCNAMEConfigured {
+			return nil
+		}
+		return common.NewMessage(adtyEdgeRateLimitErrorMarker)
 	}
 	issued, issueErr := adtyIssueEdgeCert(ctx, cfg, &fresh, env)
 	finished := time.Now()

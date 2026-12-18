@@ -221,10 +221,6 @@ func adtyIssueEdgeCert(ctx context.Context, cfg *adty_setting.ResellerSetting, c
 	if cert == nil || strings.TrimSpace(cert.CertName) == "" || strings.TrimSpace(cert.AliasFQDN) == "" {
 		return nil, common.NewMessage("Edge certificate configuration is incomplete")
 	}
-	zoneID := strings.TrimSpace(cfg.CloudflareZoneId)
-	if _, err := AdtyCloudflare.verifyHostInZone(ctx, zoneID, cert.AliasFQDN, false); err != nil {
-		return nil, err
-	}
 	challengeHost := adtyEdgeChallengeHost(cert.CertName)
 	matched, actual, err := adtyEdgeCheckCNAME(ctx, challengeHost, cert.AliasFQDN)
 	if err != nil {
@@ -236,6 +232,10 @@ func adtyIssueEdgeCert(ctx context.Context, cfg *adty_setting.ResellerSetting, c
 			return nil, fmt.Errorf("%w: %s currently points to %s instead of %s", errAdtyEdgeWaitingDNS, challengeHost, actual, cert.AliasFQDN)
 		}
 		return nil, fmt.Errorf("%w: add CNAME %s -> %s", errAdtyEdgeWaitingDNS, challengeHost, cert.AliasFQDN)
+	}
+	zoneID := strings.TrimSpace(cfg.CloudflareZoneId)
+	if _, err := AdtyCloudflare.verifyHostInZone(ctx, zoneID, cert.AliasFQDN, false); err != nil {
+		return nil, err
 	}
 
 	client, err := adtyLoadOrRegisterACMEAccount(ctx, env)

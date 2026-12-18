@@ -78,7 +78,27 @@ func parseModelModifierSegment(segment string) (string, string, bool) {
 			return "", "", false
 		}
 	}
-	return strings.ToLower(key), segment[colon+1:], true
+	value := segment[colon+1:]
+	if !isSafeModifierValue(value) {
+		return "", "", false
+	}
+	return strings.ToLower(key), value, true
+}
+
+func isSafeModifierValue(value string) bool {
+	if value == "" || value == "." || value == ".." || strings.Contains(value, "..") {
+		return false
+	}
+	for _, r := range value {
+		ok := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '_' || r == '-' || r == '.' || r == '+'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseThinkingModifier maps an explicit @thinking value onto a portable

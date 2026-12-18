@@ -2,6 +2,7 @@ package newapi
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -44,27 +45,48 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			requestPath = parsed.String()
 		}
 	} else if info.RelayFormat == types.RelayFormatGemini && info.UpstreamModelName != "" {
-		requestPath = rewriteGeminiModelInPath(requestPath, info.UpstreamModelName)
+		rewritten, err := rewriteGeminiModelInPath(requestPath, info.UpstreamModelName)
+		if err != nil {
+			return "", err
+		}
+		requestPath = rewritten
 	}
 	return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, requestPath, info.ChannelType), nil
 }
 
-func rewriteGeminiModelInPath(rawPath, upstreamModel string) string {
+func rewriteGeminiModelInPath(rawPath, upstreamModel string) (string, error) {
+	if err := relaycommon.ValidateURLPathModelSegment(upstreamModel); err != nil {
+		return "", err
+	}
 	pathPart, queryPart, hasQuery := strings.Cut(rawPath, "?")
 	idx := strings.Index(pathPart, "/models/")
 	if idx < 0 {
-		return rawPath
+		if strings.HasPrefix(pathPart, "/v1/engines/") && strings.HasSuffix(pathPart, "/embeddings") {
+			rewritten := "/v1/engines/" + url.PathEscape(upstreamModel) + "/embeddings"
+			if hasQuery {
+				return rewritten + "?" + queryPart, nil
+			}
+			return rewritten, nil
+		}
+		return "", errors.New("invalid gemini request path")
 	}
 	rest := pathPart[idx+len("/models/"):]
-	colon := strings.IndexByte(rest, ':')
-	if colon <= 0 {
-		return rawPath
+	if rest == "" || strings.Contains(rest, "..") || strings.ContainsAny(rest, "/\\?#&%") {
+		return "", errors.New("invalid gemini request path")
 	}
-	rewritten := pathPart[:idx+len("/models/")] + url.PathEscape(upstreamModel) + rest[colon:]
+	colon := strings.LastIndexByte(rest, ':')
+	if colon <= 0 || colon+1 >= len(rest) {
+		return "", errors.New("invalid gemini request path")
+	}
+	action := rest[colon+1:]
+	if !relaycommon.IsAllowedGeminiRelayAction(action) {
+		return "", fmt.Errorf("unsupported gemini action: %s", action)
+	}
+	rewritten := pathPart[:idx+len("/models/")] + url.PathEscape(upstreamModel) + ":" + action
 	if hasQuery {
-		return rewritten + "?" + queryPart
+		return rewritten + "?" + queryPart, nil
 	}
-	return rewritten
+	return rewritten, nil
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
@@ -122,7 +144,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dto.RerankRequest) (any, error) {
-	return nil, errors.New("endpoint not supported")
+	return nil, types.NewErrorWithStatusCode(errors.New("endpoint not supported"), types.ErrorCodeChannelEndpointUnsupported, http.StatusNotImplemented)
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {

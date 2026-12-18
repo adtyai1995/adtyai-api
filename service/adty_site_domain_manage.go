@@ -305,6 +305,11 @@ func CheckAdtySiteDomainNowWithMode(ctx context.Context, ownerUserID int, domain
 	if row.LeaseUntil > now.Unix() {
 		return nil, common.NewMessage("A DNS check is already in progress for this domain. Please try again in a few seconds.")
 	}
+	const adtyDomainRemoteCheckCooldown = 15 * time.Second
+	if (strings.TrimSpace(row.AutomationState) == "" || strings.TrimSpace(row.CFHostnameId) != "") &&
+		row.LastCheckedAt > 0 && now.Sub(time.Unix(row.LastCheckedAt, 0)) < adtyDomainRemoteCheckCooldown {
+		return nil, common.NewMessage("Please wait a moment before checking this domain again.")
+	}
 
 	if strings.TrimSpace(row.AutomationState) == "" {
 		if !resellerSetting().CloudflareConfigured() {

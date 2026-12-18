@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 )
+
+const adtyCloudflareZoneNameCacheTTL = 10 * time.Minute
 
 // AdtyCloudflareDNSRecord represents one DNS record managed in Cloudflare DNS.
 type AdtyCloudflareDNSRecord struct {
@@ -21,11 +25,29 @@ type AdtyCloudflareDNSRecord struct {
 	Proxied bool   `json:"proxied"`
 }
 
+func (c *AdtyCloudflareClient) zoneNameCacheKey(zoneID string) string {
+	token := ""
+	if c.Token != nil {
+		token = strings.TrimSpace(c.Token())
+	}
+	tokenHash := sha256.Sum256([]byte(token))
+	return strings.TrimRight(strings.TrimSpace(c.BaseURL), "/") + "|" + zoneID + "|" + hex.EncodeToString(tokenHash[:8])
+}
+
 func (c *AdtyCloudflareClient) getZoneName(ctx context.Context, zoneID string) (string, error) {
 	zoneID = strings.TrimSpace(zoneID)
 	if !adtyCloudflareZoneIDPattern.MatchString(zoneID) {
 		return "", common.NewMessage("Invalid Cloudflare zone ID")
 	}
+	cacheKey := c.zoneNameCacheKey(zoneID)
+	now := time.Now()
+	c.zoneCacheMu.RLock()
+	if entry, ok := c.zoneCache[cacheKey]; ok && now.Before(entry.expiresAt) && entry.name != "" {
+		c.zoneCacheMu.RUnlock()
+		return entry.name, nil
+	}
+	c.zoneCacheMu.RUnlock()
+
 	var out struct {
 		Id   string `json:"id"`
 		Name string `json:"name"`
@@ -37,6 +59,22 @@ func (c *AdtyCloudflareClient) getZoneName(ctx context.Context, zoneID string) (
 	if zoneName == "" {
 		return "", common.NewMessage("Cloudflare zone name could not be determined")
 	}
+	c.zoneCacheMu.Lock()
+	if c.zoneCache == nil {
+		c.zoneCache = make(map[string]adtyCloudflareZoneNameCacheEntry)
+	}
+	if len(c.zoneCache) > 64 {
+		for k, entry := range c.zoneCache {
+			if !now.Before(entry.expiresAt) {
+				delete(c.zoneCache, k)
+			}
+		}
+	}
+	c.zoneCache[cacheKey] = adtyCloudflareZoneNameCacheEntry{
+		name:      zoneName,
+		expiresAt: now.Add(adtyCloudflareZoneNameCacheTTL),
+	}
+	c.zoneCacheMu.Unlock()
 	return zoneName, nil
 }
 
