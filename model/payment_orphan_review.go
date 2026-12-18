@@ -304,17 +304,20 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 					}
 				}
 				var target User
-				if err := lockForUpdate(tx).Select("id", "role").First(&target, order.UserId).Error; err != nil {
-					return err
+				targetRes := lockForUpdate(tx).Unscoped().Select("id", "role").Where("id = ?", order.UserId).Limit(1).Find(&target)
+				if targetRes.Error != nil {
+					return targetRes.Error
 				}
-				if actorRole != common.RoleRootUser && operatorID == target.Id {
-					return ErrUserQuotaPermission
-				}
-				if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= target.Role {
-					return ErrUserQuotaPermission
-				}
-				if denyAdminTarget && target.Role >= common.RoleAdminUser {
-					return ErrAdminTargetSessionRequired
+				if targetRes.RowsAffected > 0 {
+					if actorRole != common.RoleRootUser && operatorID == target.Id {
+						return ErrUserQuotaPermission
+					}
+					if actorRole > 0 && actorRole != common.RoleRootUser && actorRole <= target.Role {
+						return ErrUserQuotaPermission
+					}
+					if denyAdminTarget && target.Role >= common.RoleAdminUser {
+						return ErrAdminTargetSessionRequired
+					}
 				}
 			}
 		}

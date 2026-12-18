@@ -24,9 +24,13 @@ type ClaudeResponseInfo struct {
 	Usage        *dto.Usage
 	Done         bool
 
-	// Only snapshots synthesized from partial display usage may be refreshed by
-	// later display deltas. Serialized BillingUsage always remains authoritative.
-	billingUsageSynthesized bool
+	// billingUsageFromWire tracks whether a wire BillingUsage snapshot was
+	// received (possibly in a foreign upstream dialect that must not be
+	// overwritten with a synthesized Anthropic snapshot).
+	// billingUsageTerminal tracks whether a terminal message_delta wire
+	// BillingUsage was received and is therefore authoritative.
+	billingUsageFromWire bool
+	billingUsageTerminal bool
 }
 
 func StopReasonClaudeToOpenAI(reason string) string {
@@ -425,28 +429,43 @@ func updateClaudeStreamBillingUsage(claudeUsage *dto.ClaudeUsage, claudeInfo *Cl
 	}
 	if billingUsage := dto.CloneBillingUsage(claudeUsage.BillingUsage); billingUsage != nil {
 		claudeInfo.Usage.BillingUsage = dto.MergeBillingUsageNonZero(claudeInfo.Usage.BillingUsage, billingUsage)
-		if terminal || claudeUsage.OutputTokens > 0 {
-			claudeInfo.billingUsageSynthesized = false
-			return
+		claudeInfo.billingUsageFromWire = true
+		if terminal {
+			claudeInfo.billingUsageTerminal = true
 		}
-		claudeInfo.billingUsageSynthesized = true
 		return
 	}
-	if claudeInfo.Usage.BillingUsage != nil && !claudeInfo.billingUsageSynthesized {
+	if claudeInfo.billingUsageTerminal && claudeInfo.Usage.BillingUsage != nil {
+		return
+	}
+	if claudeInfo.billingUsageFromWire && claudeInfo.Usage.BillingUsage != nil {
+		if claudeInfo.Usage.CompletionTokens > 0 {
+			claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithMinCompletion(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.CompletionTokens, false)
+		}
 		return
 	}
 	claudeInfo.Usage.BillingUsage = claudeBillingUsageFromSemanticUsage(claudeInfo.Usage)
-	claudeInfo.billingUsageSynthesized = claudeInfo.Usage.BillingUsage != nil
 }
 
-// FinalizeClaudeStreamBillingUsage refreshes only a locally synthesized
-// snapshot after the host has applied its missing-usage fallback. A snapshot
-// received on the wire remains authoritative and is never rewritten.
+// FinalizeClaudeStreamBillingUsage refreshes locally synthesized snapshots and
+// non-terminal wire snapshots after the host has applied its missing-usage or
+// abort fallback, while keeping terminal wire snapshots authoritative and
+// preserving any foreign upstream billing dialect.
 func FinalizeClaudeStreamBillingUsage(claudeInfo *ClaudeResponseInfo) {
 	if claudeInfo == nil || claudeInfo.Usage == nil {
 		return
 	}
-	if claudeInfo.Usage.BillingUsage != nil && !claudeInfo.billingUsageSynthesized {
+	if claudeInfo.billingUsageTerminal && claudeInfo.Usage.BillingUsage != nil {
+		return
+	}
+	if claudeInfo.billingUsageFromWire && claudeInfo.Usage.BillingUsage != nil {
+		estimated := !claudeInfo.Done
+		if claudeInfo.Usage.PromptTokens > 0 {
+			claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.PromptTokens)
+		}
+		if claudeInfo.Usage.CompletionTokens > 0 {
+			claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithMinCompletion(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.CompletionTokens, estimated)
+		}
 		return
 	}
 
@@ -455,7 +474,6 @@ func FinalizeClaudeStreamBillingUsage(claudeInfo *ClaudeResponseInfo) {
 		billingUsage.Estimated = true
 	}
 	claudeInfo.Usage.BillingUsage = billingUsage
-	claudeInfo.billingUsageSynthesized = billingUsage != nil
 }
 
 func PatchClaudeMessageDeltaUsageData(data string, usage *dto.ClaudeUsage) string {

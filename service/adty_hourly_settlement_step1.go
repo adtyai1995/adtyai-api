@@ -468,7 +468,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 					}
 				}
 				if site.Status == model.AdtySiteStatusClosed && (offsetApplied.IsPositive() || walletDelta.IsPositive()) {
-					if err := reconcileClosedSiteNegativeAnomalyTx(tx, site, fmt.Sprintf("hourly-positive-%d-%s", site.Id, hourSlot)); err != nil {
+					if err := reconcileClosedSiteNegativeAnomalyTx(tx, site, fmt.Sprintf("hourly-positive-%d-%s-%s", site.Id, hourSlot, earnBatchHash)); err != nil {
 						return err
 					}
 				}

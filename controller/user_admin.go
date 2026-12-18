@@ -736,6 +736,8 @@ func writeUserDeleteBlockError(c *gin.Context, err error) bool {
 		common.ApiErrorT(c, model.ErrUserDeleteAssetsRequireWaiver.Error())
 	case errors.Is(err, model.ErrUserDeleteAssetsRequireRoot):
 		common.ApiErrorT(c, model.ErrUserDeleteAssetsRequireRoot.Error())
+	case errors.Is(err, model.ErrAdtyFundWriteRestricted):
+		common.ApiErrorT(c, model.ErrAdtyFundWriteRestricted.Error())
 	default:
 		return false
 	}

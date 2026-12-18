@@ -183,13 +183,16 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 		users := make(map[int]model.User, len(orderedUsers))
 		for _, userID := range orderedUsers {
 			var user model.User
-			if err := model.AdtyLockForUpdate(tx).First(&user, userID).Error; err != nil {
-				return err
+			res := model.AdtyLockForUpdate(tx).Unscoped().Where("id = ?", userID).Limit(1).Find(&user)
+			if res.Error != nil {
+				return res.Error
 			}
-			users[userID] = user
+			if res.RowsAffected > 0 {
+				users[userID] = user
+			}
 		}
-		root := users[normalized.Actor.OperatorID]
-		if root.Id != normalized.Actor.OperatorID || root.Role != common.RoleRootUser ||
+		root, hasRoot := users[normalized.Actor.OperatorID]
+		if !hasRoot || root.DeletedAt.Valid || root.Id != normalized.Actor.OperatorID || root.Role != common.RoleRootUser ||
 			root.Status != common.UserStatusEnabled || root.SiteId != 0 || root.StaffSiteId != 0 {
 			return model.ErrUserQuotaPermission
 		}
@@ -363,20 +366,23 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 				return model.ErrAdtyExternalReversalInvalid
 			}
 		} else {
-			customer := users[order.UserId]
-			expired, err := model.ExpireOverdueAdtyGiftBatchesForUserTx(tx, customer.Id, time.Now())
-			if err != nil {
-				return err
-			}
-			if expired > 0 {
-				changedUserID = customer.Id
-				if err := tx.First(&customer, customer.Id).Error; err != nil {
+			customer, hasCustomer := users[order.UserId]
+			var available int
+			if hasCustomer {
+				expired, err := model.ExpireOverdueAdtyGiftBatchesForUserTx(tx, customer.Id, time.Now())
+				if err != nil {
 					return err
 				}
-			}
-			available, err := externalReversalAvailableQuota(customer)
-			if err != nil {
-				return err
+				if expired > 0 {
+					changedUserID = customer.Id
+					if err := tx.Unscoped().First(&customer, customer.Id).Error; err != nil {
+						return err
+					}
+				}
+				available, err = externalReversalAvailableQuota(customer)
+				if err != nil {
+					return err
+				}
 			}
 			principalCap := min(principalToReclaim, int64(available))
 			shares, err = model.ReclaimAdtyExternalReversalLotsTx(tx, order.UserId, order.TradeNo, principalCap, 0)

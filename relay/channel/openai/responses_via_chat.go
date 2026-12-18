@@ -72,10 +72,13 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCounter.Commit(info)
 
 	usage := convertResult.Usage
-	if usage == nil || usage.TotalTokens == 0 {
+	if usage == nil || usage.TotalTokens == 0 || usage.PromptTokens <= 0 || usage.CompletionTokens <= 0 {
 		text := relayconvert.ExtractOutputTextFromResponses(responsesResp)
-		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
-		responsesResp.Usage = relayconvert.UsageFromChatUsage(usage)
+		var modified bool
+		usage, modified = completeConvertedUsage(c, info, usage, text)
+		if modified {
+			responsesResp.Usage = relayconvert.UsageFromChatUsage(usage)
+		}
 	}
 
 	responseBody, err := common.Marshal(responsesResp)
@@ -297,11 +300,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	isClientGone := clientGone || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)
 
 	resolveDeliveredUsage := func() *dto.Usage {
-		usage := state.Usage()
-		if usage == nil || usage.TotalTokens == 0 {
-			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-			state.SetUsage(usage)
-		}
+		usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+		state.SetUsage(usage)
 		return usage
 	}
 
@@ -342,24 +342,20 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	usage := state.Usage()
-	noUpstreamUsage := usage == nil || usage.TotalTokens == 0
+	noUpstreamUsage := usage == nil || (usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0)
 	if upstreamFailure != nil {
 		if noUpstreamUsage && state.UsageText() == "" {
 			// The stream failed before any output reached the client, which
 			// already received response.failed: the request is not charged.
 			return nil, upstreamFailure
 		}
-		if noUpstreamUsage {
-			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-			state.SetUsage(usage)
-		}
+		usage, _ = completeConvertedUsage(c, info, usage, state.UsageText())
+		state.SetUsage(usage)
 		commitStreamTools()
 		return usage, nil
 	}
-	if noUpstreamUsage {
-		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		state.SetUsage(usage)
-	}
+	usage, _ = completeConvertedUsage(c, info, usage, state.UsageText())
+	state.SetUsage(usage)
 	if isClientGone {
 		commitStreamTools()
 		return usage, nil

@@ -34,6 +34,14 @@ func userWalletBalance(raw, pending int) (int, error) {
 // credits may leave the raw row negative; only the logical balance is used for
 // admission. Check-in gifts follow actual consumption before any later credit.
 func applyUserQuotaDeltaTx(tx *gorm.DB, user *User, delta int, pending bool) error {
+	return applyUserQuotaDeltaWithScopeTx(tx, user, delta, pending, false)
+}
+
+func applyUserQuotaDeltaUnscopedTx(tx *gorm.DB, user *User, delta int, pending bool) error {
+	return applyUserQuotaDeltaWithScopeTx(tx, user, delta, pending, true)
+}
+
+func applyUserQuotaDeltaWithScopeTx(tx *gorm.DB, user *User, delta int, pending bool, unscoped bool) error {
 	balance, err := userWalletBalance(user.Quota, user.QuotaPending)
 	if err != nil {
 		return err
@@ -52,7 +60,11 @@ func applyUserQuotaDeltaTx(tx *gorm.DB, user *User, delta int, pending bool) err
 	if delta == 0 {
 		return nil
 	}
-	result := tx.Model(&User{}).Where("id = ?", user.Id).Update(field, updated)
+	q := tx
+	if unscoped {
+		q = tx.Unscoped()
+	}
+	result := q.Model(&User{}).Where("id = ?", user.Id).Update(field, updated)
 	if result.Error != nil {
 		return result.Error
 	}

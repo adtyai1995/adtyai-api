@@ -150,3 +150,52 @@ it.each([
     )
   })
 })
+
+it('allows saving disabled USDT settings with zero chains selected', async () => {
+  const requestVerification = vi.fn(async () => ({
+    proof_token: 'bepusdt-settings-proof',
+    expires_at: 9_999_999_999,
+    method: '2fa' as const,
+    scope: 'option.security.update' as const,
+  }))
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } } as never)
+
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <OptionVerificationContext.Provider
+          value={{ requestOptionVerification: requestVerification }}
+        >
+          <BEpusdtSettingsSection
+            defaultValues={{
+              enabled: false,
+              baseUrl: 'https://gateway.example.com',
+              tradeTypes: '[]',
+              orderMinutes: 10,
+              secretConfigured: true,
+            }}
+            inlineActions
+          />
+        </OptionVerificationContext.Provider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+
+  expect(screen.queryByText('Choose at least one chain')).toBeNull()
+  const gateway = screen.getByLabelText('Gateway address')
+  fireEvent.change(gateway, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+  await waitFor(() => {
+    expect(put).toHaveBeenCalledWith(
+      '/api/option/',
+      { key: 'adty_bepusdt.base_url', value: '' },
+      {
+        headers: { 'X-Security-Proof': 'bepusdt-settings-proof' },
+        singleUseAuthorization: true,
+      }
+    )
+  })
+})

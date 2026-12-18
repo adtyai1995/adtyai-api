@@ -72,12 +72,23 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	if streamResponse.Usage != nil {
 		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
 	}
+	prevCount := 0
+	if info != nil {
+		prevCount = info.SendResponseCount
+		info.SendResponseCount++
+	}
 	result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, &streamResponse)
 	if err != nil {
+		if info != nil {
+			info.SendResponseCount = prevCount
+		}
 		return err
 	}
 	claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
 	if !ok {
+		if info != nil {
+			info.SendResponseCount = prevCount
+		}
 		return fmt.Errorf("expected Claude stream responses, got %T", result.Value)
 	}
 	wrote := false
@@ -86,14 +97,17 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 			continue
 		}
 		if err := helper.ClaudeData(c, *resp); err != nil {
+			if info != nil && (!wrote || !helper.HasWrittenStreamPayload(c)) {
+				info.SendResponseCount = prevCount
+			}
 			return wrapStreamWriteError(err)
 		}
 		if resp.Type != "ping" {
 			wrote = true
 		}
 	}
-	if wrote && info != nil && helper.HasWrittenStreamPayload(c) {
-		info.SendResponseCount++
+	if info != nil && (!wrote || !helper.HasWrittenStreamPayload(c)) {
+		info.SendResponseCount = prevCount
 	}
 	return nil
 }

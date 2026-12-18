@@ -236,6 +236,60 @@ func CloneBillingUsageWithEstimatedCompletion(usage *BillingUsage, completionTok
 	return clone
 }
 
+// CloneBillingUsageWithMinCompletion preserves the original upstream billing
+// dialect and raises completion/output counters when a later delta or abort
+// fallback reports a larger output count than an earlier partial snapshot
+// (for example, Anthropic message_start reporting output_tokens=1).
+func CloneBillingUsageWithMinCompletion(usage *BillingUsage, completionTokens int, estimated bool) *BillingUsage {
+	clone := CloneBillingUsage(usage)
+	if clone == nil || completionTokens <= 0 {
+		return clone
+	}
+
+	updated := false
+	switch {
+	case clone.OpenAIUsage != nil:
+		openAIUsage := clone.OpenAIUsage
+		clampOpenAIUsageCounters(openAIUsage)
+		currentOutput := max(openAIUsage.CompletionTokens, openAIUsage.OutputTokens)
+		if completionTokens > currentOutput {
+			openAIUsage.CompletionTokens = completionTokens
+			openAIUsage.OutputTokens = completionTokens
+			inputTokens := openAIUsage.PromptTokens
+			if inputTokens <= 0 {
+				inputTokens = openAIUsage.InputTokens
+			}
+			if totalTokens := inputTokens + completionTokens; openAIUsage.TotalTokens < totalTokens {
+				openAIUsage.TotalTokens = totalTokens
+			}
+			updated = true
+		}
+	case clone.ClaudeUsage != nil:
+		clampClaudeUsageCounters(clone.ClaudeUsage)
+		if completionTokens > clone.ClaudeUsage.OutputTokens {
+			clone.ClaudeUsage.OutputTokens = completionTokens
+			updated = true
+		}
+	case clone.GeminiUsageMetadata != nil:
+		metadata := clone.GeminiUsageMetadata
+		clampGeminiUsageMetadataCounters(metadata)
+		currentOutput := metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
+		if completionTokens > currentOutput {
+			candidateTokens := max(completionTokens-metadata.ThoughtsTokenCount, 0)
+			metadata.CandidatesTokenCount = candidateTokens
+			totalTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount + metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
+			if metadata.TotalTokenCount < totalTokens {
+				metadata.TotalTokenCount = totalTokens
+			}
+			updated = true
+		}
+	}
+	if updated && estimated {
+		clone.Estimated = true
+	}
+	return clone
+}
+
 func newGeminiChatBillingUsage(metadata *GeminiUsageMetadata, estimated bool) *BillingUsage {
 	if !HasGeminiUsageMetadataTokens(metadata) {
 		return nil

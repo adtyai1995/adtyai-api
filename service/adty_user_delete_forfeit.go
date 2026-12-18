@@ -191,10 +191,20 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			return err
 		}
 		for i := range comms {
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    comms[i].SiteId,
+				AccountID: userId,
+				OrderRef:  comms[i].SourceTradeNo,
+			}); err != nil {
+				return err
+			}
 			if comms[i].ProgramKind == model.ReferralProgramSiteInvite && comms[i].SiteId > 0 {
 				siteSet[comms[i].SiteId] = struct{}{}
 			}
 		}
+	}
+	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{AccountID: userId}); err != nil {
+		return err
 	}
 
 	var batches []model.AdtyFundBatch

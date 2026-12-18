@@ -132,7 +132,44 @@ func rejectUserDeletePreconditions(tx *gorm.DB, userId int) error {
 	if err := rejectArchivedSiteNotClearedForDelete(tx, userId); err != nil {
 		return err
 	}
+	if err := rejectRestrictedFundWritesForDelete(tx, userId); err != nil {
+		return err
+	}
 	return rejectAttributablePaymentOrphansForDelete(tx, userId)
+}
+
+func rejectRestrictedFundWritesForDelete(tx *gorm.DB, userId int) error {
+	if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{AccountID: userId}); err != nil {
+		return err
+	}
+	hasComm, err := AdtyTableExists(tx, &ReferralCommission{})
+	if err != nil || !hasComm {
+		return err
+	}
+	var comms []ReferralCommission
+	if err := tx.Select("site_id", "source_trade_no").
+		Where("affiliate_user_id = ? AND ((program_kind = ? AND (status IN ? OR (status IN ? AND (earnings_hold_usd > 0 OR margin_hold_usd > 0)))) OR ((program_kind = '' OR program_kind = ?) AND status IN ?))",
+			userId,
+			ReferralProgramSiteInvite,
+			[]string{AdtySiteCommissionPendingCoverage, AdtySiteCommissionRiskHeld},
+			[]string{AdtySiteCommissionCovered, AdtySiteCommissionAvailable},
+			ReferralProgramMain,
+			[]string{ReferralCommissionStatusPending, ReferralCommissionStatusRiskHeld, ReferralCommissionStatusAvailable},
+		).
+		Order("id ASC").
+		Find(&comms).Error; err != nil {
+		return err
+	}
+	for _, c := range comms {
+		if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{
+			SiteID:    c.SiteId,
+			AccountID: userId,
+			OrderRef:  c.SourceTradeNo,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rejectActiveStaffIdentityForDelete(tx *gorm.DB, userId int) error {

@@ -75,7 +75,7 @@ func saveAdtyBonusMethodOption(c *gin.Context, siteID int, key, action string, p
 			return err
 		}
 		value = merged
-		event = prepareManageAuditChange(c, siteID, action, params, before, after, "", "")
+		event = prepareManageAuditChange(c, 0, action, params, before, after, "", "")
 		return model.AppendAuditIntentTx(tx, event)
 	})
 	if err != nil {

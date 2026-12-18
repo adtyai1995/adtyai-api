@@ -243,6 +243,14 @@ func adtyUnifiedOrderTraceQuery(section string, order rechargeAuditOrder) (*gorm
 	switch order.SourceType {
 	case "billing":
 		if section == "funds" {
+			if order.TeamId > 0 {
+				return model.DB.Model(&model.AdtyFundAllocation{}).
+						Where("operation_id = ? AND owner_type = ? AND owner_id = ?", order.Reference, model.AdtyBalanceOwnerTeam, order.TeamId),
+					"id, COALESCE(NULLIF(kind, ''), (SELECT b.kind FROM adty_fund_batches b WHERE b.id = adty_fund_allocations.batch_id), 'principal') AS kind, " +
+						"COALESCE(NULLIF(source, ''), (SELECT b.source FROM adty_fund_batches b WHERE b.id = adty_fund_allocations.batch_id), 'legacy') AS source, " +
+						"COALESCE(NULLIF(source, ''), (SELECT b.source FROM adty_fund_batches b WHERE b.id = adty_fund_allocations.batch_id), 'legacy') AS reference, " +
+						"(held - settled) AS delta_quota, created_at", true
+			}
 			return model.DB.Model(&model.AdtyFundAllocation{}).Where("operation_id = ? AND user_id = ?", order.Reference, order.UserId),
 				"id, kind, source, source AS reference, settled AS delta_quota, created_at", true
 		}
@@ -509,11 +517,14 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 	isTeamTopup := order.TeamId > 0 || order.Business == model.AdtyBusinessTeamTopup
 	switch section {
 	case "wallet":
-		q := model.DB.Model(&model.AdtyBalanceLedger{}).Where("ref_type IN ? AND ref_id = ?", []string{"topup", "voucher"}, order.TradeNo)
+		var q *gorm.DB
 		if isTeamTopup && order.TeamId > 0 {
-			q = q.Where("owner_type = ? AND owner_id = ?", "team", order.TeamId)
+			q = model.DB.Model(&model.AdtyBalanceLedger{}).
+				Where("owner_type = ? AND owner_id = ? AND ref_type IN ? AND ref_id = ?",
+					model.AdtyBalanceOwnerTeam, order.TeamId, []string{"team", "topup", "voucher"}, order.TradeNo)
 		} else {
-			q = q.Where("user_id = ?", order.UserId)
+			q = model.DB.Model(&model.AdtyBalanceLedger{}).
+				Where("ref_type IN ? AND ref_id = ? AND user_id = ?", []string{"topup", "voucher"}, order.TradeNo, order.UserId)
 		}
 		return q,
 			"id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at", true

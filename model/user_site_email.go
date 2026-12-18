@@ -372,14 +372,40 @@ func ListPasswordResetUsernames(email string, siteID int) ([]string, error) {
 		query = query.Where("NOT EXISTS (?)", activeOwners)
 	}
 	var names []string
+	seen := make(map[string]struct{})
 	var page []User
 	err = query.FindInBatches(&page, 200, func(_ *gorm.DB, _ int) error {
 		for _, u := range page {
 			if name := strings.TrimSpace(u.Username); name != "" {
-				names = append(names, name)
+				if _, ok := seen[name]; !ok {
+					seen[name] = struct{}{}
+					names = append(names, name)
+				}
 			}
 		}
 		return nil
 	}).Error
-	return names, err
+	if err != nil {
+		return nil, err
+	}
+	if siteID > 0 && hasSites {
+		owner, ownerErr := findSiteOwnerForEmailChallenge(email, siteID)
+		if ownerErr != nil && !errors.Is(ownerErr, ErrEmailNotFound) {
+			return nil, ownerErr
+		}
+		if owner != nil {
+			eligible, eligErr := IsEligibleForSelfServicePasswordResetTx(tx, owner, siteID)
+			if eligErr != nil {
+				return nil, eligErr
+			}
+			if eligible {
+				if name := strings.TrimSpace(owner.Username); name != "" {
+					if _, ok := seen[name]; !ok {
+						names = append(names, name)
+					}
+				}
+			}
+		}
+	}
+	return names, nil
 }

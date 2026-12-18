@@ -160,15 +160,22 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		text := relayconvert.ExtractOutputTextFromResponses(&responsesResponse)
 		if text != "" || usage.PromptTokens == 0 {
 			fallback := service.ResponseText2Usage(c, text, info.GetUpstreamModelName(), info.GetEstimatePromptTokens())
-			if usage.PromptTokens == 0 {
+			patchedPrompt := usage.PromptTokens == 0
+			patchedCompletion := usage.CompletionTokens == 0
+			if patchedPrompt {
 				usage.PromptTokens = fallback.PromptTokens
 			}
-			if usage.CompletionTokens == 0 {
+			if patchedCompletion {
 				usage.CompletionTokens = fallback.CompletionTokens
 			}
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 			if usage.BillingUsage != nil {
-				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				if patchedPrompt {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+				}
+				if patchedCompletion {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				}
 			}
 		}
 	}
@@ -437,15 +444,22 @@ func OaiResponsesBufferedStreamHandler(c *gin.Context, info *relaycommon.RelayIn
 		text := relayconvert.ExtractOutputTextFromResponses(finalResponse)
 		if text != "" || usage.PromptTokens == 0 {
 			fallback := service.ResponseText2Usage(c, text, info.GetUpstreamModelName(), info.GetEstimatePromptTokens())
-			if usage.PromptTokens == 0 {
+			patchedPrompt := usage.PromptTokens == 0
+			patchedCompletion := usage.CompletionTokens == 0
+			if patchedPrompt {
 				usage.PromptTokens = fallback.PromptTokens
 			}
-			if usage.CompletionTokens == 0 {
+			if patchedCompletion {
 				usage.CompletionTokens = fallback.CompletionTokens
 			}
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 			if usage.BillingUsage != nil {
-				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				if patchedPrompt {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+				}
+				if patchedCompletion {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				}
 			}
 		}
 	}

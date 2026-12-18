@@ -259,7 +259,8 @@ export function BEpusdtSettingsSection(props: BEpusdtSettingsSectionProps) {
     enabled && secret.trim() === '' && !secretConfigured
       ? t('Enter an API token before enabling USDT payments')
       : ''
-  const chainError = chains.length === 0 ? t('Choose at least one chain') : ''
+  const chainError =
+    enabled && chains.length === 0 ? t('Choose at least one chain') : ''
   const minutesError =
     !Number.isSafeInteger(minutesValue) ||
     minutesValue < MIN_USDT_ORDER_MINUTES ||

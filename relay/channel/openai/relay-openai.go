@@ -139,18 +139,38 @@ func HandleFinalStreamResponse(c *gin.Context, info *relaycommon.RelayInfo, rawD
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
 		info.EnsureClaudeConvertInfo().Usage = usage
+		prevCount := 0
+		if info != nil {
+			prevCount = info.SendResponseCount
+			info.SendResponseCount++
+		}
 		result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, streamResponse)
 		if err != nil {
+			if info != nil {
+				info.SendResponseCount = prevCount
+			}
 			common.SysLog(common.LogText("error converting Claude stream response: %s", err.Error()))
 			return
 		}
 		claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
 		if !ok {
+			if info != nil {
+				info.SendResponseCount = prevCount
+			}
 			common.SysLog(common.LogText("expected Claude stream responses, got %T", result.Value))
 			return
 		}
+		wrote := false
 		for _, resp := range claudeResponses {
-			_ = helper.ClaudeData(c, *resp)
+			if resp == nil {
+				continue
+			}
+			if err := helper.ClaudeData(c, *resp); err == nil && resp.Type != "ping" {
+				wrote = true
+			}
+		}
+		if info != nil && (!wrote || !helper.HasWrittenStreamPayload(c)) {
+			info.SendResponseCount = prevCount
 		}
 		state, serr := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatClaude, relayconvert.ResponseStreamOptions{
 			ID:      streamResponse.Id,
@@ -211,12 +231,23 @@ func handleClaudeFormatParsed(c *gin.Context, rawData string, parsed *dto.ChatCo
 	if streamResponse.Usage != nil {
 		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
 	}
+	prevCount := 0
+	if info != nil {
+		prevCount = info.SendResponseCount
+		info.SendResponseCount++
+	}
 	result, err := service.ConvertStreamResponse(c, info, types.RelayFormatClaude, streamResponse)
 	if err != nil {
+		if info != nil {
+			info.SendResponseCount = prevCount
+		}
 		return err
 	}
 	claudeResponses, ok := result.Value.([]*dto.ClaudeResponse)
 	if !ok {
+		if info != nil {
+			info.SendResponseCount = prevCount
+		}
 		return fmt.Errorf("expected Claude stream responses, got %T", result.Value)
 	}
 	wrote := false
@@ -225,14 +256,17 @@ func handleClaudeFormatParsed(c *gin.Context, rawData string, parsed *dto.ChatCo
 			continue
 		}
 		if err := helper.ClaudeData(c, *resp); err != nil {
+			if info != nil && (!wrote || !helper.HasWrittenStreamPayload(c)) {
+				info.SendResponseCount = prevCount
+			}
 			return wrapStreamWriteError(err)
 		}
 		if resp.Type != "ping" {
 			wrote = true
 		}
 	}
-	if wrote && info != nil && helper.HasWrittenStreamPayload(c) {
-		info.SendResponseCount++
+	if info != nil && (!wrote || !helper.HasWrittenStreamPayload(c)) {
+		info.SendResponseCount = prevCount
 	}
 	return nil
 }
@@ -625,8 +659,30 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			usage.CompletionTokens += toolCount * 7
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		}
-	} else if usage.TotalTokens <= 0 {
-		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	} else {
+		missingPrompt := usage.PromptTokens <= 0
+		missingCompletion := usage.CompletionTokens <= 0 && (responseTextBuilder.Len() > 0 || toolCount > 0)
+		if missingPrompt || missingCompletion {
+			fallback := service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+			fallback.CompletionTokens += toolCount * 7
+			if missingPrompt {
+				usage.PromptTokens = fallback.PromptTokens
+			}
+			if missingCompletion {
+				usage.CompletionTokens = fallback.CompletionTokens
+			}
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+			if usage.BillingUsage != nil {
+				if missingPrompt && usage.PromptTokens > 0 {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+				}
+				if missingCompletion && usage.CompletionTokens > 0 {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				}
+			}
+		} else if usage.TotalTokens <= 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
 	}
 
 	info.ApplyVendorToolUsage(common.StringToByteSlice(usageFrame))
@@ -873,7 +929,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	usageModified := clampNonNegativeUsage(&simpleResponse.Usage)
-	if simpleResponse.Usage.PromptTokens <= 0 {
+	if simpleResponse.Usage.PromptTokens <= 0 || simpleResponse.Usage.CompletionTokens <= 0 {
+		missingPrompt := simpleResponse.Usage.PromptTokens <= 0
 		estimatedCompletion := false
 		completionTokens := max(simpleResponse.Usage.CompletionTokens, 0)
 		if completionTokens <= 0 {
@@ -894,14 +951,30 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			completionTokens += toolCount * 7
 			estimatedCompletion = completionTokens > 0
 		}
-		// 仅补齐缺失字段，不整份覆盖已有 PromptTokensDetails/CompletionTokenDetails/BillingUsage
-		simpleResponse.Usage.PromptTokens = info.GetEstimatePromptTokens()
-		simpleResponse.Usage.CompletionTokens = completionTokens
-		simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
-		if estimatedCompletion && simpleResponse.Usage.BillingUsage != nil {
-			simpleResponse.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(simpleResponse.Usage.BillingUsage, completionTokens)
+		if missingPrompt || estimatedCompletion {
+			// 仅补齐缺失字段，不整份覆盖已有 PromptTokensDetails/CompletionTokenDetails/BillingUsage
+			if missingPrompt {
+				simpleResponse.Usage.PromptTokens = info.GetEstimatePromptTokens()
+			}
+			if estimatedCompletion {
+				simpleResponse.Usage.CompletionTokens = completionTokens
+			}
+			simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
+			if simpleResponse.Usage.BillingUsage != nil {
+				if missingPrompt && simpleResponse.Usage.PromptTokens > 0 {
+					simpleResponse.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(simpleResponse.Usage.BillingUsage, simpleResponse.Usage.PromptTokens)
+				}
+				if estimatedCompletion {
+					simpleResponse.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(simpleResponse.Usage.BillingUsage, completionTokens)
+				}
+			}
+			if missingPrompt {
+				usageModified = true
+			}
+		} else if simpleResponse.Usage.TotalTokens <= 0 {
+			simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
+			usageModified = true
 		}
-		usageModified = true
 	} else if simpleResponse.Usage.TotalTokens <= 0 {
 		simpleResponse.Usage.TotalTokens = simpleResponse.Usage.PromptTokens + simpleResponse.Usage.CompletionTokens
 		usageModified = true

@@ -46,7 +46,7 @@ func AdtyDebitUserQuotaTx(tx *gorm.DB, userId int, quota int64) (before int64, d
 		return 0, 0, errors.New("debit quota must be positive")
 	}
 	var user User
-	if err := lockForUpdate(tx).First(&user, userId).Error; err != nil {
+	if err := lockForUpdate(tx).Unscoped().First(&user, userId).Error; err != nil {
 		return 0, 0, err
 	}
 	balance, err := userWalletBalance(user.Quota, user.QuotaPending)
@@ -61,7 +61,7 @@ func AdtyDebitUserQuotaTx(tx *gorm.DB, userId int, quota int64) (before int64, d
 	if debited > before {
 		debited = before
 	}
-	if err := applyUserQuotaDeltaTx(tx, &user, -int(debited), false); err != nil {
+	if err := applyUserQuotaDeltaUnscopedTx(tx, &user, -int(debited), false); err != nil {
 		return 0, 0, err
 	}
 	return before, debited, nil

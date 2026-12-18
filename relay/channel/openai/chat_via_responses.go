@@ -114,16 +114,54 @@ func emptyConvertedTerminal() *types.NewAPIError {
 	return types.NewOpenAIError(errors.New("upstream response ended without output"), types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }
 
+// completeConvertedUsage fills missing prompt and/or completion tokens (and
+// keeps any upstream BillingUsage synchronized) when a converted Chat/Responses
+// payload omits usage altogether or reports only one side.
+func completeConvertedUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, outputText string) (*dto.Usage, bool) {
+	if usage == nil || (usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0) {
+		return service.ResponseText2Usage(c, outputText, info.UpstreamModelName, info.GetEstimatePromptTokens()), true
+	}
+	patchedPrompt := usage.PromptTokens <= 0
+	patchedCompletion := usage.CompletionTokens <= 0 && outputText != ""
+	if !patchedPrompt && !patchedCompletion {
+		if usage.TotalTokens <= 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+			return usage, true
+		}
+		return usage, false
+	}
+	estimate := service.ResponseText2Usage(c, outputText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+	if patchedPrompt {
+		usage.PromptTokens = estimate.PromptTokens
+	}
+	if patchedCompletion {
+		usage.CompletionTokens = estimate.CompletionTokens
+	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	if usage.BillingUsage != nil {
+		if patchedPrompt && usage.PromptTokens > 0 {
+			usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+		}
+		if patchedCompletion && usage.CompletionTokens > 0 {
+			usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+		}
+	}
+	return usage, true
+}
+
 func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) (any, *dto.Usage, error) {
 	if responseID := helper.GetResponseID(c); responseID != "" {
 		response.ID = responseID
 	}
 
 	usage := relayconvert.UsageFromResponsesUsage(response.Usage)
-	if usage == nil || usage.TotalTokens == 0 {
+	if usage == nil || usage.TotalTokens == 0 || usage.PromptTokens <= 0 || usage.CompletionTokens <= 0 {
 		text := relayconvert.ExtractOutputTextFromResponses(response)
-		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
-		response.Usage = relayconvert.UsageFromChatUsage(usage)
+		var modified bool
+		usage, modified = completeConvertedUsage(c, info, usage, text)
+		if modified {
+			response.Usage = relayconvert.UsageFromChatUsage(usage)
+		}
 	}
 
 	result, err := service.ConvertResponse(c, info, info.RelayFormat, response)
@@ -131,6 +169,9 @@ func convertResponsesResponseForClient(c *gin.Context, info *relaycommon.RelayIn
 		return nil, nil, err
 	}
 	if result.Usage != nil && result.Usage.TotalTokens != 0 {
+		if result.Usage.BillingUsage == nil && usage != nil && usage.BillingUsage != nil {
+			result.Usage.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
+		}
 		usage = result.Usage
 	}
 	return result.Value, usage, nil
@@ -387,11 +428,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 					imageCounter.Commit(info)
 					imageCommitted = true
 				}
-				usage := state.Usage()
-				if usage == nil || usage.TotalTokens == 0 {
-					usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-					state.SetUsage(usage)
-				}
+				usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+				state.SetUsage(usage)
 				return usage, nil
 			}
 			return nil, streamErr
@@ -465,11 +503,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			imageCounter.Commit(info)
 			imageCommitted = true
 		}
-		usage := state.Usage()
-		if usage == nil || usage.TotalTokens == 0 {
-			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-			state.SetUsage(usage)
-		}
+		usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+		state.SetUsage(usage)
 		return usage
 	}
 
@@ -516,9 +551,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		imageCommitted = true
 	}
 
-	usage := state.Usage()
-	if usage == nil || usage.TotalTokens == 0 {
-		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+	usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+	if usage != nil {
 		state.SetUsage(usage)
 	}
 	if isClientGone {
