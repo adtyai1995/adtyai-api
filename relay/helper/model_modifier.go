@@ -255,7 +255,11 @@ func applyModelControls(req dto.Request, parsed parsedModelModifiers) error {
 				// Raw members keep a format schema's property order.
 				var output map[string]common.RawMessage
 				if err := common.Unmarshal(request.OutputConfig, &output); err == nil {
-					delete(output, "effort")
+					for k := range output {
+						if strings.EqualFold(k, "effort") {
+							delete(output, k)
+						}
+					}
 					encoded, err := common.Marshal(output)
 					if err != nil {
 						return err

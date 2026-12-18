@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -332,16 +333,34 @@ func cloneRequestHeaders(c *gin.Context) map[string]string {
 	if len(c.Request.Header) == 0 {
 		return nil
 	}
-	headers := make(map[string]string, len(c.Request.Header))
+	keys := make([]string, 0, len(c.Request.Header))
 	for key := range c.Request.Header {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	headers := make(map[string]string, len(keys))
+	byLower := make(map[string]string, len(keys))
+	for _, key := range keys {
 		if isSensitiveRequestHeader(key) {
 			continue
 		}
-		value := strings.TrimSpace(c.Request.Header.Get(key))
-		if value == "" {
+		var parts []string
+		for _, raw := range c.Request.Header[key] {
+			if trimmed := strings.TrimSpace(raw); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		if len(parts) == 0 {
 			continue
 		}
-		headers[key] = value
+		joined := strings.Join(parts, ",")
+		lower := strings.ToLower(strings.TrimSpace(key))
+		if existingKey, exists := byLower[lower]; exists {
+			headers[existingKey] = headers[existingKey] + "," + joined
+		} else {
+			byLower[lower] = key
+			headers[key] = joined
+		}
 	}
 	if len(headers) == 0 {
 		return nil

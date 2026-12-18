@@ -197,6 +197,14 @@ func SetRelayRouter(router *gin.Engine) {
 
 	relayMjModeRouter := router.Group("/:mode/mj")
 	relayMjModeRouter.Use(corsMiddleware)
+	relayMjModeRouter.Use(func(c *gin.Context) {
+		switch c.Param("mode") {
+		case "mj-fast", "mj-relax", "mj-turbo":
+		default:
+			controller.RelayNotFound(c)
+			c.Abort()
+		}
+	})
 	relayMjModeRouter.Use(middleware.RouteTag("relay"))
 	relayMjModeRouter.Use(middleware.SystemPerformanceCheck())
 	registerMjRouterGroup(relayMjModeRouter)

@@ -492,8 +492,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 
 	// R2-018: Authoritative balance/payer check (Personal / Owner Self-Use / Team)
 	// is enforced transactionally in service.PrepareMidjourneyTaskBilling below.
-	requestURL := getMjRequestPath(c.Request.URL.String())
-	baseURL := c.GetString("base_url")
+	requestURL, pathErr := canonicalMjUpstreamPath(relayconstant.RelayModeSwapFace, "")
+	if pathErr != nil {
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "invalid_midjourney_path")
+	}
+	baseURL := strings.TrimRight(c.GetString("base_url"), "/")
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 	midjourneyTask := &model.Midjourney{
 		UserId:     info.UserId,
@@ -651,8 +654,11 @@ func RelayMidjourneyTaskImageSeed(c *gin.Context) *dto.MidjourneyResponse {
 	common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, channel.GetHeaderOverride())
 	c.Set("channel_id", originTask.ChannelId)
 
-	requestURL := getMjRequestPath(c.Request.URL.String())
-	fullRequestURL := fmt.Sprintf("%s%s", channel.GetBaseURL(), requestURL)
+	requestURL, pathErr := canonicalMjUpstreamPath(relayconstant.RelayModeMidjourneyTaskImageSeed, originTask.MjId)
+	if pathErr != nil {
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "invalid_midjourney_path")
+	}
+	fullRequestURL := fmt.Sprintf("%s%s", strings.TrimRight(channel.GetBaseURL(), "/"), requestURL)
 	midjResponseWithStatus, _, err := service.DoMidjourneyHttpRequest(c, time.Second*30, fullRequestURL)
 	if err != nil {
 		return &midjResponseWithStatus.Response
@@ -903,9 +909,12 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	}
 
 	//baseURL := common.ChannelBaseURLs[channelType]
-	requestURL := getMjRequestPath(c.Request.URL.String())
+	requestURL, pathErr := canonicalMjUpstreamPath(originRelayMode, "")
+	if pathErr != nil {
+		return service.MidjourneyErrorWrapper(constant.MjRequestError, "invalid_midjourney_path")
+	}
 
-	baseURL := c.GetString("base_url")
+	baseURL := strings.TrimRight(c.GetString("base_url"), "/")
 
 	//midjRequest.NotifyHook = "http://127.0.0.1:3000/mj/notify"
 
@@ -1231,14 +1240,39 @@ type taskChangeParams struct {
 	Index  int
 }
 
-func getMjRequestPath(path string) string {
-	requestURL := path
-	if strings.Contains(requestURL, "/mj-") {
-		urls := strings.Split(requestURL, "/mj/")
-		if len(urls) < 2 {
-			return requestURL
+func canonicalMjUpstreamPath(relayMode int, taskID string) (string, error) {
+	switch relayMode {
+	case relayconstant.RelayModeMidjourneyAction:
+		return "/mj/submit/action", nil
+	case relayconstant.RelayModeMidjourneyShorten:
+		return "/mj/submit/shorten", nil
+	case relayconstant.RelayModeMidjourneyModal:
+		return "/mj/submit/modal", nil
+	case relayconstant.RelayModeMidjourneyImagine:
+		return "/mj/submit/imagine", nil
+	case relayconstant.RelayModeMidjourneyChange:
+		return "/mj/submit/change", nil
+	case relayconstant.RelayModeMidjourneySimpleChange:
+		return "/mj/submit/simple-change", nil
+	case relayconstant.RelayModeMidjourneyDescribe:
+		return "/mj/submit/describe", nil
+	case relayconstant.RelayModeMidjourneyBlend:
+		return "/mj/submit/blend", nil
+	case relayconstant.RelayModeMidjourneyEdits:
+		return "/mj/submit/edits", nil
+	case relayconstant.RelayModeMidjourneyVideo:
+		return "/mj/submit/video", nil
+	case relayconstant.RelayModeSwapFace:
+		return "/mj/insight-face/swap", nil
+	case relayconstant.RelayModeMidjourneyUpload:
+		return "/mj/submit/upload-discord-images", nil
+	case relayconstant.RelayModeMidjourneyTaskImageSeed:
+		trimmed := strings.TrimSpace(taskID)
+		if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, "/\\?#%") {
+			return "", errors.New("invalid midjourney task id")
 		}
-		requestURL = "/mj/" + urls[1]
+		return "/mj/task/" + url.PathEscape(trimmed) + "/image-seed", nil
+	default:
+		return "", fmt.Errorf("unsupported midjourney relay mode: %d", relayMode)
 	}
-	return requestURL
 }

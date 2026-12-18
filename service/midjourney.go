@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+var mjModeFlagPattern = regexp.MustCompile(`(?i)(?:--|—|–|―|−)\s*(?:fast|relax|turbo)`)
+
+func sanitizeMidjourneyPromptModeFlags(prompt string) string {
+	for {
+		next := mjModeFlagPattern.ReplaceAllString(prompt, " ")
+		if next == prompt {
+			return next
+		}
+		prompt = next
+	}
+}
 
 func CovertMjpActionToModelName(mjAction string) string {
 	modelName := "mj_" + strings.ToLower(mjAction)
@@ -704,11 +717,13 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 			delete(mapResult, "notifyHook")
 		}
 		if setting.GetMjModeClearEnabled() {
+			for k := range mapResult {
+				if strings.EqualFold(k, "mode") {
+					delete(mapResult, k)
+				}
+			}
 			if prompt, ok := mapResult["prompt"].(string); ok {
-				prompt = strings.ReplaceAll(prompt, "--fast", "")
-				prompt = strings.ReplaceAll(prompt, "--relax", "")
-				prompt = strings.ReplaceAll(prompt, "--turbo", "")
-				mapResult["prompt"] = prompt
+				mapResult["prompt"] = sanitizeMidjourneyPromptModeFlags(prompt)
 			}
 		}
 		reqBody, err := common.Marshal(mapResult)
