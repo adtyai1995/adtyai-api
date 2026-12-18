@@ -319,6 +319,20 @@ func adtyUnifiedOrdersQuery(c *gin.Context, ownerSiteID *int, selfUserID *int) (
 		query = query.Where("o.site_id = ?", *ownerSiteID).
 			Where("(o.source_type <> 'site_withdrawal' OR o.id IN (?))", ownWithdrawals).
 			Where("(o.owner_private = 0 OR o.user_id = ?)", callerID)
+		if selfUserID == nil {
+			var ownerSite model.AdtySite
+			if siteErr := model.DB.Select("id", "visibility").First(&ownerSite, *ownerSiteID).Error; siteErr != nil {
+				common.ApiError(c, siteErr)
+				return nil, false
+			}
+			visibility := service.AdtySiteVisibility(&ownerSite)
+			if visibility["customer_topups"] != "on" {
+				query = query.Where("(o.owner_private = 1 OR o.order_type NOT IN (?, ?))", OrderTypeTopup, OrderTypeVoucher)
+			}
+			if visibility["customer_usage"] != "on" {
+				query = query.Where("(o.owner_private = 1 OR o.order_type <> ?)", OrderTypeConsumption)
+			}
+		}
 	} else if selfUserID == nil && c.GetInt("role") != common.RoleRootUser {
 		// Non-root finance admins may only inspect main-site (site_id = 0) orders.
 		query = query.Where("o.site_id = 0")

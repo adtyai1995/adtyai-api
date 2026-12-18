@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -334,9 +335,13 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 	if user.Status != common.UserStatusEnabled {
 		return errors.New("realtime turn denied: user is disabled")
 	}
+	if relayInfo.OriginModelName != "" && !model.CatalogModelCallable(relayInfo.OriginModelName) {
+		return errors.New("realtime turn denied: model is shelved")
+	}
 
 	isTeam := relayInfo.BillingPayerKind == model.BillingPayerTeam
 	var teamID int64
+	var teamLeaderID int
 	if !relayInfo.IsPlayground && relayInfo.TokenId > 0 {
 		var tok model.Token
 		if err := model.DB.First(&tok, relayInfo.TokenId).Error; err != nil {
@@ -350,6 +355,15 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 		}
 		if tok.ExpiredTime != -1 && tok.ExpiredTime < now {
 			return errors.New("realtime turn denied: token has expired")
+		}
+		if tok.ModelLimitsEnabled && relayInfo.OriginModelName != "" && !TokenModelLimitAllows(tok.GetModelLimitsMap(), relayInfo.OriginModelName) {
+			return errors.New("realtime turn denied: token is not allowed to use model")
+		}
+		if allowIps := tok.GetIpLimits(); len(allowIps) > 0 && ctx != nil && ctx.Request != nil {
+			ip := net.ParseIP(ctx.ClientIP())
+			if ip == nil || !common.IsIpInCIDRList(ip, allowIps) {
+				return errors.New("realtime turn denied: client IP is not allowed")
+			}
 		}
 		if !tok.UnlimitedQuota {
 			remain, _ := model.TokenQuotaForBilling(&tok)
@@ -392,6 +406,7 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 		if leader.Status != common.UserStatusEnabled {
 			return model.ErrBillingTeamUnavailable
 		}
+		teamLeaderID = team.LeaderUserId
 		if team.SharedQuota <= 0 {
 			return errors.New("realtime turn denied: team quota exhausted")
 		}
@@ -445,6 +460,17 @@ func RevalidateRealtimeTurnAccess(ctx *gin.Context, relayInfo *relaycommon.Relay
 	}
 	if relayInfo.UsingGroup != "" && !ratio_setting.ContainsGroupRatio(relayInfo.UsingGroup) {
 		return errors.New("realtime turn denied: group is deprecated")
+	}
+	accounts := []int{relayInfo.UserId}
+	if isTeam && teamLeaderID > 0 {
+		accounts = append(accounts, teamLeaderID)
+	}
+	orderRef := ""
+	if session, ok := relayInfo.Billing.(*BillingSession); ok && session != nil {
+		orderRef = session.operationKey
+	}
+	if err := rejectRestrictedBillingFundWrite(ctx, billingSiteID, orderRef, accounts...); err != nil {
+		return err
 	}
 	return nil
 }

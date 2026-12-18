@@ -359,8 +359,10 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 		return
 	}
 	hideOrphanSections := isSelf || ownerSiteID != nil || (isAdmin && c.GetInt("role") < common.RoleRootUser && (order.SiteId == nil || *order.SiteId != 0))
-	sections := []string{"payments", "wallet", "funds"}
-	if isAdmin {
+	sections := []string{"payments", "wallet"}
+	if isSelf {
+		sections = []string{"payments", "wallet", "funds"}
+	} else if isAdmin {
 		if hideOrphanSections {
 			sections = []string{"payments", "wallet", "funds", "site_wallet", "commissions", "commission_movements"}
 		} else {
@@ -477,7 +479,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 			entries = all[start:end]
 		}
 	default:
-		traceQuery, projection, ok := adtyOrderTraceQuery(section, order, ownerSiteID, hideOrphanSections)
+		traceQuery, projection, ok := adtyOrderTraceQuery(section, order, ownerSiteID, isSelf, hideOrphanSections)
 		if !ok {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
@@ -513,7 +515,7 @@ func getAdtyOrderTrace(c *gin.Context, ownerSiteID *int, selfUserID ...int) {
 
 // Each section has its own total and pagination. Static projections omit raw
 // provider payload/error fields and administrative credentials for every role.
-func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *int, isSelf bool) (*gorm.DB, string, bool) {
+func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *int, isSelf bool, hideOrphanSections bool) (*gorm.DB, string, bool) {
 	isTeamTopup := order.TeamId > 0 || order.Business == model.AdtyBusinessTeamTopup
 	switch section {
 	case "wallet":
@@ -529,6 +531,12 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 		return q,
 			"id, 'Wallet movement' AS kind, type AS status, ref_id AS reference, delta_quota, balance_before, balance_after, operator_id, reason AS note, created_at", true
 	case "funds":
+		// Site owners (active, closing, or archived closed) must not inspect live
+		// adty_fund_batches.remaining/status because it leaks post-migration
+		// main-site spend and bypasses customer_balance visibility controls.
+		if ownerSiteID != nil && !isSelf {
+			return nil, "", false
+		}
 		q := model.DB.Model(&model.AdtyFundBatch{}).Where("source = ?", order.TradeNo)
 		if isTeamTopup && order.TeamId > 0 {
 			q = q.Where("owner_type = ? AND owner_id = ?", "team", order.TeamId)
@@ -577,7 +585,7 @@ func adtyOrderTraceQuery(section string, order rechargeAuditOrder, ownerSiteID *
 		}
 		return q, "id, 'Site wallet movement' AS kind, wallet_kind AS source, type AS status, ref_id AS reference, delta AS amount, balance_before, balance_after, reason AS note, operator_id, created_at", true
 	case "exceptions":
-		if isSelf || ownerSiteID != nil {
+		if hideOrphanSections || isSelf || ownerSiteID != nil {
 			return nil, "", false
 		}
 		return model.DB.Model(&model.PaymentOrphanEvent{}).Where("reference_id = ? AND provider = ?", order.TradeNo, order.PaymentProvider),

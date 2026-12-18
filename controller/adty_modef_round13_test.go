@@ -41,7 +41,7 @@ func TestModeF_R13_01_TeamOrderTraceReturnsWalletAndFunds(t *testing.T) {
 		TeamId:   teamID,
 		Business: model.AdtyBusinessTeamTopup,
 	}
-	q, proj, ok := adtyOrderTraceQuery("wallet", topupOrder, nil, false)
+	q, proj, ok := adtyOrderTraceQuery("wallet", topupOrder, nil, false, false)
 	require.True(t, ok)
 	var walletEntries []adtyOrderTraceEntry
 	require.NoError(t, q.Select(proj).Scan(&walletEntries).Error)

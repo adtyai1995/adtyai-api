@@ -45,7 +45,9 @@ func setupBillingServiceTestDB(t *testing.T) *gorm.DB {
 		&model.AdtySiteEarningDaily{},
 		&model.AdtyOperatingPrincipalEvent{},
 		&model.QuotaData{},
+		&model.Model{},
 	)
+	model.InvalidateCatalogModelShelfCache()
 	oldLogConsumeEnabled := common.LogConsumeEnabled
 	oldBatchUpdate := common.BatchUpdateEnabled
 	common.LogConsumeEnabled = true
@@ -53,6 +55,7 @@ func setupBillingServiceTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() {
 		common.LogConsumeEnabled = oldLogConsumeEnabled
 		common.BatchUpdateEnabled = oldBatchUpdate
+		model.InvalidateCatalogModelShelfCache()
 	})
 	return db
 }

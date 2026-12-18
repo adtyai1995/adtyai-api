@@ -529,6 +529,10 @@ func finishAdtyTopUpCredit(order *PaymentOrder, credited int, callerIp string) {
 	// The log's generated trace ID is not a payment reference. Capture the
 	// credited customer's order here, before the log is written to LOG_DB.
 	other := NewLogOther()
+	other.MergeAdmin(map[string]any{
+		"site_id":  order.SiteId,
+		"business": order.Business,
+	})
 	if !order.IsOwnerBusiness() && order.TradeNo != "" && (!order.IsTeamTopup() || order.TeamId > 0) {
 		other.SetPublic("topup_order", map[string]any{"trade_no": order.TradeNo, "team_id": order.TeamId})
 	}

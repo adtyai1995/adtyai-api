@@ -62,7 +62,13 @@ func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) 
 
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	logs, total, err := model.GetAllLogs(logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	filter := logFilterFromQuery(c, true)
+	if c.GetInt("role") < common.RoleRootUser {
+		// Non-Root admins are hard-isolated from subsite orders, site owner margin
+		// top-ups, and Root quota adjustments recorded under LogTypeTopup.
+		filter.ExcludeTypes = append(filter.ExcludeTypes, model.LogTypeTopup)
+	}
+	logs, total, err := model.GetAllLogs(filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -120,6 +126,9 @@ func ExportUserLogs(c *gin.Context) {
 // range.
 func exportLogs(c *gin.Context, all bool) {
 	filter := logFilterFromQuery(c, all)
+	if all && c.GetInt("role") < common.RoleRootUser {
+		filter.ExcludeTypes = append(filter.ExcludeTypes, model.LogTypeTopup)
+	}
 	startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
 	if err != nil {
 		common.ApiError(c, err)
@@ -223,6 +232,18 @@ func GetLogByKey(c *gin.Context) {
 
 func GetLogsStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
+	if c.GetInt("role") < common.RoleRootUser && logType == model.LogTypeTopup {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"message": "",
+			"data": gin.H{
+				"quota": 0,
+				"rpm":   0,
+				"tpm":   0,
+			},
+		})
+		return
+	}
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	tokenName := c.Query("token_name")
