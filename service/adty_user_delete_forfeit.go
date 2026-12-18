@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -225,6 +226,42 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 			}
 			if sid > 0 {
 				siteSet[sid] = struct{}{}
+			}
+			// R17-01: Enforce order-scoped and originating-site reviewing anomaly restrictions
+			// on every locked fund batch before forfeiting batches or mutating subsite wallets.
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    sid,
+				AccountID: userId,
+				OrderRef:  strings.TrimSpace(batches[i].Source),
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if hasAnom, aErr := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{}); aErr != nil {
+		return aErr
+	} else if hasAnom {
+		var accountOrderBlocked int64
+		if err := tx.Model(&model.AdtyAnomalyDisposition{}).
+			Where("status = ? AND account_id = ?", "reviewing", userId).
+			Limit(1).Count(&accountOrderBlocked).Error; err != nil {
+			return err
+		}
+		if accountOrderBlocked > 0 {
+			return model.ErrAdtyFundWriteRestricted
+		}
+		if hasOrders, oErr := model.AdtyTableExists(tx, &model.PaymentOrder{}); oErr != nil {
+			return oErr
+		} else if hasOrders {
+			var orderBlocked int64
+			if err := tx.Model(&model.AdtyAnomalyDisposition{}).
+				Joins("JOIN payment_orders ON payment_orders.trade_no = adty_anomaly_dispositions.order_ref").
+				Where("adty_anomaly_dispositions.status = ? AND adty_anomaly_dispositions.order_ref <> '' AND payment_orders.user_id = ?", "reviewing", userId).
+				Limit(1).Count(&orderBlocked).Error; err != nil {
+				return err
+			}
+			if orderBlocked > 0 {
+				return model.ErrAdtyFundWriteRestricted
 			}
 		}
 	}

@@ -259,18 +259,33 @@ type PinnedRoute struct {
 	Candidates []RouteBinding
 }
 
+// DecodedProtocolCandidate captures one candidate plugin's decodeRequest
+// output from PrepareTaskPluginEndpoint so channel selection and failover can
+// switch the full per-plugin request context without leaking another
+// candidate's requestBody, ordered JSON bytes, action, or protocol context.
+type DecodedProtocolCandidate struct {
+	Protocol        string
+	Operation       HostProtocolOperation
+	ProtocolContext ProtocolRequestContext
+	HasRequestBody  bool
+	RequestBody     any
+	RequestBodyText json.RawMessage
+	Action          string
+}
+
 // PinnedEndpoint carries the exact generation and endpoint candidates selected
 // before distribution. Plugin initially names the deterministic request parser;
 // distribution may rebind it to another candidate from the same generation
 // when multiple legacy providers expose the same model.
 type PinnedEndpoint struct {
-	Generation  *RoutingGeneration
-	Plugin      *LoadedPlugin
-	Protocol    string
-	Operation   HostProtocolOperation
-	Model       string
-	MappedModel string
-	Candidates  []ProtocolBinding
+	Generation      *RoutingGeneration
+	Plugin          *LoadedPlugin
+	Protocol        string
+	Operation       HostProtocolOperation
+	Model           string
+	MappedModel     string
+	Candidates      []ProtocolBinding
+	DecodedByPlugin map[string]DecodedProtocolCandidate
 }
 
 // FileReference returns the opaque ref of the index-th uploaded file in a

@@ -480,6 +480,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	info.StreamStatus.RequireTerminal()
 	if err != nil {
 		if deliveredContent {
+			service.RecordPostOutputViolationError(info, err)
 			common.SysLog(common.LogText("Claude stream error after output written, billing delivered usage: %v", err))
 			if !helper.ClientRequestCanceled(c) {
 				helper.WriteStreamError(c, info.RelayFormat, err)

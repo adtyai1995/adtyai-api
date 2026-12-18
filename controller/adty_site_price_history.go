@@ -58,6 +58,13 @@ func GetAdtyOwnerPricingHistory(c *gin.Context) {
 		ActorUsername string `json:"actor_username,omitempty"`
 		Username      string `json:"username,omitempty"`
 	}
+	// R17-08: Redact Root/Admin platform operator IDs and usernames from site-owner
+	// pricing history (e.g. group lifecycle revisions triggered by platform admins).
+	for i := range items {
+		if items[i].ActorId > 0 && items[i].ActorId != site.OwnerUserId {
+			items[i].ActorId = 0
+		}
+	}
 	lookupIDs := make([]int, 0, len(items)*2)
 	for _, item := range items {
 		if item.ActorId > 0 {

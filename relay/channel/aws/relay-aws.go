@@ -430,6 +430,7 @@ streamLoop:
 				if respErr != nil {
 					info.StreamStatus.MarkFailed(string(respErr.GetErrorCode()), respErr.ToOpenAIError().Type, respErr.StatusCode, respErr.Error())
 					if !info.TrafficFirstOutputTime.IsZero() && (helper.HasWrittenStreamPayload(c) || info.SendResponseCount > 0) {
+						service.RecordPostOutputViolationError(info, respErr)
 						helper.WriteStreamError(c, info.RelayFormat, respErr)
 						common.SysLog(common.LogText("AWS stream error after output written, billing delivered usage: %v", respErr))
 						break streamLoop

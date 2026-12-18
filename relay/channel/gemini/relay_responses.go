@@ -186,6 +186,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	})
 	if streamAPIError != nil {
 		if hasWritten() && !info.TrafficFirstOutputTime.IsZero() {
+			service.RecordPostOutputViolationError(info, streamAPIError)
 			logger.LogError(c, common.LogText("gemini responses stream error after output was delivered, billing delivered usage: %s", streamAPIError.Error()))
 			_ = failResponsesStream(streamAPIError)
 			if info != nil && info.StreamStatus != nil && !info.StreamStatus.ResponseFailed() {

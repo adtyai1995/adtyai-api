@@ -589,6 +589,7 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 		if info.RelayFormat == types.RelayFormatOpenAIResponses {
 			return usage, outcome, protocolErr
 		}
+		service.RecordPostOutputViolationError(info, protocolErr)
 		helper.WriteStreamError(c, info.RelayFormat, protocolErr)
 		outcome.errorSent = true
 		return usage, outcome, nil

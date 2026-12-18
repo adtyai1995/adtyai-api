@@ -142,6 +142,96 @@ func rejectRestrictedFundWritesForDelete(tx *gorm.DB, userId int) error {
 	if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{AccountID: userId}); err != nil {
 		return err
 	}
+	hasAnom, err := AdtyTableExists(tx, &AdtyAnomalyDisposition{})
+	if err != nil {
+		return err
+	}
+	if hasAnom {
+		// R17-01: User deletion forfeits all batches/commissions and soft-deletes the account,
+		// so any reviewing anomaly tied directly to this account (including order-scoped ones),
+		// any of this user's payment_orders, or any remaining fund batch source/originating site
+		// must block deletion until the Finance review is closed.
+		var accountOrderBlocked int64
+		if err := tx.Model(&AdtyAnomalyDisposition{}).
+			Where("status = ? AND account_id = ?", "reviewing", userId).
+			Limit(1).Count(&accountOrderBlocked).Error; err != nil {
+			return err
+		}
+		if accountOrderBlocked > 0 {
+			return ErrAdtyFundWriteRestricted
+		}
+		if hasOrders, oErr := AdtyTableExists(tx, &PaymentOrder{}); oErr != nil {
+			return oErr
+		} else if hasOrders {
+			var orderBlocked int64
+			if err := tx.Model(&AdtyAnomalyDisposition{}).
+				Joins("JOIN payment_orders ON payment_orders.trade_no = adty_anomaly_dispositions.order_ref").
+				Where("adty_anomaly_dispositions.status = ? AND adty_anomaly_dispositions.order_ref <> '' AND payment_orders.user_id = ?", "reviewing", userId).
+				Limit(1).Count(&orderBlocked).Error; err != nil {
+				return err
+			}
+			if orderBlocked > 0 {
+				return ErrAdtyFundWriteRestricted
+			}
+		}
+		if hasBatches, bErr := AdtyTableExists(tx, &AdtyFundBatch{}); bErr != nil {
+			return bErr
+		} else if hasBatches {
+			var batchOrderBlocked int64
+			if err := tx.Model(&AdtyAnomalyDisposition{}).
+				Joins("JOIN adty_fund_batches ON adty_fund_batches.source = adty_anomaly_dispositions.order_ref").
+				Where("adty_anomaly_dispositions.status = ? AND adty_anomaly_dispositions.order_ref <> '' AND adty_fund_batches.user_id = ? AND adty_fund_batches.remaining > 0 AND adty_fund_batches.source <> ''", "reviewing", userId).
+				Limit(1).Count(&batchOrderBlocked).Error; err != nil {
+				return err
+			}
+			if batchOrderBlocked > 0 {
+				return ErrAdtyFundWriteRestricted
+			}
+			siteSet := map[int]struct{}{}
+			var batchSites []int
+			if err := tx.Model(&AdtyFundBatch{}).
+				Where("user_id = ? AND remaining > 0 AND site_id IS NOT NULL AND site_id > 0", userId).
+				Distinct("site_id").Pluck("site_id", &batchSites).Error; err != nil {
+				return err
+			}
+			for _, sid := range batchSites {
+				if sid > 0 {
+					siteSet[sid] = struct{}{}
+				}
+			}
+			var sources []string
+			if err := tx.Model(&AdtyFundBatch{}).
+				Where("user_id = ? AND remaining > 0 AND source <> '' AND (kind = ? OR site_id IS NULL)", userId, AdtyFundBatchKindBonus).
+				Distinct("source").Pluck("source", &sources).Error; err != nil {
+				return err
+			}
+			if len(sources) > 0 {
+				if hasOrders, oErr := AdtyTableExists(tx, &PaymentOrder{}); oErr != nil {
+					return oErr
+				} else if hasOrders {
+					var originSites []int
+					if err := tx.Model(&PaymentOrder{}).
+						Where("trade_no IN ? AND site_id > 0", sources).
+						Distinct("site_id").Pluck("site_id", &originSites).Error; err != nil {
+						return err
+					}
+					for _, sid := range originSites {
+						if sid > 0 {
+							siteSet[sid] = struct{}{}
+						}
+					}
+				}
+			}
+			for sid := range siteSet {
+				if err := RejectRestrictedAdtyFundWrite(tx, AdtyFundWrite{
+					SiteID:    sid,
+					AccountID: userId,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	hasComm, err := AdtyTableExists(tx, &ReferralCommission{})
 	if err != nil || !hasComm {
 		return err
@@ -665,16 +755,11 @@ func HasAdtyEligibleUnsettledChildPositivesTx(tx *gorm.DB, referrerSiteIDs []int
 	return false, nil
 }
 
-// userDeleteUnfinishedTopUpStatuses are the local order states that official
-// payment recovery can still credit. A completed order is historical, not pending.
-var userDeleteUnfinishedTopUpStatuses = []string{
-	common.TopUpStatusPending, common.TopUpStatusFailed, common.TopUpStatusExpired, TopUpStatusCanceled,
-}
-
 // rejectAttributablePaymentOrphansForDelete refuses cancellation when a
-// pending-review PaymentOrphanEvent can be tied to this account's unfinished
-// order through existing association fields only. It does not credit, refund,
-// dismiss, or guess a user_id on the event.
+// pending-review PaymentOrphanEvent can be tied to any of this account's orders
+// (including replaced, succeeded, or refunded orders carrying reversal,
+// duplicate-payment, or late-credit orphans) through existing association
+// fields only. It does not credit, refund, dismiss, or guess a user_id on the event.
 func rejectAttributablePaymentOrphansForDelete(tx *gorm.DB, userId int) error {
 	if blocked, err := userHasReferenceAttributedPaymentOrphan(tx, userId); err != nil {
 		return err
@@ -690,7 +775,9 @@ func rejectAttributablePaymentOrphansForDelete(tx *gorm.DB, userId int) error {
 }
 
 // userHasReferenceAttributedPaymentOrphan is true when a pending-review
-// event's ReferenceID is an existing trade_no of this user's unfinished order.
+// event's ReferenceID is an existing trade_no of any order owned by this user
+// (R17-02: do not restrict to unfinished order statuses so replaced/succeeded/
+// refunded orders with reversal or duplicate-payment orphans still block delete).
 // ReferenceID is never treated as a user_id, even when it happens to be numeric.
 func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error) {
 	hasOrphanTable, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
@@ -706,17 +793,18 @@ func userHasReferenceAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, err
 	}
 	return adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
 		Joins("JOIN payment_orders ON (payment_orders.trade_no = adty_payment_orphan_events.reference_id OR adty_payment_orphan_events.reference_id LIKE ('channel:%:' || payment_orders.trade_no))").
-		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND payment_orders.user_id = ? AND payment_orders.status IN ?",
-			PaymentOrphanStatusPendingReview, "", userId, userDeleteUnfinishedTopUpStatuses,
+		Where("adty_payment_orphan_events.status = ? AND adty_payment_orphan_events.reference_id <> ? AND payment_orders.user_id = ?",
+			PaymentOrphanStatusPendingReview, "", userId,
 		))
 }
 
 // userHasSessionAttributedPaymentOrphan is true only when a pending-review
-// event has no ReferenceID, and its SessionID uniquely matches one of this
-// user's unfinished orders the same way official reversal recovery does:
-// provider plus paid_tx_hash or gateway_trade_id, and exactly one row.
-// Zero or multiple matches, a missing provider, or an order owned by someone
-// else are not safe attribution (S03-P2-02: batched IN queries).
+// event has no plain ReferenceID (empty or channel:%), and its SessionID
+// matches this user's order trade_no or uniquely matches one of this user's
+// orders the same way official reversal recovery does: provider plus
+// paid_tx_hash or gateway_trade_id, and exactly one row (R17-02: all order
+// statuses included so succeeded/replaced/refunded orders with pending-review
+// reversal/duplicate-payment orphans are never bypassed).
 func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error) {
 	hasOrphanTable, err := AdtyTableExists(tx, &PaymentOrphanEvent{})
 	if err != nil {
@@ -729,11 +817,18 @@ func userHasSessionAttributedPaymentOrphan(tx *gorm.DB, userId int) (bool, error
 	if !hasOrphanTable || !hasOrderTable {
 		return false, nil
 	}
+	if matchedTradeNo, err := adtyRowExists(tx.Model(&PaymentOrphanEvent{}).
+		Joins("JOIN payment_orders ON payment_orders.trade_no = adty_payment_orphan_events.session_id").
+		Where("adty_payment_orphan_events.status = ? AND (adty_payment_orphan_events.reference_id IS NULL OR adty_payment_orphan_events.reference_id = ? OR adty_payment_orphan_events.reference_id LIKE ?) AND adty_payment_orphan_events.session_id <> ? AND payment_orders.user_id = ?",
+			PaymentOrphanStatusPendingReview, "", "channel:%", "", userId,
+		)); err != nil || matchedTradeNo {
+		return matchedTradeNo, err
+	}
 	var orders []PaymentOrder
 	if err := tx.Model(&PaymentOrder{}).
 		Select("trade_no", "user_id", "provider", "gateway_trade_id", "paid_tx_hash").
-		Where("user_id = ? AND status IN ? AND (NULLIF(gateway_trade_id, '') IS NOT NULL OR NULLIF(paid_tx_hash, '') IS NOT NULL)",
-			userId, userDeleteUnfinishedTopUpStatuses).
+		Where("user_id = ? AND (NULLIF(gateway_trade_id, '') IS NOT NULL OR NULLIF(paid_tx_hash, '') IS NOT NULL)",
+			userId).
 		Find(&orders).Error; err != nil {
 		return false, err
 	}

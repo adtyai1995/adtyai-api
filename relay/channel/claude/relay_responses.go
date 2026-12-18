@@ -124,6 +124,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if failure := claudeFailure(&claudeResponse, common.StringToByteSlice(data)); failure != nil {
 			sr.Error(failure)
 			if !info.TrafficFirstOutputTime.IsZero() && failResponsesStream(failure) {
+				service.RecordPostOutputViolationError(info, failure)
 				sr.Stop(nil)
 				return
 			}
@@ -216,6 +217,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, helper.EmptyResponse()
 	}
 	if (clientGone || streamErr != nil) && hasWritten() {
+		if streamErr != nil {
+			service.RecordPostOutputViolationError(info, streamErr)
+		}
 		HandleStreamFinalResponse(c, info, claudeInfo)
 		return claudeInfo.Usage, nil
 	}

@@ -247,13 +247,20 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	}
 
 	// Usage and revised prompts alone do not prove image delivery. A client
-	// disconnect still drains and settles the request under the existing rule.
+	// disconnect still drains and settles on EOF without an explicit terminal,
+	// unless upstream returned an explicit error event or [DONE] with zero
+	// completed images (R17-04).
 	clientGone := clientWriteFailed || info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone || helper.ClientRequestCanceled(c)
-	if !clientGone && completedImages == 0 {
+	upstreamFinished := info.StreamStatus != nil && (info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone ||
+		info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF)
+	upstreamDone := info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone
+	if completedImages == 0 {
 		if lastErrorEventErr != nil {
 			return nil, lastErrorEventErr
 		}
-		return nil, types.NewOpenAIError(errors.New("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
+		if !clientGone || upstreamDone {
+			return nil, types.NewOpenAIError(errors.New("empty upstream image stream response"), types.ErrorCodeEmptyResponse, http.StatusBadGateway)
+		}
 	}
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
@@ -286,11 +293,12 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	// undercounts what upstream generated, so keep the requested n unless completed
 	// events exceed it.
 	if info.StreamStatus != nil {
-		upstreamFinished := info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone ||
-			info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF
 		if (upstreamFinished && (!clientGone || completedImages > 0)) || completedImages > int64(info.RequestedImageCount()) {
 			info.UpdateImageCount(completedImages)
 		}
+	}
+	if lastErrorEventErr != nil {
+		service.RecordPostOutputViolationError(info, lastErrorEventErr)
 	}
 	return usage, nil
 }

@@ -654,6 +654,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				if !accepted {
 					return types.NewError(incoming.err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 				}
+				// R17-05: Upstream dropped after response.created with zero delivered work;
+				// mark failed so settle() releases the full reservation instead of billing
+				// estimated prompt tokens or per-call/fixed fees.
+				if !measured && info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasRecordedResponsesBillableToolCalls(info) {
+					info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponse), "server_error", http.StatusBadGateway, incoming.err.Error())
+				}
 				return settle()
 			}
 			info.SetFirstResponseTime()
@@ -827,6 +833,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream response timed out"
 			if !accepted {
 				return types.NewErrorWithStatusCode(context.DeadlineExceeded, types.ErrorCodeBadResponse, http.StatusGatewayTimeout, types.ErrOptionWithSkipRetry())
+			}
+			// R17-05: Upstream timed out after response.created with zero delivered work;
+			// mark failed so settle() releases the full reservation instead of billing
+			// estimated prompt tokens or per-call/fixed fees.
+			if !measured && info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasRecordedResponsesBillableToolCalls(info) {
+				info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponse), "server_error", http.StatusGatewayTimeout, context.DeadlineExceeded.Error())
 			}
 			return settle()
 		case <-s.ctx.Done():

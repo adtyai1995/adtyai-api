@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -358,9 +357,14 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 		if len(candidates) == 0 {
 			candidates = []pluginruntime.ProtocolBinding{{Plugin: pinned.Plugin, Protocol: pinned.Protocol, Operation: pinned.Operation, Model: pinned.Model}}
 		}
-		accepted := make([]pluginruntime.ProtocolBinding, 0, len(candidates))
-		var resolved map[string]any
-		var resolvedBodyText json.RawMessage
+		type decodedCandidateEntry struct {
+			binding         pluginruntime.ProtocolBinding
+			resolved        map[string]any
+			decoded         pluginruntime.DecodedProtocolCandidate
+			originTasks     []*model.Task
+			originChannelID int
+		}
+		decodedEntries := make([]decodedCandidateEntry, 0, len(candidates))
 		var failures []string
 		rejectedPlugins := make(map[string][]string)
 		for _, candidate := range candidates {
@@ -377,6 +381,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			result, resultOK := resolvedValue.(map[string]any)
 			detail := ""
 			reason := ""
+			action := ""
 			if callErr != nil {
 				reason = "hook_failed"
 				detail = taskPluginHookDetail(callErr)
@@ -389,12 +394,19 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			} else if kind, _ := result["kind"].(string); kind != string(pluginruntime.RouteTypeSubmit) {
 				reason = "unsupported_kind"
 				detail = taskPluginInvalidRouteResult
-			} else if model, _ := result["model"].(string); strings.TrimSpace(model) == "" {
+			} else if modelName, _ := result["model"].(string); strings.TrimSpace(modelName) == "" {
 				reason = "invalid_model"
 				detail = "decoded request is missing a model"
-			} else if model != pinned.Model || (pinned.MappedModel == "" && !slices.Contains(candidate.Plugin.Meta.Models, model)) {
+			} else if modelName != pinned.Model || (pinned.MappedModel == "" && !slices.Contains(candidate.Plugin.Meta.Models, modelName)) {
 				reason = "resolved_model_not_owned"
-				detail = fmt.Sprintf("model %q is not served by this plugin", model)
+				detail = fmt.Sprintf("model %q is not served by this plugin", modelName)
+			} else if resolvedAction, present := result["action"]; present {
+				var actionOK bool
+				action, actionOK = resolvedAction.(string)
+				if !actionOK {
+					reason = "invalid_action"
+					detail = taskPluginInvalidRouteResult
+				}
 			}
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
@@ -405,14 +417,22 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 				rejectedPlugins[detail] = append(rejectedPlugins[detail], candidate.Plugin.Meta.Key)
 				continue
 			}
-			accepted = append(accepted, candidate)
-			if resolved == nil {
-				resolved = result
-				resolvedBodyText = requestBodyText
-				protocolContext = candidateContext
-			}
+			normalizedBody, bodyReplaced := result["requestBody"]
+			decodedEntries = append(decodedEntries, decodedCandidateEntry{
+				binding:  candidate,
+				resolved: result,
+				decoded: pluginruntime.DecodedProtocolCandidate{
+					Protocol:        candidate.Protocol,
+					Operation:       candidate.Operation,
+					ProtocolContext: candidateContext,
+					HasRequestBody:  bodyReplaced,
+					RequestBody:     normalizedBody,
+					RequestBodyText: requestBodyText,
+					Action:          action,
+				},
+			})
 		}
-		if len(accepted) == 0 {
+		if len(decodedEntries) == 0 {
 			if len(candidates) > 1 {
 				for index, detail := range failures {
 					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
@@ -421,58 +441,73 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, strings.Join(failures, "; "))
 			return
 		}
-		pinned.Candidates = accepted
-		pinned.Plugin = accepted[0].Plugin
-		pinned.Protocol = accepted[0].Protocol
-		pinned.Operation = accepted[0].Operation
-		c.Set(pluginruntime.ContextKeyPinnedEndpoint, pinned)
-		c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pinned.Generation, Plugin: pinned.Plugin})
-		c.Set(pluginruntime.ContextKeyProtocolRequest, protocolContext)
-		resolvedModel := pinned.Model
-
-		action := ""
-		if resolvedAction, present := resolved["action"]; present {
-			action, ok = resolvedAction.(string)
-			if !ok {
-				logger.LogWarn(
-					c,
-					common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=invalid_action",
-						pinned.Generation.Number,
-						pinned.Plugin.Meta.Key),
-				)
-				abortWithOpenAiMessage(c, http.StatusBadRequest, taskPluginInvalidRouteResult)
-				return
+		// R17-06: Resolve originTaskIds across ALL accepted candidates so origin
+		// tasks owned by accepted[1..N] match their owning plugin instead of
+		// failing with origin_task_platform_mismatch against accepted[0].
+		anyOriginDeclared := false
+		matchedOrigin := make([]decodedCandidateEntry, 0, len(decodedEntries))
+		var firstHardOriginErr *originTaskIntentError
+		var firstHardOriginPlugin string
+		var firstMismatchOriginErr *originTaskIntentError
+		var firstMismatchOriginPlugin string
+		for _, entry := range decodedEntries {
+			tasks, channelID, present, intentErr := resolveOriginTaskIntent(c, entry.resolved, entry.binding.Plugin.Meta)
+			if !present {
+				continue
+			}
+			anyOriginDeclared = true
+			if intentErr == nil {
+				entry.originTasks = tasks
+				entry.originChannelID = channelID
+				matchedOrigin = append(matchedOrigin, entry)
+				continue
+			}
+			if intentErr.Code == "origin_task_platform_mismatch" {
+				if firstMismatchOriginErr == nil {
+					firstMismatchOriginErr = intentErr
+					firstMismatchOriginPlugin = entry.binding.Plugin.Meta.Key
+				}
+			} else if firstHardOriginErr == nil {
+				firstHardOriginErr = intentErr
+				firstHardOriginPlugin = entry.binding.Plugin.Meta.Key
 			}
 		}
-		_, bodyReplaced := resolved["requestBody"]
-		if normalizedBody, present := resolved["requestBody"]; present {
-			requestContext.RequestBody = normalizedBody
+		if anyOriginDeclared {
+			if len(matchedOrigin) == 0 {
+				intentErr := firstHardOriginErr
+				errPlugin := firstHardOriginPlugin
+				if intentErr == nil {
+					intentErr = firstMismatchOriginErr
+					errPlugin = firstMismatchOriginPlugin
+				}
+				logger.LogWarn(
+					c,
+					common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=origin_task reason=%s",
+						pinned.Generation.Number,
+						errPlugin,
+						intentErr.Code),
+				)
+				abortWithOpenAiMessage(c, intentErr.StatusCode, intentErr.Message, types.ErrorCode(intentErr.Code))
+				return
+			}
+			decodedEntries = matchedOrigin
+			commitOriginTaskIntent(c, decodedEntries[0].originTasks, decodedEntries[0].originChannelID)
 		}
-		c.Set(pluginruntime.ContextKeyRouteRequest, requestContext)
-		c.Set("task_request", requestContext.RequestBody)
-		if resolvedBodyText != nil {
-			c.Set(pluginruntime.ContextKeyRequestBodyText, resolvedBodyText)
+
+		accepted := make([]pluginruntime.ProtocolBinding, 0, len(decodedEntries))
+		decodedByPlugin := make(map[string]pluginruntime.DecodedProtocolCandidate, len(decodedEntries))
+		for _, entry := range decodedEntries {
+			accepted = append(accepted, entry.binding)
+			decodedByPlugin[entry.binding.Plugin.Meta.Key] = entry.decoded
 		}
+		pinned.Candidates = accepted
+		pinned.DecodedByPlugin = decodedByPlugin
+		pinned = service.ApplyPinnedEndpointCandidate(c, pinned, accepted[0])
+		resolvedModel := pinned.Model
 		c.Set("resolved_task_model", resolvedModel)
-		c.Set("expected_task_plugin_key", pinned.Plugin.Meta.Key)
-		c.Set("task_plugin_key", pinned.Plugin.Meta.Key)
-		c.Set("platform", pinned.Plugin.Meta.Key)
 		service.AppendTaskPluginIdentityFilter(c, pinned.Plugin.Meta.Key)
 		c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
-		if strings.TrimSpace(action) != "" {
-			c.Set("task_action", action)
-		}
-		if intentErr := applyOriginTaskIntent(c, resolved, pinned.Plugin.Meta); intentErr != nil {
-			logger.LogWarn(
-				c,
-				common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=origin_task reason=%s",
-					pinned.Generation.Number,
-					pinned.Plugin.Meta.Key,
-					intentErr.Code),
-			)
-			abortWithOpenAiMessage(c, intentErr.StatusCode, intentErr.Message, types.ErrorCode(intentErr.Code))
-			return
-		}
+		primaryDecoded := decodedEntries[0].decoded
 		logger.LogDebug(
 			c,
 			"task_plugin subsystem=endpoint event=prepared generation=%d plugin=%q protocol=%q claimed_model=%q resolved_model=%q action_present=%t stream=%t request_body_replaced=%t elapsed_ms=%d",
@@ -481,9 +516,9 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			pinned.Protocol,
 			pinned.Model,
 			resolvedModel,
-			action != "",
+			primaryDecoded.Action != "",
 			stream,
-			bodyReplaced,
+			primaryDecoded.HasRequestBody,
 			time.Since(hookStarted).Milliseconds(),
 		)
 		c.Next()

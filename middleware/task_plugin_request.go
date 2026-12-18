@@ -327,10 +327,10 @@ func taskPluginLegacyPlatforms(meta pluginruntime.Meta) []constant.TaskPlatform 
 	return platforms
 }
 
-func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginruntime.Meta) *originTaskIntentError {
+func resolveOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginruntime.Meta) ([]*model.Task, int, bool, *originTaskIntentError) {
 	raw, present := intent["originTaskIds"]
 	if !present {
-		return nil
+		return nil, 0, false, nil
 	}
 	var values []any
 	switch typed := raw.(type) {
@@ -342,21 +342,21 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 			values[i] = id
 		}
 	default:
-		return &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
+		return nil, 0, true, &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
 	}
 	if len(values) > maxOriginTaskIDs {
-		return &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
+		return nil, 0, true, &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
 	}
 	ids := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		id, ok := value.(string)
 		if !ok {
-			return &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
+			return nil, 0, true, &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
 		}
 		id = strings.TrimSpace(id)
 		if id == "" || utf8.RuneCountInString(id) > maxOriginTaskIDLen {
-			return &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
+			return nil, 0, true, &originTaskIntentError{Code: "invalid_origin_task_ids", Message: "origin task ids are invalid", StatusCode: http.StatusBadRequest}
 		}
 		if _, exists := seen[id]; exists {
 			continue
@@ -365,7 +365,7 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, 0, false, nil
 	}
 
 	userID := common.GetContextKeyInt(c, constant.ContextKeyUserId)
@@ -380,33 +380,47 @@ func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginrun
 	for _, id := range ids {
 		task, exist, err := model.GetByTaskId(userID, id)
 		if err != nil {
-			return &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusInternalServerError}
+			return nil, 0, true, &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusInternalServerError}
 		}
 		if !exist || task == nil {
-			return &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusBadRequest}
+			return nil, 0, true, &originTaskIntentError{Code: "origin_task_not_found", Message: "origin task not found or not owned by you", StatusCode: http.StatusBadRequest}
 		}
 		if _, allowed := allowedPlatform[task.Platform]; !allowed {
-			return &originTaskIntentError{Code: "origin_task_platform_mismatch", Message: "origin task does not belong to this plugin", StatusCode: http.StatusBadRequest}
+			return nil, 0, true, &originTaskIntentError{Code: "origin_task_platform_mismatch", Message: "origin task does not belong to this plugin", StatusCode: http.StatusBadRequest}
 		}
 		if channelID == 0 {
 			channelID = task.ChannelId
 		} else if task.ChannelId != channelID {
-			return &originTaskIntentError{Code: "origin_task_channel_conflict", Message: "origin tasks must belong to the same channel", StatusCode: http.StatusBadRequest}
+			return nil, 0, true, &originTaskIntentError{Code: "origin_task_channel_conflict", Message: "origin tasks must belong to the same channel", StatusCode: http.StatusBadRequest}
 		}
 		tasks = append(tasks, task)
 	}
 
 	channel, err := model.CacheGetChannel(channelID)
 	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled {
-		return &originTaskIntentError{Code: "origin_task_channel_disabled", Message: "origin task channel is disabled", StatusCode: http.StatusBadRequest}
+		return nil, 0, true, &originTaskIntentError{Code: "origin_task_channel_disabled", Message: "origin task channel is disabled", StatusCode: http.StatusBadRequest}
 	}
+	return tasks, channel.Id, true, nil
+}
+
+func commitOriginTaskIntent(c *gin.Context, tasks []*model.Task, channelID int) {
 	service.GetChannelConstraints(c).AddPin(dto.ChannelPin{
-		ChannelId: channel.Id,
+		ChannelId: channelID,
 		Source:    dto.PinSourceOriginTask,
 		Rank:      dto.PinRankOriginTask,
 		RetryMode: dto.PinRetrySingleAttempt,
 	})
 	common.SetContextKey(c, constant.ContextKeyOriginTasks, tasks)
+}
+
+func applyOriginTaskIntent(c *gin.Context, intent map[string]any, meta pluginruntime.Meta) *originTaskIntentError {
+	tasks, channelID, present, intentErr := resolveOriginTaskIntent(c, intent, meta)
+	if intentErr != nil {
+		return intentErr
+	}
+	if present {
+		commitOriginTaskIntent(c, tasks, channelID)
+	}
 	return nil
 }
 

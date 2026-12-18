@@ -127,6 +127,60 @@ func enrichAdtyTeamMine(mine *service.AdtyTeamMine) *adtyTeamMineResponse {
 	}
 }
 
+func isPlatformOperatedTeamLedgerType(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "external_reversal", "manual_refund", "refund_release", "refund_reclaim", "admin_adjust":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactAdtyTeamLedgerPlatformActors(rows []model.AdtyTeamLedger, callerID int) []model.AdtyTeamLedger {
+	if len(rows) == 0 {
+		return rows
+	}
+	redacted := make([]model.AdtyTeamLedger, len(rows))
+	copy(redacted, rows)
+	candidateIDs := make([]int, 0, len(redacted))
+	seen := make(map[int]struct{}, len(redacted))
+	for i := range redacted {
+		if isPlatformOperatedTeamLedgerType(redacted[i].Type) {
+			redacted[i].ActorUserId = 0
+			continue
+		}
+		actorID := redacted[i].ActorUserId
+		if actorID <= 0 || actorID == callerID {
+			continue
+		}
+		if _, ok := seen[actorID]; !ok {
+			seen[actorID] = struct{}{}
+			candidateIDs = append(candidateIDs, actorID)
+		}
+	}
+	if len(candidateIDs) > 0 && model.DB != nil {
+		var adminRows []struct {
+			Id   int
+			Role int
+		}
+		if err := model.DB.Unscoped().Model(&model.User{}).
+			Select("id", "role").
+			Where("id IN ? AND role >= ?", candidateIDs, common.RoleAdminUser).
+			Find(&adminRows).Error; err == nil && len(adminRows) > 0 {
+			adminSet := make(map[int]struct{}, len(adminRows))
+			for _, u := range adminRows {
+				adminSet[u.Id] = struct{}{}
+			}
+			for i := range redacted {
+				if _, isAdmin := adminSet[redacted[i].ActorUserId]; isAdmin {
+					redacted[i].ActorUserId = 0
+				}
+			}
+		}
+	}
+	return redacted
+}
+
 func enrichAdtyTeamLedgers(rows []model.AdtyTeamLedger) []adtyTeamLedgerResponse {
 	out := make([]adtyTeamLedgerResponse, len(rows))
 	ids := make([]int, 0, len(rows))
@@ -320,7 +374,7 @@ func GetAdtyOwnerSiteTeamLedger(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"total": total, "items": enrichAdtyTeamLedgers(rows)})
+	common.ApiSuccess(c, gin.H{"total": total, "items": enrichAdtyTeamLedgers(redactAdtyTeamLedgerPlatformActors(rows, c.GetInt("id")))})
 }
 
 // PutAdtyMainTeamAgreementPrice lets Root customize or re-customize the pricing
@@ -485,13 +539,14 @@ func GetAdtyTeamLedgers(c *gin.Context) {
 		return
 	}
 	page, pageSize := parseAdtyTeamListPage(c, 20)
-	rows, total, err := service.ListAdtyTeamLedgersForLeader(c.GetInt("id"), id, page, pageSize)
+	callerID := c.GetInt("id")
+	rows, total, err := service.ListAdtyTeamLedgersForLeader(callerID, id, page, pageSize)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"items":     enrichAdtyTeamLedgers(rows),
+		"items":     enrichAdtyTeamLedgers(redactAdtyTeamLedgerPlatformActors(rows, callerID)),
 		"total":     total,
 		"page":      page,
 		"page_size": pageSize,

@@ -69,6 +69,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 					embeddedErr := types.WithOpenAIError(*oaiErr, statusCode)
 					logger.LogError(c, common.LogText("upstream TTS stream returned embedded error after payload written: %s", embeddedErr.Error()))
 					sr.Error(embeddedErr)
+					service.RecordPostOutputViolationError(info, embeddedErr)
 					helper.WriteStreamError(c, info.RelayFormat, embeddedErr)
 					sr.Stop(nil)
 					return

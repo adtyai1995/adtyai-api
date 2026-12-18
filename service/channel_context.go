@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -140,6 +141,54 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 	return selected, expectedOwned && selected.Plugin != nil
 }
 
+// ApplyPinnedEndpointCandidate binds the active task-plugin candidate and its
+// decoded protocol request state (requestBody, ordered JSON text, action, and
+// protocol context) onto c so initial routing and multi-plugin failover never
+// leak another candidate's decoded payload or action (R17-06).
+func ApplyPinnedEndpointCandidate(c *gin.Context, pinned jsplugin.PinnedEndpoint, candidate jsplugin.ProtocolBinding) jsplugin.PinnedEndpoint {
+	if c == nil || candidate.Plugin == nil {
+		return pinned
+	}
+	pinned.Plugin = candidate.Plugin
+	pinned.Protocol = candidate.Protocol
+	pinned.Operation = candidate.Operation
+	c.Set(jsplugin.ContextKeyPinnedEndpoint, pinned)
+	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: pinned.Generation, Plugin: candidate.Plugin})
+	c.Set("expected_task_plugin_key", candidate.Plugin.Meta.Key)
+	c.Set("task_plugin_key", candidate.Plugin.Meta.Key)
+	c.Set("platform", candidate.Plugin.Meta.Key)
+
+	if decoded, ok := pinned.DecodedByPlugin[candidate.Plugin.Meta.Key]; ok {
+		c.Set(jsplugin.ContextKeyProtocolRequest, decoded.ProtocolContext)
+		routeContext := decoded.ProtocolContext.RouteRequestContext
+		if decoded.HasRequestBody {
+			routeContext.RequestBody = decoded.RequestBody
+		}
+		c.Set(jsplugin.ContextKeyRouteRequest, routeContext)
+		c.Set("task_request", routeContext.RequestBody)
+		if decoded.RequestBodyText != nil {
+			c.Set(jsplugin.ContextKeyRequestBodyText, decoded.RequestBodyText)
+		} else if c.Keys != nil {
+			delete(c.Keys, jsplugin.ContextKeyRequestBodyText)
+		}
+		if strings.TrimSpace(decoded.Action) != "" {
+			c.Set("task_action", decoded.Action)
+		} else if c.Keys != nil {
+			delete(c.Keys, "task_action")
+		}
+		return pinned
+	}
+
+	if protocolValue, present := c.Get(jsplugin.ContextKeyProtocolRequest); present {
+		if protocolContext, valid := protocolValue.(jsplugin.ProtocolRequestContext); valid {
+			protocolContext.Protocol = candidate.Protocol
+			protocolContext.Operation = candidate.Operation.Name
+			c.Set(jsplugin.ContextKeyProtocolRequest, protocolContext)
+		}
+	}
+	return pinned
+}
+
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
@@ -163,14 +212,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
 			if pinned, ok := value.(jsplugin.PinnedEndpoint); ok && candidate.Plugin != nil && candidate.Plugin != pinned.Plugin {
 				previousPlugin := pinned.Plugin.Meta.Key
-				pinned.Plugin = candidate.Plugin
-				pinned.Protocol = candidate.Protocol
-				pinned.Operation = candidate.Operation
-				c.Set(jsplugin.ContextKeyPinnedEndpoint, pinned)
-				c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: pinned.Generation, Plugin: candidate.Plugin})
-				c.Set("expected_task_plugin_key", candidate.Plugin.Meta.Key)
-				c.Set("task_plugin_key", candidate.Plugin.Meta.Key)
-				c.Set("platform", candidate.Plugin.Meta.Key)
+				pinned = ApplyPinnedEndpointCandidate(c, pinned, candidate)
 				logger.LogDebug(
 					c,
 					"task_plugin subsystem=endpoint event=provider_selected generation=%d previous_plugin=%q plugin=%q model=%q channel_id=%d channel_type=%d",
