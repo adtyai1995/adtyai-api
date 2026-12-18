@@ -71,11 +71,7 @@ func monitorConfig(values map[string]string, revision string) (MonitorOptions, e
 	return snapshot, nil
 }
 
-func (snapshot MonitorOptions) withProbeRoutes(db *gorm.DB, lockRoutes bool) (MonitorOptions, error) {
-	routes, err := adtyProbeRoutes(db, snapshot.Groups, lockRoutes)
-	if err != nil {
-		return MonitorOptions{}, err
-	}
+func (snapshot MonitorOptions) applyProbeRoutes(routes map[string]AdtyProbeRoute) (MonitorOptions, error) {
 	snapshot.routes = routes
 	versions := make(map[string]string, len(routes))
 	for id, route := range routes {
@@ -89,6 +85,14 @@ func (snapshot MonitorOptions) withProbeRoutes(db *gorm.DB, lockRoutes bool) (Mo
 	}
 	snapshot.Version = fmt.Sprintf("%x", sha256.Sum256(raw))
 	return snapshot, nil
+}
+
+func (snapshot MonitorOptions) withProbeRoutes(db *gorm.DB, lockRoutes bool) (MonitorOptions, error) {
+	routes, err := adtyProbeRoutes(db, snapshot.Groups, lockRoutes)
+	if err != nil {
+		return MonitorOptions{}, err
+	}
+	return snapshot.applyProbeRoutes(routes)
 }
 
 // ProbeConfigVersion fences all settings. After a batch is confirmed, a
@@ -160,39 +164,74 @@ func saveMonitorOptionsTx(tx *gorm.DB, expected string, changes map[string]strin
 	if len(changes) == 0 {
 		return MonitorOptions{}, common.NewMessage("Invalid parameters")
 	}
+	// Canonical lock order: options (key ASC) -> adty_groups (id ASC) -> channels (id ASC) -> abilities.
+	// Seed and lock monitorVersionKey first ("adty_monitor_version_lock" < "console_setting.*"),
+	// then lock any existing known monitor option rows from changes without seeding empty rows.
 	if err := preLockOptionKeysTx(tx, []string{monitorVersionKey}); err != nil {
 		return MonitorOptions{}, err
+	}
+	extraOptionKeys := make([]string, 0, len(changes))
+	for key := range changes {
+		if _, ok := monitorDefaults[key]; ok {
+			extraOptionKeys = append(extraOptionKeys, key)
+		}
+	}
+	if len(extraOptionKeys) > 0 {
+		slices.Sort(extraOptionKeys)
+		extraOptionKeys = slices.Compact(extraOptionKeys)
+		if _, err := lockOptionRowsTx(tx, extraOptionKeys); err != nil {
+			return MonitorOptions{}, err
+		}
 	}
 	before, err := readMonitorConfig(tx)
 	if err != nil {
 		return MonitorOptions{}, err
 	}
-	before, err = before.withProbeRoutes(tx, true)
+	// Speculatively build candidate after config in memory so before and after
+	// probe targets are locked in ONE canonical pass (avoiding a second FOR SHARE
+	// pass over adty_groups/channels/abilities that could deadlock with group writes).
+	values := maps.Clone(before.Values)
+	var candidate console_setting.ConsoleSetting
+	var afterCandidate MonitorOptions
+	var validationErr error
+	revision := common.GetUUID()
+	for key, value := range changes {
+		if err := validateMonitorValue(key, value); err != nil {
+			validationErr = err
+			break
+		}
+		values[key] = value
+	}
+	if validationErr == nil {
+		// Check all fields with the runtime decoder before committing. A bad
+		// inherited SQL row must not turn a committed save into a publication error.
+		if err := config.UpdateConfigFromMap(&candidate, monitorFields(values)); err != nil {
+			validationErr = common.NewMessage("Invalid parameters")
+		} else if parsed, err := monitorConfig(values, revision); err != nil {
+			validationErr = err
+		} else {
+			afterCandidate = parsed
+		}
+	}
+	unionTargets := collectAdtyProbeTargets(before.Groups)
+	if validationErr == nil {
+		unionTargets = append(unionTargets, collectAdtyProbeTargets(afterCandidate.Groups)...)
+	}
+	allRoutes, err := adtyProbeRoutesByTarget(tx, unionTargets, true)
+	if err != nil {
+		return MonitorOptions{}, err
+	}
+	before, err = before.applyProbeRoutes(projectAdtyProbeRoutes(before.Groups, allRoutes))
 	if err != nil {
 		return MonitorOptions{}, err
 	}
 	if expected != before.Version {
 		return MonitorOptions{}, ErrMonitorConflict
 	}
-	values := maps.Clone(before.Values)
-	for key, value := range changes {
-		if err := validateMonitorValue(key, value); err != nil {
-			return MonitorOptions{}, err
-		}
-		values[key] = value
+	if validationErr != nil {
+		return MonitorOptions{}, validationErr
 	}
-	// Check all fields with the runtime decoder before committing. A bad
-	// inherited SQL row must not turn a committed save into a publication error.
-	var candidate console_setting.ConsoleSetting
-	if err := config.UpdateConfigFromMap(&candidate, monitorFields(values)); err != nil {
-		return MonitorOptions{}, common.NewMessage("Invalid parameters")
-	}
-	revision := common.GetUUID()
-	after, err := monitorConfig(values, revision)
-	if err != nil {
-		return MonitorOptions{}, err
-	}
-	after, err = after.withProbeRoutes(tx, true)
+	after, err := afterCandidate.applyProbeRoutes(projectAdtyProbeRoutes(afterCandidate.Groups, allRoutes))
 	if err != nil {
 		return MonitorOptions{}, err
 	}

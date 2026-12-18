@@ -747,7 +747,7 @@ func FlushAdtySiteBeforeClose(siteID int, now int64) error {
 
 	// 3. Release matured partner commissions FIRST so newly credited earnings
 	// are immediately available to cover pending subsite invite commissions before close.
-	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
+	if _, pRelErr := releaseAdtySitePartnerCommissionsForSite(now, siteID); pRelErr != nil {
 		common.SysError(common.LogText("close flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
 		if firstErr == nil {
 			firstErr = pRelErr
@@ -818,7 +818,7 @@ func FlushAdtySiteAfterClose(siteID int, referredChildIDs []int, now int64) erro
 		}
 	}
 
-	if _, pRelErr := ReleaseAdtySitePartnerCommissions(now); pRelErr != nil {
+	if _, pRelErr := releaseAdtySitePartnerCommissionsForSite(now, siteID); pRelErr != nil {
 		common.SysError(common.LogText("post-close tail flush release partner commissions failed site=%d: %s", siteID, pRelErr.Error()))
 		if firstErr == nil {
 			firstErr = pRelErr

@@ -242,6 +242,7 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
     open,
     isEditing,
     channelId,
+    savedChannelType: lifecycle.channelData?.data?.type ?? currentRow?.type,
     form,
     currentType,
     currentBaseUrl,

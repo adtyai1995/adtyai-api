@@ -2306,6 +2306,17 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				return false, nil
 			}
 		}
+		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    referrerSite.Id,
+			AccountID: referrerSite.OwnerUserId,
+			OrderRef:  sourceTradeNo,
+		}); err != nil {
+			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+				return false, nil
+			}
+			return false, err
+		}
 		var err error
 		effective, offsetApplied, err = applySiteOwnerCrossBucketOffsetTx(tx, referrerSite.Id, model.AdtyCommissionOffsetScopeSitePartner, ownerKey, grossUSD)
 		if err != nil {
@@ -2432,6 +2443,10 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 // referral commissions whose available_at <= nowUnix into each referrer site's
 // earnings wallet after applying any cross-bucket negative offsets.
 func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
+	return releaseAdtySitePartnerCommissionsForSite(nowUnix, 0)
+}
+
+func releaseAdtySitePartnerCommissionsForSite(nowUnix int64, onlySiteID int) (int, error) {
 	if model.DB == nil {
 		return 0, nil
 	}
@@ -2446,12 +2461,14 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 		Id     int
 		SiteId int
 	}
-	if err := model.DB.Model(&model.ReferralCommission{}).
+	query := model.DB.Model(&model.ReferralCommission{}).
 		Select("id, site_id").
 		Where("program_kind = ? AND status = ? AND available_at > 0 AND available_at <= ?",
-			model.ReferralProgramSitePartner, model.ReferralCommissionStatusPending, nowUnix).
-		Order("available_at ASC, id ASC").
-		Scan(&candidates).Error; err != nil {
+			model.ReferralProgramSitePartner, model.ReferralCommissionStatusPending, nowUnix)
+	if onlySiteID > 0 {
+		query = query.Where("site_id = ?", onlySiteID)
+	}
+	if err := query.Order("available_at ASC, id ASC").Scan(&candidates).Error; err != nil {
 		return 0, err
 	}
 	if len(candidates) == 0 {
@@ -2524,6 +2541,16 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 			}
 			if row.Status != model.ReferralCommissionStatusPending || row.AvailableAt <= 0 || row.AvailableAt > nowUnix {
 				return nil
+			}
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    referrerSite.Id,
+				AccountID: referrerSite.OwnerUserId,
+				OrderRef:  row.SourceTradeNo,
+			}); err != nil {
+				if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+					return nil
+				}
+				return err
 			}
 			pendingNet := row.CommissionAmount.Sub(row.OffsetAppliedUSD).Sub(row.CreditedUSD).Sub(row.ClawedUSD).Round(8)
 			credited := decimal.Zero
@@ -2603,6 +2630,9 @@ func ReleaseAdtySitePartnerCommissions(nowUnix int64) (int, error) {
 			return nil
 		})
 		if txErr != nil {
+			if errors.Is(txErr, model.ErrAdtyFundWriteRestricted) {
+				continue
+			}
 			common.SysError(common.LogText("release partner commission id=%d site=%d failed: %s", cand.Id, cand.SiteId, txErr.Error()))
 			if firstErr == nil {
 				firstErr = txErr

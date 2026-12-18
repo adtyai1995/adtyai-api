@@ -443,12 +443,74 @@ func AdtyProbeUpstreamModel(ch *Channel, name string) (string, error) {
 	return "", ErrMonitorConflict
 }
 
-func adtyProbeRoutes(db *gorm.DB, groups []console_setting.UptimeKumaGroup, lock bool) (map[string]AdtyProbeRoute, error) {
-	var pairs [][]any
+type adtyProbeTarget struct {
+	groupID    string
+	probeModel string
+}
+
+func collectAdtyProbeTargets(groups []console_setting.UptimeKumaGroup) []adtyProbeTarget {
+	var targets []adtyProbeTarget
+	seen := make(map[adtyProbeTarget]struct{}, len(groups))
 	for _, g := range groups {
-		if g.IsEnabled() && g.MonitorMode == "active" && g.EffectiveProbeModel() != "" {
-			pairs = append(pairs, []any{monitorGroupID(g), g.EffectiveProbeModel()})
+		if !g.IsEnabled() || g.MonitorMode != "active" || g.EffectiveProbeModel() == "" {
+			continue
 		}
+		target := adtyProbeTarget{
+			groupID:    monitorGroupID(g),
+			probeModel: g.EffectiveProbeModel(),
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+func projectAdtyProbeRoutes(groups []console_setting.UptimeKumaGroup, all map[adtyProbeTarget]AdtyProbeRoute) map[string]AdtyProbeRoute {
+	if len(all) == 0 {
+		return nil
+	}
+	routes := make(map[string]AdtyProbeRoute, len(groups))
+	for _, g := range groups {
+		if !g.IsEnabled() || g.MonitorMode != "active" || g.EffectiveProbeModel() == "" {
+			continue
+		}
+		gid := monitorGroupID(g)
+		if _, exists := routes[gid]; exists {
+			continue
+		}
+		if route, ok := all[adtyProbeTarget{groupID: gid, probeModel: g.EffectiveProbeModel()}]; ok {
+			routes[gid] = route
+		}
+	}
+	if len(routes) == 0 {
+		return nil
+	}
+	return routes
+}
+
+func adtyProbeRoutes(db *gorm.DB, groups []console_setting.UptimeKumaGroup, lock bool) (map[string]AdtyProbeRoute, error) {
+	all, err := adtyProbeRoutesByTarget(db, collectAdtyProbeTargets(groups), lock)
+	if err != nil {
+		return nil, err
+	}
+	return projectAdtyProbeRoutes(groups, all), nil
+}
+
+func adtyProbeRoutesByTarget(db *gorm.DB, targets []adtyProbeTarget, lock bool) (map[adtyProbeTarget]AdtyProbeRoute, error) {
+	var pairs [][]any
+	seen := make(map[adtyProbeTarget]struct{}, len(targets))
+	for _, target := range targets {
+		if target.groupID == "" || target.probeModel == "" {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		pairs = append(pairs, []any{target.groupID, target.probeModel})
 	}
 	if len(pairs) == 0 {
 		return nil, nil
@@ -567,10 +629,11 @@ func adtyProbeRoutes(db *gorm.DB, groups []console_setting.UptimeKumaGroup, lock
 			return cmp.Compare(a.Channel.Id, b.Channel.Id)
 		})
 	}
-	routes := make(map[string]AdtyProbeRoute)
+	routes := make(map[adtyProbeTarget]AdtyProbeRoute)
 	for i := range candidates {
 		c := &candidates[i]
-		if _, ok := routes[c.GroupID]; ok {
+		target := adtyProbeTarget{groupID: c.GroupID, probeModel: c.ProbeModel}
+		if _, ok := routes[target]; ok {
 			continue
 		}
 		ch := &c.Channel
@@ -597,7 +660,7 @@ func adtyProbeRoutes(db *gorm.DB, groups []console_setting.UptimeKumaGroup, lock
 		if err != nil {
 			return nil, err
 		}
-		routes[c.GroupID] = AdtyProbeRoute{Key: key, ChannelWrite: c.ChannelWrite, Channel: ch, Model: c.ProbeModel, Upstream: upstream, Revision: fmt.Sprintf("%x", sha256.Sum256(raw))}
+		routes[target] = AdtyProbeRoute{Key: key, ChannelWrite: c.ChannelWrite, Channel: ch, Model: c.ProbeModel, Upstream: upstream, Revision: fmt.Sprintf("%x", sha256.Sum256(raw))}
 	}
 	return routes, nil
 }

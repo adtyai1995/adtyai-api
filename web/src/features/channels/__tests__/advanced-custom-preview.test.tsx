@@ -68,6 +68,7 @@ describe('useChannelModelsActions AdvancedCustom edit preview key', () => {
           open: true,
           isEditing: true,
           channelId: 42,
+          savedChannelType: CHANNEL_TYPE_ADVANCED_CUSTOM,
           form,
           currentType: CHANNEL_TYPE_ADVANCED_CUSTOM,
           currentBaseUrl: 'https://custom.example.com',
@@ -117,6 +118,48 @@ describe('useChannelModelsActions AdvancedCustom edit preview key', () => {
         type: CHANNEL_TYPE_ADVANCED_CUSTOM,
         channel_id: 42,
         key: undefined,
+      })
+    )
+  })
+
+  it('omits channel_id when converting an existing non-AdvancedCustom channel to AdvancedCustom before save', async () => {
+    const form = createMockForm(CHANNEL_TYPE_ADVANCED_CUSTOM)
+    const { result } = renderHook(() =>
+      useChannelModelsActions({
+        open: true,
+        isEditing: true,
+        channelId: 42,
+        savedChannelType: 1,
+        form,
+        currentType: CHANNEL_TYPE_ADVANCED_CUSTOM,
+        currentBaseUrl: 'https://custom.example.com',
+        currentAdvancedCustom: '{"routes":[]}',
+        currentHeaderOverride: '',
+        currentProxy: '',
+        previewKey: 'sk-converted',
+        previewModels: true,
+        canEditSensitive: true,
+        canOperateChannel: true,
+        hasChannelData: true,
+        currentModelsArray: [],
+        allModelsList: [],
+        basicModels: [],
+        pluginExtensions: [],
+        allTaskPlugins: [],
+        modelMappingEntries: [],
+        focusFieldError: vi.fn(),
+      })
+    )
+
+    await act(async () => {
+      await result.current.handleFetchModels()
+    })
+
+    expect(fetchModelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+        channel_id: undefined,
+        key: 'sk-converted',
       })
     )
   })

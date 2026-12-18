@@ -1450,15 +1450,15 @@ func ReleaseMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorR
 		if affiliate.UserId != peek.AffiliateUserId {
 			return common.NewMessage("Commission state changed concurrently, please retry")
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: affiliate.UserId}); err != nil {
-			return err
-		}
 		var commission model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind IN ('', ?)", commissionID, model.ReferralProgramMain).First(&commission).Error; err != nil {
 			return err
 		}
 		if commission.AffiliateId != affiliate.Id {
 			return common.NewMessage("Commission state changed concurrently, please retry")
+		}
+		if err := checkReferralCommissionFundWriteTx(tx, &commission); err != nil {
+			return err
 		}
 		beforeStatus := commission.Status
 		if beforeStatus != model.ReferralCommissionStatusRiskHeld && beforeStatus != model.ReferralCommissionStatusPending {
@@ -1610,15 +1610,15 @@ func VoidMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole
 		if affiliate.UserId != peek.AffiliateUserId {
 			return common.NewMessage("Commission state changed concurrently, please retry")
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: affiliate.UserId}); err != nil {
-			return err
-		}
 		var commission model.ReferralCommission
 		if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind IN ('', ?)", commissionID, model.ReferralProgramMain).First(&commission).Error; err != nil {
 			return err
 		}
 		if commission.AffiliateId != affiliate.Id {
 			return common.NewMessage("Commission state changed concurrently, please retry")
+		}
+		if err := checkReferralCommissionFundWriteTx(tx, &commission); err != nil {
+			return err
 		}
 		if commission.Status != model.ReferralCommissionStatusRiskHeld {
 			return common.NewMessage("Only risk-held commissions can be voided")

@@ -46,6 +46,7 @@ type UseChannelModelsActionsParams = {
   open: boolean
   isEditing: boolean
   channelId: number | null
+  savedChannelType?: number
   form: UseFormReturn<ChannelFormValues>
   currentType: number
   currentBaseUrl: string | undefined
@@ -71,6 +72,7 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
     open,
     isEditing,
     channelId,
+    savedChannelType,
     form,
     currentType,
     currentBaseUrl,
@@ -135,7 +137,10 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
       data: {
         type: currentType,
         key: previewKey?.trim() ? previewKey : undefined,
-        channel_id: isEditing ? channelId || undefined : undefined,
+        channel_id:
+          isEditing && savedChannelType === CHANNEL_TYPE_ADVANCED_CUSTOM
+            ? channelId || undefined
+            : undefined,
         base_url: currentBaseUrl || '',
         advanced_custom: currentAdvancedCustom,
         header_override: currentHeaderOverride,
@@ -146,6 +151,7 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
       currentType,
       previewKey,
       isEditing,
+      savedChannelType,
       channelId,
       currentBaseUrl,
       currentAdvancedCustom,

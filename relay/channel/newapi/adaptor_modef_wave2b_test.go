@@ -1,12 +1,16 @@
 package newapi
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,4 +50,47 @@ func TestModeF_P2_13_And_14_NewAPIAdaptorRewritesGeminiAndRealtimeMappedModels(t
 	require.NoError(t, err)
 	assert.Contains(t, rtURL, "model=gpt-4o-realtime")
 	assert.NotContains(t, rtURL, "my-rt-alias")
+}
+
+func TestModeF_R5_02_NewAPIAdaptorDoRequestDialsWebSocketForRealtime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	gotQuery := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer srv.Close()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime?model=my-rt-alias", nil)
+
+	adaptor := &Adaptor{}
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeRealtime,
+		RelayFormat:     types.RelayFormatOpenAIRealtime,
+		OriginModelName: "my-rt-alias",
+		RequestURLPath:  "/v1/realtime?model=my-rt-alias",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeNewAPI,
+			ChannelBaseUrl:    srv.URL,
+			ApiKey:            "sk-test-rt",
+			UpstreamModelName: "gpt-4o-realtime",
+			IsModelMapped:     true,
+		},
+	}
+	adaptor.Init(info)
+
+	resp, err := adaptor.DoRequest(c, info, nil)
+	require.NoError(t, err)
+	wsConn, ok := resp.(*websocket.Conn)
+	require.True(t, ok, "RelayModeRealtime on ChannelTypeNewAPI must return *websocket.Conn, got %T", resp)
+	_ = wsConn.Close()
+	assert.Equal(t, "model=gpt-4o-realtime", gotQuery)
 }

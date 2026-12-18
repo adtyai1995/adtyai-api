@@ -1020,7 +1020,7 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionCovered {
 			return common.NewMessage("Only risk-held or covered commissions can be released")
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+		if err := checkReferralCommissionFundWriteTx(tx, &rawRow); err != nil {
 			return err
 		}
 		now := time.Now()
@@ -1198,10 +1198,10 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 				return common.NewMessage("Normal commissions in freeze period cannot be voided by site owner")
 			}
 		}
+		if err := checkReferralCommissionFundWriteTx(tx, &rawRow); err != nil {
+			return err
+		}
 		if row.Status == model.AdtySiteCommissionCovered || row.EarningsHoldUSD.Add(row.MarginHoldUSD).IsPositive() {
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
-				return err
-			}
 			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
 				return err
 			}
@@ -1295,7 +1295,7 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage && row.Status != model.AdtySiteCommissionCovered {
 			return common.NewMessage("Only risk-held, pending-coverage, or covered commissions can be released")
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
+		if err := checkReferralCommissionFundWriteTx(tx, &rawRow); err != nil {
 			return err
 		}
 		if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
@@ -1450,6 +1450,9 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 		if row.Status != model.AdtySiteCommissionRiskHeld && row.Status != model.AdtySiteCommissionPendingCoverage && row.Status != model.AdtySiteCommissionCovered {
 			return common.NewMessage("Only risk-held, pending-coverage, or covered commissions can be voided")
 		}
+		if err := checkReferralCommissionFundWriteTx(tx, &rawRow); err != nil {
+			return err
+		}
 		beforeStatus := row.Status
 		now := time.Now()
 		finalStatus := model.AdtySiteCommissionClawedBack
@@ -1465,9 +1468,6 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			// R9-P1-06: Closed-site covered commissions (e.g. affiliate settlement_enabled=false)
 			// must be voidable by platform admins, releasing any held owner wallet funds back
 			// so margin refunds and archived owner deletion are never permanently deadlocked.
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
-				return err
-			}
 			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
 				return err
 			}
@@ -1494,9 +1494,6 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 			}
 			row.CoveredUSD = decimal.Zero
 		} else {
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: site.Id, AccountID: row.InviterId}); err != nil {
-				return err
-			}
 			target := siteCommissionNetTargetUSD(&row)
 			uncovered := target.Sub(row.CoveredUSD)
 			if uncovered.IsNegative() {
@@ -1585,9 +1582,10 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 	return nil
 }
 
-// resolveClosedSiteCommissionShortfallAnomalyTx closes any open/reviewing
+// resolveClosedSiteCommissionShortfallAnomalyTx closes any open
 // closed_site_commission_shortfall disposition once the underlying closed-site
-// invite commission reaches a terminal or available state (R5-C1-01).
+// invite commission reaches a terminal or available state (R5-C1-01). Active
+// reviewing investigations are never auto-resolved.
 func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, commissionID int64, adminID int, reason string) error {
 	if tx == nil || siteID <= 0 || commissionID <= 0 {
 		return nil
@@ -1603,7 +1601,7 @@ func resolveClosedSiteCommissionShortfallAnomalyTx(tx *gorm.DB, siteID int, comm
 	}
 	note = truncateText(note, 255)
 	return tx.Model(&model.AdtyAnomalyDisposition{}).
-		Where("kind = ? AND ref = ? AND status IN ?", "closed_site_commission_shortfall", ref, []string{"open", "reviewing"}).
+		Where("kind = ? AND ref = ? AND status = ?", "closed_site_commission_shortfall", ref, "open").
 		Updates(map[string]any{
 			"status":      "resolved",
 			"operator_id": adminID,
