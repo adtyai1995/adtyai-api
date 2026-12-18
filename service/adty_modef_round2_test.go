@@ -361,6 +361,7 @@ func TestModeF_R2_04_VoidClosedSitePendingCoverageChecksFundWriteRestriction(t *
 
 func TestAdtyPG18ModeF_R2_01_MidjourneyChargeBlocksInviterDeletion(t *testing.T) {
 	db := openIsolatedServicePG18DB(t)
+	require.NoError(t, db.AutoMigrate(&model.BillingOperation{}))
 	inviterID := 9642
 	siteID := 964
 	require.NoError(t, db.Create(&model.BillingOperation{
