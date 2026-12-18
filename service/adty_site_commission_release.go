@@ -1257,6 +1257,7 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 		if err := checkReferralCommissionFundWriteTx(tx, &rawRow); err != nil {
 			return err
 		}
+		restoredOffset := decimal.Zero
 		if row.Status == model.AdtySiteCommissionCovered || row.EarningsHoldUSD.Add(row.MarginHoldUSD).IsPositive() {
 			if err := preLockAdtySiteWalletsTx(tx, site.Id, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
 				return err
@@ -1275,6 +1276,7 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
 					return err
 				}
+				restoredOffset = rawRow.OffsetAppliedUSD.Round(8)
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"status":             model.AdtySiteCommissionClawedBack,
@@ -1287,9 +1289,16 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 				return err
 			}
 		} else {
+			if rawRow.OffsetAppliedUSD.IsPositive() {
+				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
+					return err
+				}
+				restoredOffset = rawRow.OffsetAppliedUSD.Round(8)
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-				"status":     model.AdtySiteCommissionClawedBack,
-				"clawed_usd": row.AmountUSD,
+				"status":             model.AdtySiteCommissionClawedBack,
+				"clawed_usd":         row.AmountUSD,
+				"offset_applied_usd": decimal.Zero,
 			}).Error; err != nil {
 				return err
 			}
@@ -1297,7 +1306,7 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 		newlyVoided := decimal.Max(decimal.Zero, row.AmountUSD.Sub(row.ClawedUSD)).Round(8)
 		nextRefundable := decimal.Zero
 		if rawRow.RefundableCommissionUSD != nil {
-			nextRefundable = decimal.Max(decimal.Zero, rawRow.RefundableCommissionUSD.Sub(newlyVoided)).Round(8)
+			nextRefundable = decimal.Max(decimal.Zero, rawRow.RefundableCommissionUSD.Sub(newlyVoided).Sub(restoredOffset)).Round(8)
 		}
 		if err := tx.Model(&rawRow).Update("refundable_commission_usd", nextRefundable).Error; err != nil {
 			return err
@@ -1530,10 +1539,18 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 		now := time.Now()
 		finalStatus := model.AdtySiteCommissionClawedBack
 		newClawed := row.AmountUSD
+		restoredOffset := decimal.Zero
 		if row.Status == model.AdtySiteCommissionRiskHeld && !row.EarningsHoldUSD.Add(row.MarginHoldUSD).IsPositive() {
+			if rawRow.OffsetAppliedUSD.IsPositive() {
+				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
+					return err
+				}
+				restoredOffset = rawRow.OffsetAppliedUSD.Round(8)
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
-				"status":     finalStatus,
-				"clawed_usd": newClawed,
+				"status":             finalStatus,
+				"clawed_usd":         newClawed,
+				"offset_applied_usd": decimal.Zero,
 			}).Error; err != nil {
 				return err
 			}
@@ -1554,6 +1571,7 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 				if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
 					return err
 				}
+				restoredOffset = rawRow.OffsetAppliedUSD.Round(8)
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"status":             finalStatus,
@@ -1602,6 +1620,7 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 					if err := restoreSiteInvitePendingNegativeTx(tx, site.Id, row.InviterId, rawRow.OffsetAppliedUSD); err != nil {
 						return err
 					}
+					restoredOffset = rawRow.OffsetAppliedUSD.Round(8)
 				}
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", row.Id).Updates(map[string]any{
 					"status":             finalStatus,
@@ -1612,12 +1631,13 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 				}
 			}
 		}
-		// Reduce refundable allowance only by the newly voided amount, preserving any
-		// prior cross-row clawback responsibility already borne on behalf of a paid row.
+		// Reduce refundable allowance by both the newly voided hold and any unwound
+		// debt offset restored to pending_negative_usd, while preserving genuine
+		// prior cross-row clawback responsibility borne on behalf of a paid row.
 		newlyVoided := decimal.Max(decimal.Zero, newClawed.Sub(row.ClawedUSD)).Round(8)
 		remaining := row.AmountUSD.Sub(newClawed)
 		if rawRow.RefundableCommissionUSD != nil {
-			remaining = rawRow.RefundableCommissionUSD.Sub(newlyVoided)
+			remaining = rawRow.RefundableCommissionUSD.Sub(newlyVoided).Sub(restoredOffset)
 		}
 		if err := tx.Model(&rawRow).Update("refundable_commission_usd", decimal.Max(decimal.Zero, remaining).Round(8)).Error; err != nil {
 			return err

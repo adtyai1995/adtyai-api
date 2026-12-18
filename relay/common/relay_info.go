@@ -164,7 +164,9 @@ type RelayInfo struct {
 	IsChannelTest             bool // channel test request
 	RetryIndex                int
 	LastError                 *types.NewAPIError
+	PostOutputViolationError  *types.NewAPIError
 	RuntimeHeadersOverride    map[string]any
+	RuntimeLiteralHeaderKeys  map[string]struct{}
 	UseRuntimeHeadersOverride bool
 	ParamOverrideAudit        []string
 
@@ -311,6 +313,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ImageOutput = false
 	info.StreamErrorSent = false
 	info.EmptyTerminal = false
+	info.PostOutputViolationError = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
@@ -329,6 +332,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ClaudeToChatStreamState = nil
 	info.ChatToGeminiStreamState = nil
 	info.RuntimeHeadersOverride = nil
+	info.RuntimeLiteralHeaderKeys = nil
 	info.UseRuntimeHeadersOverride = false
 	info.ParamOverrideAudit = nil
 	info.responsesToolState = nil

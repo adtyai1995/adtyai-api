@@ -498,6 +498,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				}
 				embeddedErr := types.WithOpenAIError(*oaiErr, statusCode)
 				logger.LogError(c, common.LogText("upstream stream returned embedded error after payload written: %s", embeddedErr.Error()))
+				service.RecordPostOutputViolationError(info, embeddedErr)
 				sr.Error(embeddedErr)
 				helper.WriteStreamError(c, info.RelayFormat, embeddedErr)
 				embeddedErrStopped = true

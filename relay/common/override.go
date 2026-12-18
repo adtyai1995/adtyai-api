@@ -34,10 +34,82 @@ func getParamOverrideRegex(pattern string) (*regexp.Regexp, error) {
 }
 
 const (
-	paramOverrideContextRequestHeaders = "request_headers"
-	paramOverrideContextHeaderOverride = "header_override"
-	paramOverrideContextAuditRecorder  = "__param_override_audit_recorder"
+	paramOverrideContextRequestHeaders    = "request_headers"
+	paramOverrideContextHeaderOverride    = "header_override"
+	paramOverrideContextAuditRecorder     = "__param_override_audit_recorder"
+	paramOverrideContextLiteralHeaderKeys = "__param_override_literal_header_keys"
 )
+
+// paramOverrideLiteralHeaderTracker tracks header_override keys whose values
+// originated from untrusted client inputs (request headers or JSON body).
+// Unexported fields marshal as {} in condition JSON while preventing
+// ResolveHeaderOverride from expanding admin placeholders ({api_key}, {client_header:...})
+// inside client-supplied values.
+type paramOverrideLiteralHeaderTracker struct {
+	keys map[string]struct{}
+}
+
+func newParamOverrideLiteralHeaderTracker(seed map[string]struct{}) *paramOverrideLiteralHeaderTracker {
+	tracker := &paramOverrideLiteralHeaderTracker{keys: make(map[string]struct{}, len(seed))}
+	for k := range seed {
+		if normalized := normalizeHeaderContextKey(k); normalized != "" {
+			tracker.keys[normalized] = struct{}{}
+		}
+	}
+	return tracker
+}
+
+func getLiteralHeaderTracker(context map[string]any) *paramOverrideLiteralHeaderTracker {
+	if context == nil {
+		return nil
+	}
+	if tracker, ok := context[paramOverrideContextLiteralHeaderKeys].(*paramOverrideLiteralHeaderTracker); ok && tracker != nil {
+		return tracker
+	}
+	tracker := newParamOverrideLiteralHeaderTracker(nil)
+	context[paramOverrideContextLiteralHeaderKeys] = tracker
+	return tracker
+}
+
+func (t *paramOverrideLiteralHeaderTracker) mark(key string) {
+	if t == nil {
+		return
+	}
+	if normalized := normalizeHeaderContextKey(key); normalized != "" {
+		if t.keys == nil {
+			t.keys = make(map[string]struct{})
+		}
+		t.keys[normalized] = struct{}{}
+	}
+}
+
+func (t *paramOverrideLiteralHeaderTracker) unmark(key string) {
+	if t == nil || len(t.keys) == 0 {
+		return
+	}
+	if normalized := normalizeHeaderContextKey(key); normalized != "" {
+		delete(t.keys, normalized)
+	}
+}
+
+func (t *paramOverrideLiteralHeaderTracker) has(key string) bool {
+	if t == nil || len(t.keys) == 0 {
+		return false
+	}
+	_, ok := t.keys[normalizeHeaderContextKey(key)]
+	return ok
+}
+
+func (t *paramOverrideLiteralHeaderTracker) clone() map[string]struct{} {
+	if t == nil || len(t.keys) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(t.keys))
+	for k := range t.keys {
+		out[k] = struct{}{}
+	}
+	return out
+}
 
 var errSourceHeaderNotFound = errors.New("source header does not exist")
 
@@ -215,6 +287,7 @@ func buildLegacyParamOverride(paramOverride map[string]any) map[string]any {
 func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, error) {
 	if info != nil {
 		info.RuntimeHeadersOverride = nil
+		info.RuntimeLiteralHeaderKeys = nil
 		info.UseRuntimeHeadersOverride = false
 		info.ParamOverrideAudit = nil
 	}
@@ -653,6 +726,7 @@ func BuildParamOverrideContext(info *RelayInfo) map[string]any {
 
 	headerOverrideSource := GetEffectiveHeaderOverride(info)
 	ctx[paramOverrideContextHeaderOverride] = sanitizeHeaderOverrideMap(headerOverrideSource)
+	ctx[paramOverrideContextLiteralHeaderKeys] = newParamOverrideLiteralHeaderTracker(info.RuntimeLiteralHeaderKeys)
 
 	ctx["retry_index"] = info.RetryIndex
 	ctx["is_retry"] = info.RetryIndex > 0

@@ -172,7 +172,8 @@ func Distribute() func(c *gin.Context) {
 			c.Set("original_model", modelRequest.Model)
 		}
 		c.Next()
-		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
+		policy := service.RequestPolicy(c)
+		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest && (policy.Attempts == 0 || policy.Successful) {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}

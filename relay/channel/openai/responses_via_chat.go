@@ -307,6 +307,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	if streamErr != nil {
 		if hasWritten() {
+			service.RecordPostOutputViolationError(info, streamErr)
 			usage := resolveDeliveredUsage()
 			commitStreamTools()
 			return usage, nil
@@ -349,6 +350,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			// already received response.failed: the request is not charged.
 			return nil, upstreamFailure
 		}
+		service.RecordPostOutputViolationError(info, upstreamFailure)
 		usage, _ = completeConvertedUsage(c, info, usage, state.UsageText())
 		state.SetUsage(usage)
 		commitStreamTools()

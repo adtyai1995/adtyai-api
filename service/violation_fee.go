@@ -81,6 +81,17 @@ func shouldChargeViolationFee(err *types.NewAPIError) bool {
 	return HasCSAMViolationMarker(err)
 }
 
+// RecordPostOutputViolationError captures a terminal upstream violation error
+// when a handler has already delivered output and returns (usage, nil) so
+// controller.Relay can deduct the configured violation fee right after token
+// settlement (matching Responses WebSocket behavior).
+func RecordPostOutputViolationError(relayInfo *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
+	if relayInfo == nil || apiErr == nil || !shouldChargeViolationFee(apiErr) {
+		return
+	}
+	relayInfo.PostOutputViolationError = NormalizeViolationFeeError(apiErr)
+}
+
 func calcViolationFeeQuotaChecked(amount float64, groupRatio decimal.Decimal) (int, *common.QuotaClamp) {
 	amountDec, ok := safeDecimalFromFiniteFloat(amount)
 	if !ok || !amountDec.IsPositive() || !groupRatio.IsPositive() {

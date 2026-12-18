@@ -42,6 +42,9 @@ func observeResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIRespo
 	event := &dto.ResponsesStreamResponse{Type: "response." + status, Response: response}
 	service.ObserveResponsesOutcome(info, event, raw)
 	if responsesHaveOutput(info, response.Output) || info.PerformanceBusinessRejection {
+		if status == "failed" {
+			service.RecordPostOutputViolationError(info, extractResponsesStreamError(event, raw))
+		}
 		return nil
 	}
 	if status == "failed" {
@@ -540,6 +543,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 			logger.LogError(c, common.LogText("upstream responses stream returned embedded error after payload written: %s", errObj.Error()))
+			service.RecordPostOutputViolationError(info, errObj)
 			sr.Error(errObj)
 			helper.WriteStreamError(c, types.RelayFormatOpenAIResponses, errObj)
 			sr.Stop(nil)
@@ -632,6 +636,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if outcome.Response == relaycommon.ResponseOutcomeUnknown && !helper.ClientRequestCanceled(c) {
 		info.StreamStatus.MarkFailed("missing_response_terminal", "server_error", http.StatusBadGateway)
 		helper.WriteStreamError(c, types.RelayFormatOpenAIResponses, types.NewOpenAIError(errors.New("missing response terminal"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+	}
+	if upstreamFailure != nil {
+		service.RecordPostOutputViolationError(info, upstreamFailure)
 	}
 	return accumulator.Finish(), nil
 }

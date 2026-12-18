@@ -362,6 +362,7 @@ func GetAuditLogs(c *gin.Context) {
 		ObjectUserId   int    `json:"object_user_id,omitempty"`
 	}
 	selfRestricted := filter.SelfView && viewerRole < common.RoleAdminUser
+	nonRootAdminView := !filter.SelfView && viewerRole < common.RoleRootUser
 	selfID := c.GetInt("id")
 	var ownedSiteIDs map[int]bool
 	if selfRestricted && selfID > 0 {
@@ -403,6 +404,9 @@ func GetAuditLogs(c *gin.Context) {
 				lookupIDs = append(lookupIDs, uid)
 			}
 		case "staff", "site_staff", "site.staff":
+			if nonRootAdminView {
+				continue
+			}
 			if selfRestricted && !(entrySiteID > 0 && ownedSiteIDs[entrySiteID]) {
 				continue
 			}
@@ -427,7 +431,21 @@ func GetAuditLogs(c *gin.Context) {
 			}
 		}
 	}
-	usernames := model.LookupUsernamesByIDs(model.DB, lookupIDs)
+	var usernames map[int]string
+	if nonRootAdminView && len(lookupIDs) > 0 {
+		usernames = make(map[int]string, len(lookupIDs))
+		var mainUsers []struct {
+			Id       int
+			Username string
+		}
+		if err := model.DB.Model(&model.User{}).Select("id", "username").Where("id IN ? AND site_id = 0", lookupIDs).Scan(&mainUsers).Error; err == nil {
+			for _, u := range mainUsers {
+				usernames[u.Id] = u.Username
+			}
+		}
+	} else {
+		usernames = model.LookupUsernamesByIDs(model.DB, lookupIDs)
+	}
 	views := make([]auditLogView, len(logs))
 	for i, entry := range logs {
 		views[i] = auditLogView{AuditLog: entry}

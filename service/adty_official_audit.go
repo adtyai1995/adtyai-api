@@ -154,8 +154,15 @@ func adtyWalletIdempotencyExists(tx *gorm.DB, keys ...string) (bool, error) {
 	return n > 0, nil
 }
 
-func appendAdtyGiftOfficialAuditTx(tx *gorm.DB, actorId, siteId int, tradeNo, action, reason string, before, after any) (*model.AuditLog, error) {
-	return appendAdtyOfficialAuditTx(tx, actorId, siteId, "gift", tradeNo, action, reason, "", before, after, model.AuditResultSuccess)
+func appendAdtyGiftOfficialAuditTx(tx *gorm.DB, customerId, siteId int, tradeNo, action, reason string, before, after any) (*model.AuditLog, error) {
+	// Internal site-owner gift guarantee accounting (earnings/margin split) must
+	// never be attributed to the customer's user_id/RoleCommonUser, otherwise the
+	// customer can read the owner's private wallet split via GET /api/audit/self.
+	var opParams map[string]any
+	if customerId > 0 {
+		opParams = map[string]any{"customer_id": customerId}
+	}
+	return appendAdtyOfficialAuditWithOpParamsTx(tx, 0, siteId, "gift", tradeNo, action, reason, "", opParams, before, after, model.AuditResultSuccess)
 }
 
 func appendAdtyGiftOfficialAuditWithParamsTx(tx *gorm.DB, actorId, siteId int, tradeNo, action, reason string, opParams map[string]any, before, after any) (*model.AuditLog, error) {

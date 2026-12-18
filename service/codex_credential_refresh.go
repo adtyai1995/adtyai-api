@@ -136,6 +136,8 @@ const (
 	// codexRefreshUnlockTimeout 是解锁自己的上限。解锁不能跟着调用方的 ctx 走：
 	// 走到这一步时它多半已经到期了，那样解锁必然失败，锁只能靠丢连接回收。
 	codexRefreshUnlockTimeout = 5 * time.Second
+	// codexRefreshSaveTimeout 是单次轮换 refresh_token 换取成功后的独立落库上限。
+	codexRefreshSaveTimeout = 5 * time.Second
 )
 
 // lockCodexRefreshAcrossProcesses 挡住另一个主进程同时换同一渠道的票，并返回绑定在该会话连接上的 *gorm.DB。
@@ -241,7 +243,13 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, fmt.Errorf("codex channel: refresh_token is required to refresh credential")
 	}
 
-	refreshCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// Once we enter the single-use upstream refresh_token exchange, detach from
+	// caller cancellation/tight deadlines so a mid-flight disconnect or depleted
+	// request budget cannot discard the rotated refresh_token and brick the channel.
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
 	res, err := RefreshCodexOAuthTokenWithProxy(refreshCtx, oauthKey.RefreshToken, ch.GetSetting().Proxy)
@@ -273,7 +281,9 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 
-	if err := saveCodexChannelKeyWithDB(ctx, sessionDB, ch.Id, ch.Key, string(encoded)); err != nil {
+	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshSaveTimeout)
+	defer saveCancel()
+	if err := saveCodexChannelKeyWithDB(saveCtx, sessionDB, ch.Id, ch.Key, string(encoded)); err != nil {
 		return nil, nil, err
 	}
 	ch.Key = string(encoded)

@@ -220,8 +220,17 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 	query := LOG_DB.Model(&AuditLog{})
 	if viewerRole < common.RoleAdminUser {
 		query = query.Where("actor_role = ?", common.RoleCommonUser)
+		// Never expose historical or current site-owner gift guarantee split records
+		// to non-admin users on /api/audit/self.
+		if filter.SelfView {
+			query = query.Where("object_type <> ?", "gift")
+		}
 	} else if viewerRole < common.RoleRootUser {
 		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+		// Non-Root Admins are hard-isolated from subsite (site_id > 0) records.
+		if !filter.SelfView {
+			query = query.Where("(site_id IS NULL OR site_id = 0)")
+		}
 	}
 	if filter.UserId > 0 {
 		query = query.Where("user_id = ?", filter.UserId)
@@ -282,6 +291,19 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 		if visibility == logOtherVisibilityUser {
 			entry.Other.AdminInfo = nil
 			entry.Other.AuditInfo = nil
+			// Strip internal site-owner funding wallet kind ("earning"/"margin") from
+			// customer-visible voucher redemption audit payloads.
+			if filter.SelfView && entry.Action == "adty.voucher.redeem" && strings.TrimSpace(entry.AfterValue) != "" {
+				var payload map[string]any
+				if err := common.UnmarshalJsonStr(entry.AfterValue, &payload); err == nil && payload != nil {
+					if _, hasSourceKind := payload["source_kind"]; hasSourceKind {
+						delete(payload, "source_kind")
+						if sanitized, mErr := common.Marshal(payload); mErr == nil {
+							entry.AfterValue = string(sanitized)
+						}
+					}
+				}
+			}
 		}
 	}
 	return logs, total, nil

@@ -274,6 +274,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError == nil {
+			if relayInfo.PostOutputViolationError != nil {
+				if _, vfErr := service.ChargeViolationFeeIfNeeded(c, relayInfo, relayInfo.PostOutputViolationError); vfErr != nil {
+					logger.LogError(c, common.LogText("failed to record post-output violation-fee shortfall hold: %s", vfErr.Error()))
+				}
+			}
 			service.ClearChannelCooldown(channel.Id)
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			service.RecordRelayTraffic(c, relayInfo, nil)

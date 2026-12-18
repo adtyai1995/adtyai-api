@@ -298,6 +298,23 @@ func ResolveHeaderOverride(info *RelayInfo, c *gin.Context) (map[string]string, 
 		if !ok {
 			return nil, types.NewError(nil, types.ErrorCodeChannelHeaderOverrideInvalid)
 		}
+		// Client-originated runtime headers (populated by pass_headers, copy_header,
+		// move_header, sync_fields, or client-derived header mappings) MUST be
+		// forwarded literally without placeholder evaluation ({api_key} / {client_header:...})
+		// and MUST honor RFC 9110 Connection hop-by-hop filtering.
+		if info.UseRuntimeHeadersOverride {
+			if _, isLiteral := info.RuntimeLiteralHeaderKeys[key]; isLiteral {
+				if _, isHopByHop := connectionNominated[key]; isHopByHop {
+					continue
+				}
+				trimmed := strings.TrimSpace(str)
+				if trimmed == "" {
+					continue
+				}
+				headerOverride[key] = trimmed
+				continue
+			}
+		}
 		if !hasClientRequest && strings.HasPrefix(strings.TrimSpace(str), clientHeaderPlaceholderPrefix) {
 			continue
 		}
