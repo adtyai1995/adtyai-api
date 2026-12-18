@@ -42,9 +42,11 @@ the pinned plugin's `listArtifacts` and injects a read-only
 provider URL from `Task.Data`. Nonterminal and failed tasks receive no artifact
 map. Capability construction or rendering failure fails only that Responses
 observation; it cannot change the task, billing settlement, or refunds.
-The absolute URL uses `TaskPublicAddress`, falling back only to
-`ServerAddress`; multi-node deployments must share the effective
-`CRYPTO_SECRET`.
+For main-site tasks the absolute URL uses `TaskPublicAddress` (which must be a
+dedicated API host and rejects `ServerAddress`), falling back only to the main
+site's dedicated API base URL (`adty_site_setting.api_base_url`); for subsite
+tasks it uses only the subsite's dedicated API domain. Multi-node deployments
+must share the effective `CRYPTO_SECRET`.
 Dashboard artifact reads return each `content_url` (or the legacy
 `legacy_content_url`) directly, without a temporary URL exchange. Capability
 generation and verification are stateless and have no expiry; after

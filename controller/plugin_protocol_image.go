@@ -104,11 +104,11 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 		}
 	}
 	if task.Status == model.TaskStatusFailure {
-		reason := strings.TrimSpace(task.FailReason)
+		reason := strings.TrimSpace(task.PublicFailReason())
 		if reason == "" {
 			reason = "image generation failed"
 		}
-		// The fail reason comes from the upstream, so mask the channel address in it.
+		// PublicFailReason already strips channel credentials and persisted upstream addresses.
 		taskErr = service.TaskErrorWrapper(errors.New(reason), "image_generation_failed", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		taskErr.LocalError = true
 		respondTaskPluginImageError(c, taskErr)

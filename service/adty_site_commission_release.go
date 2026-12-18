@@ -136,7 +136,7 @@ func ConvertAdtySiteInviteCommission(inviterID int, commissionID int64, amount d
 		if !SiteInviteCommissionWithdrawable(&row, now) {
 			return common.NewMessage("No permission to perform this action")
 		}
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: inviterID}); err != nil {
+		if err := checkReferralCommissionFundWriteTx(tx, rawRow); err != nil {
 			return err
 		}
 		if blocked {
@@ -517,8 +517,9 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 	// (site, hour_slot, inviter, invitee, rate) group so split batches match
 	// a single combined batch with zero rounding drift.
 	var rawComm decimal.Decimal
+	var refundTargets map[int64]decimal.Decimal
 	if batch.byTrade != nil {
-		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms, remainingCap)
+		rawComm, refundTargets, err = batch.reversePostedCommissionsWithTargetsTx(tx, lockedPriorComms, remainingCap)
 		if err != nil {
 			return err
 		}
@@ -554,6 +555,7 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 				rawComm.Abs().Round(8),
 				now,
 				hourSlot+":"+batchHash,
+				refundTargets,
 			)
 			if clawErr != nil {
 				return clawErr
@@ -635,8 +637,9 @@ func compactSiteInviteHoldIdemBase(prefix, token string) string {
 }
 
 // clawBackUnreleasedSiteInviteCommissionsTx claws back negative refund amounts against
-// the pair's unreleased commissions (covered / pending_coverage / risk_held) in newest-first
-// (id DESC) order using rows already locked in id ASC order, releasing owner wallet holds
+// the pair's unreleased commissions (covered / pending_coverage / risk_held),
+// targeting refunded original rows first and then falling back to newest-first (id DESC)
+// order using rows already locked in id ASC order, releasing owner wallet holds
 // immediately and returning any unabsorbed remainder for adty_commission_offsets.
 func clawBackUnreleasedSiteInviteCommissionsTx(
 	tx *gorm.DB,
@@ -645,24 +648,29 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 	targetAbs decimal.Decimal,
 	now int64,
 	idemToken string,
+	preferredTargets ...map[int64]decimal.Decimal,
 ) (remainingAbs decimal.Decimal, marginChanged bool, err error) {
 	remainingAbs = targetAbs.Round(8)
 	if !remainingAbs.IsPositive() || len(lockedPriorComms) == 0 {
 		return remainingAbs, false, nil
 	}
 	idemBase := compactSiteInviteHoldIdemBase("ref", idemToken)
-	for i := len(lockedPriorComms) - 1; i >= 0 && remainingAbs.IsPositive(); i-- {
-		raw := lockedPriorComms[i]
+	clawRow := func(idx int, limit decimal.Decimal) error {
+		raw := &lockedPriorComms[idx]
+		if !remainingAbs.IsPositive() || !limit.IsPositive() {
+			return nil
+		}
 		if raw.Status != model.AdtySiteCommissionCovered &&
 			raw.Status != model.AdtySiteCommissionPendingCoverage &&
 			raw.Status != model.AdtySiteCommissionRiskHeld {
-			continue
+			return nil
 		}
 		inv := raw.ToAdtySiteInviteCommission()
 		net := inv.AmountUSD.Sub(inv.ClawedUSD).Round(8)
 		if !net.IsPositive() {
-			continue
+			return nil
 		}
+		capLimit := decimal.Min(remainingAbs, limit).Round(8)
 		switch inv.Status {
 		case model.AdtySiteCommissionCovered:
 			totalHold := inv.EarningsHoldUSD.Add(inv.MarginHoldUSD).Round(8)
@@ -671,15 +679,15 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 			if totalHold.IsPositive() && freeHold.LessThan(maxTake) {
 				maxTake = freeHold
 			}
-			take := decimal.Min(remainingAbs, maxTake).Round(8)
+			take := decimal.Min(capLimit, maxTake).Round(8)
 			if !take.IsPositive() {
-				continue
+				return nil
 			}
 			beforeMarginHold := inv.MarginHoldUSD
 			releaseHold := decimal.Min(take, freeHold).Round(8)
 			if totalHold.IsPositive() && releaseHold.IsPositive() {
 				if err := consumeSiteCommissionHoldTx(tx, &inv, releaseHold, true, idemBase); err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 				if inv.MarginHoldUSD.LessThan(beforeMarginHold) {
 					marginChanged = true
@@ -698,16 +706,21 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 			}
 			if !inv.AmountUSD.Sub(newClawed).IsPositive() {
 				updates["status"] = model.AdtySiteCommissionClawedBack
+				raw.Status = model.AdtySiteCommissionClawedBack
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", inv.Id).Updates(updates).Error; err != nil {
-				return decimal.Zero, marginChanged, err
+				return err
 			}
+			raw.ClawedUSD = newClawed
+			raw.CoveredUSD = newCovered
+			raw.EarningsHoldUSD = inv.EarningsHoldUSD
+			raw.MarginHoldUSD = inv.MarginHoldUSD
 			remainingAbs = remainingAbs.Sub(take).Round(8)
 
 		case model.AdtySiteCommissionPendingCoverage:
-			take := decimal.Min(remainingAbs, net).Round(8)
+			take := decimal.Min(capLimit, net).Round(8)
 			if !take.IsPositive() {
-				continue
+				return nil
 			}
 			newClawed := inv.ClawedUSD.Add(take).Round(8)
 			newTarget := inv.AmountUSD.Sub(newClawed).Add(inv.RecoveredUSD).Round(8)
@@ -722,7 +735,7 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 				beforeMarginHold := inv.MarginHoldUSD
 				if releaseHold.IsPositive() {
 					if err := consumeSiteCommissionHoldTx(tx, &inv, releaseHold, true, idemBase); err != nil {
-						return decimal.Zero, marginChanged, err
+						return err
 					}
 					if inv.MarginHoldUSD.LessThan(beforeMarginHold) {
 						marginChanged = true
@@ -740,15 +753,16 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 			}
 			if !inv.AmountUSD.Sub(newClawed).IsPositive() {
 				updates["status"] = model.AdtySiteCommissionClawedBack
+				raw.Status = model.AdtySiteCommissionClawedBack
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", inv.Id).Updates(updates).Error; err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 				if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, inv.SiteId, inv.Id, 0, "Commission net amount zeroed by refund"); err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 			} else {
 				if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", inv.Id).Updates(updates).Error; err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 				if newTarget.IsPositive() && !newCovered.LessThan(newTarget) {
 					days := inv.ObservationDays
@@ -760,45 +774,79 @@ func clawBackUnreleasedSiteInviteCommissionsTx(
 						marginChanged = true
 					}
 					if coverErr != nil {
-						return decimal.Zero, marginChanged, coverErr
+						return coverErr
 					}
+					raw.Status = inv.Status
 					if site != nil && site.Status == model.AdtySiteStatusClosed {
 						if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, inv.SiteId, inv.Id, 0, "Commission covered after refund adjustment"); err != nil {
-							return decimal.Zero, marginChanged, err
+							return err
 						}
 					}
 				}
 			}
+			raw.ClawedUSD = newClawed
+			raw.CoveredUSD = newCovered
+			raw.EarningsHoldUSD = inv.EarningsHoldUSD
+			raw.MarginHoldUSD = inv.MarginHoldUSD
 			remainingAbs = remainingAbs.Sub(take).Round(8)
 
 		case model.AdtySiteCommissionRiskHeld:
-			take := decimal.Min(remainingAbs, net).Round(8)
+			take := decimal.Min(capLimit, net).Round(8)
 			if !take.IsPositive() {
-				continue
+				return nil
 			}
 			releaseHold := decimal.Min(take, siteInviteCommissionFree(&inv))
 			if releaseHold.IsPositive() {
 				beforeMargin := inv.MarginHoldUSD
 				if err := preLockAdtySiteWalletsTx(tx, inv.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 				if err := consumeSiteCommissionHoldTx(tx, &inv, releaseHold, true, idemBase); err != nil {
-					return decimal.Zero, marginChanged, err
+					return err
 				}
 				marginChanged = marginChanged || inv.MarginHoldUSD.LessThan(beforeMargin)
 			}
 			newClawed := inv.ClawedUSD.Add(take).Round(8)
+			newCovered := decimal.Max(decimal.Zero, inv.CoveredUSD.Sub(releaseHold))
 			updates := map[string]any{
-				"clawed_usd":  newClawed,
-				"covered_usd": decimal.Max(decimal.Zero, inv.CoveredUSD.Sub(releaseHold)),
+				"clawed_usd":        newClawed,
+				"covered_usd":       newCovered,
+				"earnings_hold_usd": inv.EarningsHoldUSD,
+				"margin_hold_usd":   inv.MarginHoldUSD,
 			}
 			if !inv.AmountUSD.Sub(newClawed).IsPositive() {
 				updates["status"] = model.AdtySiteCommissionClawedBack
+				raw.Status = model.AdtySiteCommissionClawedBack
 			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", inv.Id).Updates(updates).Error; err != nil {
+				return err
+			}
+			raw.ClawedUSD = newClawed
+			raw.CoveredUSD = newCovered
+			raw.EarningsHoldUSD = inv.EarningsHoldUSD
+			raw.MarginHoldUSD = inv.MarginHoldUSD
+			remainingAbs = remainingAbs.Sub(take).Round(8)
+		}
+		return nil
+	}
+	if len(preferredTargets) > 0 && len(preferredTargets[0]) > 0 {
+		preferred := preferredTargets[0]
+		for i := range lockedPriorComms {
+			if !remainingAbs.IsPositive() {
+				break
+			}
+			want := preferred[int64(lockedPriorComms[i].Id)]
+			if !want.IsPositive() {
+				continue
+			}
+			if err := clawRow(i, want); err != nil {
 				return decimal.Zero, marginChanged, err
 			}
-			remainingAbs = remainingAbs.Sub(take).Round(8)
+		}
+	}
+	for i := len(lockedPriorComms) - 1; i >= 0 && remainingAbs.IsPositive(); i-- {
+		if err := clawRow(i, remainingAbs); err != nil {
+			return decimal.Zero, marginChanged, err
 		}
 	}
 	return remainingAbs, marginChanged, nil
@@ -1246,7 +1294,12 @@ func VoidSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64, r
 				return err
 			}
 		}
-		if err := tx.Model(&rawRow).Update("refundable_commission_usd", 0).Error; err != nil {
+		newlyVoided := decimal.Max(decimal.Zero, row.AmountUSD.Sub(row.ClawedUSD)).Round(8)
+		nextRefundable := decimal.Zero
+		if rawRow.RefundableCommissionUSD != nil {
+			nextRefundable = decimal.Max(decimal.Zero, rawRow.RefundableCommissionUSD.Sub(newlyVoided)).Round(8)
+		}
+		if err := tx.Model(&rawRow).Update("refundable_commission_usd", nextRefundable).Error; err != nil {
 			return err
 		}
 		return recordSiteReferralAuditTx(
@@ -1559,12 +1612,14 @@ func VoidClosedSiteInviteCommissionForActor(commissionID int64, adminID, actorRo
 				}
 			}
 		}
-		// Only the covered amount survives an administrative partial void.
+		// Reduce refundable allowance only by the newly voided amount, preserving any
+		// prior cross-row clawback responsibility already borne on behalf of a paid row.
+		newlyVoided := decimal.Max(decimal.Zero, newClawed.Sub(row.ClawedUSD)).Round(8)
 		remaining := row.AmountUSD.Sub(newClawed)
 		if rawRow.RefundableCommissionUSD != nil {
-			remaining = decimal.Min(remaining, *rawRow.RefundableCommissionUSD)
+			remaining = rawRow.RefundableCommissionUSD.Sub(newlyVoided)
 		}
-		if err := tx.Model(&rawRow).Update("refundable_commission_usd", decimal.Max(decimal.Zero, remaining)).Error; err != nil {
+		if err := tx.Model(&rawRow).Update("refundable_commission_usd", decimal.Max(decimal.Zero, remaining).Round(8)).Error; err != nil {
 			return err
 		}
 		if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, site.Id, row.Id, adminID, reason); err != nil {

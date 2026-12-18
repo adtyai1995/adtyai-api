@@ -1099,8 +1099,9 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 	// match a single combined batch with zero rounding or rate drift.
 	rateNormalized := rate.Round(6)
 	var rawComm decimal.Decimal
+	var refundTargets map[int64]decimal.Decimal
 	if batch.byTrade != nil {
-		rawComm, err = batch.reversePostedCommissionsTx(tx, lockedPriorComms, remainingCap)
+		rawComm, refundTargets, err = batch.reversePostedCommissionsWithTargetsTx(tx, lockedPriorComms, remainingCap)
 		if err != nil {
 			return err
 		}
@@ -1139,6 +1140,7 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 				tradeNo,
 				hourSlot,
 				batchHash,
+				refundTargets,
 			)
 			if clawErr != nil {
 				return clawErr
@@ -1303,8 +1305,9 @@ func applyMainReferralCrossBucketOffsetFlexibleTx(tx *gorm.DB, affiliateID, invi
 }
 
 // clawBackUnreleasedMainReferralCommissionsTx claws back negative refund amounts
-// against the pair's unreleased pending / risk_held rows in newest-first (id DESC)
-// order using rows already locked in id ASC order, keeping AdtyAccount.PendingAmount
+// against the pair's unreleased pending / risk_held rows (targeting refunded
+// original rows first, then falling back to newest-first id DESC order) using
+// rows already locked in id ASC order, keeping AdtyAccount.PendingAmount
 // strictly conserved and returning any unabsorbed remainder for adty_commission_offsets.
 func clawBackUnreleasedMainReferralCommissionsTx(
 	tx *gorm.DB,
@@ -1312,40 +1315,54 @@ func clawBackUnreleasedMainReferralCommissionsTx(
 	lockedPriorComms []model.ReferralCommission,
 	targetAbs decimal.Decimal,
 	tradeNo, hourSlot, batchHash string,
+	preferredTargets ...map[int64]decimal.Decimal,
 ) (decimal.Decimal, error) {
 	remainingAbs := normalizeReferralMoney(targetAbs)
 	if !remainingAbs.IsPositive() || len(lockedPriorComms) == 0 || account == nil {
 		return remainingAbs, nil
 	}
-	for i := len(lockedPriorComms) - 1; i >= 0 && remainingAbs.IsPositive(); i-- {
-		pc := lockedPriorComms[i]
+	clawRow := func(idx int, limit decimal.Decimal) error {
+		pc := &lockedPriorComms[idx]
+		if !remainingAbs.IsPositive() || !limit.IsPositive() {
+			return nil
+		}
 		if pc.Status != model.ReferralCommissionStatusPending && pc.Status != model.ReferralCommissionStatusRiskHeld {
-			continue
+			return nil
 		}
 		rowAmt := normalizeReferralMoney(pc.CommissionAmount)
 		if !rowAmt.IsPositive() {
-			continue
+			return nil
 		}
 		availPending := normalizeReferralMoney(account.PendingAmount)
 		if !availPending.IsPositive() {
-			break
+			return nil
 		}
-		take := normalizeReferralMoney(decimal.Min(remainingAbs, decimal.Min(rowAmt, availPending)))
+		take := normalizeReferralMoney(decimal.Min(remainingAbs, decimal.Min(limit, decimal.Min(rowAmt, availPending))))
 		if !take.IsPositive() {
-			continue
+			return nil
 		}
 		newAmt := normalizeReferralMoney(rowAmt.Sub(take))
+		newClawed := normalizeReferralMoney(pc.ClawedUSD.Add(take))
 		ledgerType := "commission_clawback_partial"
 		if !newAmt.IsPositive() {
 			ledgerType = "commission_clawback"
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", pc.Id).Update("status", model.ReferralCommissionStatusClawedBack).Error; err != nil {
-				return decimal.Zero, err
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", pc.Id).Updates(map[string]any{
+				"status":     model.ReferralCommissionStatusClawedBack,
+				"clawed_usd": newClawed,
+			}).Error; err != nil {
+				return err
 			}
+			pc.Status = model.ReferralCommissionStatusClawedBack
 		} else {
-			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", pc.Id).Update("commission_amount", newAmt).Error; err != nil {
-				return decimal.Zero, err
+			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", pc.Id).Updates(map[string]any{
+				"commission_amount": newAmt,
+				"clawed_usd":        newClawed,
+			}).Error; err != nil {
+				return err
 			}
+			pc.CommissionAmount = newAmt
 		}
+		pc.ClawedUSD = newClawed
 		extRef := fmt.Sprintf("hourly-claw:%d:%s:%s", pc.Id, hourSlot, batchHash)
 		if len(extRef) > 180 {
 			extRef = fmt.Sprintf("hourly-claw:%d:%s", pc.Id, common.Sha1([]byte(hourSlot+":"+batchHash)))
@@ -1358,9 +1375,33 @@ func clawBackUnreleasedMainReferralCommissionsTx(
 			ExternalRefId: extRef,
 			Remark:        "hourly consumption refund clawback",
 		}); err != nil {
-			return decimal.Zero, err
+			return err
 		}
 		remainingAbs = normalizeReferralMoney(remainingAbs.Sub(take))
+		return nil
+	}
+	if len(preferredTargets) > 0 && len(preferredTargets[0]) > 0 {
+		preferred := preferredTargets[0]
+		for i := range lockedPriorComms {
+			if !remainingAbs.IsPositive() || !normalizeReferralMoney(account.PendingAmount).IsPositive() {
+				break
+			}
+			want := preferred[int64(lockedPriorComms[i].Id)]
+			if !want.IsPositive() {
+				continue
+			}
+			if err := clawRow(i, want); err != nil {
+				return decimal.Zero, err
+			}
+		}
+	}
+	for i := len(lockedPriorComms) - 1; i >= 0 && remainingAbs.IsPositive(); i-- {
+		if !normalizeReferralMoney(account.PendingAmount).IsPositive() {
+			break
+		}
+		if err := clawRow(i, remainingAbs); err != nil {
+			return decimal.Zero, err
+		}
 	}
 	return remainingAbs, nil
 }
@@ -1642,7 +1683,11 @@ func VoidMainReferralRiskHeldCommissionForActor(commissionID, adminID, actorRole
 			return err
 		}
 		amount := normalizeReferralMoney(commission.CommissionAmount)
-		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
+		voidUpdates := map[string]any{"status": model.ReferralCommissionStatusVoid}
+		if commission.RefundableCommissionUSD != nil {
+			voidUpdates["refundable_commission_usd"] = decimal.Max(decimal.Zero, commission.RefundableCommissionUSD.Sub(amount)).Round(8)
+		}
+		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", commission.Id).Updates(voidUpdates).Error; err != nil {
 			return err
 		}
 		remark := strings.TrimSpace(reason)

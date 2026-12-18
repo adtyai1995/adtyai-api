@@ -448,6 +448,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 	})
 	updated := make(map[string]model.AdtySiteEarningEvent)
 	allowances := make(map[int]decimal.Decimal)
+	sourceDeficits := make(map[int]decimal.Decimal)
 	newSales := make(map[string]bool)
 	var supply, gross, newAllowance decimal.Decimal
 	var keys []string
@@ -521,6 +522,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 			}
 			originals := make(map[string]model.AdtySiteEarningEvent)
 			nextAllowances := maps.Clone(allowances)
+			nextSourceDeficits := maps.Clone(sourceDeficits)
 			nextNewAllowance := newAllowance
 			var refundSupply, refundGross decimal.Decimal
 			complete := true
@@ -613,6 +615,9 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 					}
 					take = decimal.Max(decimal.Zero, decimal.Min(take, allowance))
 					nextAllowances[basis.CommissionID] = allowance.Sub(take)
+					if take.IsPositive() {
+						nextSourceDeficits[basis.CommissionID] = nextSourceDeficits[basis.CommissionID].Add(take).Round(8)
+					}
 				} else if take.IsPositive() {
 					complete = false
 					break
@@ -627,7 +632,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 				continue
 			}
 			maps.Copy(updated, originals)
-			allowances, newAllowance = nextAllowances, nextNewAllowance
+			allowances, sourceDeficits, newAllowance = nextAllowances, nextSourceDeficits, nextNewAllowance
 			data.SourcesKnown, data.Sources, data.RefundGross, data.RefundSupply = true, sources, refundGross, refundSupply
 			supply, gross = supply.Add(refundSupply), gross.Add(refundGross)
 		}
@@ -639,7 +644,7 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 		return false, nil
 	}
 	ok, err := settleSitePartnerHourTxWithCutoff(tx, parent, child, slot, supply.Round(8), adtyHourlyStringBatchHash(keys), now, true, adtyPartnerHourSnapshot{
-		GrossUSD: gross.Round(8), RatePercent: rate,
+		GrossUSD: gross.Round(8), RatePercent: rate, PreferredTargets: sourceDeficits,
 	})
 	if err != nil || !ok {
 		return false, err

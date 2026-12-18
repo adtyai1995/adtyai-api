@@ -1702,10 +1702,15 @@ func clawbackSitePartnerDeficitTx(
 	walletReason string,
 	now int64,
 	crossReferred bool,
+	preferredTargets ...map[int]decimal.Decimal,
 ) (walletDeducted decimal.Decimal, offsetCarried decimal.Decimal, err error) {
 	deficit = deficit.Round(8)
 	if tx == nil || referrerSite == nil || referrerSite.Id <= 0 || !deficit.IsPositive() {
 		return decimal.Zero, decimal.Zero, nil
+	}
+	var preferred map[int]decimal.Decimal
+	if len(preferredTargets) > 0 && len(preferredTargets[0]) > 0 {
+		preferred = preferredTargets[0]
 	}
 	consumePendingScope := func(sameReferred bool) error {
 		if !deficit.IsPositive() {
@@ -1723,19 +1728,22 @@ func clawbackSitePartnerDeficitTx(
 			pq = pq.Where("id <> ?", excludeCommissionID)
 		}
 		var pendingRows []model.ReferralCommission
-		if qErr := pq.Order("id DESC").Find(&pendingRows).Error; qErr != nil {
+		// Lock in canonical id ASC order to prevent AB-BA deadlocks; prioritize in memory.
+		if qErr := pq.Order("id ASC").Find(&pendingRows).Error; qErr != nil {
 			return qErr
 		}
-		for i := range pendingRows {
-			if !deficit.IsPositive() {
-				break
+		absorbRow := func(p *model.ReferralCommission, limit decimal.Decimal) error {
+			if !deficit.IsPositive() || !limit.IsPositive() {
+				return nil
 			}
-			p := &pendingRows[i]
 			unreleased := p.CommissionAmount.Sub(p.OffsetAppliedUSD).Sub(p.CreditedUSD).Sub(p.ClawedUSD).Round(8)
 			if !unreleased.IsPositive() {
-				continue
+				return nil
 			}
-			take := decimal.Min(deficit, unreleased).Round(8)
+			take := decimal.Min(deficit, decimal.Min(limit, unreleased)).Round(8)
+			if !take.IsPositive() {
+				return nil
+			}
 			newClawed := p.ClawedUSD.Add(take).Round(8)
 			pUpdates := map[string]any{
 				"clawed_usd": newClawed,
@@ -1743,11 +1751,37 @@ func clawbackSitePartnerDeficitTx(
 			if unreleased.Sub(take).Round(8).LessThanOrEqual(decimal.Zero) {
 				pUpdates["status"] = "settled"
 				pUpdates["available_at"] = now
+				p.Status = "settled"
 			}
 			if uErr := tx.Model(&model.ReferralCommission{}).Where("id = ?", p.Id).Updates(pUpdates).Error; uErr != nil {
 				return uErr
 			}
+			p.ClawedUSD = newClawed
 			deficit = deficit.Sub(take).Round(8)
+			return nil
+		}
+		// Phase 1: Target the original refunded commission row(s) first so linked
+		// consumption refunds cancel their own unreleased balance before borrowing
+		// from unrelated newer rows (prevents over-debit and freeze-window bypass).
+		if sameReferred && len(preferred) > 0 {
+			for i := range pendingRows {
+				if !deficit.IsPositive() {
+					break
+				}
+				want := preferred[pendingRows[i].Id]
+				if !want.IsPositive() {
+					continue
+				}
+				if aErr := absorbRow(&pendingRows[i], want); aErr != nil {
+					return aErr
+				}
+			}
+		}
+		// Phase 2: Fall back to remaining unreleased rows in newest-first (id DESC) order.
+		for i := len(pendingRows) - 1; i >= 0 && deficit.IsPositive(); i-- {
+			if aErr := absorbRow(&pendingRows[i], deficit); aErr != nil {
+				return aErr
+			}
 		}
 		return nil
 	}
@@ -1827,8 +1861,9 @@ func clawbackSitePartnerDeficitTx(
 }
 
 type adtyPartnerHourSnapshot struct {
-	GrossUSD    decimal.Decimal
-	RatePercent decimal.Decimal
+	GrossUSD         decimal.Decimal
+	RatePercent      decimal.Decimal
+	PreferredTargets map[int]decimal.Decimal
 }
 
 func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *model.AdtySite, hourSlot string, supplyNetUSD decimal.Decimal, batchHash string, now int64, preStopCutoffVerified bool, exact ...adtyPartnerHourSnapshot) (bool, error) {
@@ -2059,6 +2094,22 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		idemKey = fmt.Sprintf("site-partner:%d:%d:%s:%s", referrerSite.Id, referredSite.Id, hourSlot, batchHash)
 	}
 
+	// ModeF-R9-04 / R11-01: Defer negative partner hours cleanly under referrer
+	// reviewing anomalies BEFORE netCap capping or any commission row mutation.
+	if grossUSD.IsNegative() {
+		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    referrerSite.Id,
+			AccountID: referrerSite.OwnerUserId,
+			OrderRef:  sourceTradeNo,
+		}); err != nil {
+			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+				return false, nil
+			}
+			return false, err
+		}
+	}
+
 	// P0-3: Handle already-void hour_slot rows without resurrecting on late positive spend
 	// and absorbing same-hour late refunds against voidedResidual first.
 	if res.RowsAffected > 0 && existing.Status == model.ReferralCommissionStatusVoid {
@@ -2104,7 +2155,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			selfAbsorb = decimal.Zero
 		}
 		remainingDeficit := deficit.Sub(selfAbsorb).Round(8)
-		if remainingDeficit.IsPositive() && !hasExactGross {
+		if remainingDeficit.IsPositive() {
 			_, netCap, _, histErr := loadPriorPartnerHistoryTx()
 			if histErr != nil {
 				return false, histErr
@@ -2124,6 +2175,10 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			"settle_at":   now,
 		}
 		if remainingDeficit.IsPositive() {
+			var preferredTargets map[int]decimal.Decimal
+			if hasExactGross {
+				preferredTargets = exact[0].PreferredTargets
+			}
 			walletDeducted, _, cbErr := clawbackSitePartnerDeficitTx(
 				tx,
 				referrerSite,
@@ -2136,6 +2191,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				fmt.Sprintf("Partner referral commission reversal (%s)", hourSlot),
 				now,
 				false,
+				preferredTargets,
 			)
 			if cbErr != nil {
 				return false, cbErr
@@ -2167,10 +2223,11 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 		return true, nil
 	}
 
-	// P0-4: Enforce cross-hour pair net cap across ALL negative refund paths unconditionally
-	// (no hasPriorRows exemption; zero history means netCap == 0).
+	// P0-4 / ModeF-R11-01: Enforce cross-hour pair net cap across ALL negative refund paths
+	// unconditionally (including exact-basis hours) as a conservation ceiling so no mix of
+	// voids and refunds can ever over-debit the referrer's own earnings wallet.
 	cappedNegativeToZero := false
-	if grossUSD.IsNegative() && !hasExactGross {
+	if grossUSD.IsNegative() {
 		_, netCap, _, histErr := loadPriorPartnerHistoryTx()
 		if histErr != nil {
 			return false, histErr
@@ -2253,17 +2310,6 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	externalDeficit := decimal.Zero
 	externalWalletDeducted := decimal.Zero
 	if grossUSD.IsNegative() {
-		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
-		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
-			SiteID:    referrerSite.Id,
-			AccountID: referrerSite.OwnerUserId,
-			OrderRef:  sourceTradeNo,
-		}); err != nil {
-			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
-				return false, nil
-			}
-			return false, err
-		}
 		deficit := grossUSD.Abs().Round(8)
 		// 1. Absorb against the same hour slot's own unreleased pending amount first
 		// (its commission_amount will be decremented by grossUSD on update below).
@@ -2283,6 +2329,10 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 			if res.RowsAffected > 0 {
 				excludeID = existing.Id
 			}
+			var preferredTargets map[int]decimal.Decimal
+			if hasExactGross {
+				preferredTargets = exact[0].PreferredTargets
+			}
 			walletDeducted, _, cbErr := clawbackSitePartnerDeficitTx(
 				tx,
 				referrerSite,
@@ -2295,6 +2345,7 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 				fmt.Sprintf("Partner referral commission reversal (%s)", hourSlot),
 				now,
 				false,
+				preferredTargets,
 			)
 			if cbErr != nil {
 				return false, cbErr

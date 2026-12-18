@@ -337,6 +337,39 @@ func withdrawalMovableFrozenTx(raw *model.AdtyWithdrawal, account *model.Referra
 }
 
 // lockWithdrawalCommissionRowsTx 先按佣金 id 锁住这笔提现占用的佣金。
+func checkMainReferralWithdrawalCommissionsFundWriteTx(tx *gorm.DB, raw *model.AdtyWithdrawal) error {
+	if tx == nil || raw == nil || len(raw.Items) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(raw.Items))
+	ids := make([]int, 0, len(raw.Items))
+	for _, it := range raw.Items {
+		cid := int(it.CommissionId)
+		if cid <= 0 {
+			continue
+		}
+		if _, ok := seen[cid]; ok {
+			continue
+		}
+		seen[cid] = struct{}{}
+		ids = append(ids, cid)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	var comms []model.ReferralCommission
+	if err := tx.Where("id IN ?", ids).Order("id ASC").Find(&comms).Error; err != nil {
+		return err
+	}
+	for i := range comms {
+		if err := checkReferralCommissionFundWriteTx(tx, &comms[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // 退款扣回是先锁佣金，再锁相关提现，再锁账户；打款或驳回保持同一顺序，避免互相锁死。
 func lockWithdrawalCommissionRowsTx(tx *gorm.DB, withdrawalId int) error {
 	var raw model.AdtyWithdrawal
@@ -511,6 +544,9 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
 			return err
 		}
+		if err := checkMainReferralWithdrawalCommissionsFundWriteTx(tx, raw); err != nil {
+			return err
+		}
 		if approve {
 			if withdrawal.Status != model.ReferralWithdrawalStatusPending {
 				return common.NewMessage("Only pending withdrawals can be reviewed")
@@ -612,6 +648,9 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 			return err
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
+			return err
+		}
+		if err := checkMainReferralWithdrawalCommissionsFundWriteTx(tx, raw); err != nil {
 			return err
 		}
 		// R7-P0-02: Re-verify unfrozen available collateral covers PendingNegativeUSD under Lock Order #6.

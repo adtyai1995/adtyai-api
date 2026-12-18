@@ -481,10 +481,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			secondLastStreamData = lastStreamData
 		}
 
+		chatCompletionsWire := usesChatCompletionsStreamWire(info)
 		lastStreamData = data
 		var parsedFrame *dto.ChatCompletionsStreamResponse
 		var parseErr error
-		if info.RelayMode == relayconstant.RelayModeChatCompletions {
+		if chatCompletionsWire {
 			var decoded dto.ChatCompletionsStreamResponse
 			parseErr = common.UnmarshalJsonStr(data, &decoded)
 			if parseErr == nil {
@@ -508,7 +509,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				lastUsageFrame = data
 			}
 		}
-		if info.RelayMode == relayconstant.RelayModeChatCompletions {
+		if chatCompletionsWire {
 			if parseErr != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", parseErr.Error()))
 				sr.Error(parseErr)

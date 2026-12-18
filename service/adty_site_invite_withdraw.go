@@ -361,6 +361,9 @@ func allocateSiteInviteWithdrawalTx(tx *gorm.DB, withdrawal *model.AdtySiteInvit
 		if !take.IsPositive() {
 			continue
 		}
+		if err := checkReferralCommissionFundWriteTx(tx, &rawRows[i]); err != nil {
+			return false, err
+		}
 		status := model.AdtySiteInviteWithdrawItemFrozen
 		field := "frozen_usd"
 		if toBalance {
@@ -572,6 +575,38 @@ func verifySiteInviteWithdrawalCollateralTx(tx *gorm.DB, siteID, userID int, aff
 	return nil
 }
 
+func checkSiteInviteWithdrawalCommissionsFundWriteTx(tx *gorm.DB, raw *model.AdtyWithdrawal) error {
+	if tx == nil || raw == nil || len(raw.Items) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(raw.Items))
+	ids := make([]int64, 0, len(raw.Items))
+	for _, it := range raw.Items {
+		if it.CommissionId <= 0 {
+			continue
+		}
+		if _, ok := seen[it.CommissionId]; ok {
+			continue
+		}
+		seen[it.CommissionId] = struct{}{}
+		ids = append(ids, it.CommissionId)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	slices.Sort(ids)
+	var comms []model.ReferralCommission
+	if err := tx.Where("id IN ? AND program_kind = ?", ids, model.ReferralProgramSiteInvite).Order("id ASC").Find(&comms).Error; err != nil {
+		return err
+	}
+	for i := range comms {
+		if err := checkReferralCommissionFundWriteTx(tx, &comms[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bool, withdrawalID int64, approve bool, reason string, platform bool, requiredStatus, ip, ua string) (string, bool, error) {
 	var auditEvent *model.AuditLog
 	replayed := false
@@ -606,6 +641,9 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 			return err
 		}
 		if approve {
+			if err := checkSiteInviteWithdrawalCommissionsFundWriteTx(tx, lockedRaw); err != nil {
+				return err
+			}
 			if err := verifySiteInviteWithdrawalCollateralTx(tx, row.SiteId, row.UserId, affRows); err != nil {
 				return err
 			}
@@ -714,6 +752,9 @@ func paySiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget bo
 			return common.NewMessage("This withdrawal cannot be marked as paid")
 		}
 		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
+			return err
+		}
+		if err := checkSiteInviteWithdrawalCommissionsFundWriteTx(tx, lockedRaw); err != nil {
 			return err
 		}
 		// Pre-lock earnings -> margin BEFORE locking AdtyCommissionOffset so canonical Lock Order #7 holds.

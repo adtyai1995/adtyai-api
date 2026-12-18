@@ -180,15 +180,25 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 	return nil
 }
 
+func usesChatCompletionsStreamWire(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	return info.RelayMode == relayconstant.RelayModeChatCompletions ||
+		info.RelayFormat == types.RelayFormatClaude ||
+		info.RelayFormat == types.RelayFormatGemini
+}
+
 func processTokenData(info *relaycommon.RelayInfo, data string, responseTextBuilder *strings.Builder, toolCount *int) error {
-	switch info.RelayMode {
-	case relayconstant.RelayModeChatCompletions:
+	if usesChatCompletionsStreamWire(info) {
 		var streamResponse dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			return err
 		}
 		info.ObserveResponseModel(streamResponse.Model)
 		return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
+	}
+	switch info.RelayMode {
 	case relayconstant.RelayModeCompletions:
 		var streamResponse dto.CompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {

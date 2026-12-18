@@ -123,6 +123,9 @@ func (s *ReferralService) allocateWithdrawalItemsTx(tx *gorm.DB, affiliateId, wi
 		if !free.IsPositive() {
 			continue
 		}
+		if err := checkReferralCommissionFundWriteTx(tx, &commission); err != nil {
+			return nil, err
+		}
 		use := normalizeReferralMoney(decimal.Min(free, remaining))
 		items = append(items, model.AdtyWithdrawalItemEntry{
 			Id:           model.NextAdtyWithdrawalItemID(int64(withdrawalId), items),

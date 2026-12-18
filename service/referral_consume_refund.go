@@ -68,12 +68,20 @@ func refundableReferralCommission(row model.ReferralCommission, want decimal.Dec
 		// Pre-upgrade rows carry only their current economic balance.
 		available := row.OffsetAppliedUSD
 		if row.Status != model.ReferralCommissionStatusVoid && row.Status != model.ReferralCommissionStatusClawedBack {
-			available = available.Add(row.CommissionAmount.Sub(row.ClawedUSD))
+			net := row.CommissionAmount
+			if row.SiteId != 0 {
+				net = net.Sub(row.ClawedUSD)
+			}
+			available = available.Add(decimal.Max(decimal.Zero, net))
 		}
 		allowance = &available
 	}
 	if row.Status == model.ReferralCommissionStatusVoid {
-		want = decimal.Min(want, row.OffsetAppliedUSD)
+		limit := row.OffsetAppliedUSD
+		if row.RefundableCommissionUSD != nil {
+			limit = limit.Add(row.ClawedUSD)
+		}
+		want = decimal.Min(want, limit)
 	}
 	take = decimal.Max(decimal.Zero, decimal.Min(want, *allowance))
 	return take, allowance.Sub(take)
@@ -135,19 +143,32 @@ func recordProviderReferralReversalTx(tx *gorm.DB, row *model.ReferralCommission
 // Match the original posting within the locked relationship. Administrative
 // voids and later refunds cannot consume another order's refund allowance.
 func (b *referralConsumeBatch) reversePostedCommissionsTx(tx *gorm.DB, rows []model.ReferralCommission, cap decimal.Decimal) (decimal.Decimal, error) {
+	total, _, err := b.reversePostedCommissionsWithTargetsTx(tx, rows, cap)
+	return total, err
+}
+
+// reversePostedCommissionsWithTargetsTx also returns per-commission target
+// amounts so unreleased clawback cancels each refunded source commission before
+// borrowing from unrelated newer rows.
+func (b *referralConsumeBatch) reversePostedCommissionsWithTargetsTx(tx *gorm.DB, rows []model.ReferralCommission, cap decimal.Decimal) (decimal.Decimal, map[int64]decimal.Decimal, error) {
 	var total decimal.Decimal
+	var targets map[int64]decimal.Decimal
 	for i := range rows {
 		row := &rows[i]
 		wanted := decimal.Min(b.byTrade[row.SourceTradeNo], decimal.Max(cap.Sub(total), decimal.Zero))
 		take, err := consumeReferralCommissionRefundAllowanceTx(tx, row, wanted)
 		if err != nil {
-			return decimal.Zero, err
+			return decimal.Zero, nil, err
 		}
 		if take.IsPositive() {
 			total = total.Add(take)
+			if targets == nil {
+				targets = make(map[int64]decimal.Decimal)
+			}
+			targets[int64(row.Id)] = targets[int64(row.Id)].Add(take)
 		}
 	}
-	return total.Neg(), nil
+	return total.Neg(), targets, nil
 }
 
 type referralPostingEffects struct {
