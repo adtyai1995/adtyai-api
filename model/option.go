@@ -77,8 +77,9 @@ func AllOption() ([]*Option, error) {
 }
 
 const (
-	optionsReloadRedisChannel = "adty:options:reload"
-	retiredThemeOptionKey     = "Theme"
+	optionsReloadRedisChannel        = "adty:options:reload"
+	retiredThemeOptionKey            = "Theme"
+	retiredDisplayTokenStatOptionKey = "DisplayTokenStatEnabled"
 )
 
 var (
@@ -96,8 +97,9 @@ var internalSystemOptionKeys = map[string]struct{}{
 	"ResendKeyConfigured":       {},
 	"TurnstileSecretConfigured": {},
 	"BEpusdtSecretConfigured":   {},
-	"LegacyAccessTokenRetireAt": {},
-	retiredThemeOptionKey:       {},
+	"LegacyAccessTokenRetireAt":      {},
+	retiredThemeOptionKey:            {},
+	retiredDisplayTokenStatOptionKey: {},
 }
 
 func IsInternalSystemOptionKey(key string) bool {
@@ -149,7 +151,7 @@ func IsAllowedWritableOptionKey(key string) bool {
 	case "PasswordLoginEnabled", "PasswordRegisterEnabled", "EmailVerificationEnabled",
 		"TurnstileCheckEnabled", "RegisterEnabled", "AutomaticDisableChannelEnabled",
 		"AutomaticEnableChannelEnabled", "LogConsumeEnabled", "DisplayInCurrencyEnabled",
-		"DisplayTokenStatEnabled", "DrawingEnabled", "TaskEnabled", "TaskPluginEnabled",
+		"DrawingEnabled", "TaskEnabled", "TaskPluginEnabled",
 		"DataExportEnabled", "ChannelDisableThreshold", "EmailDomainRestrictionEnabled",
 		"EmailAliasRestrictionEnabled", "EmailDomainWhitelist", "SMTPServer",
 		"EmailProvider", "ResendApiKey", "ResendFrom", "SMTPFrom", "SMTPPort",
@@ -203,7 +205,6 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
 	common.OptionMap["LogConsumeEnabled"] = strconv.FormatBool(common.LogConsumeEnabled)
 	common.OptionMap["DisplayInCurrencyEnabled"] = strconv.FormatBool(common.DisplayInCurrencyEnabled)
-	common.OptionMap["DisplayTokenStatEnabled"] = strconv.FormatBool(common.DisplayTokenStatEnabled)
 	common.OptionMap["DrawingEnabled"] = strconv.FormatBool(common.DrawingEnabled)
 	common.OptionMap["TaskEnabled"] = strconv.FormatBool(common.TaskEnabled)
 	common.OptionMap["TaskPluginEnabled"] = strconv.FormatBool(constant.TaskPluginEnabled)
@@ -1006,7 +1007,7 @@ func updateOptionMap(key string, value string) (err error) {
 	if key == "adty_legal_setting.site_customer_terms_version" {
 		value = "0"
 	}
-	if key == retiredThemeOptionKey || key == "LegacyAccessTokenRetireAt" || IsRetiredAdtyGroupOptionKey(key) {
+	if key == retiredThemeOptionKey || key == retiredDisplayTokenStatOptionKey || key == "LegacyAccessTokenRetireAt" || IsRetiredAdtyGroupOptionKey(key) {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)
 		common.OptionMapRWMutex.Unlock()
@@ -1078,8 +1079,6 @@ func updateOptionMap(key string, value string) (err error) {
 			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
 				_ = config.UpdateConfigFromMapLocked(cfg, map[string]string{"quota_display_type": operation_setting.QuotaDisplayTypeUSD})
 			}
-		case "DisplayTokenStatEnabled":
-			common.DisplayTokenStatEnabled = boolValue
 		case "DrawingEnabled":
 			common.DrawingEnabled = boolValue
 		case "TaskEnabled":

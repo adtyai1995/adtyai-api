@@ -108,7 +108,7 @@ Secure 模式的 `RequestScheme` 校验不信任不受信任代理转发的 `X-F
 - 仅在 `SESSION_COOKIE_SECURE=true` 时配置；多个值用英文逗号分隔。
 - 每项必须是精确的 HTTPS Origin，例如 `https://panel.example.com` 或 `https://panel.example.com:8443`。
 - 不接受通配符、路径、查询参数、用户信息或域名后缀匹配。
-- 不会修改 relay、旧 billing dashboard、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。浏览器使用 `sk-` key 直连 relay 的场景保持不变。
+- 不会修改 relay、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。浏览器使用 `sk-` key 直连 relay 的场景保持不变。
 
 本地 HTTP 开发示例（OriginGuard 关闭，须同时开启 `DEBUG=true` 或 `DEV_INSECURE_COOKIES=true`）：
 
@@ -127,7 +127,7 @@ SESSION_COOKIE_SECURE=true
 SESSION_COOKIE_TRUSTED_URL=https://panel.example.com,https://admin.example.com
 ```
 
-该开关只控制面板 Refresh Cookie 和 refresh/logout 的 OriginGuard，不会修改 relay、旧 billing dashboard、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。
+该开关只控制面板 Refresh Cookie 和 refresh/logout 的 OriginGuard，不会修改 relay、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。
 
 ## 可信代理与认证防爆破边界
 

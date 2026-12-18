@@ -91,7 +91,6 @@ describe('USD-only pricing settings', () => {
               defaultValues={{
                 USDExchangeRate: 7,
                 DisplayInCurrencyEnabled: false,
-                DisplayTokenStatEnabled: false,
                 general_setting: { quota_display_type: 'CNY' },
               }}
             />

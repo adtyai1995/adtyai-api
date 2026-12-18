@@ -23,11 +23,7 @@ import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
 import { FormNavigationGuard } from '@/components/settings/form-navigation-guard'
-import {
-  SettingsForm,
-  SettingsSwitchContent,
-  SettingsSwitchItem,
-} from '@/components/settings/settings-form-layout'
+import { SettingsForm } from '@/components/settings/settings-form-layout'
 import { SettingsSection } from '@/components/settings/settings-section'
 import {
   Form,
@@ -39,7 +35,6 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 
 import { FormDirtyIndicator } from '../components/form-dirty-indicator'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -53,7 +48,6 @@ const createPricingSchema = (t: (key: string) => string) =>
       .number()
       .min(0.0001, t('Exchange rate must be greater than 0')),
     DisplayInCurrencyEnabled: z.boolean(),
-    DisplayTokenStatEnabled: z.boolean(),
     general_setting: z.object({
       quota_display_type: z.enum(['USD', 'CNY']),
     }),
@@ -164,27 +158,6 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
-              )}
-            />
-
-            <FormField
-              control={form.control}
-              name='DisplayTokenStatEnabled'
-              render={({ field }) => (
-                <SettingsSwitchItem>
-                  <SettingsSwitchContent>
-                    <FormLabel>{t('Display Token Statistics')}</FormLabel>
-                    <FormDescription>
-                      {t('Show token usage statistics in the UI')}
-                    </FormDescription>
-                  </SettingsSwitchContent>
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </SettingsSwitchItem>
               )}
             />
           </SettingsForm>

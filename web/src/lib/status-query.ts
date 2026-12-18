@@ -114,9 +114,6 @@ export function mapStatusDataToConfig(
     themeColor: (data.theme_color as string | undefined) || '',
     footerHtml: data.footer_html as string | undefined,
     demoSiteEnabled: data.demo_site_enabled as boolean | undefined,
-    displayTokenStatEnabled: data.display_token_stat_enabled as
-      | boolean
-      | undefined,
     currency,
   }
 }

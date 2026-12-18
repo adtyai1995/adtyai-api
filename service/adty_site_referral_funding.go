@@ -159,6 +159,10 @@ func reserveAdtySiteInviteFundingTx(tx *gorm.DB, site *model.AdtySite, op *model
 		snapshot.Reason = "insufficient_funding"
 		return tx.Model(site).Update("invite_funding_paused", true).Error
 	}
+	if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+		snapshot.Reason = "settlement_hold"
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -323,6 +327,7 @@ func reduceSiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation, keep dec
 		if _, err := applyAdtySiteWalletChangeTx(tx, op.SiteId, item.kind, decimal.Zero, AdtySiteWalletChange{
 			Type: "commission_release", RefType: "site_invite", RefID: ref,
 			IdempotencyKey: "commission:" + ref + ":" + item.kind + ":" + stage, HoldDelta: item.release.Neg(),
+			AllowOperatingShortfallReview: stage == "final",
 		}); err != nil {
 			return err
 		}

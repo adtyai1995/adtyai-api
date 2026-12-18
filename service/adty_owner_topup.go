@@ -44,11 +44,16 @@ func creditAdtyOwnerMarginTopUpTx(tx *gorm.DB, ext *model.PaymentOrder) error {
 			return nil
 		}
 	}
+	accountID := ext.UserId
+	if site.Id > 0 && site.OwnerUserId > 0 {
+		accountID = site.OwnerUserId
+	}
 	_, err = applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, ext.FaceUSD, AdtySiteWalletChange{
 		Type:                "margin_topup",
 		RefType:             "topup",
 		RefID:               ext.TradeNo,
 		OperatorID:          ext.UserId,
+		AccountID:           accountID,
 		IdempotencyKey:      "margin_topup:" + ext.TradeNo,
 		OpenMarginCycle:     true,
 		AfterWalletUpdateTx: afterUpdate,

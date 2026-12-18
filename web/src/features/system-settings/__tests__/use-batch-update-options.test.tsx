@@ -102,7 +102,7 @@ describe('useBatchUpdateOptions', () => {
 
   it.each([
     'PasswordRegisterEnabled',
-    'DisplayTokenStatEnabled',
+    'LogConsumeEnabled',
     'fetch_setting.allow_private_ip',
   ])(
     'updates the settings reader after saving non-secret %s without refetching',

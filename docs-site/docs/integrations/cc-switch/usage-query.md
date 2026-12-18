@@ -12,77 +12,15 @@ The ADTY AI web console is always the authoritative source of truth for billing,
 
 ## 2. Configuring Usage & Balance Query in CC Switch
 
-CC Switch supports displaying remaining quota or usage directly on each provider card using either OpenAI-compatible billing endpoints or a custom JavaScript extractor script.
+CC Switch supports displaying remaining quota or usage directly on each provider card via a custom JavaScript extractor script querying ADTY AI's read-only token usage endpoint.
 
 ::: warning Always Query the API Domain
-All billing and token-usage API endpoints below must target **`https://api.adtyai.com`**—never `https://www.adtyai.com` (relay billing routes on the web domain return HTTP `403`).
+All token-usage API endpoints below must target **`https://api.adtyai.com`**—never `https://www.adtyai.com` (relay usage routes on the web domain return HTTP `403`).
 :::
 
-### Method A: OpenAI-Compatible Billing Endpoints (Recommended)
+### Method A: ADTY AI Token Usage Endpoint (`/api/usage/token/`, Recommended)
 
-ADTY AI implements the standard OpenAI billing query endpoints using your existing provider API key (`Authorization: Bearer <YOUR_API_KEY>`):
-
-- **Total / Limit**: `GET https://api.adtyai.com/v1/dashboard/billing/subscription`
-  - Returns `hard_limit_usd` (total quota limit in the site's display currency; unlimited keys return `100000000`) and `access_until` (expiration Unix timestamp, or `0` if non-expiring).
-- **Used Quota**: `GET https://api.adtyai.com/v1/dashboard/billing/usage`
-  - Returns `total_usage` in **cents** (divide by `100` to get the display amount).
-
-You can verify both endpoints in your terminal first:
-
-```bash
-curl -s https://api.adtyai.com/v1/dashboard/billing/subscription \
-  -H "Authorization: Bearer sk-your-api-key"
-
-curl -s https://api.adtyai.com/v1/dashboard/billing/usage \
-  -H "Authorization: Bearer sk-your-api-key"
-```
-
-#### CC Switch Custom Usage Script Example
-
-In CC Switch, open your **ADTY AI** provider card → **Usage Query / Custom Script** settings, and paste an extractor script that reads the active provider's `apiKey` and `baseUrl`:
-
-```javascript
-async function queryUsage({ apiKey }) {
-  const apiBase = "https://api.adtyai.com";
-  const headers = {
-    Authorization: `Bearer ${apiKey}`,
-    Accept: "application/json",
-  };
-
-  const [subRes, usageRes] = await Promise.all([
-    fetch(`${apiBase}/v1/dashboard/billing/subscription`, { headers }),
-    fetch(`${apiBase}/v1/dashboard/billing/usage`, { headers }),
-  ]);
-
-  if (!subRes.ok || !usageRes.ok) {
-    throw new Error(`Query failed: ${subRes.status} / ${usageRes.status}`);
-  }
-
-  const sub = await subRes.json();
-  const usage = await usageRes.json();
-
-  const total = Number(sub.hard_limit_usd ?? 0);
-  const used = Number(usage.total_usage ?? 0) / 100;
-  const isUnlimited = total >= 100000000;
-
-  return {
-    isValid: true,
-    total: isUnlimited ? null : Number(total.toFixed(4)),
-    used: Number(used.toFixed(4)),
-    remaining: isUnlimited ? null : Number(Math.max(0, total - used).toFixed(4)),
-    unit: "USD",
-    extra: isUnlimited ? "Unlimited key quota" : undefined,
-  };
-}
-```
-
-::: tip Adjust the Return Shape to Your CC Switch Version
-Exact function signatures and field names (`remaining`, `used`, `total`, `unit`, or `extra`) can vary slightly across CC Switch releases. Check the built-in template shown inside CC Switch's Usage Script editor and map `total`, `used`, and `remaining` to the template's expected return keys.
-:::
-
-### Method B: ADTY AI Token Usage Endpoint (`/api/usage/token/`)
-
-If you want richer per-key metadata—including whether a key has unlimited quota, model allowlists, expiration timestamp, and (when enabled on the key) underlying account or team wallet balance—query ADTY AI's read-only token usage endpoint:
+Query ADTY AI's read-only token usage endpoint directly with your existing provider API key (`Authorization: Bearer <YOUR_API_KEY>`). It returns per-key quota, unlimited-quota flags, model allowlists, expiration timestamp, and—when enabled on the key—the underlying account or team wallet balance:
 
 ```bash
 curl -s https://api.adtyai.com/api/usage/token/ \
@@ -108,10 +46,55 @@ Example response fields inside `data`:
 }
 ```
 
-- **Key-level quota**: `total_granted`, `total_used`, and `total_available` report the API key's internal quota units.
+- **Key-level quota**: `total_granted`, `total_used`, and `total_available` report the API key's internal quota units (`500,000` units = `$1.00 USD`).
 - **Optional account / team balance**: If you enable **Allow user quota query** on that API key in the ADTY AI console, the response also includes `user_quota` (for personal keys) or `team_quota` (for team keys—team keys only report the team shared wallet and never expose a member's personal wallet).
 
-### Method C: Account-Level Queries with a Scoped PAT
+#### CC Switch Custom Usage Script Example
+
+In CC Switch, open your **ADTY AI** provider card → **Usage Query / Custom Script** settings, and paste an extractor script that reads the active provider's `apiKey`:
+
+```javascript
+async function queryUsage({ apiKey }) {
+  const apiBase = "https://api.adtyai.com";
+  const QUOTA_PER_USD = 500000;
+  const res = await fetch(`${apiBase}/api/usage/token/`, {
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Query failed: ${res.status}`);
+  }
+
+  const body = await res.json();
+  const data = body?.data;
+  if (!body?.code || !data) {
+    throw new Error(body?.message || "Unexpected token usage response");
+  }
+
+  const isUnlimited = Boolean(data.unlimited_quota);
+  const total = Number(data.total_granted ?? 0) / QUOTA_PER_USD;
+  const used = Number(data.total_used ?? 0) / QUOTA_PER_USD;
+  const remaining = Number(data.total_available ?? 0) / QUOTA_PER_USD;
+
+  return {
+    isValid: true,
+    total: isUnlimited ? null : Number(total.toFixed(4)),
+    used: Number(used.toFixed(4)),
+    remaining: isUnlimited ? null : Number(Math.max(0, remaining).toFixed(4)),
+    unit: "USD",
+    extra: isUnlimited ? "Unlimited key quota" : undefined,
+  };
+}
+```
+
+::: tip Adjust the Return Shape to Your CC Switch Version
+Exact function signatures and field names (`remaining`, `used`, `total`, `unit`, or `extra`) can vary slightly across CC Switch releases. Check the built-in template shown inside CC Switch's Usage Script editor and map `total`, `used`, and `remaining` to the template's expected return keys.
+:::
+
+### Method B: Account-Level Queries with a Scoped PAT
 
 If you are building a custom script that inspects broader account information beyond a single relay API key, generate a dedicated **Personal Access Token (PAT)** with the minimum required read permissions from your account security page instead of using browser cookies or passwords. See [Account Security & PAT](/guides/security) for setup and rotation instructions.
 
@@ -126,4 +109,4 @@ If you are building a custom script that inspects broader account information be
 
 - **HTTP `401 Unauthorized`**: The API key is revoked, disabled, or missing the `Bearer ` prefix in the `Authorization` header.
 - **HTTP `403 Forbidden`**: Verify the script calls `https://api.adtyai.com`, not `https://www.adtyai.com`.
-- **Shows `100000000` as total limit**: Your API key is configured with **Unlimited Quota**. Either set a finite per-key quota cap in the ADTY AI console or check your account wallet balance at [https://www.adtyai.com/wallet](https://www.adtyai.com/wallet).
+- **Shows `Unlimited key quota` (`unlimited_quota: true`)**: Your API key is configured with **Unlimited Quota**. Either set a finite per-key quota cap in the ADTY AI console or check your account wallet balance at [https://www.adtyai.com/wallet](https://www.adtyai.com/wallet).

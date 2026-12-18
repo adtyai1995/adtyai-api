@@ -65,7 +65,6 @@ describe('fixed USD system currency configuration', () => {
           config: {
             ...initialState.config,
             systemName: 'Cached site',
-            displayTokenStatEnabled: false,
             currency: {
               displayInCurrency: false,
               quotaDisplayType: 'CNY',
@@ -82,7 +81,6 @@ describe('fixed USD system currency configuration', () => {
 
     const restored = useSystemConfigStore.getState()
     expect(restored.config.systemName).toBe('Cached site')
-    expect(restored.config.displayTokenStatEnabled).toBe(false)
     expect(restored.loadedLogoUrl).toBe('/cached-logo.svg')
     expect(restored.config.currency).toEqual({
       displayInCurrency: true,

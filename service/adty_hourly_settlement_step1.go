@@ -183,6 +183,12 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 				if netOpQuota != 0 {
 					netOpUSD := decimal.NewFromInt(netOpQuota).Div(common.QuotaPerUnitDecimal()).Round(8)
 					if !netOpUSD.IsZero() {
+						if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+							SiteID:    siteID,
+							AccountID: site.OwnerUserId,
+						}); err != nil {
+							return err
+						}
 						changeType := "principal_refund"
 						if netOpUSD.IsNegative() {
 							changeType = "principal_consume"
@@ -253,6 +259,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 								RefType:        "hourly_settlement",
 								RefID:          hourSlot,
 								Reason:         fmt.Sprintf("hourly operating principal %s", hourSlot),
+								AccountID:      site.OwnerUserId,
 								IdempotencyKey: fmt.Sprintf("operating:hourly:%d:%s:%s", siteID, hourSlot, opBatchHash),
 								AllowOverdraft: false,
 							}); err != nil {
@@ -412,6 +419,12 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 			// 1c) Apply cross-bucket site-owner negative carry-forward offset (site_earning + site_partner)
 			// and post 1 aggregated earnings ledger.
 			if !totalSpreadUSD.IsZero() || len(spreadPosting.refunds) > 0 {
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    siteID,
+					AccountID: site.OwnerUserId,
+				}); err != nil {
+					return err
+				}
 				if holdPositive && totalSpreadUSD.IsPositive() {
 					return fmt.Errorf("hourly settlement refused positive earnings credit while site=%d is held", siteID)
 				}
@@ -446,6 +459,7 @@ func settleAdtySiteHourStep1(siteID int, hourSlot string, windowEnd int64, nowUn
 						RefType:        "site_earning",
 						RefID:          hourSlot,
 						Reason:         fmt.Sprintf("hourly site earnings %s", hourSlot),
+						AccountID:      site.OwnerUserId,
 						IdempotencyKey: idemKey,
 						AllowOverdraft: totalSpreadUSD.IsPositive(),
 						hourlySpread:   &spreadPosting,

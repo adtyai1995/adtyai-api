@@ -12,77 +12,15 @@ ADTY AI 网页控制台提供完整的计费明细与实时余额：
 
 ## 2. 在 CC Switch 中配置用量与余额查询
 
-CC Switch 支持为每个供应商卡片配置用量查询（通过兼容 OpenAI 账单接口或自定义 JavaScript 脚本），让你在切换档案时直观看到已用与剩余额度。
+CC Switch 支持为每个供应商卡片配置自定义 JavaScript 用量查询脚本，直接调用 ADTY AI 的只读令牌用量接口，让你在切换档案时直观看到已用与剩余额度。
 
 ::: warning 务必请求 API 域名
-以下所有账单与令牌用量接口都必须请求 **`https://api.adtyai.com`**，不可填写 `https://www.adtyai.com`（网页控制台域名会拦截中转账单路径并返回 HTTP `403`）。
+以下令牌用量接口必须请求 **`https://api.adtyai.com`**，不可填写 `https://www.adtyai.com`（网页控制台域名会拦截中转用量路径并返回 HTTP `403`）。
 :::
 
-### 方式一：OpenAI 兼容账单接口（推荐，直接使用当前 API Key）
+### 方式一：ADTY AI 令牌用量接口（`/api/usage/token/`，推荐）
 
-ADTY AI 原生兼容标准的 OpenAI 账单查询接口，直接携带当前供应商的 API Key（`Authorization: Bearer <YOUR_API_KEY>`）即可查询：
-
-- **总额度 / 限额**：`GET https://api.adtyai.com/v1/dashboard/billing/subscription`
-  - 返回 `hard_limit_usd`（按站点展示单位换算的总额度上限；不限额的 Key 会返回 `100000000`）以及 `access_until`（过期时间戳，`0` 表示永不过期）。
-- **已用额度**：`GET https://api.adtyai.com/v1/dashboard/billing/usage`
-  - 返回 `total_usage`（单位为**美分**，除以 `100` 即为对应金额）。
-
-你可以先在终端用 `curl` 验证接口返回：
-
-```bash
-curl -s https://api.adtyai.com/v1/dashboard/billing/subscription \
-  -H "Authorization: Bearer sk-your-api-key"
-
-curl -s https://api.adtyai.com/v1/dashboard/billing/usage \
-  -H "Authorization: Bearer sk-your-api-key"
-```
-
-#### CC Switch 自定义用量查询脚本示例
-
-在 CC Switch 中编辑你的 **ADTY AI** 供应商卡片，打开 **用量查询 / 自定义脚本（Usage Query / Custom Script）**，参考以下脚本从当前档案上下文读取 `apiKey` 并计算余额：
-
-```javascript
-async function queryUsage({ apiKey }) {
-  const apiBase = "https://api.adtyai.com";
-  const headers = {
-    Authorization: `Bearer ${apiKey}`,
-    Accept: "application/json",
-  };
-
-  const [subRes, usageRes] = await Promise.all([
-    fetch(`${apiBase}/v1/dashboard/billing/subscription`, { headers }),
-    fetch(`${apiBase}/v1/dashboard/billing/usage`, { headers }),
-  ]);
-
-  if (!subRes.ok || !usageRes.ok) {
-    throw new Error(`查询失败：${subRes.status} / ${usageRes.status}`);
-  }
-
-  const sub = await subRes.json();
-  const usage = await usageRes.json();
-
-  const total = Number(sub.hard_limit_usd ?? 0);
-  const used = Number(usage.total_usage ?? 0) / 100;
-  const isUnlimited = total >= 100000000;
-
-  return {
-    isValid: true,
-    total: isUnlimited ? null : Number(total.toFixed(4)),
-    used: Number(used.toFixed(4)),
-    remaining: isUnlimited ? null : Number(Math.max(0, total - used).toFixed(4)),
-    unit: "USD",
-    extra: isUnlimited ? "当前 Key 为不限额" : undefined,
-  };
-}
-```
-
-::: tip 根据 CC Switch 版本微调返回字段
-不同版本的 CC Switch 对自定义脚本的函数签名和返回字段名（如 `remaining`、`used`、`total`、`unit`、`extra`）可能略有差异，请对照 CC Switch 脚本编辑器内自带的默认模板映射字段名。
-:::
-
-### 方式二：ADTY AI 令牌用量接口（`/api/usage/token/`）
-
-如果你希望获取更丰富的令牌元数据——例如是否开启不限额、模型白名单、过期时间，以及（在令牌开启权限后）关联的账户余额或团队共享余额——可以调用 ADTY AI 的只读令牌用量接口：
+直接携带当前供应商的 API Key（`Authorization: Bearer <YOUR_API_KEY>`）请求 ADTY AI 的只读令牌用量接口，即可获取令牌级额度、不限额标记、模型白名单、过期时间，以及（在令牌开启权限后）关联的账户余额或团队共享余额：
 
 ```bash
 curl -s https://api.adtyai.com/api/usage/token/ \
@@ -108,10 +46,55 @@ curl -s https://api.adtyai.com/api/usage/token/ \
 }
 ```
 
-- **令牌级额度**：`total_granted`、`total_used`、`total_available` 以平台内部额度单位返回当前 API Key 的总额度、已用额度与剩余额度。
+- **令牌级额度**：`total_granted`、`total_used`、`total_available` 以平台内部额度单位返回当前 API Key 的总额度、已用额度与剩余额度（`500,000` 额度单位 = `$1.00 USD`）。
 - **账户 / 团队余额扩展字段**：如果在 ADTY AI 控制台中为该令牌开启了「允许查询用户额度」，响应还会附带 `user_quota`（个人 Key）或 `team_quota`（团队 Key；团队 Key 仅展示团队共享钱包余额，绝不会泄露成员个人钱包）。
 
-### 方式三：使用最小权限 PAT 进行账户级查询
+#### CC Switch 自定义用量查询脚本示例
+
+在 CC Switch 中编辑你的 **ADTY AI** 供应商卡片，打开 **用量查询 / 自定义脚本（Usage Query / Custom Script）**，参考以下脚本从当前档案上下文读取 `apiKey` 并换算美元额度：
+
+```javascript
+async function queryUsage({ apiKey }) {
+  const apiBase = "https://api.adtyai.com";
+  const QUOTA_PER_USD = 500000;
+  const res = await fetch(`${apiBase}/api/usage/token/`, {
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(`查询失败：${res.status}`);
+  }
+
+  const body = await res.json();
+  const data = body?.data;
+  if (!body?.code || !data) {
+    throw new Error(body?.message || "令牌用量返回格式异常");
+  }
+
+  const isUnlimited = Boolean(data.unlimited_quota);
+  const total = Number(data.total_granted ?? 0) / QUOTA_PER_USD;
+  const used = Number(data.total_used ?? 0) / QUOTA_PER_USD;
+  const remaining = Number(data.total_available ?? 0) / QUOTA_PER_USD;
+
+  return {
+    isValid: true,
+    total: isUnlimited ? null : Number(total.toFixed(4)),
+    used: Number(used.toFixed(4)),
+    remaining: isUnlimited ? null : Number(Math.max(0, remaining).toFixed(4)),
+    unit: "USD",
+    extra: isUnlimited ? "当前 Key 为不限额" : undefined,
+  };
+}
+```
+
+::: tip 根据 CC Switch 版本微调返回字段
+不同版本的 CC Switch 对自定义脚本的函数签名和返回字段名（如 `remaining`、`used`、`total`、`unit`、`extra`）可能略有差异，请对照 CC Switch 脚本编辑器内自带的默认模板映射字段名。
+:::
+
+### 方式二：使用最小权限 PAT 进行账户级查询
 
 如果你编写的自建监控脚本需要查询单个 API Key 以外的账户级信息，请在控制台安全设置中创建一个**最小只读权限的个人访问令牌（PAT）**，切勿直接将浏览器登录 Cookie 或账号密码写入第三方脚本。创建与轮换方法详见 [账号安全与访问令牌](/zh-cn/guides/security)。
 
@@ -126,4 +109,4 @@ curl -s https://api.adtyai.com/api/usage/token/ \
 
 - **返回 HTTP `401 Unauthorized`**：检查 API Key 是否已被禁用/删除，以及请求头是否包含 `Bearer ` 前缀。
 - **返回 HTTP `403 Forbidden`**：确认脚本请求的是 `https://api.adtyai.com`，而非控制台域名 `https://www.adtyai.com`。
-- **总额度显示 `100000000`**：说明该 API Key 勾选了「无限额度」。如需在 CC Switch 中直观展示可用余量，可为该 Key 设定合理的额度上限，或直接前往 [https://www.adtyai.com/wallet](https://www.adtyai.com/wallet) 查看账户钱包余额。
+- **提示「当前 Key 为不限额」（`unlimited_quota: true`）**：说明该 API Key 勾选了「无限额度」。如需在 CC Switch 中直观展示可用余量，可为该 Key 设定合理的额度上限，或直接前往 [https://www.adtyai.com/wallet](https://www.adtyai.com/wallet) 查看账户钱包余额。

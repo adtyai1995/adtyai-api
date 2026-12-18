@@ -237,6 +237,7 @@ func isRetiredOptionKey(k string) bool {
 		"console_setting.uptime_kuma_base_url",
 		"console_setting.api_info",
 		"console_setting.api_info_enabled",
+		"DisplayTokenStatEnabled",
 		"Chats":
 		return true
 	}

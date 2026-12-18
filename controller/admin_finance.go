@@ -474,7 +474,7 @@ func getAdtyUnifiedOrders(c *gin.Context, ownerSiteID *int, selfUserID *int) {
 		if (ownerSiteID != nil || selfUserID != nil) && order.PaidSource == model.AdtyPaymentSourceManual {
 			order.PaidTxHash = ""
 		}
-		if ownerSiteID != nil || selfUserID != nil {
+		if (ownerSiteID != nil || selfUserID != nil) && order.SourceType == "topup" {
 			order.hideEpayCNY()
 		}
 	}

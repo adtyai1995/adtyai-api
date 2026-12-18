@@ -31,11 +31,13 @@ type AdtySiteWalletChange struct {
 	Type                    string
 	RefType                 string
 	RefID                   string
-	Reason                  string
-	OperatorID              int
-	IdempotencyKey          string
-	AllowOverdraft          bool
-	OpenMarginCycle         bool
+	Reason                        string
+	OperatorID                    int
+	AccountID                     int
+	IdempotencyKey                string
+	AllowOverdraft                bool
+	AllowOperatingShortfallReview bool
+	OpenMarginCycle               bool
 	MarginExcessOnly        bool
 	SkipMarginCycleCheck    bool
 	CycleTier               decimal.Decimal
@@ -239,7 +241,10 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		return &existing, nil
 	}
 	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
-		SiteID: siteID, OrderRef: change.RefID,
+		SiteID:                        siteID,
+		AccountID:                     change.AccountID,
+		OrderRef:                      change.RefID,
+		AllowOperatingShortfallReview: change.AllowOperatingShortfallReview,
 	}); err != nil {
 		return nil, err
 	}
@@ -266,7 +271,10 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		return &existing, nil
 	}
 	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
-		SiteID: siteID, OrderRef: change.RefID,
+		SiteID:                        siteID,
+		AccountID:                     change.AccountID,
+		OrderRef:                      change.RefID,
+		AllowOperatingShortfallReview: change.AllowOperatingShortfallReview,
 	}); err != nil {
 		return nil, err
 	}
@@ -926,6 +934,7 @@ func creditAdtySiteMarginByRootInternalTx(
 		RefID:               key,
 		Reason:              reason,
 		OperatorID:          rootUserID,
+		AccountID:           site.OwnerUserId,
 		IdempotencyKey:      scopedKey,
 		OpenMarginCycle:     true,
 		OnAudit:             onAudit,
@@ -1116,6 +1125,7 @@ func DebitAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.D
 			RefID:                key,
 			Reason:               reason,
 			OperatorID:           rootUserID,
+			AccountID:            site.OwnerUserId,
 			IdempotencyKey:       scopedKey,
 			SkipMarginCycleCheck: true,
 			OnAudit: func(ev model.AuditLog) {

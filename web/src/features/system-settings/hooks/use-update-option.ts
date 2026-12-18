@@ -105,7 +105,6 @@ const STATUS_RELATED_KEYS = new Set([
   'USDExchangeRate',
   'Price',
   'DisplayInCurrencyEnabled',
-  'DisplayTokenStatEnabled',
   'general_setting.docs_link',
   'general_setting.quota_display_type',
   'general_setting.custom_currency_symbol',

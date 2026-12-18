@@ -47,7 +47,6 @@ export interface SystemConfig {
   themeColor?: string
   footerHtml?: string
   demoSiteEnabled?: boolean
-  displayTokenStatEnabled?: boolean
   currency: CurrencyConfig
 }
 
@@ -79,7 +78,6 @@ function sameSystemConfig(current: SystemConfig, next: SystemConfig): boolean {
     current.themeColor === next.themeColor &&
     current.footerHtml === next.footerHtml &&
     current.demoSiteEnabled === next.demoSiteEnabled &&
-    current.displayTokenStatEnabled === next.displayTokenStatEnabled &&
     current.currency.displayInCurrency === next.currency.displayInCurrency &&
     current.currency.quotaDisplayType === next.currency.quotaDisplayType &&
     current.currency.quotaPerUnit === next.currency.quotaPerUnit &&

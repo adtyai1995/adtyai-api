@@ -475,7 +475,7 @@ func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, take
 	if relEarning.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, relEarning.Neg(), AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":earn",
-			HoldDelta:       relEarning.Neg(),
+			HoldDelta: relEarning.Neg(), AllowOperatingShortfallReview: true,
 			GiftOperationID: originalOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
@@ -485,7 +485,7 @@ func applySiteGiftSpendForSourceTx(tx *gorm.DB, userID int, tradeNo string, take
 	if relMargin.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, relMargin.Neg(), AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":margin",
-			HoldDelta:       relMargin.Neg(),
+			HoldDelta: relMargin.Neg(), AllowOperatingShortfallReview: true,
 			GiftOperationID: originalOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
@@ -771,7 +771,7 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 	if restEarning.IsPositive() {
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletEarnings, restEarning, AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":earn",
-			HoldDelta: restEarning, AllowOverdraft: true,
+			HoldDelta: restEarning, AllowOverdraft: true, AllowOperatingShortfallReview: true,
 			GiftOperationID: ledgerOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err
@@ -822,7 +822,7 @@ func reverseSiteGiftSpendForSourceTx(tx *gorm.DB, userID int, operationKey, trad
 		}
 		if _, err := applyAdtySiteWalletChangeTx(tx, ext.SiteId, model.AdtySiteWalletMargin, restMargin, AdtySiteWalletChange{
 			Type: "gift_spend", RefType: "topup", RefID: tradeNo, IdempotencyKey: key + ":margin",
-			HoldDelta: restMargin, AllowOverdraft: true, ReleaseCycleUsed: releaseCycleUsed,
+			HoldDelta: restMargin, AllowOverdraft: true, AllowOperatingShortfallReview: true, ReleaseCycleUsed: releaseCycleUsed,
 			GiftOperationID: ledgerOperation, GiftQuotaDelta: quotaDelta,
 		}); err != nil {
 			return err

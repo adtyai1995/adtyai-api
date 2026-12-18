@@ -35,10 +35,10 @@
 
 ### 1. 通知未读（`notification_unread`）
 
-- **待办定义**：当前账号在当前站点可见的未读官方通知数量（`unread_publications`）；顶栏 Hook 另行汇总原有公告/系统通知未读提示。
-- **数据来源**：`GetAdtyNotificationInbox`（`adty_notification_publications` 与 `adty_user_inbox_states`（`scope IN ('read', 'hide')`），按 `user_id` + 当前 `site_id` 隔离）。
+- **待办定义**：当前账号在当前站点可见的未读通知总数，合并汇总未读官方通知发布（`adty_notifications`）、未读工单通知与未读渠道巡检通知（`countAdtyNotificationUnreadWithHost`）。
+- **数据来源**：`countAdtyNotificationUnreadWithHost`（统计 `adty_notifications` 与 `adty_user_inbox_states`（`scope IN ('read', 'hide')`），并叠加工单收件箱未读与渠道巡检未读，按 `user_id` + 当前 `site_id` 隔离）。
 - **角色范围**：所有已登录账号（仅本人当前站点，无跨账号泄露）。
-- **计数规则**：`unread_publications` 整数值。
+- **计数规则**：三类收件箱未读总数整数值。
 - **清零条件**：仅通过正式通知已读或隐藏接口标记后减少，不随菜单点击清零。
 - **刷新机制**：通用规则；独立于侧边栏业务角标。
 
@@ -89,7 +89,7 @@
 
 - **待办定义**：平台推广佣金因风控暂停结算而进入 **`risk_held`**（`ReferralCommissionStatusRiskHeld`）待管理员核查释放或作废的记录（注：`ReferralCommissionStatusFrozen` 为提现冻结现行状态而非废弃状态，侧边栏风控待审角标口径统一按 `risk_held` 统计，API 键名暂保持兼容；三条返佣链路处于正常可配置冻结期默认 7 天的 `pending`/`covered` 待到期释放佣金**不计入**本角标）。
 - **数据来源**：`referral_commissions`（`program_kind IN ('', 'main_referral')` 且 `status = 'risk_held'`，关联 `users.site_id`）。
-- **角色范围**：与第 2 项一致（Root 全局；具推广读取权限的普通管理员限主站）。
+- **角色范围**：Root（全局）；同时具备推广读取与推广调整权限（`adty_referral:read` + `adty_referral:adjust`）的普通主站管理员（仅主站）。站长、员工、客户省略。
 - **计数规则**：范围内当前 `risk_held` 条数（**状态驱动，不吃 `seen_at`**）。
 - **清零条件**：管理员在「佣金明细」执行释放或作废使状态离开 `risk_held` 后自然归零（访问 `/admin-referral` 不清零）。
 - **刷新机制**：通用规则；归属推广管理菜单项，绝不并入财务/工单角标。

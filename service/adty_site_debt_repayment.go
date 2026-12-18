@@ -207,7 +207,7 @@ func RecordAdtyClosedSiteDebtRepaymentWithAudit(siteID, actorID int, request Adt
 			}
 		}
 		if pending.Equal(record.AmountUSD) {
-			return resolveSiteCloseNegativeAnomalyTx(tx, siteID)
+			return resolveSiteCloseNegativeAnomalyOnDebtRepaymentTx(tx, siteID)
 		}
 		return nil
 	})

@@ -344,7 +344,7 @@ func redeemAdtyVoucherOnce(userId, requestSiteID int, hash string, attempt int, 
 			return err
 		}
 		if voucher.Purpose == model.AdtyVoucherPurposeSiteMargin {
-			changed, costChanged, mErr := creditAdtyVoucherMarginTx(tx, lockedSite, lockedTiers, voucher.TargetSiteId, voucher.AmountUSD, trade, now)
+			changed, costChanged, mErr := creditAdtyVoucherMarginTx(tx, lockedSite, lockedTiers, voucher.TargetSiteId, user.Id, voucher.AmountUSD, trade, now)
 			if mErr != nil {
 				return mErr
 			}
@@ -525,9 +525,13 @@ func spendAdtyVoucherSourceTx(tx *gorm.DB, voucher *model.AdtyVoucher) error {
 	return nil
 }
 
-func creditAdtyVoucherMarginTx(tx *gorm.DB, lockedSite *model.AdtySite, lockedTiers []model.AdtySiteTier, siteId int, amount decimal.Decimal, trade string, now int64) (bool, bool, error) {
+func creditAdtyVoucherMarginTx(tx *gorm.DB, lockedSite *model.AdtySite, lockedTiers []model.AdtySiteTier, siteId, redeemerID int, amount decimal.Decimal, trade string, now int64) (bool, bool, error) {
 	if err := ensureAdtySiteWalletsTx(tx, siteId); err != nil {
 		return false, false, err
+	}
+	accountID := redeemerID
+	if lockedSite != nil && lockedSite.OwnerUserId > 0 {
+		accountID = lockedSite.OwnerUserId
 	}
 	var tierChanged, costFactorChanged bool
 	var afterUpdate func(*gorm.DB) error
@@ -539,7 +543,7 @@ func creditAdtyVoucherMarginTx(tx *gorm.DB, lockedSite *model.AdtySite, lockedTi
 		}
 	}
 	_, err := applyAdtySiteWalletChangeTx(tx, siteId, model.AdtySiteWalletMargin, amount, AdtySiteWalletChange{
-		Type: "voucher_margin", RefType: "voucher", RefID: trade, Reason: "voucher margin credit", IdempotencyKey: "voucher-margin:" + trade,
+		Type: "voucher_margin", RefType: "voucher", RefID: trade, Reason: "voucher margin credit", AccountID: accountID, IdempotencyKey: "voucher-margin:" + trade,
 		OpenMarginCycle:     true,
 		AfterWalletUpdateTx: afterUpdate,
 	})

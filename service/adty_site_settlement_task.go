@@ -298,6 +298,16 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 				ids = append(ids, row.Id)
 			}
 			if !walletTotal.IsZero() {
+				ownerAcctID := group.OwnerID
+				if ownerAcctID <= 0 {
+					ownerAcctID = site.OwnerUserId
+				}
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    site.Id,
+					AccountID: ownerAcctID,
+				}); err != nil {
+					return err
+				}
 				// **只记站点收益钱包一处**（`ISS-R4-0111`）。
 				//
 				// 这个钱包本身就能提现（`POST /api/adty/site/withdrawals`）。修前还在
@@ -323,7 +333,7 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 					if effective.IsPositive() {
 						if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, effective, AdtySiteWalletChange{
 							Type: "site_earning_settlement", RefType: "site_earning", RefID: cutoff,
-							Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: false,
+							Reason: fmt.Sprintf("site earnings up to %s", cutoff), AccountID: ownerAcctID, IdempotencyKey: batchKey, AllowOverdraft: false,
 						}); err != nil {
 							return err
 						}
@@ -349,7 +359,7 @@ func settleAdtySiteWithLock(siteId int, cutoff string, now int64, holdingSettlem
 					if deduct.IsPositive() {
 						if _, err := applyAdtySiteWalletChangeTx(tx, site.Id, model.AdtySiteWalletEarnings, deduct.Neg(), AdtySiteWalletChange{
 							Type: "site_earning_settlement", RefType: "site_earning", RefID: cutoff,
-							Reason: fmt.Sprintf("site earnings up to %s", cutoff), IdempotencyKey: batchKey, AllowOverdraft: false,
+							Reason: fmt.Sprintf("site earnings up to %s", cutoff), AccountID: ownerAcctID, IdempotencyKey: batchKey, AllowOverdraft: false,
 						}); err != nil {
 							return err
 						}

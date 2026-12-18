@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -694,7 +695,15 @@ func settleAdtySiteCloseResidualNegativeTx(tx *gorm.DB, site *model.AdtySite, re
 }
 
 func resolveSiteCloseNegativeAnomalyTx(tx *gorm.DB, siteID int) error {
-	if tx == nil || siteID <= 0 {
+	return resolveSiteCloseNegativeAnomalyStatusesTx(tx, siteID, []string{"open"})
+}
+
+func resolveSiteCloseNegativeAnomalyOnDebtRepaymentTx(tx *gorm.DB, siteID int) error {
+	return resolveSiteCloseNegativeAnomalyStatusesTx(tx, siteID, []string{"open", "reviewing"})
+}
+
+func resolveSiteCloseNegativeAnomalyStatusesTx(tx *gorm.DB, siteID int, statuses []string) error {
+	if tx == nil || siteID <= 0 || len(statuses) == 0 {
 		return nil
 	}
 	hasAnomalyTable, err := model.AdtyTableExists(tx, &model.AdtyAnomalyDisposition{})
@@ -702,7 +711,7 @@ func resolveSiteCloseNegativeAnomalyTx(tx *gorm.DB, siteID int) error {
 		return err
 	}
 	return tx.Model(&model.AdtyAnomalyDisposition{}).
-		Where("kind = ? AND ref = ? AND status IN ?", AdtyAnomalyBalanceLedgerGap, fmt.Sprintf("site:%d:close-negative", siteID), []string{"open", "reviewing"}).
+		Where("kind = ? AND ref = ? AND status IN ?", AdtyAnomalyBalanceLedgerGap, fmt.Sprintf("site:%d:close-negative", siteID), statuses).
 		Updates(map[string]any{
 			"status": "resolved",
 			"note":   "Site close residual pending_negative_usd settled to zero",
@@ -1006,9 +1015,9 @@ func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) err
 			}
 			if err := model.DB.Model(&model.AdtyAnomalyDisposition{}).
 				Select("site_id").
-				Where("kind = ? AND status IN ? AND ref LIKE ? AND site_id > 0",
+				Where("kind = ? AND status = ? AND ref LIKE ? AND site_id > 0",
 					AdtyAnomalyBalanceLedgerGap,
-					[]string{"open", "reviewing"},
+					"open",
 					"site:%:close-negative",
 				).
 				Find(&openAnomalies).Error; err != nil {
@@ -1032,6 +1041,15 @@ func settleClosedSitesPendingInviteOffsets(onlySiteID int, refSuffix string) err
 			res := model.AdtyLockForUpdate(tx).Where("id = ?", sid).Limit(1).Find(&site)
 			if res.Error != nil || res.RowsAffected == 0 || site.Status != model.AdtySiteStatusClosed {
 				return res.Error
+			}
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    site.Id,
+				AccountID: site.OwnerUserId,
+			}); err != nil {
+				if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+					return nil
+				}
+				return err
 			}
 			if err := settleClosedSiteInviteOffsetsTx(tx, &site, refSuffix); err != nil {
 				return err
