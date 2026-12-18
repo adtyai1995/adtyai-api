@@ -305,6 +305,15 @@ export function DataRetentionSection() {
       toast.error(t('A retention period must be a positive number of days'))
       return
     }
+    const minRetentionDays = category.min_retention_days ?? 0
+    if (minRetentionDays > 0 && parsed < minRetentionDays) {
+      toast.error(
+        t('Retention period must be at least {{days}} days for this category', {
+          days: minRetentionDays,
+        })
+      )
+      return
+    }
     save.mutate([
       {
         category: category.category,

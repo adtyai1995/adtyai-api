@@ -355,23 +355,15 @@ func getFetchModelsResponseBodyWithOptionsContext(ctx context.Context, method st
 			}
 			client = &noRedirectClient
 		} else {
-			pinnedURL, serverName, origHost, err := pinTaskMediaURL(requestURL)
+			pinnedClient, err := service.NewSSRFProtectedPinnedProxyHTTPClient(proxy, chSetting)
 			if err != nil {
 				return nil, err
 			}
-			transport, err := service.NewPinnedRelayProxyTransport(proxy, pinnedURL, serverName, chSetting)
-			if err != nil {
-				return nil, err
+			closeTransport = pinnedClient.CloseIdleConnections
+			pinnedClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
 			}
-			closeTransport = transport.CloseIdleConnections
-			effectiveURL = pinnedURL
-			requestHost = origHost
-			client = &http.Client{
-				Transport: transport,
-				CheckRedirect: func(*http.Request, []*http.Request) error {
-					return http.ErrUseLastResponse
-				},
-			}
+			client = pinnedClient
 		}
 	} else if channel.Id <= 0 {
 		ephemeral, cleanup, err := service.NewEphemeralHTTPClientWithProxySettings(proxy, chSetting)

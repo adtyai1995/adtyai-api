@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { fetchUpstreamModels, updateChannel } from '../../api'
+import { useChannelPermissions } from '../../hooks/use-channel-permissions'
 import {
   channelsQueryKeys,
   normalizeModelName,
@@ -72,6 +73,8 @@ export function FetchModelsDialog({
 }: FetchModelsDialogProps) {
   const { t } = useTranslation()
   const { currentRow } = useChannels()
+  const { canWrite } = useChannelPermissions()
+  const canSaveModels = Boolean(onModelsSelected) || canWrite
   const activeChannel = customFetcher ? null : currentRow
   const queryClient = useQueryClient()
   const [isFetching, setIsFetching] = useState(false)
@@ -147,7 +150,7 @@ export function FetchModelsDialog({
     }
 
     // Otherwise, directly save to API (standalone mode)
-    if (!activeChannel) return
+    if (!activeChannel || !canWrite) return
     setIsSaving(true)
     try {
       const modelsString = selectedModels.join(',')
@@ -249,12 +252,14 @@ export function FetchModelsDialog({
         showFooterActions ? (
           <>
             <Button variant='outline' onClick={handleClose} disabled={isSaving}>
-              {t('Cancel')}
+              {canSaveModels ? t('Cancel') : t('Close')}
             </Button>
-            <Button variant='brand' onClick={handleSave} disabled={isSaving}>
-              {isSaving && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-              {isSaving ? t('Saving...') : t('Save Models')}
-            </Button>
+            {canSaveModels && (
+              <Button variant='brand' onClick={handleSave} disabled={isSaving}>
+                {isSaving && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
+                {isSaving ? t('Saving...') : t('Save Models')}
+              </Button>
+            )}
           </>
         ) : null
       }

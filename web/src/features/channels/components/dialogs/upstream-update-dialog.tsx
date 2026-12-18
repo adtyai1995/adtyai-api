@@ -30,6 +30,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { useChannelPermissions } from '../../hooks/use-channel-permissions'
 import type { ChannelUpstreamUpdateState } from '../../hooks/use-channel-upstream-updates'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 
@@ -72,6 +73,7 @@ export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
 
 function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
   const { t } = useTranslation()
+  const { canWrite, canOperate } = useChannelPermissions()
   const [activeTab, setActiveTab] = useState(props.upstream.preferredTab)
   const [selectedAdd, setSelectedAdd] = useState(props.upstream.addModels)
   const [selectedRemove, setSelectedRemove] = useState<string[]>([])
@@ -112,27 +114,33 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
             </Button>
             {isPreview && (
               <>
-                <Button
-                  className='h-auto min-h-8 max-w-full whitespace-normal'
-                  variant='outline'
-                  onClick={() =>
-                    props.upstream.detectChannelUpdates(props.upstream.channel)
-                  }
-                  disabled={props.upstream.applyLoading}
-                >
-                  {t('Refresh preview')}
-                </Button>
-                <Button
-                  className='h-auto min-h-8 max-w-full whitespace-normal'
-                  onClick={() => setConfirmOpen(true)}
-                  disabled={
-                    props.upstream.applyLoading ||
-                    !!props.upstream.applyError ||
-                    (!selectedAdd.length && !selectedRemove.length)
-                  }
-                >
-                  {t('Review selected changes')}
-                </Button>
+                {canOperate && (
+                  <Button
+                    className='h-auto min-h-8 max-w-full whitespace-normal'
+                    variant='outline'
+                    onClick={() =>
+                      props.upstream.detectChannelUpdates(
+                        props.upstream.channel
+                      )
+                    }
+                    disabled={props.upstream.applyLoading}
+                  >
+                    {t('Refresh preview')}
+                  </Button>
+                )}
+                {canWrite && (
+                  <Button
+                    className='h-auto min-h-8 max-w-full whitespace-normal'
+                    onClick={() => setConfirmOpen(true)}
+                    disabled={
+                      props.upstream.applyLoading ||
+                      !!props.upstream.applyError ||
+                      (!selectedAdd.length && !selectedRemove.length)
+                    }
+                  >
+                    {t('Review selected changes')}
+                  </Button>
+                )}
               </>
             )}
           </>
@@ -149,8 +157,11 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
           <ErrorState
             title={t('Detection failed')}
             description={props.upstream.detectError}
-            onRetry={() =>
-              props.upstream.detectChannelUpdates(props.upstream.channel)
+            onRetry={
+              canOperate
+                ? () =>
+                    props.upstream.detectChannelUpdates(props.upstream.channel)
+                : undefined
             }
           />
         )}
@@ -275,7 +286,7 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
         )}
       </Dialog>
       <ConfirmDialog
-        open={confirmOpen && !result}
+        open={confirmOpen && canWrite && !result}
         onOpenChange={(open) =>
           !props.upstream.applyLoading && setConfirmOpen(open)
         }

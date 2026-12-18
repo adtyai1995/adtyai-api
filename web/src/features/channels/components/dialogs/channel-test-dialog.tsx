@@ -37,6 +37,7 @@ import { Switch } from '@/components/ui/switch'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { updateChannel } from '../../api'
+import { useChannelPermissions } from '../../hooks/use-channel-permissions'
 import type { Channel } from '../../types'
 import { useChannels } from '../channels-provider'
 import { buildTestModelColumns } from './channel-test-columns'
@@ -88,6 +89,7 @@ function ChannelTestDialogContent({
   currentRow,
 }: ChannelTestDialogContentProps) {
   const { t } = useTranslation()
+  const { canWrite } = useChannelPermissions()
   const [endpointType, setEndpointType] = useState('auto')
   const [isStreamTest, setIsStreamTest] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
@@ -223,6 +225,10 @@ function ChannelTestDialogContent({
   }, [successModels])
 
   const handleDeleteFailedModels = useCallback(async () => {
+    if (!canWrite) {
+      setIsDeleteFailedDialogOpen(false)
+      return
+    }
     const failed = models.filter(
       (model) => testResults[model]?.status === 'error'
     )
@@ -271,6 +277,7 @@ function ChannelTestDialogContent({
       setIsDeletingFailed(false)
     }
   }, [
+    canWrite,
     currentRow.id,
     currentRow.channel_source,
     currentRow.supply_cost_multiplier,
@@ -435,7 +442,7 @@ function ChannelTestDialogContent({
                           })}
                         </Button>
                       )}
-                      {failedModels.length > 0 && (
+                      {canWrite && failedModels.length > 0 && (
                         <Button
                           variant='outline'
                           size='sm'

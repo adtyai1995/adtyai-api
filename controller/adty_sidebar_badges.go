@@ -15,7 +15,7 @@ func GetAdtySidebarBadges(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	counts, err := service.CollectAdtySidebarBadges(userID, service.AdtySiteForRequest(c), referralBadgeTokenScopes(c)...)
+	counts, err := service.CollectAdtySidebarBadgesForRequest(c, userID, referralBadgeTokenScopes(c)...)
 	if err != nil {
 		common.ApiError(c, err)
 		return

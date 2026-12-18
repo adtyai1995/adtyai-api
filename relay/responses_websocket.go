@@ -618,7 +618,20 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			return nil
 		}
-		return ConsumeResponsesQuota(c, info, accumulator.Finish())
+		usage := accumulator.Finish()
+		// An upstream-failed turn with zero output, zero measured/billed tokens,
+		// and zero billable tool calls must release its reservation in full rather
+		// than charging per-call ModelPrice or tiered fixed(...) fees.
+		if info.StreamStatus != nil && info.StreamStatus.ResponseFailed() &&
+			!measured && info.TrafficFirstOutputTime.IsZero() &&
+			(usage == nil || usage.TotalTokens == 0) &&
+			!hasRecordedResponsesBillableToolCalls(info) {
+			if err := service.SettleBilling(c, info, 0); err != nil {
+				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+			}
+			return nil
+		}
+		return ConsumeResponsesQuota(c, info, usage)
 	}
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	info.StreamStatus.RequireTerminal()
@@ -1248,4 +1261,16 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		return channel, err
 	}
 	return channel, nil
+}
+
+func hasRecordedResponsesBillableToolCalls(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.ResponsesUsageInfo == nil {
+		return false
+	}
+	for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+		if tool != nil && tool.CallCount > 0 {
+			return true
+		}
+	}
+	return false
 }

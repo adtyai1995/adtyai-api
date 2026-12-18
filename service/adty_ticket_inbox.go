@@ -13,10 +13,14 @@ import (
 // The recipient is fixed at event time. Reading still requires the account and
 // workspace to have access on this host, including after site closure or revocation.
 func adtyTicketInboxQuery(userID int, site *model.AdtySite, tokenScopes ...[]string) (*gorm.DB, string, error) {
-	return adtyTicketInboxQueryWithMethod(userID, site, http.MethodGet, tokenScopes...)
+	return adtyTicketInboxQueryWithHost(userID, site, http.MethodGet, site == nil, tokenScopes...)
 }
 
 func adtyTicketInboxQueryWithMethod(userID int, site *model.AdtySite, method string, tokenScopes ...[]string) (*gorm.DB, string, error) {
+	return adtyTicketInboxQueryWithHost(userID, site, method, site == nil, tokenScopes...)
+}
+
+func adtyTicketInboxQueryWithHost(userID int, site *model.AdtySite, method string, allowPlatformAdmin bool, tokenScopes ...[]string) (*gorm.DB, string, error) {
 	q := model.DB.Model(&model.AdtyNotificationPublication{}).Where("adty_notifications.notice_kind = ? AND adty_notifications.user_id = ?", model.AdtyNoticeKindTicket, userID)
 	actor, err := loadAdtyTicketActor(userID)
 	if err != nil {
@@ -28,7 +32,7 @@ func adtyTicketInboxQueryWithMethod(userID int, site *model.AdtySite, method str
 	}
 	var handlerScope string
 	switch {
-	case host == 0 && actor.PlatformMain:
+	case allowPlatformAdmin && host == 0 && actor.PlatformMain:
 		handlerScope = "platform"
 	case actor.OwnerTickets && (host == actor.OwnerSiteId || host == actor.User.SiteId):
 		handlerScope = "owner"

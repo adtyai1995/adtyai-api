@@ -92,14 +92,21 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
   const [recoveryRequired, setRecoveryRequired] = useState(false)
 
   const targetUserId = targetUser?.id
+  const isStaffTarget = (targetUser?.staff_site_id ?? 0) > 0
+  const availableLengths = isStaffTarget
+    ? RANDOM_PASSWORD_LENGTHS.filter((option) => option >= 15)
+    : RANDOM_PASSWORD_LENGTHS
+
   useEffect(() => {
     if (!isOpen) {
       setLength(DEFAULT_PASSWORD_LENGTH)
       setGeneratedPassword(null)
       setRecoveryRequired(false)
       setIsSubmitting(false)
+    } else if (isStaffTarget && length < 15) {
+      setLength(DEFAULT_PASSWORD_LENGTH)
     }
-  }, [isOpen, targetUserId])
+  }, [isOpen, targetUserId, isStaffTarget, length])
 
   const closeDialog = () => {
     if (isSubmitting) return
@@ -130,6 +137,12 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
     }
     if (operator?.role !== ROLE.SUPER_ADMIN && isAnySiteOwner(targetUser)) {
       toast.error(t("Only Root can change a site owner's password."))
+      return
+    }
+    if (isStaffTarget && length < 15) {
+      toast.error(
+        t('Staff passwords must contain between 15 and 128 characters.')
+      )
       return
     }
 
@@ -300,9 +313,13 @@ export function UsersResetPasswordDialog(props: UsersResetPasswordDialogProps) {
             <div
               role='group'
               aria-labelledby={`${fieldId}-length-label`}
-              className='grid grid-cols-4 gap-2'
+              className={
+                availableLengths.length === 3
+                  ? 'grid grid-cols-3 gap-2'
+                  : 'grid grid-cols-4 gap-2'
+              }
             >
-              {RANDOM_PASSWORD_LENGTHS.map((option) => (
+              {availableLengths.map((option) => (
                 <Button
                   key={option}
                   type='button'

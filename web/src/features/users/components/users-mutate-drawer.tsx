@@ -200,7 +200,19 @@ export function UsersMutateDrawer({
       return
     }
     if (!isUpdate || data.password) {
-      if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
+      const password = data.password ?? ''
+      if (isUpdate && (targetForReset?.staff_site_id ?? 0) > 0) {
+        const len = [...password].length
+        if (len < 15 || len > 128) {
+          form.setError('password', {
+            type: 'manual',
+            message: t(
+              'Staff passwords must contain between 15 and 128 characters.'
+            ),
+          })
+          return
+        }
+      } else if (!accountPasswordSchema.safeParse(password).success) {
         form.setError('password', {
           type: 'manual',
           message: t('Password must contain between 8 and 128 characters.'),

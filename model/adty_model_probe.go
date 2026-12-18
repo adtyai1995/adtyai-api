@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/reasoning"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -466,19 +468,104 @@ func adtyProbeRoutes(db *gorm.DB, groups []console_setting.UptimeKumaGroup, lock
 	}
 	var candidates []candidate
 	cols := `channels.*, a."group" AS group_id, a.model AS probe_model, g.created_at AS group_created, g.created_at_nanos AS group_nanos`
-	if db.Dialector.Name() == "postgres" {
+	isPostgres := db.Dialector != nil && db.Dialector.Name() == "postgres"
+	if isPostgres {
 		cols += `, a.xmin::text AS ability_revision, channels.xmin::text AS channel_write`
 	}
-	q := db.Table("channels").Select(cols).
-		Joins(`JOIN abilities a ON a.channel_id = channels.id JOIN adty_groups g ON g.id = a."group" AND g.deleted_at IS NULL`).
-		Where(`(a."group",a.model) IN ? AND a.enabled = ? AND channels.status = ?`, pairs, true, common.ChannelStatusEnabled).
-		Where("channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL", []ChannelSource{ChannelSourceOfficialPool, ChannelSourceUpstreamRelay}).
-		Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 ELSE 1 END, channels.supply_cost_multiplier, channels.id")
-	if lock {
-		q = lockForShare(q)
-	}
-	if err := q.Find(&candidates).Error; err != nil {
-		return nil, err
+	if !lock {
+		q := db.Table("channels").Select(cols).
+			Joins(`JOIN abilities a ON a.channel_id = channels.id JOIN adty_groups g ON g.id = a."group" AND g.deleted_at IS NULL`).
+			Where(`(a."group",a.model) IN ? AND a.enabled = ? AND channels.status = ?`, pairs, true, common.ChannelStatusEnabled).
+			Where("channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL", []ChannelSource{ChannelSourceOfficialPool, ChannelSourceUpstreamRelay}).
+			Order("CASE channels.channel_source WHEN 'official_pool' THEN 0 ELSE 1 END, channels.supply_cost_multiplier, channels.id")
+		if err := q.Find(&candidates).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		// Canonical lock order (LOCKS_AND_INVARIANTS §1.1):
+		// adty_groups(id ASC) -> channels(id ASC) -> abilities(channel_id ASC, group ASC, model ASC).
+		// Never run an unqualified FOR SHARE over a priority-sorted 3-table join.
+		groupIDs := make([]string, 0, len(pairs))
+		for _, pair := range pairs {
+			if gid, ok := pair[0].(string); ok && gid != "" {
+				groupIDs = append(groupIDs, gid)
+			}
+		}
+		slices.Sort(groupIDs)
+		groupIDs = slices.Compact(groupIDs)
+		if len(groupIDs) == 0 {
+			return nil, nil
+		}
+		var lockedGroups []string
+		if err := lockForShare(db).Table("adty_groups").
+			Select("id").
+			Where("id IN ? AND deleted_at IS NULL", groupIDs).
+			Order("id ASC").
+			Pluck("id", &lockedGroups).Error; err != nil {
+			return nil, err
+		}
+		if len(lockedGroups) == 0 {
+			return nil, nil
+		}
+		var channelIDs []int
+		if err := db.Table("channels").
+			Distinct("channels.id").
+			Joins(`JOIN abilities a ON a.channel_id = channels.id JOIN adty_groups g ON g.id = a."group" AND g.deleted_at IS NULL`).
+			Where(`g.id IN ? AND (a."group",a.model) IN ? AND a.enabled = ? AND channels.status = ?`, lockedGroups, pairs, true, common.ChannelStatusEnabled).
+			Where("channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL", []ChannelSource{ChannelSourceOfficialPool, ChannelSourceUpstreamRelay}).
+			Order("channels.id ASC").
+			Pluck("channels.id", &channelIDs).Error; err != nil {
+			return nil, err
+		}
+		if len(channelIDs) == 0 {
+			return nil, nil
+		}
+		slices.Sort(channelIDs)
+		channelIDs = slices.Compact(channelIDs)
+		var lockedChannelIDs []int
+		if err := lockForShare(db).Table("channels").
+			Select("id").
+			Where("id IN ?", channelIDs).
+			Order("id ASC").
+			Pluck("id", &lockedChannelIDs).Error; err != nil {
+			return nil, err
+		}
+		if len(lockedChannelIDs) == 0 {
+			return nil, nil
+		}
+		q := db.Table("channels").Select(cols).
+			Joins(`JOIN abilities a ON a.channel_id = channels.id JOIN adty_groups g ON g.id = a."group" AND g.deleted_at IS NULL`).
+			Where(`channels.id IN ? AND g.id IN ? AND (a."group",a.model) IN ? AND a.enabled = ? AND channels.status = ?`, lockedChannelIDs, lockedGroups, pairs, true, common.ChannelStatusEnabled).
+			Where("channels.channel_source IN ? AND channels.supply_cost_multiplier IS NOT NULL", []ChannelSource{ChannelSourceOfficialPool, ChannelSourceUpstreamRelay}).
+			Order(`channels.id ASC, a."group" ASC, a.model ASC`)
+		if isPostgres {
+			q = q.Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "a"}})
+		}
+		if err := q.Find(&candidates).Error; err != nil {
+			return nil, err
+		}
+		sourceRank := func(src ChannelSource) int {
+			if src == ChannelSourceOfficialPool {
+				return 0
+			}
+			return 1
+		}
+		slices.SortFunc(candidates, func(a, b candidate) int {
+			if c := cmp.Compare(sourceRank(a.ChannelSource), sourceRank(b.ChannelSource)); c != 0 {
+				return c
+			}
+			var ma, mb float64
+			if a.SupplyCostMultiplier != nil {
+				ma = *a.SupplyCostMultiplier
+			}
+			if b.SupplyCostMultiplier != nil {
+				mb = *b.SupplyCostMultiplier
+			}
+			if c := cmp.Compare(ma, mb); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Channel.Id, b.Channel.Id)
+		})
 	}
 	routes := make(map[string]AdtyProbeRoute)
 	for i := range candidates {

@@ -559,14 +559,18 @@ const adtyWatcherNoticeListLimit = 100
 // Platform watcher notices are main-host only and require live Root (for epay maintenance)
 // or enabled Admin + ChannelRead (for channel/model watcher notices) (R5-025).
 func adtyWatcherNoticeAccess(userID int, site *model.AdtySite, tokenScopes ...[]string) (canChannel bool, canEpay bool) {
-	return adtyWatcherNoticeAccessTx(model.DB, userID, site, tokenScopes...)
+	return adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, site == nil, tokenScopes...)
 }
 
 func adtyWatcherNoticeAccessTx(db *gorm.DB, userID int, site *model.AdtySite, tokenScopes ...[]string) (canChannel bool, canEpay bool) {
+	return adtyWatcherNoticeAccessWithHostTx(db, userID, site, site == nil, tokenScopes...)
+}
+
+func adtyWatcherNoticeAccessWithHostTx(db *gorm.DB, userID int, site *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) (canChannel bool, canEpay bool) {
 	if db == nil {
 		db = model.DB
 	}
-	if userID <= 0 || site != nil || db == nil {
+	if userID <= 0 || site != nil || !allowPlatformAdmin || db == nil {
 		return false, false
 	}
 	var user model.User
@@ -617,7 +621,11 @@ func adtyWatcherNoticeNotHiddenSQL(db *gorm.DB) string {
 }
 
 func adtyWatcherNoticeInboxItems(userID int, site *model.AdtySite, tokenScopes ...[]string) ([]map[string]any, error) {
-	if userID <= 0 || site != nil || model.DB == nil {
+	return adtyWatcherNoticeInboxItemsWithHost(userID, site, site == nil, tokenScopes...)
+}
+
+func adtyWatcherNoticeInboxItemsWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) ([]map[string]any, error) {
+	if userID <= 0 || site != nil || !allowPlatformAdmin || model.DB == nil {
 		return nil, nil
 	}
 	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
@@ -627,7 +635,7 @@ func adtyWatcherNoticeInboxItems(userID int, site *model.AdtySite, tokenScopes .
 	if !hasNoticeTable {
 		return nil, nil
 	}
-	canChannel, canEpay := adtyWatcherNoticeAccess(userID, site, tokenScopes...)
+	canChannel, canEpay := adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, allowPlatformAdmin, tokenScopes...)
 	if !canChannel && !canEpay {
 		return nil, nil
 	}
@@ -689,7 +697,11 @@ func formatAdtyWatcherNoticeItem(notice AdtyChannelWatcherNotice) map[string]any
 }
 
 func adtyUnreadWatcherNoticeCount(userID int, site *model.AdtySite, tokenScopes ...[]string) (int64, error) {
-	if userID <= 0 || site != nil || model.DB == nil {
+	return adtyUnreadWatcherNoticeCountWithHost(userID, site, site == nil, tokenScopes...)
+}
+
+func adtyUnreadWatcherNoticeCountWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) (int64, error) {
+	if userID <= 0 || site != nil || !allowPlatformAdmin || model.DB == nil {
 		return 0, nil
 	}
 	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
@@ -699,7 +711,7 @@ func adtyUnreadWatcherNoticeCount(userID int, site *model.AdtySite, tokenScopes 
 	if !hasNoticeTable {
 		return 0, nil
 	}
-	canChannel, canEpay := adtyWatcherNoticeAccess(userID, site, tokenScopes...)
+	canChannel, canEpay := adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, allowPlatformAdmin, tokenScopes...)
 	if !canChannel && !canEpay {
 		return 0, nil
 	}
@@ -728,8 +740,12 @@ func adtyUnreadWatcherNoticeCount(userID int, site *model.AdtySite, tokenScopes 
 }
 
 func adtyOwnedWatcherReadKeys(userID int, site *model.AdtySite, keys []string, tokenScopes ...[]string) (map[string]bool, error) {
+	return adtyOwnedWatcherReadKeysWithHost(userID, site, site == nil, keys, tokenScopes...)
+}
+
+func adtyOwnedWatcherReadKeysWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, keys []string, tokenScopes ...[]string) (map[string]bool, error) {
 	owned := map[string]bool{}
-	if userID <= 0 || site != nil || len(keys) == 0 || model.DB == nil {
+	if userID <= 0 || site != nil || !allowPlatformAdmin || len(keys) == 0 || model.DB == nil {
 		return owned, nil
 	}
 	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
@@ -739,7 +755,7 @@ func adtyOwnedWatcherReadKeys(userID int, site *model.AdtySite, keys []string, t
 	if !hasNoticeTable {
 		return owned, nil
 	}
-	canChannel, canEpay := adtyWatcherNoticeAccess(userID, site, tokenScopes...)
+	canChannel, canEpay := adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, allowPlatformAdmin, tokenScopes...)
 	if !canChannel && !canEpay {
 		return owned, nil
 	}
@@ -760,8 +776,12 @@ func adtyOwnedWatcherReadKeys(userID int, site *model.AdtySite, keys []string, t
 }
 
 func adtyWatcherNoticeLookup(userID int, site *model.AdtySite, key string, tokenScopes ...[]string) (*AdtyChannelWatcherNotice, bool, error) {
+	return adtyWatcherNoticeLookupWithHost(userID, site, site == nil, key, tokenScopes...)
+}
+
+func adtyWatcherNoticeLookupWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, key string, tokenScopes ...[]string) (*AdtyChannelWatcherNotice, bool, error) {
 	key = strings.TrimSpace(key)
-	if userID <= 0 || site != nil || key == "" || model.DB == nil {
+	if userID <= 0 || site != nil || !allowPlatformAdmin || key == "" || model.DB == nil {
 		return nil, false, nil
 	}
 	hasNoticeTable, err := model.AdtyTableExists(model.DB, &model.AdtyNotificationPublication{})
@@ -771,7 +791,7 @@ func adtyWatcherNoticeLookup(userID int, site *model.AdtySite, key string, token
 	if !hasNoticeTable {
 		return nil, false, nil
 	}
-	canChannel, canEpay := adtyWatcherNoticeAccess(userID, site, tokenScopes...)
+	canChannel, canEpay := adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, allowPlatformAdmin, tokenScopes...)
 	if !canChannel && !canEpay {
 		return nil, false, nil
 	}
@@ -792,7 +812,11 @@ func adtyWatcherNoticeLookup(userID int, site *model.AdtySite, key string, token
 }
 
 func adtyWatcherNoticeDetail(userID int, site *model.AdtySite, key string, tokenScopes ...[]string) (map[string]any, bool, error) {
-	notice, ok, err := adtyWatcherNoticeLookup(userID, site, key, tokenScopes...)
+	return adtyWatcherNoticeDetailWithHost(userID, site, site == nil, key, tokenScopes...)
+}
+
+func adtyWatcherNoticeDetailWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, key string, tokenScopes ...[]string) (map[string]any, bool, error) {
+	notice, ok, err := adtyWatcherNoticeLookupWithHost(userID, site, allowPlatformAdmin, key, tokenScopes...)
 	if err != nil || !ok {
 		return nil, false, err
 	}

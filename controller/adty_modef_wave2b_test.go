@@ -1,12 +1,20 @@
 package controller
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/adty_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -193,4 +201,57 @@ func TestModeF_R3_05_AdvancedCustomOverrideWithoutBaseURLStripsProxyAndTLS(t *te
 	assert.False(t, ch2.GetSetting().TLSInsecureSkipVerify, "TLSInsecureSkipVerify must be forced false when header_override is overridden")
 	assert.False(t, usedSaved2)
 	assert.True(t, unsaved2)
+}
+
+func TestModeF_R4_03_FetchModelsSSRFBlocksPrivateProxy(t *testing.T) {
+	ch := &model.Channel{Type: constant.ChannelTypeOpenAI, Key: "sk-test"}
+	ch.SetSetting(dto.ChannelSettings{Proxy: "http://127.0.0.1:6379"})
+
+	_, err := getFetchModelsResponseBodyWithOptionsContext(
+		context.Background(),
+		http.MethodGet,
+		"https://api.openai.com/v1/models",
+		ch,
+		http.Header{},
+		true,
+	)
+	require.Error(t, err, "ssrfProtect=true must reject caller-supplied loopback/private proxy before dialing")
+}
+
+func TestModeF_R4_05_DedicatedMainAPIHostBlocksTicketPlatformScopeAndAdminTelegram(t *testing.T) {
+	prevServerAddr := system_setting.ServerAddress
+	prevAPIBase := adty_setting.GetSiteSetting().APIBaseURL
+	system_setting.ServerAddress = "https://www.adtyai.example.com"
+	require.NoError(t, config.UpdateConfigFromMap(config.GlobalConfig.Get("adty_site_setting"), map[string]string{
+		"api_base_url": "https://api.adtyai.example.com",
+	}))
+	t.Cleanup(func() {
+		system_setting.ServerAddress = prevServerAddr
+		_ = config.UpdateConfigFromMap(config.GlobalConfig.Get("adty_site_setting"), map[string]string{
+			"api_base_url": prevAPIBase,
+		})
+	})
+
+	gin.SetMode(gin.TestMode)
+	newCtx := func(host, target string) (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "https://"+host+target, nil)
+		c.Request.Host = host
+		return c, w
+	}
+
+	cAPI, _ := newCtx("api.adtyai.example.com", "/api/adty/tickets?scope=platform")
+	assert.Equal(t, "denied", adtyRequestedTicketScope(cAPI), "platform ticket scope must be denied on dedicated main API host")
+
+	cAPIMain, _ := newCtx("api.adtyai.example.com", "/api/adty/tickets?scope=platform_main")
+	assert.Equal(t, "denied", adtyRequestedTicketScope(cAPIMain), "platform_main ticket scope must be denied on dedicated main API host")
+
+	cWeb, _ := newCtx("www.adtyai.example.com", "/api/adty/tickets?scope=platform")
+	assert.Equal(t, "platform", adtyRequestedTicketScope(cWeb), "platform ticket scope must remain allowed on main web host")
+
+	cTgAPI, wTgAPI := newCtx("api.adtyai.example.com", "/api/adty/telegram/me?purpose=admin")
+	assert.False(t, adtyRequireTelegramAdminAccess(cTgAPI, false), "admin telegram access must be blocked on dedicated main API host")
+	assert.Equal(t, http.StatusForbidden, wTgAPI.Code)
+	assert.True(t, service.AdtyIsDedicatedMainAPIHost("api.adtyai.example.com"))
 }

@@ -363,7 +363,11 @@ function SiteWithdrawForm(props: {
         ...body,
         idempotencyKey: key,
       })
-      if (result.kind === 'ok') intent.accept(key)
+      if (result.kind === 'ok') {
+        intent.accept(key)
+      } else if (result.kind === 'quote_changed') {
+        intent.clear(key)
+      }
       return result
     },
     onSuccess: (result, { draft: submitted }) => {

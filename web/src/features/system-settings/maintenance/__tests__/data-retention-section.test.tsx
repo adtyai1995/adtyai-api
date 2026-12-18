@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -133,5 +133,51 @@ describe('DataRetentionSection task_artifacts read-only presentation', () => {
     expect(
       document.querySelector('#retention-days-api_usage_logs')
     ).not.toBeNull()
+  })
+
+  it('rejects retention_days below min_retention_days before requesting verification', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/adty/admin/data-retention') {
+        return {
+          data: {
+            success: true,
+            data: {
+              categories: [
+                {
+                  category: 'api_usage_logs',
+                  title: 'API usage logs and records',
+                  auto_cleanable: true,
+                  configured: false,
+                  retention_days: null,
+                  action: 'delete',
+                  min_retention_days: 90,
+                  allowed_actions: ['delete'],
+                  default_behavior: 'no_automatic_deletion',
+                  notes: 'Usage logs note',
+                },
+              ],
+            },
+          },
+        } as never
+      }
+      return { data: { success: true, data: { runs: [] } } } as never
+    })
+    const putSpy = vi.spyOn(api, 'put')
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={qc}>
+        <DataRetentionSection />
+      </QueryClientProvider>
+    )
+
+    const input = (await screen.findByLabelText(
+      /Retention period/i
+    )) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '30' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(putSpy).not.toHaveBeenCalled()
   })
 })

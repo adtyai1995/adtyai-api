@@ -350,9 +350,20 @@ func formatAdtyNotificationItemForViewer(row model.AdtyNotificationPublication, 
 // caller's full visible history (not just the first inbox page of 20 items),
 // enforcing site/audience visibility and user hide state.
 func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tokenScopes ...[]string) (map[string]any, bool, error) {
+	return getAdtyNotificationDetailWithHost(userID, site, site == nil, key, tokenScopes...)
+}
+
+func GetAdtyNotificationDetailForRequest(c *gin.Context, userID int, key string, tokenScopes ...[]string) (map[string]any, bool, error) {
+	return getAdtyNotificationDetailWithHost(userID, AdtySiteForRequest(c), AdtyPlatformAdminHostAllowed(c), key, tokenScopes...)
+}
+
+func getAdtyNotificationDetailWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, key string, tokenScopes ...[]string) (map[string]any, bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil, false, nil
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	inbox, _, err := adtyCurrentNotificationInbox(site)
 	if err != nil {
@@ -399,7 +410,7 @@ func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tok
 			return nil, false, err
 		}
 		if ticketsReady {
-			ticketQuery, scope, err := adtyTicketInboxQuery(userID, site, tokenScopes...)
+			ticketQuery, scope, err := adtyTicketInboxQueryWithHost(userID, site, http.MethodGet, allowPlatformAdmin, tokenScopes...)
 			if err != nil {
 				return nil, false, err
 			}
@@ -418,7 +429,7 @@ func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tok
 				}
 			}
 		}
-		item, ok, err := adtyWatcherNoticeDetail(userID, site, key, tokenScopes...)
+		item, ok, err := adtyWatcherNoticeDetailWithHost(userID, site, allowPlatformAdmin, key, tokenScopes...)
 		if err != nil {
 			return nil, false, err
 		}
@@ -452,10 +463,13 @@ func GetAdtyNotificationDetail(userID int, site *model.AdtySite, key string, tok
 // ("notice", "publication:<id>", "<id>", "watcher:<read_key>", "watcher:<event_id>", read_key)
 // to its canonical read_key while verifying audience/permission visibility, WITHOUT rejecting
 // keys that are already hidden so HideAdtyNotificationForUserFromRequest stays idempotent (R5-060).
-func resolveAdtyNotificationCanonicalKey(userID int, site *model.AdtySite, key string, tokenScopes ...[]string) (string, bool, error) {
+func resolveAdtyNotificationCanonicalKey(userID int, site *model.AdtySite, allowPlatformAdmin bool, key string, tokenScopes ...[]string) (string, bool, error) {
 	key = strings.TrimSpace(key)
 	if userID <= 0 || key == "" {
 		return "", false, nil
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	inbox, _, err := adtyCurrentNotificationInbox(site)
 	if err != nil {
@@ -491,7 +505,7 @@ func resolveAdtyNotificationCanonicalKey(userID int, site *model.AdtySite, key s
 		return "", false, err
 	}
 	if ticketsReady {
-		ticketQuery, _, err := adtyTicketInboxQueryWithMethod(userID, site, http.MethodPost, tokenScopes...)
+		ticketQuery, _, err := adtyTicketInboxQueryWithHost(userID, site, http.MethodPost, allowPlatformAdmin, tokenScopes...)
 		if err != nil {
 			return "", false, err
 		}
@@ -503,7 +517,7 @@ func resolveAdtyNotificationCanonicalKey(userID int, site *model.AdtySite, key s
 			return rawNotice.ReadKey, true, nil
 		}
 	}
-	notice, ok, err := adtyWatcherNoticeLookup(userID, site, key, tokenScopes...)
+	notice, ok, err := adtyWatcherNoticeLookupWithHost(userID, site, allowPlatformAdmin, key, tokenScopes...)
 	if err != nil {
 		return "", false, err
 	}
@@ -569,8 +583,15 @@ func CountAdtyNotificationUnread(userID int, site *model.AdtySite, tokenScopes .
 }
 
 func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tokenScopes ...[]string) (int64, error) {
+	return countAdtyNotificationUnreadWithHost(userID, site, site == nil, tokenScopes...)
+}
+
+func countAdtyNotificationUnreadWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) (int64, error) {
 	if model.DB == nil {
 		return 0, nil
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	query, err := adtyVisibleNotificationPublications(userID, site)
 	if err != nil {
@@ -603,7 +624,7 @@ func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tok
 		return 0, err
 	}
 	if ticketsReady {
-		ticketQuery, _, err := adtyTicketInboxQuery(userID, site, tokenScopes...)
+		ticketQuery, _, err := adtyTicketInboxQueryWithHost(userID, site, http.MethodGet, allowPlatformAdmin, tokenScopes...)
 		if err != nil {
 			return 0, err
 		}
@@ -623,7 +644,7 @@ func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tok
 		}
 		unread += unreadTickets
 	}
-	watcherUnread, err := adtyUnreadWatcherNoticeCount(userID, site, tokenScopes...)
+	watcherUnread, err := adtyUnreadWatcherNoticeCountWithHost(userID, site, allowPlatformAdmin, tokenScopes...)
 	if err != nil {
 		return 0, err
 	}
@@ -632,6 +653,17 @@ func countAdtyNotificationUnreadWithScopes(userID int, site *model.AdtySite, tok
 }
 
 func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before int, ticketBefore int64, tokenScopes ...[]string) (AdtyNotificationInbox, error) {
+	return getAdtyNotificationInboxWithHost(userID, site, site == nil, before, ticketBefore, tokenScopes...)
+}
+
+func GetAdtyNotificationInboxForRequest(c *gin.Context, userID int, before int, ticketBefore int64, tokenScopes ...[]string) (AdtyNotificationInbox, error) {
+	return getAdtyNotificationInboxWithHost(userID, AdtySiteForRequest(c), AdtyPlatformAdminHostAllowed(c), before, ticketBefore, tokenScopes...)
+}
+
+func getAdtyNotificationInboxWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, before int, ticketBefore int64, tokenScopes ...[]string) (AdtyNotificationInbox, error) {
+	if site != nil {
+		allowPlatformAdmin = false
+	}
 	inbox, keys, err := adtyCurrentNotificationInbox(site)
 	if err != nil {
 		return inbox, err
@@ -701,7 +733,7 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 		return inbox, err
 	}
 	if ticketsReady {
-		ticketQuery, handlerScope, err := adtyTicketInboxQuery(userID, site, tokenScopes...)
+		ticketQuery, handlerScope, err := adtyTicketInboxQueryWithHost(userID, site, http.MethodGet, allowPlatformAdmin, tokenScopes...)
 		if err != nil {
 			return inbox, err
 		}
@@ -741,7 +773,7 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 	}
 
 	if firstPage {
-		watcherItems, err := adtyWatcherNoticeInboxItems(userID, site, tokenScopes...)
+		watcherItems, err := adtyWatcherNoticeInboxItemsWithHost(userID, site, allowPlatformAdmin, tokenScopes...)
 		if err != nil {
 			return inbox, err
 		}
@@ -752,7 +784,7 @@ func GetAdtyNotificationInboxWithScopes(userID int, site *model.AdtySite, before
 			}
 		}
 	}
-	watcherUnread, err := adtyUnreadWatcherNoticeCount(userID, site, tokenScopes...)
+	watcherUnread, err := adtyUnreadWatcherNoticeCountWithHost(userID, site, allowPlatformAdmin, tokenScopes...)
 	if err != nil {
 		return inbox, err
 	}
@@ -830,8 +862,19 @@ func hideAdtyNotifications(userID int, inbox AdtyNotificationInbox) (AdtyNotific
 }
 
 func MarkAdtyNotificationInboxRead(userID int, site *model.AdtySite, keys []string, tokenScopes ...[]string) error {
+	return markAdtyNotificationInboxReadWithHost(userID, site, site == nil, keys, tokenScopes...)
+}
+
+func MarkAdtyNotificationInboxReadForRequest(c *gin.Context, userID int, keys []string, tokenScopes ...[]string) error {
+	return markAdtyNotificationInboxReadWithHost(userID, AdtySiteForRequest(c), AdtyPlatformAdminHostAllowed(c), keys, tokenScopes...)
+}
+
+func markAdtyNotificationInboxReadWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, keys []string, tokenScopes ...[]string) error {
 	if len(keys) == 0 || len(keys) > 41 {
 		return common.NewMessage("Invalid parameters")
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	_, visible, err := adtyCurrentNotificationInbox(site)
 	if err != nil {
@@ -859,7 +902,7 @@ func MarkAdtyNotificationInboxRead(userID int, site *model.AdtySite, keys []stri
 		return err
 	}
 	if ticketsReady {
-		ticketQuery, _, err := adtyTicketInboxQueryWithMethod(userID, site, http.MethodPost, tokenScopes...)
+		ticketQuery, _, err := adtyTicketInboxQueryWithHost(userID, site, http.MethodPost, allowPlatformAdmin, tokenScopes...)
 		if err != nil {
 			return err
 		}
@@ -871,7 +914,7 @@ func MarkAdtyNotificationInboxRead(userID int, site *model.AdtySite, keys []stri
 			allowed[key] = true
 		}
 	}
-	ownedWatcherKeys, err := adtyOwnedWatcherReadKeys(userID, site, keys, tokenScopes...)
+	ownedWatcherKeys, err := adtyOwnedWatcherReadKeysWithHost(userID, site, allowPlatformAdmin, keys, tokenScopes...)
 	if err != nil {
 		return err
 	}
@@ -913,7 +956,8 @@ func HideAdtyNotificationForUserFromRequest(c *gin.Context, userID int, key stri
 			tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 		}
 	}
-	canonicalKey, found, err := resolveAdtyNotificationCanonicalKey(userID, AdtySiteForRequest(c), key, tokenScopes...)
+	allowPlatformAdmin := c == nil || AdtyPlatformAdminHostAllowed(c)
+	canonicalKey, found, err := resolveAdtyNotificationCanonicalKey(userID, AdtySiteForRequest(c), allowPlatformAdmin, key, tokenScopes...)
 	if err != nil {
 		return err
 	}

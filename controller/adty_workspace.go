@@ -120,6 +120,10 @@ func PostAdtyTeamRevokeKey(c *gin.Context) {
 // prevents personal profile:read/write PATs from accessing or mutating the
 // Admin Operations Telegram Bot via purpose=admin on /api/adty/telegram/* (R10-005).
 func adtyRequireTelegramAdminAccess(c *gin.Context, write bool) bool {
+	if c.Request != nil && service.AdtyIsDedicatedMainAPIHost(c.Request.Host) {
+		common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyTelegramForbidden)
+		return false
+	}
 	if err := service.CheckAdtyTelegramAdminAccess(c.GetInt("id")); err != nil {
 		common.ApiErrorStatus(c, http.StatusForbidden, err)
 		return false
@@ -297,7 +301,7 @@ func PostAdtyAdminTelegramTest(c *gin.Context) {
 // need its management grant, in addition to the route's profile read/write scope.
 func adtyRequestedTicketScope(c *gin.Context) string {
 	scope := c.Query("scope")
-	if (scope == "platform" || scope == "platform_main") && service.AdtyRequestSiteID(c) != 0 {
+	if (scope == "platform" || scope == "platform_main") && !service.AdtyPlatformAdminHostAllowed(c) {
 		return "denied"
 	}
 	if isAccessTokenRequest(c) {

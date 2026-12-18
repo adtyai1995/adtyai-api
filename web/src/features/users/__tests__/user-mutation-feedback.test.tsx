@@ -486,3 +486,32 @@ it('blocks non-root admins from resetting a site owner password before Step-Up',
   expect(verification).not.toHaveBeenCalled()
   expect(postSpy).not.toHaveBeenCalled()
 })
+
+it('enforces the 15-character minimum for site staff passwords before requesting verification', async () => {
+  const staffUser: User = {
+    id: 71,
+    username: 'site_staff_1',
+    display_name: 'Site Staff',
+    role: 1,
+    status: 1,
+    quota: 0,
+    used_quota: 0,
+    request_count: 0,
+    group: 'default',
+    site_id: 12,
+    staff_site_id: 12,
+    email: 'staff@example.com',
+  }
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root',
+    role: 100,
+  })
+  render(
+    <FeedbackHarness>
+      <UsersResetPasswordDialog open user={staffUser} onOpenChange={vi.fn()} />
+    </FeedbackHarness>
+  )
+  expect(screen.queryByRole('button', { name: '12 chars' })).toBeNull()
+  expect(screen.getByRole('button', { name: '16 chars' })).toBeTruthy()
+})

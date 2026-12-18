@@ -58,8 +58,15 @@ func truncateAdtyRunes(s string, maxRunes int) string {
 }
 
 func adtyTodoItemVisibleForUserOnSite(db *gorm.DB, userID int, site *model.AdtySite, item *AdtyTodoItem, pub *model.AdtyNotificationPublication, tokenScopes ...[]string) (bool, error) {
+	return adtyTodoItemVisibleForUserOnSiteWithHost(db, userID, site, site == nil, item, pub, tokenScopes...)
+}
+
+func adtyTodoItemVisibleForUserOnSiteWithHost(db *gorm.DB, userID int, site *model.AdtySite, allowPlatformAdmin bool, item *AdtyTodoItem, pub *model.AdtyNotificationPublication, tokenScopes ...[]string) (bool, error) {
 	if db == nil || userID <= 0 || item == nil || item.UserId != userID {
 		return false, nil
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	hasPubTable, err := model.AdtyTableExists(db, &model.AdtyNotificationPublication{})
 	if err != nil {
@@ -122,7 +129,7 @@ func adtyTodoItemVisibleForUserOnSite(db *gorm.DB, userID int, site *model.AdtyS
 			return false, res.Error
 		}
 		if res.RowsAffected > 0 {
-			canChannel, canEpay := adtyWatcherNoticeAccessTx(db, userID, site, tokenScopes...)
+			canChannel, canEpay := adtyWatcherNoticeAccessWithHostTx(db, userID, site, allowPlatformAdmin, tokenScopes...)
 			return adtyWatcherNoticePermitted(notice.NotifyType, canChannel, canEpay), nil
 		}
 	}
@@ -144,8 +151,9 @@ func lookupAdtyPublicationForTodoTx(tx *gorm.DB, key string, publicationID int) 
 		return nil, nil
 	}
 	var pub model.AdtyNotificationPublication
+	pubKinds := []string{"", model.AdtyNoticeKindPublication}
 	if publicationID > 0 {
-		res := tx.Where("id = ?", publicationID).Limit(1).Find(&pub)
+		res := tx.Where("notice_kind IN ? AND id = ?", pubKinds, publicationID).Limit(1).Find(&pub)
 		if res.Error != nil {
 			return nil, res.Error
 		}
@@ -155,7 +163,7 @@ func lookupAdtyPublicationForTodoTx(tx *gorm.DB, key string, publicationID int) 
 	}
 	if rawID, ok := strings.CutPrefix(key, "publication:"); ok {
 		if id, parseErr := strconv.Atoi(strings.TrimSpace(rawID)); parseErr == nil && id > 0 {
-			res := tx.Where("id = ?", id).Limit(1).Find(&pub)
+			res := tx.Where("notice_kind IN ? AND id = ?", pubKinds, id).Limit(1).Find(&pub)
 			if res.Error != nil {
 				return nil, res.Error
 			}
@@ -164,7 +172,7 @@ func lookupAdtyPublicationForTodoTx(tx *gorm.DB, key string, publicationID int) 
 			}
 		}
 	}
-	res := tx.Where("read_key = ?", key).Order("id DESC").Limit(1).Find(&pub)
+	res := tx.Where("notice_kind IN ? AND read_key = ?", pubKinds, key).Order("id DESC").Limit(1).Find(&pub)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -396,8 +404,10 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 	}
 	var reqSite *model.AdtySite
 	var tokenScopes [][]string
+	allowPlatformAdmin := true
 	if c != nil {
 		reqSite = AdtySiteForRequest(c)
+		allowPlatformAdmin = AdtyPlatformAdminHostAllowed(c)
 		if c.GetBool("use_access_token") {
 			tokenScopes = [][]string{c.GetStringSlice("access_token_scopes")}
 		}
@@ -447,7 +457,7 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 				Key:           liveKey,
 				PublicationId: candPub.Id,
 			}
-			visible, visErr := adtyTodoItemVisibleForUserOnSite(tx, userID, reqSite, probeItem, candPub, tokenScopes...)
+			visible, visErr := adtyTodoItemVisibleForUserOnSiteWithHost(tx, userID, reqSite, allowPlatformAdmin, probeItem, candPub, tokenScopes...)
 			if visErr != nil {
 				if errors.Is(visErr, gorm.ErrRecordNotFound) {
 					return gorm.ErrRecordNotFound
@@ -511,7 +521,7 @@ func TransitionAdtyTodo(c *gin.Context, userID int, key, targetStatus, note stri
 			item.PublicationId = pub.Id
 		}
 		// R6-004 / R13-004: Enforce live visibility (withdrawn/retargeted publication, revoked watcher RBAC, PAT scopes, host isolation).
-		visible, err := adtyTodoItemVisibleForUserOnSite(tx, userID, reqSite, &item, pub, tokenScopes...)
+		visible, err := adtyTodoItemVisibleForUserOnSiteWithHost(tx, userID, reqSite, allowPlatformAdmin, &item, pub, tokenScopes...)
 		if err != nil {
 			return err
 		}
@@ -869,9 +879,12 @@ type adtyVisibleTodoEntry struct {
 
 // filterVisibleAdtyTodoBatch filters one raw SQL batch of todo rows against
 // withdrawn/retargeted publications, open anomaly refs, site scope, and watcher permissions.
-func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bool, items []AdtyTodoItem, tokenScopes ...[]string) ([]adtyVisibleTodoEntry, error) {
+func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, allowPlatformAdmin bool, hasPubTable bool, items []AdtyTodoItem, tokenScopes ...[]string) ([]adtyVisibleTodoEntry, error) {
 	if len(items) == 0 {
 		return nil, nil
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	pubByID := make(map[int]model.AdtyNotificationPublication)
 	pubByReadKey := make(map[string]model.AdtyNotificationPublication)
@@ -893,7 +906,7 @@ func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bo
 				pubIDs = append(pubIDs, id)
 			}
 			var pubs []model.AdtyNotificationPublication
-			if err := model.DB.Where("id IN ?", pubIDs).Find(&pubs).Error; err != nil {
+			if err := model.DB.Where("notice_kind IN ? AND id IN ?", []string{"", model.AdtyNoticeKindPublication}, pubIDs).Find(&pubs).Error; err != nil {
 				return nil, err
 			}
 			for _, p := range pubs {
@@ -927,7 +940,7 @@ func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bo
 				readKeys = append(readKeys, rk)
 			}
 			var keyPubs []model.AdtyNotificationPublication
-			if err := model.DB.Where("read_key IN ?", readKeys).Order("id DESC").Find(&keyPubs).Error; err != nil {
+			if err := model.DB.Where("notice_kind IN ? AND read_key IN ?", []string{"", model.AdtyNoticeKindPublication}, readKeys).Order("id DESC").Find(&keyPubs).Error; err != nil {
 				return nil, err
 			}
 			for _, p := range keyPubs {
@@ -1059,7 +1072,7 @@ func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bo
 				}
 			}
 			if len(watcherNotifyByKey) > 0 {
-				canWatcherChannel, canWatcherEpay = adtyWatcherNoticeAccess(userID, site, tokenScopes...)
+				canWatcherChannel, canWatcherEpay = adtyWatcherNoticeAccessWithHostTx(model.DB, userID, site, allowPlatformAdmin, tokenScopes...)
 			}
 		}
 	}
@@ -1101,8 +1114,19 @@ func filterVisibleAdtyTodoBatch(userID int, site *model.AdtySite, hasPubTable bo
 // until offset visible entries are skipped and limit visible entries are collected,
 // eliminating short/empty pages caused by post-LIMIT memory filtering.
 func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
+	return listAdtyTodosForUserOnSitePagedWithHost(userID, site, site == nil, includeCompleted, limit, offset, tokenScopes...)
+}
+
+func ListAdtyTodosForRequestPaged(c *gin.Context, userID int, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
+	return listAdtyTodosForUserOnSitePagedWithHost(userID, AdtySiteForRequest(c), AdtyPlatformAdminHostAllowed(c), includeCompleted, limit, offset, tokenScopes...)
+}
+
+func listAdtyTodosForUserOnSitePagedWithHost(userID int, site *model.AdtySite, allowPlatformAdmin bool, includeCompleted bool, limit, offset int, tokenScopes ...[]string) ([]AdtyTodoItem, error) {
 	if userID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
+	}
+	if site != nil {
+		allowPlatformAdmin = false
 	}
 	if limit <= 0 {
 		limit = adtyTodoListDefaultLimit
@@ -1159,7 +1183,7 @@ func ListAdtyTodosForUserOnSitePaged(userID int, site *model.AdtySite, includeCo
 			break
 		}
 		cursorID = rawBatch[len(rawBatch)-1].Id
-		batchVisible, err := filterVisibleAdtyTodoBatch(userID, site, hasPubTable, rawBatch, tokenScopes...)
+		batchVisible, err := filterVisibleAdtyTodoBatch(userID, site, allowPlatformAdmin, hasPubTable, rawBatch, tokenScopes...)
 		if err != nil {
 			return nil, err
 		}

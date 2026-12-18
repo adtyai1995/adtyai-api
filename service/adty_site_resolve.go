@@ -826,6 +826,28 @@ func AdtyRequestSiteID(c *gin.Context) int {
 	return 0
 }
 
+// AdtyIsDedicatedMainAPIHost reports whether host is the dedicated main-site
+// API relay domain (api_base_url) when distinct from the main web console host.
+func AdtyIsDedicatedMainAPIHost(host string) bool {
+	return AdtyIsMainAPIHost(host) && !AdtyIsMainSiteHost(host)
+}
+
+// AdtyPlatformAdminHostAllowed enforces the R4-P1-12 dual-domain admin isolation
+// boundary: platform admin / root workspaces are accessible ONLY on the main web
+// console host (never on subsites and never on a dedicated main API host).
+func AdtyPlatformAdminHostAllowed(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if AdtyRequestSiteID(c) != 0 {
+		return false
+	}
+	if c.Request != nil && AdtyIsDedicatedMainAPIHost(c.Request.Host) {
+		return false
+	}
+	return true
+}
+
 // AdtySiteForRequest 是当前请求的站点（11.2 的中间件放进上下文）；主站返回 nil。
 // 只认站点表，不读 Host 头之外的东西（防 Host header injection，执行层决定 28）。
 func AdtySiteForRequest(c *gin.Context) *model.AdtySite {

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
@@ -110,32 +111,51 @@ func countBadgeOrZero(kind string, query *gorm.DB) int64 {
 }
 
 func adtySidebarBadgeFlightKey(userID, role int, authVersion int64, requestSite *model.AdtySite, tokenScopes [][]string) string {
+	return adtySidebarBadgeFlightKeyWithHost(userID, role, authVersion, requestSite, requestSite == nil, tokenScopes)
+}
+
+func adtySidebarBadgeFlightKeyWithHost(userID, role int, authVersion int64, requestSite *model.AdtySite, allowPlatformAdmin bool, tokenScopes [][]string) string {
 	siteID := 0
 	if requestSite != nil {
 		siteID = requestSite.Id
 	}
+	pa := 0
+	if allowPlatformAdmin {
+		pa = 1
+	}
 	if len(tokenScopes) == 0 {
-		return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:sess", userID, role, authVersion, siteID)
+		return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:pa:%d:sess", userID, role, authVersion, siteID, pa)
 	}
 	if len(tokenScopes[0]) == 0 {
-		return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:legacy", userID, role, authVersion, siteID)
+		return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:pa:%d:legacy", userID, role, authVersion, siteID, pa)
 	}
 	sorted := slices.Clone(tokenScopes[0])
 	slices.Sort(sorted)
-	return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:tok:%s", userID, role, authVersion, siteID, strings.Join(sorted, ","))
+	return fmt.Sprintf("u:%d:r:%d:av:%d:s:%d:pa:%d:tok:%s", userID, role, authVersion, siteID, pa, strings.Join(sorted, ","))
 }
 
 func CollectAdtySidebarBadges(userID int, requestSite *model.AdtySite, tokenScopes ...[]string) (map[string]int64, error) {
+	return CollectAdtySidebarBadgesWithHost(userID, requestSite, requestSite == nil, tokenScopes...)
+}
+
+func CollectAdtySidebarBadgesForRequest(c *gin.Context, userID int, tokenScopes ...[]string) (map[string]int64, error) {
+	return CollectAdtySidebarBadgesWithHost(userID, AdtySiteForRequest(c), AdtyPlatformAdminHostAllowed(c), tokenScopes...)
+}
+
+func CollectAdtySidebarBadgesWithHost(userID int, requestSite *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) (map[string]int64, error) {
 	if userID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
+	}
+	if requestSite != nil {
+		allowPlatformAdmin = false
 	}
 	actor, err := loadAdtyTicketActor(userID)
 	if err != nil {
 		return nil, err
 	}
-	key := adtySidebarBadgeFlightKey(userID, actor.User.Role, actor.User.AuthVersion, requestSite, tokenScopes)
+	key := adtySidebarBadgeFlightKeyWithHost(userID, actor.User.Role, actor.User.AuthVersion, requestSite, allowPlatformAdmin, tokenScopes)
 	res, err, _ := adtySidebarBadgeFlight.Do(key, func() (any, error) {
-		return collectAdtySidebarBadgesUncached(actor, requestSite, tokenScopes...)
+		return collectAdtySidebarBadgesUncached(actor, requestSite, allowPlatformAdmin, tokenScopes...)
 	})
 	if err != nil {
 		return nil, err
@@ -143,7 +163,7 @@ func CollectAdtySidebarBadges(userID int, requestSite *model.AdtySite, tokenScop
 	return maps.Clone(res.(map[string]int64)), nil
 }
 
-func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.AdtySite, tokenScopes ...[]string) (map[string]int64, error) {
+func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.AdtySite, allowPlatformAdmin bool, tokenScopes ...[]string) (map[string]int64, error) {
 	userID := actor.User.Id
 	seenMap, err := model.GetAdtyBadgeSeenMap(userID)
 	if err != nil {
@@ -151,7 +171,7 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 		seenMap = map[string]int64{}
 	}
 	counts := map[string]int64{}
-	unread, err := countAdtyNotificationUnread(userID, requestSite, tokenScopes...)
+	unread, err := countAdtyNotificationUnreadWithHost(userID, requestSite, allowPlatformAdmin, tokenScopes...)
 	if err != nil {
 		common.SysError(common.LogText("sidebar badge %s query failed: %s", AdtyBadgeNotificationUnread, err.Error()))
 		unread = 0
@@ -162,7 +182,7 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 		return !isToken || AccessTokenScopeGranted(tokenScopes[0], scope)
 	}
 
-	if requestSite == nil {
+	if allowPlatformAdmin {
 		_ = collectAdtyReferralAdminBadgeCounts(counts, actor, seenMap, true, tokenScopes...)
 		if actor.User.Role >= common.RoleRootUser && tokenAllows("option:read") {
 			// High-priority financial/risk/compliance pending queues are state-driven
@@ -195,8 +215,8 @@ func collectAdtySidebarBadgesUncached(actor adtyTicketActor, requestSite *model.
 			model.DB.Model(&model.ReferralCommission{}).Where("program_kind = ? AND site_id = ? AND status = ?", model.ReferralProgramSiteInvite, actor.OwnerSiteId, model.AdtySiteCommissionPendingCoverage),
 		)
 	}
-	collectAdtyTicketBadgesInto(counts, actor, requestSite, seenMap, tokenScopes...)
-	if requestSite == nil &&
+	collectAdtyTicketBadgesIntoWithHost(counts, actor, requestSite, allowPlatformAdmin, seenMap, tokenScopes...)
+	if allowPlatformAdmin &&
 		tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceRead)) &&
 		tokenAllows(AccessTokenScopeOf(authz.AdtyFinanceManualCredit)) {
 		collectAdtyPaymentOrphanBadge(counts, actor, seenMap)
@@ -524,6 +544,10 @@ func scopeReferralUserQuery(query *gorm.DB, userColumn string, siteID *int) *gor
 }
 
 func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor, requestSite *model.AdtySite, seenMap map[string]int64, tokenScopes ...[]string) {
+	collectAdtyTicketBadgesIntoWithHost(counts, actor, requestSite, requestSite == nil, seenMap, tokenScopes...)
+}
+
+func collectAdtyTicketBadgesIntoWithHost(counts map[string]int64, actor adtyTicketActor, requestSite *model.AdtySite, allowPlatformAdmin bool, seenMap map[string]int64, tokenScopes ...[]string) {
 	onMainSite := requestSite == nil
 	resolveScope := func(requested string) string {
 		if len(tokenScopes) > 0 {
@@ -555,7 +579,7 @@ func collectAdtyTicketBadgesInto(counts map[string]int64, actor adtyTicketActor,
 	}
 
 	// 2. Platform handler pending badge (live queue count, skips seen_at, GAP-P2-04).
-	if onMainSite && actor.PlatformMain {
+	if allowPlatformAdmin && actor.PlatformMain {
 		if resolved := resolveScope("platform"); resolved != "denied" {
 			badges := countForScope(AdtyBadgePlatformTicketsPending, resolved, 0)
 			counts[AdtyBadgePlatformTicketsPending] = badges.Pending

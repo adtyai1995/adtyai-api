@@ -147,7 +147,8 @@ func applyPartnerConsumeReversalTx(tx *gorm.DB, original *model.AdtySiteEarningE
 			allowance = *commission.RefundableCommissionUSD
 		}
 		if commission.Status == model.ReferralCommissionStatusVoid {
-			allowance = decimal.Min(allowance, decimal.Max(commission.CreditedUSD.Add(commission.OffsetAppliedUSD), decimal.Zero))
+			delivered := decimal.Max(commission.CreditedUSD.Add(commission.OffsetAppliedUSD).Add(commission.ClawedUSD), decimal.Zero)
+			allowance = decimal.Min(allowance, delivered)
 		}
 		gross = decimal.Max(decimal.Zero, decimal.Min(gross, allowance))
 		remaining := allowance.Sub(gross)
@@ -603,9 +604,10 @@ func settleAdtyPartnerEventsTx(tx *gorm.DB, parent, child *model.AdtySite, slot 
 						}
 						if originalCommission.Status == model.ReferralCommissionStatusVoid {
 							// A voided row only cancelled its unreleased part. What was already
-							// credited or applied against debt stays reversible, and nothing
-							// beyond that can be, whatever an older void left in the allowance.
-							paid := decimal.Max(originalCommission.CreditedUSD.Add(originalCommission.OffsetAppliedUSD), decimal.Zero)
+							// credited, applied against debt, or absorbed by cross-hour clawback
+							// stays reversible, and nothing beyond that can be, whatever an older
+							// void left in the allowance.
+							paid := decimal.Max(originalCommission.CreditedUSD.Add(originalCommission.OffsetAppliedUSD).Add(originalCommission.ClawedUSD), decimal.Zero)
 							allowance = decimal.Min(allowance, paid)
 						}
 					}

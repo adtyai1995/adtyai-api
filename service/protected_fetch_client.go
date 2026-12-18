@@ -994,6 +994,14 @@ func NewSSRFProtectedProxyHTTPClient(proxyURL string, settings dto.ChannelSettin
 	return newPinnedSSRFProxyHTTPClient(proxyURL, settings, false, false)
 }
 
+// NewSSRFProtectedPinnedProxyHTTPClient validates and IP-pins BOTH the explicit
+// proxy endpoint and every target host under SSRFProtection before dialing.
+// Used for caller-supplied preview/fetch_models proxy URLs so untrusted proxies
+// cannot probe loopback, private VPC, or cloud metadata services.
+func NewSSRFProtectedPinnedProxyHTTPClient(proxyURL string, settings dto.ChannelSettings) (*http.Client, error) {
+	return newPinnedSSRFProxyHTTPClient(proxyURL, settings, true, false)
+}
+
 func (d *protectedFetchDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	protection, enabled, err := d.getProtection()
 	if err != nil {

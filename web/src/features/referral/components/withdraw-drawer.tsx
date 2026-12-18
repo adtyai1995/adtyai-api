@@ -361,7 +361,10 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         })
         if (result.kind === 'ok') {
           intent.accept(key, result.withdrawal.id)
-        } else if (result.kind === 'rate_changed') {
+        } else if (
+          result.kind === 'rate_changed' ||
+          result.kind === 'fee_changed'
+        ) {
           intent.clear(key)
         }
         return result
@@ -385,6 +388,7 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
         return
       }
       if (result.kind === 'fee_changed') {
+        const payable = (parseUsdUnits(result.net) ?? 0n) > 0n
         setChangedFees((prev) => ({
           profile,
           fees: {
@@ -392,8 +396,9 @@ export function WithdrawDrawer(props: WithdrawDrawerProps) {
             [result.network]: result.fee,
           },
         }))
-        props.onRefreshProfile()
-        const payable = (parseUsdUnits(result.net) ?? 0n) > 0n
+        if (!payable) {
+          props.onRefreshProfile()
+        }
         toast.info(
           payable
             ? t('The network fee has changed. Confirm the new amount')

@@ -370,6 +370,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
         },
       })
       .mockResolvedValueOnce({ data: { success: true, data: { id: 123 } } })
+    const onRefreshProfile = vi.fn()
     const profile = makeProfile({
       withdraw_methods: ['usdt'],
       withdraw_usdt_networks: ['POLYGON', 'XLAYER'],
@@ -381,7 +382,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
           open
           onOpenChange={vi.fn()}
           profile={profile}
-          onRefreshProfile={vi.fn()}
+          onRefreshProfile={onRefreshProfile}
           onDone={vi.fn()}
         />
       </QueryClientProvider>
@@ -405,6 +406,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     await waitFor(() =>
       expect(screen.getByTestId('usdt-net').textContent).toContain('1.23456788')
     )
+    expect(onRefreshProfile).not.toHaveBeenCalled()
     expect(post).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
@@ -416,6 +418,11 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
       expected_usdt_net: '18.765432',
       expected_usdt_fee: '1.23456788',
     })
+    expect(
+      (post.mock.calls[1][1] as { idempotency_key?: string }).idempotency_key
+    ).not.toBe(
+      (post.mock.calls[0][1] as { idempotency_key?: string }).idempotency_key
+    )
   })
 
   const exampleAddress = '0x1234567890abcdef1234567890abcdef12345678'
