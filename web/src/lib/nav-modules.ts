@@ -29,7 +29,6 @@ export type HeaderNavModules = {
   console: boolean
   pricing: ModuleAccess
   docs: boolean
-  about: boolean
   [key: string]: boolean | ModuleAccess
 }
 
@@ -38,7 +37,6 @@ const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
   console: true,
   pricing: { enabled: true, requireAuth: false },
   docs: true,
-  about: true,
 }
 
 const DEFAULTS: Record<HeaderNavModule, ModuleAccess> = {
@@ -109,7 +107,7 @@ function parseHeaderNavModules(raw: unknown): HeaderNavModules {
       result.pricing = parseAccess(value, result.pricing)
       return
     }
-    if (key === 'rankings') {
+    if (key === 'rankings' || key === 'about') {
       return
     }
 

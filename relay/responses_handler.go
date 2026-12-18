@@ -98,13 +98,23 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return types.NewError(fmt.Errorf("unexpected usage type %T", usage), types.ErrorCodeBadResponseBody)
 	}
 
-	if info.EmptyTerminal {
+	if info.EmptyTerminal && !hasRecordedResponsesBillableToolCalls(info) && !responsesUsageHasHiddenReasoning(usageDto) {
 		if info.Billing != nil {
 			info.Billing.Refund(c)
 		}
 		return nil
 	}
 	return ConsumeResponsesQuota(c, info, usageDto)
+}
+
+func responsesUsageHasHiddenReasoning(usage *dto.Usage) bool {
+	if usage == nil {
+		return false
+	}
+	if usage.CompletionTokenDetails.ReasoningTokens > 0 || usage.ReasoningTokens > 0 {
+		return true
+	}
+	return usage.OutputTokensDetails != nil && usage.OutputTokensDetails.ReasoningTokens > 0
 }
 
 func isOpenAIResponsesUpstream(info *relaycommon.RelayInfo) bool {

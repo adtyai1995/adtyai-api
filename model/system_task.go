@@ -501,6 +501,20 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 		}).Error; err != nil {
 		return err
 	}
+	// Defense-in-depth: self-heal any pending row with cancel_requested=true so
+	// it can never remain unclaimable while occupying active_key.
+	if err := DB.Model(&SystemTask{}).
+		Where("status = ? AND cancel_requested = ?", SystemTaskStatusPending, true).
+		Updates(map[string]any{
+			"status":       SystemTaskStatusCancelled,
+			"active_key":   nil,
+			"locked_by":    "",
+			"locked_until": 0,
+			"error":        "cancelled",
+			"updated_at":   now,
+		}).Error; err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -512,7 +526,9 @@ func ReleaseSystemTaskLock(taskID string, lockedBy string) error {
 
 // RequeueSystemTaskOnShutdown releases a running task's lease and returns it to
 // pending state during graceful process shutdown so another master can resume it
-// immediately instead of waiting for lease expiry.
+// immediately instead of waiting for lease expiry. If cancellation was requested
+// or the lease already expired, it finalizes the task instead of creating an
+// unclaimable pending row.
 func RequeueSystemTaskOnShutdown(taskID string, lockedBy string) error {
 	if taskID == "" || lockedBy == "" {
 		return nil
@@ -526,14 +542,26 @@ func RequeueSystemTaskOnShutdown(taskID string, lockedBy string) error {
 			}
 			return err
 		}
+		updates := map[string]any{
+			"locked_by":    "",
+			"locked_until": 0,
+			"updated_at":   now,
+		}
+		switch {
+		case task.CancelRequested:
+			updates["status"] = SystemTaskStatusCancelled
+			updates["active_key"] = nil
+			updates["error"] = "cancelled"
+		case task.LockedUntil > 0 && task.LockedUntil < now:
+			updates["status"] = SystemTaskStatusFailed
+			updates["active_key"] = nil
+			updates["error"] = "task lease expired"
+		default:
+			updates["status"] = SystemTaskStatusPending
+		}
 		return tx.Model(&SystemTask{}).
 			Where("id = ? AND status = ? AND locked_by = ?", task.ID, SystemTaskStatusRunning, lockedBy).
-			Updates(map[string]any{
-				"status":       SystemTaskStatusPending,
-				"locked_by":    "",
-				"locked_until": 0,
-				"updated_at":   now,
-			}).Error
+			Updates(updates).Error
 	})
 }
 

@@ -28,6 +28,35 @@ func isResponsesEventStreamContentType(contentType string) bool {
 	return strings.Contains(strings.ToLower(contentType), "text/event-stream")
 }
 
+func responsesHasHiddenReasoningOutput(resp *dto.OpenAIResponsesResponse, usage *dto.Usage, status, incompleteReason string) bool {
+	checkUsage := func(u *dto.Usage) bool {
+		if u == nil {
+			return false
+		}
+		if u.CompletionTokenDetails.ReasoningTokens > 0 || u.ReasoningTokens > 0 {
+			return true
+		}
+		if u.OutputTokensDetails != nil && u.OutputTokensDetails.ReasoningTokens > 0 {
+			return true
+		}
+		return status == "incomplete" &&
+			strings.EqualFold(strings.TrimSpace(incompleteReason), "max_output_tokens") &&
+			(u.CompletionTokens > 0 || u.OutputTokens > 0)
+	}
+	if checkUsage(usage) {
+		return true
+	}
+	if resp != nil {
+		if incompleteReason == "" && resp.IncompleteDetails != nil {
+			incompleteReason = resp.IncompleteDetails.Reason
+		}
+		if checkUsage(resp.Usage) {
+			return true
+		}
+	}
+	return false
+}
+
 func observeResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse, raw []byte) *types.NewAPIError {
 	var status string
 	if len(response.Status) > 0 {
@@ -41,7 +70,11 @@ func observeResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIRespo
 	}
 	event := &dto.ResponsesStreamResponse{Type: "response." + status, Response: response}
 	service.ObserveResponsesOutcome(info, event, raw)
-	if responsesHaveOutput(info, response.Output) || info.PerformanceBusinessRejection {
+	incompleteReason := ""
+	if response.IncompleteDetails != nil {
+		incompleteReason = response.IncompleteDetails.Reason
+	}
+	if responsesHaveOutput(info, response.Output) || info.PerformanceBusinessRejection || responsesHasHiddenReasoningOutput(response, response.Usage, status, incompleteReason) {
 		if status == "failed" {
 			service.RecordPostOutputViolationError(info, extractResponsesStreamError(event, raw))
 		}
@@ -69,7 +102,7 @@ func responsesItemHasOutput(info *relaycommon.RelayInfo, item *dto.ResponsesOutp
 		info.ImageOutput = true
 		return true
 	}
-	if strings.TrimSpace(item.Result) != "" || strings.TrimSpace(item.Name) != "" || strings.TrimSpace(item.ArgumentsString()) != "" {
+	if strings.TrimSpace(item.Result) != "" || strings.TrimSpace(item.Name) != "" || strings.TrimSpace(item.ArgumentsString()) != "" || strings.TrimSpace(item.EncryptedContent) != "" {
 		return true
 	}
 	switch item.Type {
@@ -368,8 +401,13 @@ func collectBufferedResponsesStream(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	hadOutput := len(finalResponse.Output) > 0
 	accumulator.SupplementResponseOutput(finalResponse)
-	if !responsesHaveOutput(info, finalResponse.Output) && !info.PerformanceBusinessRejection {
-		if info.StreamStatus.ResponseOutcome() == "completed" {
+	respOutcome := info.StreamStatus.ResponseOutcome()
+	incompleteReason := ""
+	if finalResponse.IncompleteDetails != nil {
+		incompleteReason = finalResponse.IncompleteDetails.Reason
+	}
+	if !responsesHaveOutput(info, finalResponse.Output) && !info.PerformanceBusinessRejection && !responsesHasHiddenReasoningOutput(finalResponse, finalResponse.Usage, respOutcome, incompleteReason) {
+		if respOutcome == "completed" {
 			return nil, helper.EmptyResponse()
 		}
 		info.EmptyTerminal = true
@@ -573,7 +611,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		observeResponsesOutput(info, &streamResponse, sr.ReceivedAt)
 		accumulator.Observe(&streamResponse, common.StringToByteSlice(data))
-		if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && info.StreamStatus.ResponseOutcome() == "completed" {
+		if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && info.StreamStatus.ResponseOutcome() == "completed" && !responsesHasHiddenReasoningOutput(streamResponse.Response, nil, "completed", "") {
 			streamErr = helper.EmptyResponse()
 			sr.Stop(streamErr)
 			return
@@ -621,9 +659,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	outcome := info.StreamStatus.OutcomeSnapshot()
 	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && outcome.EndReason != relaycommon.StreamEndReasonClientGone {
+		if outcome.Response == relaycommon.ResponseOutcomeCompleted {
+			finalUsage := accumulator.Finish()
+			if responsesHasHiddenReasoningOutput(nil, finalUsage, string(outcome.Response), outcome.IncompleteReason) {
+				return finalUsage, nil
+			}
+			return nil, helper.EmptyResponse()
+		}
 		if outcome.Response == relaycommon.ResponseOutcomeCancelled || outcome.Response == relaycommon.ResponseOutcomeIncomplete {
-			info.EmptyTerminal = true
-			return accumulator.Finish(), nil
+			finalUsage := accumulator.Finish()
+			if !responsesHasHiddenReasoningOutput(nil, finalUsage, string(outcome.Response), outcome.IncompleteReason) {
+				info.EmptyTerminal = true
+			}
+			return finalUsage, nil
 		}
 		if outcome.Response == relaycommon.ResponseOutcomeFailed {
 			info.StreamErrorSent = true

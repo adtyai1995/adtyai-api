@@ -63,7 +63,7 @@ func GeminiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		return nil, types.NewOpenAIError(fmt.Errorf("gemini stopped abnormally: finishReason=%s", reason), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 
-	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection {
+	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection && !geminiHasHiddenThinkingOutput(&geminiResponse) {
 		return nil, helper.EmptyResponse()
 	}
 	var grounding geminiGroundingCounter
@@ -178,7 +178,8 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		if geminiAbnormalFinishReason(geminiResponse) != "" && !geminiHasVisibleOutput(geminiResponse) {
 			return true
 		}
-		if !hasWritten() && !geminiHasRenderablePart(geminiResponse) {
+		if !hasWritten() && !geminiHasRenderablePart(geminiResponse) &&
+			!(len(geminiResponse.Candidates) > 0 && (info.PerformanceBusinessRejection || geminiHasHiddenThinkingOutput(geminiResponse))) {
 			return true
 		}
 		hostedBridge.Observe(geminiResponse)
@@ -230,7 +231,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		failResponsesStream(err)
 		return usage, nil
 	}
-	if !isGeminiDownstreamStop(c, info) && !outcome.hasVisibleOutput && !outcome.hasGroundingOutput {
+	if !isGeminiDownstreamStop(c, info) && !outcome.hasVisibleOutput && !outcome.hasGroundingOutput && !info.PerformanceBusinessRejection && !outcome.hasHiddenThinkingOutput {
 		err := fmt.Errorf("gemini stream finished with empty visible output: finishReason=%s", outcome.lastFinishReason)
 		if !hasWritten() {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
@@ -240,6 +241,20 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		failResponsesStream(err)
 		return usage, nil
+	}
+	if !isGeminiDownstreamStop(c, info) && !hasWritten() && (info.PerformanceBusinessRejection || outcome.hasHiddenThinkingOutput) {
+		syntheticReason := "MAX_TOKENS"
+		if info.PerformanceBusinessRejection {
+			syntheticReason = "SAFETY"
+		}
+		if !sendChunk(&dto.GeminiChatResponse{
+			Candidates: []dto.GeminiChatCandidate{{FinishReason: &syntheticReason}},
+		}) {
+			if streamErr != nil && !hasWritten() {
+				return nil, streamErr
+			}
+			return usage, nil
+		}
 	}
 	if streamErr != nil {
 		if hasWritten() {

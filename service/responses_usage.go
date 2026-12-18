@@ -221,7 +221,7 @@ func ObserveResponsesOutcome(info *relaycommon.RelayInfo, event *dto.ResponsesSt
 	if info == nil || event == nil {
 		return
 	}
-	if responsesRefused(event) {
+	if responsesRefused(event) || (event.Response != nil && event.Response.IncompleteDetails != nil && strings.EqualFold(strings.TrimSpace(event.Response.IncompleteDetails.Reason), "content_filter")) {
 		info.PerformanceBusinessRejection = true
 	}
 	if info.StreamStatus == nil {

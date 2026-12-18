@@ -460,6 +460,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var lastUsageFrame string       // 记录最近携带非零 usage 的事件，供后置厂商缓存字段提取
 	var receivedValidFrame bool
 	terminals := make(relaycommon.CandidateTerminals)
+	lengthFinishedCandidates := make(map[int64]struct{})
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var streamErr *types.NewAPIError
@@ -533,6 +534,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 		if parsedFrame != nil {
 			observeChatChunk(info, terminals, parsedFrame, data, sr.ReceivedAt)
+			for _, choice := range parsedFrame.Choices {
+				if choice.FinishReason != nil && *choice.FinishReason == constant.FinishReasonLength {
+					lengthFinishedCandidates[int64(choice.Index)] = struct{}{}
+				}
+			}
 		}
 		if frameUsage := observeStreamChoices(parsedFrame, seenStreamToolCalls, &streamFunctionCallNames); frameUsage != nil {
 			usage = dto.MergeUsageNonZero(usage, frameUsage)
@@ -585,6 +591,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return nil, streamErr
 	}
 
+	hasHiddenReasoning := len(lengthFinishedCandidates) > 0 && chatUsageHasReasoningTokens(usage)
+	if hasHiddenReasoning {
+		for idx := range lengthFinishedCandidates {
+			terminals.Observe(idx, true, true)
+		}
+	}
+
 	terminals.Finish(info)
 
 	if !helper.HasWrittenStreamPayload(c) && (info == nil || info.SendResponseCount == 0) &&
@@ -604,7 +617,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return nil, types.NewOpenAIError(errors.New("empty upstream stream response"), types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 
-	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !helper.ClientRequestCanceled(c) {
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasHiddenReasoning && !helper.ClientRequestCanceled(c) {
 		return nil, helper.EmptyResponse()
 	}
 	// 处理最后的响应
@@ -776,6 +789,16 @@ func chatMessageHasOutput(info *relaycommon.RelayInfo, msg gjson.Result) bool {
 	return false
 }
 
+func chatUsageHasReasoningTokens(usage *dto.Usage) bool {
+	if usage == nil {
+		return false
+	}
+	if usage.CompletionTokenDetails.ReasoningTokens > 0 || usage.ReasoningTokens > 0 {
+		return true
+	}
+	return usage.OutputTokensDetails != nil && usage.OutputTokensDetails.ReasoningTokens > 0
+}
+
 func observeChatResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.OpenAITextResponse, body []byte) *types.NewAPIError {
 	switch info.RelayMode {
 	case relayconstant.RelayModeEmbeddings:
@@ -809,7 +832,9 @@ func observeChatResponse(c *gin.Context, info *relaycommon.RelayInfo, response *
 			return helper.EmptyResponse()
 		}
 		raw := choices[i]
-		valid := chatMessageHasOutput(info, raw.Get("message")) || strings.TrimSpace(raw.Get("text").Str) != ""
+		valid := chatMessageHasOutput(info, raw.Get("message")) ||
+			strings.TrimSpace(raw.Get("text").Str) != "" ||
+			(choice.FinishReason == constant.FinishReasonLength && chatUsageHasReasoningTokens(&response.Usage))
 		hasOutput = hasOutput || valid
 		terminals.Observe(int64(choice.Index), !multi || choice.FinishReason != "", valid)
 	}

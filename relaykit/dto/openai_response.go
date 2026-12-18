@@ -397,6 +397,7 @@ type ResponsesOutput struct {
 	Role                string                          `json:"role"`
 	Content             []ResponsesOutputContent        `json:"content"`
 	Summary             []ResponsesReasoningSummaryPart `json:"summary,omitempty"`
+	EncryptedContent    string                          `json:"encrypted_content,omitempty"`
 	Quality             string                          `json:"quality"`
 	Size                string                          `json:"size"`
 	Result              string                          `json:"result,omitempty"`

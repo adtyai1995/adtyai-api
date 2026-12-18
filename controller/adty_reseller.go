@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -166,10 +165,7 @@ func CheckAdtySiteDomainNow(c *gin.Context) {
 	}
 	if allowed, retryAfter := allowAdtyDomainCheckByOwner(c.GetInt("id")); !allowed {
 		c.Header("Retry-After", strconv.Itoa(retryAfter))
-		c.JSON(http.StatusTooManyRequests, gin.H{
-			"success": false,
-			"message": i18n.T(c, "Too many domain check requests. Please try again later."),
-		})
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many domain check requests. Please try again later."))
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 75*time.Second)

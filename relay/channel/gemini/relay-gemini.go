@@ -326,11 +326,12 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 }
 
 type geminiStreamOutcome struct {
-	abnormalFinishReason string
-	lastFinishReason     string
-	hasVisibleOutput     bool
-	hasGroundingOutput   bool
-	errorSent            bool
+	abnormalFinishReason    string
+	lastFinishReason        string
+	hasVisibleOutput        bool
+	hasGroundingOutput      bool
+	hasHiddenThinkingOutput bool
+	errorSent               bool
 }
 
 func isGeminiNormalFinishReason(reason string) bool {
@@ -340,6 +341,31 @@ func isGeminiNormalFinishReason(reason string) bool {
 	default:
 		return false
 	}
+}
+
+func isGeminiBusinessRejectionFinishReason(reason string) bool {
+	switch reason {
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		return true
+	default:
+		return false
+	}
+}
+
+func geminiHasHiddenThinkingOutput(response *dto.GeminiChatResponse) bool {
+	if response == nil {
+		return false
+	}
+	metadata := response.GetUsageMetadata()
+	if metadata == nil || metadata.ThoughtsTokenCount <= 0 {
+		return false
+	}
+	for _, candidate := range response.Candidates {
+		if candidate.FinishReason != nil && *candidate.FinishReason == "MAX_TOKENS" {
+			return true
+		}
+	}
+	return false
 }
 
 // Observe all candidates, including those that returned partial text before
@@ -353,8 +379,12 @@ func observeGeminiCandidates(info *relaycommon.RelayInfo, response *dto.GeminiCh
 	for _, candidate := range response.Candidates {
 		finished := candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "FINISH_REASON_UNSPECIFIED"
 		if terminals != nil {
-			single := dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}}
-			terminals.Observe(candidate.Index, finished, geminiHasGeneratedOutput(&single) || geminiHasGroundingQueries(&single))
+			single := dto.GeminiChatResponse{
+				Candidates:       []dto.GeminiChatCandidate{candidate},
+				UsageMetadata:    response.UsageMetadata,
+				HasUsageMetadata: response.HasUsageMetadata,
+			}
+			terminals.Observe(candidate.Index, finished, geminiHasGeneratedOutput(&single) || geminiHasGroundingQueries(&single) || geminiHasHiddenThinkingOutput(&single))
 		}
 		for _, part := range candidate.Content.Parts {
 			inline := part.InlineData
@@ -367,10 +397,9 @@ func observeGeminiCandidates(info *relaycommon.RelayInfo, response *dto.GeminiCh
 		if !finished || isGeminiNormalFinishReason(*candidate.FinishReason) {
 			continue
 		}
-		switch *candidate.FinishReason {
-		case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
+		if isGeminiBusinessRejectionFinishReason(*candidate.FinishReason) {
 			info.PerformanceBusinessRejection = true
-		default:
+		} else {
 			info.HTTPResponseStatus().MarkFailed(string(types.ErrorCodeBadResponse), "upstream_error", 0)
 		}
 	}
@@ -406,7 +435,7 @@ func geminiAbnormalFinishReason(response *dto.GeminiChatResponse) string {
 		if candidate.FinishReason == nil || *candidate.FinishReason == "" || *candidate.FinishReason == "FINISH_REASON_UNSPECIFIED" {
 			continue
 		}
-		if !isGeminiNormalFinishReason(*candidate.FinishReason) {
+		if !isGeminiNormalFinishReason(*candidate.FinishReason) && !isGeminiBusinessRejectionFinishReason(*candidate.FinishReason) {
 			return *candidate.FinishReason
 		}
 	}
@@ -478,6 +507,7 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 	var usage = &dto.Usage{}
 	var outcome geminiStreamOutcome
 	terminals := make(relaycommon.CandidateTerminals)
+	maxTokensCandidates := make(map[int64]struct{})
 	var inlineOutput geminiInlineOutput
 	var hasBillableUsageMetadata bool
 	var streamErr error
@@ -523,7 +553,10 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 				continue
 			}
 			outcome.lastFinishReason = *candidate.FinishReason
-			if !isGeminiNormalFinishReason(*candidate.FinishReason) {
+			if *candidate.FinishReason == "MAX_TOKENS" {
+				maxTokensCandidates[candidate.Index] = struct{}{}
+			}
+			if !isGeminiNormalFinishReason(*candidate.FinishReason) && !isGeminiBusinessRejectionFinishReason(*candidate.FinishReason) {
 				outcome.abnormalFinishReason = *candidate.FinishReason
 				logger.LogWarn(c, fmt.Sprintf("Gemini abnormal finishReason=%s model=%s", *candidate.FinishReason, info.UpstreamModelName))
 			}
@@ -555,6 +588,12 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 			sr.Stop(streamErr)
 		}
 	})
+	if len(maxTokensCandidates) > 0 && accumulatedUsageMetadata != nil && accumulatedUsageMetadata.ThoughtsTokenCount > 0 {
+		outcome.hasHiddenThinkingOutput = true
+		for idx := range maxTokensCandidates {
+			terminals.Observe(idx, true, true)
+		}
+	}
 	terminals.Finish(info)
 	if streamErr != nil && !isGeminiDownstreamStop(c, info) {
 		info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "upstream_error", http.StatusBadGateway)
@@ -563,7 +602,7 @@ func geminiStreamHandlerWithOutcome(c *gin.Context, info *relaycommon.RelayInfo,
 	if protocolErr != nil && (info.TrafficFirstOutputTime.IsZero() || !helper.HasWrittenStreamPayload(c) && info.SendResponseCount == 0) {
 		return nil, outcome, protocolErr
 	}
-	if info.TrafficFirstOutputTime.IsZero() && !outcome.hasGroundingOutput && !info.PerformanceBusinessRejection && streamErr == nil && receivedEvent && !isGeminiDownstreamStop(c, info) {
+	if info.TrafficFirstOutputTime.IsZero() && !outcome.hasGroundingOutput && !info.PerformanceBusinessRejection && !outcome.hasHiddenThinkingOutput && streamErr == nil && receivedEvent && !isGeminiDownstreamStop(c, info) {
 		return nil, outcome, helper.EmptyResponse()
 	}
 
@@ -644,7 +683,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if geminiAbnormalFinishReason(geminiResponse) != "" && !geminiHasVisibleOutput(geminiResponse) {
 			return true
 		}
-		if info.SendResponseCount == 0 && !geminiHasRenderablePart(geminiResponse) {
+		if info.SendResponseCount == 0 && !geminiHasRenderablePart(geminiResponse) &&
+			!(len(geminiResponse.Candidates) > 0 && (info.PerformanceBusinessRejection || geminiHasHiddenThinkingOutput(geminiResponse))) {
 			return true
 		}
 		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
@@ -753,7 +793,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, nil
 	}
 	streamNormallyEnded := info.StreamStatus == nil || info.StreamStatus.IsNormalEnd()
-	if !isGeminiDownstreamStop(c, info) && info.SendResponseCount == 0 && !helper.HasWrittenStreamPayload(c) && (!streamNormallyEnded || !outcome.hasVisibleOutput) {
+	hasAcceptedNoVisibleOutput := info.PerformanceBusinessRejection || outcome.hasHiddenThinkingOutput
+	if !isGeminiDownstreamStop(c, info) && info.SendResponseCount == 0 && !helper.HasWrittenStreamPayload(c) && (!streamNormallyEnded || (!outcome.hasVisibleOutput && !hasAcceptedNoVisibleOutput)) {
 		var errMsg string
 		errCode := types.ErrorCodeEmptyResponse
 		if outcome.abnormalFinishReason != "" {
@@ -767,7 +808,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		}
 		return nil, types.NewOpenAIError(errors.New(errMsg), errCode, http.StatusInternalServerError)
 	}
-	if !isGeminiDownstreamStop(c, info) && (outcome.abnormalFinishReason != "" || (streamNormallyEnded && !outcome.hasVisibleOutput)) {
+	if !isGeminiDownstreamStop(c, info) && (outcome.abnormalFinishReason != "" || (streamNormallyEnded && !outcome.hasVisibleOutput && !hasAcceptedNoVisibleOutput)) {
 		var errMsg string
 		errCode := types.ErrorCodeEmptyResponse
 		if outcome.abnormalFinishReason != "" {
@@ -794,6 +835,25 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			helper.Done(c)
 		}
 		return usage, nil
+	}
+
+	if !isGeminiDownstreamStop(c, info) && info.SendResponseCount == 0 && !helper.HasWrittenStreamPayload(c) && hasAcceptedNoVisibleOutput {
+		if info.PerformanceBusinessRejection {
+			finishReason = constant.FinishReasonContentFilter
+		} else if outcome.hasHiddenThinkingOutput {
+			finishReason = constant.FinishReasonLength
+		}
+		emptyResponse := helper.GenerateStartEmptyResponse(id, createAt, info.UpstreamModelName, nil)
+		if err := handleStream(c, info, emptyResponse); err != nil {
+			logger.LogError(c, err.Error())
+			if info != nil && info.StreamStatus != nil {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+			}
+			return usage, nil
+		}
+		if info.RelayFormat != types.RelayFormatClaude {
+			pendingStop = true
+		}
 	}
 
 	if pendingStop && info.RelayFormat != types.RelayFormatClaude {
@@ -895,7 +955,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_abnormal_finish=%s", reason))
 		return nil, types.NewOpenAIError(fmt.Errorf("gemini stopped abnormally: finishReason=%s", reason), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection {
+	if !geminiHasGeneratedOutput(&geminiResponse) && !geminiHasGroundingQueries(&geminiResponse) && !info.PerformanceBusinessRejection && !geminiHasHiddenThinkingOutput(&geminiResponse) {
 		return nil, helper.EmptyResponse()
 	}
 	var grounding geminiGroundingCounter

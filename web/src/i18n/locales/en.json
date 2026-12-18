@@ -8842,6 +8842,10 @@
     "Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.": "Each visible group shows its multiplier, representative model, official provider status, and success rate. When official status is missing or stale, it stays neutral—never a fake green.",
     "Legacy mode (pre-cutover)": "Legacy mode (pre-cutover)",
     "Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.": "Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.",
-    "Funded mode active since {{time}} (Asia/Shanghai)": "Funded mode active since {{time}} (Asia/Shanghai)"
+    "Funded mode active since {{time}} (Asia/Shanghai)": "Funded mode active since {{time}} (Asia/Shanghai)",
+    "Please wait a moment before checking this domain's certificate again.": "Please wait a moment before checking this domain's certificate again.",
+    "Please wait a moment before checking this domain again.": "Please wait a moment before checking this domain again.",
+    "Certificate issuance is temporarily rate-limited by the CA. Please try again later.": "Certificate issuance is temporarily rate-limited by the CA. Please try again later.",
+    "Too many domain check requests. Please try again later.": "Too many domain check requests. Please try again later."
   }
 }

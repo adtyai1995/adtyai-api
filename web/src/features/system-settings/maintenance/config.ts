@@ -26,7 +26,6 @@ export type HeaderNavModulesConfig = {
   console: boolean
   pricing: HeaderNavAccessConfig
   docs: boolean
-  about: boolean
   [key: string]: boolean | HeaderNavAccessConfig
 }
 
@@ -45,7 +44,6 @@ export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
     requireAuth: false,
   },
   docs: true,
-  about: true,
 }
 
 export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
@@ -142,7 +140,7 @@ export function parseHeaderNavModules(
         result.pricing = parseAccessModule(raw, base.pricing)
         return
       }
-      if (key === 'rankings') {
+      if (key === 'rankings' || key === 'about') {
         return
       }
 

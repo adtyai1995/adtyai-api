@@ -7873,6 +7873,10 @@
     "This model does not support active probes in this group. Select another model or change the monitoring mode.": "所选模型在本组不支持主动探活。请选择其他模型或切换监控模式。",
     "Legacy mode (pre-cutover)": "旧版模式（未切换资金预留）",
     "Running in legacy pre-cutover mode without per-request commission funding reservations. Re-enabling after turning off activates funded reservations.": "当前处于切换前的旧版模式，尚未启用按请求返佣资金预留。关闭后重新开启将切换为资金预留模式。",
-    "Funded mode active since {{time}} (Asia/Shanghai)": "资金预留模式生效时间：{{time}}（Asia/Shanghai）"
+    "Funded mode active since {{time}} (Asia/Shanghai)": "资金预留模式生效时间：{{time}}（Asia/Shanghai）",
+    "Please wait a moment before checking this domain's certificate again.": "请稍后再检查该域名的证书状态。",
+    "Please wait a moment before checking this domain again.": "请稍后再检查该域名。",
+    "Certificate issuance is temporarily rate-limited by the CA. Please try again later.": "证书签发暂时触发证书机构频率限制，请稍后再试。",
+    "Too many domain check requests. Please try again later.": "域名检查请求过于频繁，请稍后再试。"
   }
 }

@@ -398,7 +398,7 @@ func safeBodyReadError(c *gin.Context, label string, err error) (int, string) {
 }
 
 func validateGeminiNoCamelSnakeConflict(requestBody []byte) error {
-	if !bytes.Contains(requestBody, []byte("_")) {
+	if bytes.IndexByte(requestBody, '_') < 0 && bytes.IndexByte(requestBody, '\\') < 0 {
 		return nil
 	}
 	findFold := func(obj gjson.Result, target string) (matchedKey string, val gjson.Result, found bool) {

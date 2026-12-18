@@ -49,12 +49,30 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 	return input, nil
 }
 
+func canonicalizeEscapedJSONBody(raw []byte) []byte {
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return raw
+	}
+	var root any
+	if err := common.Unmarshal(raw, &root); err != nil {
+		return raw
+	}
+	encoded, err := common.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
 func prepareIncomingBillingExprBody(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, error) {
 	bodyBytes, err := readIncomingBillingExprBody(c)
 	if err != nil {
 		return nil, err
 	}
-	if info != nil && len(bodyBytes) > 0 && bytes.Contains(bodyBytes, []byte("_")) {
+	if len(bodyBytes) > 0 && bytes.IndexByte(bodyBytes, '\\') >= 0 {
+		bodyBytes = canonicalizeEscapedJSONBody(bodyBytes)
+	}
+	if info != nil && len(bodyBytes) > 0 && (bytes.IndexByte(bodyBytes, '_') >= 0 || bytes.IndexByte(bodyBytes, '\\') >= 0) {
 		_, isGeminiReq := info.Request.(*dto.GeminiChatRequest)
 		if isGeminiReq || info.RelayMode == relayconstant.RelayModeGemini {
 			if normalized, ok := normalizeGeminiBillingBody(bodyBytes); ok {
