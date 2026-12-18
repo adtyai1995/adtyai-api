@@ -288,10 +288,69 @@ var billingSensitiveJSONPaths = []string{
 	"generationConfig",
 	"generationConfig.thinkingConfig",
 	"generationConfig.thinkingConfig.thinkingBudget",
+	"generationConfig.thinkingConfig.thinking_budget",
 	"generationConfig.thinkingConfig.thinkingLevel",
+	"generationConfig.thinkingConfig.thinking_level",
+	"generationConfig.thinkingConfig.includeThoughts",
+	"generationConfig.thinkingConfig.include_thoughts",
+	"generationConfig.thinking_config",
+	"generationConfig.thinking_config.thinkingBudget",
+	"generationConfig.thinking_config.thinking_budget",
+	"generationConfig.thinking_config.thinkingLevel",
+	"generationConfig.thinking_config.thinking_level",
+	"generationConfig.thinking_config.includeThoughts",
+	"generationConfig.thinking_config.include_thoughts",
 	"generationConfig.imageConfig",
 	"generationConfig.imageConfig.imageSize",
+	"generationConfig.imageConfig.image_size",
 	"generationConfig.imageConfig.aspectRatio",
+	"generationConfig.imageConfig.aspect_ratio",
+	"generationConfig.image_config",
+	"generationConfig.image_config.imageSize",
+	"generationConfig.image_config.image_size",
+	"generationConfig.image_config.aspectRatio",
+	"generationConfig.image_config.aspect_ratio",
+	"generationConfig.maxOutputTokens",
+	"generationConfig.max_output_tokens",
+	"generationConfig.candidateCount",
+	"generationConfig.candidate_count",
+	"generationConfig.responseModalities",
+	"generationConfig.response_modalities",
+	"generationConfig.mediaResolution",
+	"generationConfig.media_resolution",
+	"generation_config",
+	"generation_config.thinkingConfig",
+	"generation_config.thinkingConfig.thinkingBudget",
+	"generation_config.thinkingConfig.thinking_budget",
+	"generation_config.thinkingConfig.thinkingLevel",
+	"generation_config.thinkingConfig.thinking_level",
+	"generation_config.thinkingConfig.includeThoughts",
+	"generation_config.thinkingConfig.include_thoughts",
+	"generation_config.thinking_config",
+	"generation_config.thinking_config.thinkingBudget",
+	"generation_config.thinking_config.thinking_budget",
+	"generation_config.thinking_config.thinkingLevel",
+	"generation_config.thinking_config.thinking_level",
+	"generation_config.thinking_config.includeThoughts",
+	"generation_config.thinking_config.include_thoughts",
+	"generation_config.imageConfig",
+	"generation_config.imageConfig.imageSize",
+	"generation_config.imageConfig.image_size",
+	"generation_config.imageConfig.aspectRatio",
+	"generation_config.imageConfig.aspect_ratio",
+	"generation_config.image_config",
+	"generation_config.image_config.imageSize",
+	"generation_config.image_config.image_size",
+	"generation_config.image_config.aspectRatio",
+	"generation_config.image_config.aspect_ratio",
+	"generation_config.maxOutputTokens",
+	"generation_config.max_output_tokens",
+	"generation_config.candidateCount",
+	"generation_config.candidate_count",
+	"generation_config.responseModalities",
+	"generation_config.response_modalities",
+	"generation_config.mediaResolution",
+	"generation_config.media_resolution",
 	"response_format",
 	"store",
 	"background",
@@ -342,11 +401,34 @@ func validateGeminiNoCamelSnakeConflict(requestBody []byte) error {
 	if !bytes.Contains(requestBody, []byte("_")) {
 		return nil
 	}
+	findFold := func(obj gjson.Result, target string) (matchedKey string, val gjson.Result, found bool) {
+		if !obj.IsObject() {
+			return "", gjson.Result{}, false
+		}
+		obj.ForEach(func(k, v gjson.Result) bool {
+			if strings.EqualFold(k.String(), target) {
+				matchedKey = k.String()
+				val = v
+				found = true
+				return false
+			}
+			return true
+		})
+		return matchedKey, val, found
+	}
 	checkPair := func(obj gjson.Result, camel, snake string) error {
 		if !obj.IsObject() {
 			return nil
 		}
-		if obj.Get(camel).Exists() && obj.Get(snake).Exists() {
+		camelKey, _, hasCamel := findFold(obj, camel)
+		snakeKey, _, hasSnake := findFold(obj, snake)
+		if hasCamel && camelKey != camel {
+			return fmt.Errorf("non-canonical field %q (expected %q)", camelKey, camel)
+		}
+		if hasSnake && snakeKey != snake {
+			return fmt.Errorf("non-canonical field %q (expected %q)", snakeKey, snake)
+		}
+		if hasCamel && hasSnake {
 			return fmt.Errorf("conflicting fields %q and %q", camel, snake)
 		}
 		return nil
@@ -356,8 +438,8 @@ func validateGeminiNoCamelSnakeConflict(requestBody []byte) error {
 		return err
 	}
 	for _, genKey := range []string{"generationConfig", "generation_config"} {
-		gen := root.Get(genKey)
-		if !gen.IsObject() {
+		_, gen, ok := findFold(root, genKey)
+		if !ok || !gen.IsObject() {
 			continue
 		}
 		for _, pair := range [][2]string{
@@ -373,16 +455,25 @@ func validateGeminiNoCamelSnakeConflict(requestBody []byte) error {
 			}
 		}
 		for _, thinkKey := range []string{"thinkingConfig", "thinking_config"} {
-			tc := gen.Get(thinkKey)
+			_, tc, ok := findFold(gen, thinkKey)
+			if !ok || !tc.IsObject() {
+				continue
+			}
 			if err := checkPair(tc, "thinkingBudget", "thinking_budget"); err != nil {
 				return err
 			}
 			if err := checkPair(tc, "thinkingLevel", "thinking_level"); err != nil {
 				return err
 			}
+			if err := checkPair(tc, "includeThoughts", "include_thoughts"); err != nil {
+				return err
+			}
 		}
 		for _, imgKey := range []string{"imageConfig", "image_config"} {
-			ic := gen.Get(imgKey)
+			_, ic, ok := findFold(gen, imgKey)
+			if !ok || !ic.IsObject() {
+				continue
+			}
 			if err := checkPair(ic, "imageSize", "image_size"); err != nil {
 				return err
 			}

@@ -11,6 +11,9 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,17 +24,9 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 		maps.Copy(merged, input.Headers)
 		input.Headers = merged
 		if readsBody && len(input.Body) == 0 {
-			bodyBytes, err := readIncomingBillingExprBody(c)
+			bodyBytes, err := prepareIncomingBillingExprBody(c, info)
 			if err != nil {
 				return billingexpr.RequestInput{}, err
-			}
-			if len(bodyBytes) > 0 && bytes.Contains(bodyBytes, []byte("_")) {
-				_, isGeminiReq := info.Request.(*dto.GeminiChatRequest)
-				if isGeminiReq || info.RelayMode == relayconstant.RelayModeGemini {
-					if normalized, ok := normalizeGeminiBillingBody(bodyBytes); ok {
-						bodyBytes = normalized
-					}
-				}
 			}
 			input.Body = bodyBytes
 		}
@@ -46,9 +41,18 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 		return input, nil
 	}
 
-	bodyBytes, err := readIncomingBillingExprBody(c)
+	bodyBytes, err := prepareIncomingBillingExprBody(c, info)
 	if err != nil {
 		return billingexpr.RequestInput{}, err
+	}
+	input.Body = bodyBytes
+	return input, nil
+}
+
+func prepareIncomingBillingExprBody(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, error) {
+	bodyBytes, err := readIncomingBillingExprBody(c)
+	if err != nil {
+		return nil, err
 	}
 	if info != nil && len(bodyBytes) > 0 && bytes.Contains(bodyBytes, []byte("_")) {
 		_, isGeminiReq := info.Request.(*dto.GeminiChatRequest)
@@ -58,8 +62,216 @@ func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.Re
 			}
 		}
 	}
-	input.Body = bodyBytes
-	return input, nil
+	if info != nil {
+		bodyBytes, err = applyClientModelModifiersToBillingBody(bodyBytes, info)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return bodyBytes, nil
+}
+
+func applyClientModelModifiersToBillingBody(raw []byte, info *relaycommon.RelayInfo) ([]byte, error) {
+	if info == nil {
+		return raw, nil
+	}
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled ||
+		(info.ChannelMeta != nil && info.ChannelSetting.PassThroughBodyEnabled) {
+		return raw, nil
+	}
+	origin := info.GetOriginModelName()
+	if origin == "" {
+		return raw, nil
+	}
+	opts := info.ConvOptions()
+	parsed, err := parseRequestModelName(origin, opts)
+	if err != nil {
+		return nil, reasoning.AsClientError(err)
+	}
+	if !parsed.hasThinking && !parsed.hasTemperature && !parsed.hasTopP {
+		return raw, nil
+	}
+
+	root := make(map[string]any)
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := common.Unmarshal(raw, &root); err != nil || root == nil {
+			return raw, nil
+		}
+	}
+	ensureMap := func(parent map[string]any, key string) map[string]any {
+		if existing, ok := parent[key].(map[string]any); ok && existing != nil {
+			return existing
+		}
+		m := make(map[string]any)
+		parent[key] = m
+		return m
+	}
+
+	_, isGeminiReq := info.Request.(*dto.GeminiChatRequest)
+	_, isClaudeReq := info.Request.(*dto.ClaudeRequest)
+	_, isResponsesReq := info.Request.(*dto.OpenAIResponsesRequest)
+	_, isOpenAIReq := info.Request.(*dto.GeneralOpenAIRequest)
+
+	switch {
+	case isGeminiReq || info.RelayFormat == types.RelayFormatGemini || info.RelayMode == relayconstant.RelayModeGemini:
+		gen := ensureMap(root, "generationConfig")
+		if parsed.hasTemperature {
+			gen["temperature"] = *parsed.temperature
+		}
+		if parsed.hasTopP {
+			gen["topP"] = *parsed.topP
+		}
+		if parsed.hasThinking {
+			var maxOut *uint
+			if gemReq, ok := info.Request.(*dto.GeminiChatRequest); ok && gemReq != nil {
+				maxOut = gemReq.GenerationConfig.MaxOutputTokens
+			}
+			rendered, renderErr := reasoning.RenderGemini(parsed.base, parsed.intent, maxOut, opts.Gemini.ThinkingAdapterBudgetTokensPercentage)
+			if renderErr != nil {
+				return nil, reasoning.AsClientError(renderErr)
+			}
+			delete(gen, "thinking_config")
+			if rendered.Config != nil {
+				tc := make(map[string]any)
+				if rendered.Config.ThinkingBudget != nil {
+					tc["thinkingBudget"] = *rendered.Config.ThinkingBudget
+				}
+				if rendered.Config.ThinkingLevel != "" {
+					tc["thinkingLevel"] = rendered.Config.ThinkingLevel
+				}
+				if rendered.Config.IncludeThoughts != nil {
+					tc["includeThoughts"] = *rendered.Config.IncludeThoughts
+				}
+				gen["thinkingConfig"] = tc
+			} else {
+				delete(gen, "thinkingConfig")
+			}
+		}
+	case isClaudeReq || info.RelayFormat == types.RelayFormatClaude:
+		if parsed.hasTemperature {
+			root["temperature"] = *parsed.temperature
+		}
+		if parsed.hasTopP {
+			root["top_p"] = *parsed.topP
+		}
+		if parsed.hasThinking {
+			var maxTok *uint
+			if claudeReq, ok := info.Request.(*dto.ClaudeRequest); ok && claudeReq != nil {
+				maxTok = claudeReq.MaxTokens
+			}
+			rendered, renderErr := reasoning.RenderClaude(parsed.base, parsed.intent, maxTok, opts.Claude.ThinkingAdapterBudgetTokensPercentage)
+			if renderErr != nil {
+				return nil, reasoning.AsClientError(renderErr)
+			}
+			if rendered.Thinking != nil {
+				th := map[string]any{"type": rendered.Thinking.Type}
+				if rendered.Thinking.BudgetTokens != nil {
+					th["budget_tokens"] = *rendered.Thinking.BudgetTokens
+				}
+				root["thinking"] = th
+			} else {
+				delete(root, "thinking")
+			}
+			if rendered.OutputEffort != "" {
+				oc := ensureMap(root, "output_config")
+				oc["effort"] = string(rendered.OutputEffort)
+			} else if oc, ok := root["output_config"].(map[string]any); ok && oc != nil {
+				delete(oc, "effort")
+				if len(oc) == 0 {
+					delete(root, "output_config")
+				}
+			}
+		}
+	case isResponsesReq || info.RelayFormat == types.RelayFormatOpenAIResponses:
+		if parsed.hasTemperature {
+			root["temperature"] = *parsed.temperature
+		}
+		if parsed.hasTopP {
+			root["top_p"] = *parsed.topP
+		}
+		if parsed.hasThinking {
+			effort := reasoning.EffectiveEffort(parsed.intent)
+			if effort == "" && parsed.intent.BudgetTokens != nil {
+				effort = reasoning.EffortFromBudget(*parsed.intent.BudgetTokens)
+			}
+			if effort != "" {
+				rc := ensureMap(root, "reasoning")
+				rc["effort"] = string(effort)
+			} else if rc, ok := root["reasoning"].(map[string]any); ok && rc != nil {
+				delete(rc, "effort")
+				if len(rc) == 0 {
+					delete(root, "reasoning")
+				}
+			}
+		}
+	case isOpenAIReq || info.RelayFormat == types.RelayFormatOpenAI:
+		if parsed.hasTemperature {
+			root["temperature"] = *parsed.temperature
+		}
+		if parsed.hasTopP {
+			root["top_p"] = *parsed.topP
+		}
+		if parsed.hasThinking {
+			if parsed.intent.BudgetTokens != nil {
+				rc := ensureMap(root, "reasoning")
+				rc["enabled"] = parsed.intent.Mode != reasoning.ModeDisabled
+				rc["max_tokens"] = *parsed.intent.BudgetTokens
+				delete(rc, "effort")
+				if parsed.intent.Mode == reasoning.ModeDisabled {
+					root["reasoning_effort"] = string(reasoning.EffortNone)
+				} else {
+					root["reasoning_effort"] = string(reasoning.EffortFromBudget(*parsed.intent.BudgetTokens))
+				}
+			} else {
+				if rc, ok := root["reasoning"].(map[string]any); ok && rc != nil {
+					delete(rc, "enabled")
+					delete(rc, "effort")
+					delete(rc, "max_tokens")
+					if len(rc) == 0 {
+						delete(root, "reasoning")
+					}
+				}
+				if effort := reasoning.EffectiveEffort(parsed.intent); effort != "" {
+					root["reasoning_effort"] = string(effort)
+				} else {
+					delete(root, "reasoning_effort")
+				}
+			}
+		}
+	default:
+		return raw, nil
+	}
+
+	encoded, err := common.Marshal(root)
+	if err != nil {
+		return raw, nil
+	}
+	return encoded, nil
+}
+
+func promoteFoldedAlias(obj map[string]any, canonical, snake string) bool {
+	if obj == nil {
+		return false
+	}
+	changed := false
+	// Match GeminiChatGenerationConfig.UnmarshalJSON priority: snake_case
+	// overrides camelCase if both are present, and case-insensitive aliases
+	// promote to canonical camelCase.
+	for k, v := range obj {
+		if k != canonical && strings.EqualFold(k, canonical) {
+			if _, exists := obj[canonical]; !exists {
+				obj[canonical] = v
+				changed = true
+			}
+		}
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, snake) {
+			obj[canonical] = v
+			changed = true
+		}
+	}
+	return changed
 }
 
 func normalizeGeminiBillingBody(raw []byte) ([]byte, bool) {
@@ -67,13 +279,7 @@ func normalizeGeminiBillingBody(raw []byte) ([]byte, bool) {
 	if err := common.Unmarshal(raw, &root); err != nil || root == nil {
 		return raw, false
 	}
-	changed := false
-	if _, hasCamel := root["generationConfig"]; !hasCamel {
-		if snakeGen, ok := root["generation_config"]; ok {
-			root["generationConfig"] = snakeGen
-			changed = true
-		}
-	}
+	changed := promoteFoldedAlias(root, "generationConfig", "generation_config")
 	if gen, ok := root["generationConfig"].(map[string]any); ok && gen != nil {
 		for _, pair := range [][2]string{
 			{"thinkingConfig", "thinking_config"},
@@ -83,11 +289,8 @@ func normalizeGeminiBillingBody(raw []byte) ([]byte, bool) {
 			{"responseModalities", "response_modalities"},
 			{"mediaResolution", "media_resolution"},
 		} {
-			if _, hasCamel := gen[pair[0]]; !hasCamel {
-				if v, ok := gen[pair[1]]; ok {
-					gen[pair[0]] = v
-					changed = true
-				}
+			if promoteFoldedAlias(gen, pair[0], pair[1]) {
+				changed = true
 			}
 		}
 		if tc, ok := gen["thinkingConfig"].(map[string]any); ok && tc != nil {
@@ -96,11 +299,8 @@ func normalizeGeminiBillingBody(raw []byte) ([]byte, bool) {
 				{"thinkingLevel", "thinking_level"},
 				{"includeThoughts", "include_thoughts"},
 			} {
-				if _, hasCamel := tc[pair[0]]; !hasCamel {
-					if v, ok := tc[pair[1]]; ok {
-						tc[pair[0]] = v
-						changed = true
-					}
+				if promoteFoldedAlias(tc, pair[0], pair[1]) {
+					changed = true
 				}
 			}
 		}
@@ -109,11 +309,8 @@ func normalizeGeminiBillingBody(raw []byte) ([]byte, bool) {
 				{"imageSize", "image_size"},
 				{"aspectRatio", "aspect_ratio"},
 			} {
-				if _, hasCamel := ic[pair[0]]; !hasCamel {
-					if v, ok := ic[pair[1]]; ok {
-						ic[pair[0]] = v
-						changed = true
-					}
+				if promoteFoldedAlias(ic, pair[0], pair[1]) {
+					changed = true
 				}
 			}
 		}

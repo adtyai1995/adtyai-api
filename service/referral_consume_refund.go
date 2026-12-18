@@ -196,7 +196,47 @@ func settleReferralBatchesTx(tx *gorm.DB, delivered []deliveredReferralEvent, sl
 	return settleEligibleReferralBatchesTx(tx, events, slot, effects, review, post, nil)
 }
 
+func prelockLinkedRefundSpendsTx(tx *gorm.DB, events []model.AdtyOperatingPrincipalEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	keySet := make(map[string]struct{})
+	siteID := events[0].SiteId
+	userID := events[0].UserId
+	for _, e := range events {
+		if e.Direction != "refund" {
+			continue
+		}
+		sources, err := referralRefundOriginsTx(tx, e)
+		if err != nil || len(sources) == 0 {
+			continue
+		}
+		for key := range sources {
+			if key == "" || strings.HasPrefix(key, "violation:") {
+				continue
+			}
+			keySet[key] = struct{}{}
+		}
+	}
+	if len(keySet) == 0 {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(keySet))
+	var lockedIDs []int64
+	return model.AdtyLockForUpdate(tx).Model(&model.AdtyOperatingPrincipalEvent{}).
+		Where("event_type = ? AND direction = 'spend' AND user_id = ? AND site_id = ? AND operation_key IN ?",
+			model.AdtyPrincipalEventTypeConsume, userID, siteID, keys).
+		Order("id ASC").
+		Pluck("id", &lockedIDs).Error
+}
+
 func settleEligibleReferralBatchesTx(tx *gorm.DB, events []model.AdtyOperatingPrincipalEvent, slot string, effects *referralPostingEffects, review *error, post referralBatchPoster, postFunded referralSpendPoster) error {
+	// Pre-lock all referenced spend rows in canonical id ASC order before
+	// iterating refund events in arrival / operation_key order, preventing
+	// AB-BA deadlocks with concurrent external reversals locking id ASC.
+	if err := prelockLinkedRefundSpendsTx(tx, events); err != nil {
+		return err
+	}
 	var pending []model.AdtyOperatingPrincipalEvent
 	hasUnlinked := false
 	returned := make(map[string]int64)

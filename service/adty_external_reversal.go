@@ -943,16 +943,23 @@ func applyExternalSaleTx(tx *gorm.DB, adjustmentID int64, share model.AdtyExtern
 
 func recoverExternalPartnerTx(tx *gorm.DB, adjustmentID, allocationID int64, row *model.ReferralCommission, wanted decimal.Decimal) (recovered, carry decimal.Decimal, err error) {
 	var unfunded decimal.Decimal
+	newClawed := row.ClawedUSD
+	newCredited := row.CreditedUSD
 	if row.Status == model.ReferralCommissionStatusPending {
 		pending := decimal.Max(row.CommissionAmount.Sub(row.OffsetAppliedUSD).Sub(row.CreditedUSD).Sub(row.ClawedUSD), decimal.Zero)
 		unfunded = decimal.Min(wanted, pending)
-		updates := map[string]any{"clawed_usd": row.ClawedUSD.Add(unfunded)}
+		newClawed = newClawed.Add(unfunded).Round(8)
+		updates := map[string]any{"clawed_usd": newClawed}
 		if unfunded.Equal(pending) {
 			updates["status"] = "settled"
 			updates["available_at"] = common.GetTimestamp()
 		}
 		if err = tx.Model(row).Updates(updates).Error; err != nil {
 			return
+		}
+		row.ClawedUSD = newClawed
+		if unfunded.Equal(pending) {
+			row.Status = "settled"
 		}
 	}
 	recovered = unfunded
@@ -975,6 +982,18 @@ func recoverExternalPartnerTx(tx *gorm.DB, adjustmentID, allocationID int64, row
 		if err != nil {
 			return
 		}
+		// Keep credited_usd aligned with exact net earnings-wallet cashflow and
+		// preserve commission_amount - offset_applied_usd - credited_usd - clawed_usd.
+		newCredited = newCredited.Sub(cash).Round(8)
+		newClawed = newClawed.Add(cash).Round(8)
+		if err = tx.Model(row).Updates(map[string]any{
+			"credited_usd": newCredited,
+			"clawed_usd":   newClawed,
+		}).Error; err != nil {
+			return
+		}
+		row.CreditedUSD = newCredited
+		row.ClawedUSD = newClawed
 		recovered = recovered.Add(cash)
 	}
 	carry = remainder.Sub(cash)

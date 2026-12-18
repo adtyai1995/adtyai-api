@@ -151,16 +151,32 @@ func mainReferralSettlementBinding(tx *gorm.DB, inviteeID int) (model.ReferralBi
 		Select("b.id, b.affiliate_id, b.invitee_user_id, b.risk_flag, a.user_id AS inviter_user_id").
 		Joins("JOIN referral_affiliates AS a ON a.id = b.affiliate_id AND a.site_id = 0").
 		Where("b.site_id = 0 AND b.invitee_user_id = ?", inviteeID).Limit(1).Scan(&binding).Error
-	if err != nil || binding.Id == 0 {
+	if err != nil {
 		return binding, err
+	}
+	if binding.Id == 0 {
+		// Always lock the invitee row even when unbound so main-site hourly
+		// settlement serializes with concurrent external reversals before
+		// acquiring any adty_operating_principal_events row locks.
+		return binding, lockReferralSettlementUsers(tx, inviteeID, inviteeID)
 	}
 	return binding, lockReferralSettlementUsers(tx, binding.InviterUserId, inviteeID)
 }
 
 func lockReferralSettlementUsers(tx *gorm.DB, inviterID, inviteeID int) error {
+	ids := make([]int, 0, 2)
+	if inviterID > 0 {
+		ids = append(ids, inviterID)
+	}
+	if inviteeID > 0 && inviteeID != inviterID {
+		ids = append(ids, inviteeID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
 	var locked []int
 	return model.AdtyLockForShare(tx).Unscoped().Model(&model.User{}).
-		Where("id IN (?, ?)", inviterID, inviteeID).Order("id ASC").Pluck("id", &locked).Error
+		Where("id IN ?", ids).Order("id ASC").Pluck("id", &locked).Error
 }
 
 func eligibleTeamReferralEvents(tx *gorm.DB, events []deliveredReferralEvent, slot string, inviterID int) ([]model.AdtyOperatingPrincipalEvent, error) {
