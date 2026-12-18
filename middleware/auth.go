@@ -345,7 +345,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	case !declared:
 		common.SysError(common.LogText("access token route is not declared: %s", key))
 		code, reason, message = "ACCESS_TOKEN_ROUTE_UNDECLARED", "route_undeclared", common.NewMessage("Unauthorized, insufficient privileges")
-	case rule.kind == accessTokenRuleAny, service.AccessTokenScopeAllowsRoute(lookup.token.GetScopes(), lookup.token.ScopeVersion, lookup.user.Role, c.Request.Method, c.FullPath(), rule.scope):
+	case rule.kind == accessTokenRuleAny, accessTokenRuleAllows(lookup, c, rule):
 		return true
 	default:
 		code, reason, message = "ACCESS_TOKEN_SCOPE_DENIED", "scope_denied", common.NewMessage("The access token lacks the required permission: {{scope}}", map[string]any{"scope": rule.scope})
@@ -356,6 +356,18 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	if abort {
 		setAccessTokenAuditParam(c, "failure_reason", reason)
 		abortWithWebMessage(c, http.StatusForbidden, code, message)
+	}
+	return false
+}
+
+func accessTokenRuleAllows(lookup *accessTokenLookup, c *gin.Context, rule accessTokenRouteRule) bool {
+	if lookup == nil || c == nil || c.Request == nil {
+		return false
+	}
+	for _, scope := range rule.Scopes() {
+		if service.AccessTokenScopeAllowsRoute(lookup.token.GetScopes(), lookup.token.ScopeVersion, lookup.user.Role, c.Request.Method, c.FullPath(), scope) {
+			return true
+		}
 	}
 	return false
 }

@@ -42,11 +42,19 @@ import {
   type PrefillGroupOption,
 } from './channel-mutate-helpers'
 
+type SavedChannelPreviewBaseline = {
+  base_url?: string
+  advanced_custom?: string
+  header_override?: string
+  proxy?: string
+}
+
 type UseChannelModelsActionsParams = {
   open: boolean
   isEditing: boolean
   channelId: number | null
   savedChannelType?: number
+  savedPreviewBaseline?: SavedChannelPreviewBaseline
   form: UseFormReturn<ChannelFormValues>
   currentType: number
   currentBaseUrl: string | undefined
@@ -73,6 +81,7 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
     isEditing,
     channelId,
     savedChannelType,
+    savedPreviewBaseline,
     form,
     currentType,
     currentBaseUrl,
@@ -131,34 +140,55 @@ export function useChannelModelsActions(params: UseChannelModelsActionsParams) {
   )
 
   const canDiscoverModels = previewModels ? canEditSensitive : canOperateChannel
-  const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
-    () => ({
+  const previewRequest = useMemo<ChannelModelDiscoveryRequest>(() => {
+    const useSavedChannel =
+      isEditing && savedChannelType === CHANNEL_TYPE_ADVANCED_CUSTOM
+    const unchanged = (
+      current: string | undefined,
+      baseline: string | undefined
+    ) =>
+      useSavedChannel &&
+      savedPreviewBaseline !== undefined &&
+      (current ?? '') === (baseline ?? '')
+
+    return {
       kind: 'preview',
       data: {
         type: currentType,
         key: previewKey?.trim() ? previewKey : undefined,
-        channel_id:
-          isEditing && savedChannelType === CHANNEL_TYPE_ADVANCED_CUSTOM
-            ? channelId || undefined
-            : undefined,
-        base_url: currentBaseUrl || '',
-        advanced_custom: currentAdvancedCustom,
-        header_override: currentHeaderOverride,
-        proxy: currentProxy,
+        channel_id: useSavedChannel ? channelId || undefined : undefined,
+        base_url: unchanged(currentBaseUrl, savedPreviewBaseline?.base_url)
+          ? undefined
+          : currentBaseUrl || '',
+        advanced_custom: unchanged(
+          currentAdvancedCustom,
+          savedPreviewBaseline?.advanced_custom
+        )
+          ? undefined
+          : currentAdvancedCustom,
+        header_override: unchanged(
+          currentHeaderOverride,
+          savedPreviewBaseline?.header_override
+        )
+          ? undefined
+          : currentHeaderOverride,
+        proxy: unchanged(currentProxy, savedPreviewBaseline?.proxy)
+          ? undefined
+          : currentProxy,
       },
-    }),
-    [
-      currentType,
-      previewKey,
-      isEditing,
-      savedChannelType,
-      channelId,
-      currentBaseUrl,
-      currentAdvancedCustom,
-      currentHeaderOverride,
-      currentProxy,
-    ]
-  )
+    }
+  }, [
+    currentType,
+    previewKey,
+    isEditing,
+    savedChannelType,
+    savedPreviewBaseline,
+    channelId,
+    currentBaseUrl,
+    currentAdvancedCustom,
+    currentHeaderOverride,
+    currentProxy,
+  ])
   const savedRequest = useMemo<ChannelModelDiscoveryRequest>(
     () => ({ kind: 'saved', channelId: channelId || 0 }),
     [channelId]

@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/service"
@@ -21,8 +23,13 @@ const (
 )
 
 type accessTokenRouteRule struct {
-	kind  accessTokenRuleKind
-	scope string
+	kind        accessTokenRuleKind
+	scope       string
+	extraScopes []string
+}
+
+func (rule accessTokenRouteRule) equal(other accessTokenRouteRule) bool {
+	return rule.kind == other.kind && rule.scope == other.scope && slices.Equal(rule.extraScopes, other.extraScopes)
 }
 
 var (
@@ -32,6 +39,25 @@ var (
 
 func accessTokenScopeRule(scope string) accessTokenRouteRule {
 	return accessTokenRouteRule{kind: accessTokenRuleScope, scope: scope}
+}
+
+func accessTokenScopesRule(scopes ...string) accessTokenRouteRule {
+	clean := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(clean, s) {
+			continue
+		}
+		clean = append(clean, s)
+	}
+	if len(clean) == 0 {
+		return accessTokenRouteRule{}
+	}
+	rule := accessTokenRouteRule{kind: accessTokenRuleScope, scope: clean[0]}
+	if len(clean) > 1 {
+		rule.extraScopes = clean[1:]
+	}
+	return rule
 }
 
 // accessTokenRouteRules declares the token rule of every dashboard route that
@@ -270,15 +296,26 @@ var adtyAccessTokenActionRoutes = map[string]string{
 // a route is also the token scope it requires. It runs while routes are
 // registered and panics on conflicting declarations.
 func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz.Permission) {
+	DeclareAccessTokenAnyPermissionRoute(method, fullPath, permission)
+}
+
+// DeclareAccessTokenAnyPermissionRoute records that a route accepts any of the
+// given authz permissions as its required PAT scope. It runs while routes are
+// registered and panics on conflicting declarations.
+func DeclareAccessTokenAnyPermissionRoute(method, fullPath string, permissions ...authz.Permission) {
 	key := method + " " + fullPath
-	rule := accessTokenScopeRule(service.AccessTokenScopeOf(permission))
+	scopes := make([]string, 0, len(permissions))
+	for _, perm := range permissions {
+		scopes = append(scopes, service.AccessTokenScopeOf(perm))
+	}
+	rule := accessTokenScopesRule(scopes...)
 	if _, ok := accessTokenRouteRules[key]; ok {
 		panic(fmt.Sprintf("access token route %s is declared twice", key))
 	}
 	permissionRouteRulesMu.Lock()
 	defer permissionRouteRulesMu.Unlock()
-	if existing, ok := permissionRouteRules[key]; ok && existing != rule {
-		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
+	if existing, ok := permissionRouteRules[key]; ok && !existing.equal(rule) {
+		panic(fmt.Sprintf("access token route %s is declared with %v and %v", key, existing.Scopes(), rule.Scopes()))
 	}
 	permissionRouteRules[key] = rule
 }
@@ -293,7 +330,7 @@ func DeclareSessionPermissionRoute(method, fullPath string, permission authz.Per
 	}
 	permissionRouteRulesMu.Lock()
 	defer permissionRouteRulesMu.Unlock()
-	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
+	if existing, ok := permissionRouteRules[key]; ok && !existing.equal(accessTokenSessionRule) {
 		panic(fmt.Sprintf("access token route %s is declared with %s and session", key, existing.Kind()))
 	}
 	if existingPerm, ok := sessionPermissionRouteGrants[key]; ok && existingPerm != permission {
@@ -331,9 +368,24 @@ func AccessTokenRouteRule(key string) (accessTokenRouteRule, bool) {
 	return rule, ok
 }
 
-// Scope returns the token scope the rule requires, or "" for any/session rules.
+// Scope returns the primary token scope the rule requires, or "" for any/session rules.
 func (rule accessTokenRouteRule) Scope() string {
 	return rule.scope
+}
+
+// Scopes returns all token scopes accepted by this rule (primary first), or nil
+// for any/session rules.
+func (rule accessTokenRouteRule) Scopes() []string {
+	if rule.kind != accessTokenRuleScope || rule.scope == "" {
+		return nil
+	}
+	if len(rule.extraScopes) == 0 {
+		return []string{rule.scope}
+	}
+	out := make([]string, 0, 1+len(rule.extraScopes))
+	out = append(out, rule.scope)
+	out = append(out, rule.extraScopes...)
+	return out
 }
 
 // Kind names the rule category: "scope", "any" or "session".

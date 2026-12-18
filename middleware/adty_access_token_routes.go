@@ -16,7 +16,7 @@ func DeclareAdtyAccessTokenRoute(method, fullPath, kind, scope string) {
 	permissionRouteRulesMu.Lock()
 	defer permissionRouteRulesMu.Unlock()
 	if existing, ok := permissionRouteRules[key]; ok {
-		if existing != rule {
+		if !existing.equal(rule) {
 			panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.Kind(), rule.Kind()))
 		}
 		return

@@ -163,4 +163,76 @@ describe('useChannelModelsActions AdvancedCustom edit preview key', () => {
       })
     )
   })
+
+  it('omits unchanged redacted fields when previewing an existing AdvancedCustom channel', async () => {
+    const form = createMockForm(CHANNEL_TYPE_ADVANCED_CUSTOM)
+    const baseline = {
+      base_url: 'https://custom.example.com',
+      advanced_custom:
+        '{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","auth":{"type":"header","name":"Authorization","value":"[redacted]"}}]}',
+      header_override: '{"X-Api-Key":"[redacted]"}',
+      proxy: 'http://[redacted]@proxy.example.com:8080',
+    }
+    const { result, rerender } = renderHook(
+      ({ currentBaseUrl }: { currentBaseUrl: string }) =>
+        useChannelModelsActions({
+          open: true,
+          isEditing: true,
+          channelId: 42,
+          savedChannelType: CHANNEL_TYPE_ADVANCED_CUSTOM,
+          savedPreviewBaseline: baseline,
+          form,
+          currentType: CHANNEL_TYPE_ADVANCED_CUSTOM,
+          currentBaseUrl,
+          currentAdvancedCustom: baseline.advanced_custom,
+          currentHeaderOverride: baseline.header_override,
+          currentProxy: baseline.proxy,
+          previewKey: '',
+          previewModels: true,
+          canEditSensitive: true,
+          canOperateChannel: true,
+          hasChannelData: true,
+          currentModelsArray: [],
+          allModelsList: [],
+          basicModels: [],
+          pluginExtensions: [],
+          allTaskPlugins: [],
+          modelMappingEntries: [],
+          focusFieldError: vi.fn(),
+        }),
+      {
+        initialProps: { currentBaseUrl: baseline.base_url },
+      }
+    )
+
+    await act(async () => {
+      await result.current.handleFetchModels()
+    })
+
+    expect(fetchModelsMock).toHaveBeenLastCalledWith({
+      type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+      channel_id: 42,
+      key: undefined,
+      base_url: undefined,
+      advanced_custom: undefined,
+      header_override: undefined,
+      proxy: undefined,
+    })
+
+    rerender({ currentBaseUrl: 'https://override.example.com' })
+
+    await act(async () => {
+      await result.current.handleFetchModels()
+    })
+
+    expect(fetchModelsMock).toHaveBeenLastCalledWith({
+      type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+      channel_id: 42,
+      key: undefined,
+      base_url: 'https://override.example.com',
+      advanced_custom: undefined,
+      header_override: undefined,
+      proxy: undefined,
+    })
+  })
 })

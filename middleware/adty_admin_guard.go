@@ -158,20 +158,23 @@ func adtyAdminRouteCan(c *gin.Context, userID, role int, key string) bool {
 	if rule.Kind() != "scope" {
 		return false
 	}
-	scope := rule.Scope()
 	// Static routes can also name authz actions without a later guard.
 	index := adtyScopePermissionIndex.Load()
 	if index == nil {
 		index = rebuildAdtyScopePermissionIndex()
 	}
-	if permission, ok := (*index)[scope]; ok {
-		return can(permission)
+	for _, scope := range rule.Scopes() {
+		if permission, ok := (*index)[scope]; ok {
+			if can(permission) {
+				return true
+			}
+			continue
+		}
+		if permissions, ok := adtyScopePermissions[scope]; ok && can(permissions...) {
+			return true
+		}
 	}
-	permissions, ok := adtyScopePermissions[scope]
-	if !ok {
-		return false
-	}
-	return can(permissions...)
+	return false
 }
 
 func adtyRemoveFromChannels(raw string) bool {

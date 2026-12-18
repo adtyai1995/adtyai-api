@@ -160,10 +160,18 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 			channel.SetSetting(previewSetting)
 			unsavedTarget = true
 		} else {
-			usedSavedKey = strings.TrimSpace(channel.Key) != "" ||
-				headerOverrideHasSavedLiteralSecret(savedHeader) ||
-				advancedCustomHasSavedLiteralAuth(savedAdvCustom) ||
-				proxyHasSavedCredentials(savedProxy)
+			explicitKey := strings.TrimSpace(req.Key)
+			if explicitKey != "" {
+				channel.Key = strings.Split(explicitKey, "\n")[0]
+				usedSavedKey = headerOverrideHasSavedLiteralSecret(savedHeader) ||
+					advancedCustomHasSavedLiteralAuth(savedAdvCustom) ||
+					proxyHasSavedCredentials(savedProxy)
+			} else {
+				usedSavedKey = strings.TrimSpace(channel.Key) != "" ||
+					headerOverrideHasSavedLiteralSecret(savedHeader) ||
+					advancedCustomHasSavedLiteralAuth(savedAdvCustom) ||
+					proxyHasSavedCredentials(savedProxy)
+			}
 			unsavedTarget = false
 		}
 	} else {

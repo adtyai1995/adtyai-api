@@ -56,6 +56,7 @@ import {
   channelFormSchema,
   channelsQueryKeys,
   parseModelsString,
+  transformChannelToFormDefaults,
   type ChannelFormValues,
 } from '../../lib'
 import type {
@@ -238,11 +239,26 @@ export function ChannelMutateDrawer(props: ChannelMutateDrawerProps) {
     supportsMultiKeyAddMode,
   })
 
+  const savedPreviewBaseline = useMemo(() => {
+    const saved = lifecycle.channelData?.data
+    if (!isEditing || !saved || saved.type !== CHANNEL_TYPE_ADVANCED_CUSTOM) {
+      return undefined
+    }
+    const defaults = transformChannelToFormDefaults(saved)
+    return {
+      base_url: defaults.base_url ?? '',
+      advanced_custom: defaults.advanced_custom,
+      header_override: defaults.header_override,
+      proxy: defaults.proxy,
+    }
+  }, [isEditing, lifecycle.channelData?.data])
+
   const modelsActions = useChannelModelsActions({
     open,
     isEditing,
     channelId,
     savedChannelType: lifecycle.channelData?.data?.type ?? currentRow?.type,
+    savedPreviewBaseline,
     form,
     currentType,
     currentBaseUrl,

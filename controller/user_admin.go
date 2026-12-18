@@ -726,6 +726,8 @@ func writeUserDeleteBlockError(c *gin.Context, err error) bool {
 		common.ApiErrorT(c, model.ErrUserDeleteUnfinishedTeamFinance.Error())
 	case errors.Is(err, model.ErrUserDeleteUnfinishedVoucher):
 		common.ApiErrorT(c, model.ErrUserDeleteUnfinishedVoucher.Error())
+	case errors.Is(err, model.ErrUserDeletePendingGiftFulfillment):
+		common.ApiErrorT(c, model.ErrUserDeletePendingGiftFulfillment.Error())
 	case errors.Is(err, model.ErrUserDeleteUnsettledSiteEarning):
 		common.ApiErrorT(c, model.ErrUserDeleteUnsettledSiteEarning.Error())
 	case errors.Is(err, model.ErrUserDeleteArchivedSiteNotCleared):

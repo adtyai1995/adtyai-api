@@ -125,40 +125,40 @@ var awsModelCanCrossRegionMap = map[string]map[string]bool{
 	},
 	// Nova models - all support three major regions
 	"amazon.nova-micro-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 	"amazon.nova-lite-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 	"amazon.nova-pro-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 	"amazon.nova-premier-v1:0": {
 		"us": true,
 	},
 	"amazon.nova-canvas-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 	"amazon.nova-reel-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 	"amazon.nova-reel-v1:1": {
 		"us": true,
 	},
 	"amazon.nova-sonic-v1:0": {
-		"us":   true,
-		"eu":   true,
-		"apac": true,
+		"us": true,
+		"eu": true,
+		"ap": true,
 	},
 }
 
