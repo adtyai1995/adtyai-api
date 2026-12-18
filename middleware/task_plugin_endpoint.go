@@ -52,12 +52,22 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 		constraints.AddFilter(filter)
 		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-		channel, _, selectErr := service.SelectChannelForRequest(c, request.Model, &service.RetryParam{
+		probeRetry := &service.RetryParam{
 			Ctx: c, ModelName: request.Model, TokenGroup: group,
 			RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0), UseCostRetryPlan: true,
-		})
+			ProbeOnly: true,
+		}
+		channel, selectGroup, selectErr := service.SelectChannelForRequest(c, request.Model, probeRetry)
+		if selectErr != nil && selectErr.StatusCode == http.StatusServiceUnavailable && selectErr.Message == "strict_session_binding_unavailable" {
+			// R18-02: Never swallow a strict session-binding 503 during pre-routing;
+			// abort deterministically so strict sessions cannot fail over to another channel.
+			service.RecordRouteMissTraffic(c, group, request.Model)
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, selectErr.Message)
+			return
+		}
 		c.Set(contextKeyTaskPluginEndpointSelection, taskPluginEndpointSelection{
 			Generation: generation, Channel: channel, Model: request.Model,
+			AffinityUsed: probeRetry.AffinityUsed, AffinityGroup: selectGroup,
 		})
 		if selectErr != nil {
 			// Keep the existing plugin diagnostics and canonical-model lookup

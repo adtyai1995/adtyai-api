@@ -56,6 +56,7 @@ import {
   isUserDeleted,
 } from '../constants'
 import {
+  canManageTargetSecurity,
   canManageTargetUser,
   canResetTargetPassword,
   getUserActionMessage,
@@ -158,9 +159,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     !user.is_team_employee &&
     !isAnySiteOwner(user)
   const canToggleStatus = canWrite && canManageTarget
-  const canManageBindings = canWrite && canManageTarget
+  const canManageSecurity = canWrite && canManageTargetSecurity(operator, user)
+  const canManageBindings = canManageSecurity
   const canResetPassword = canWrite && canResetTargetPassword(operator, user)
-  const canResetTwoFA = canWrite && canManageTarget
+  const canResetTwoFA = canManageSecurity
   const canDeleteTarget = canDelete && canManageTarget
 
   if (isUserDeleted(user)) {

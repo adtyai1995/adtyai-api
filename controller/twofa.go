@@ -274,6 +274,9 @@ func AdminDisable2FA(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	if _, ok := adtyGuardSiteOwnerSecurityChange(c, userId); !ok {
+		return
+	}
 	if targetUser.Role == common.RoleRootUser && c.GetInt("id") != userId {
 		enabled, factorErr := model.IsTwoFAEnabled(c.GetInt("id"))
 		if factorErr != nil {
@@ -294,15 +297,21 @@ func AdminDisable2FA(c *gin.Context) {
 		"username":            targetUser.Username,
 		"verification_method": authorization.Method,
 	})
-	// 禁用2FA（与官方审计意图同事务原子提交，审计失败则整笔回滚）
-	err = model.DisableTwoFAWithAuthVersionForActorWithAudit(userId, myRole, isAccessTokenRequest(c), &auditEvent, c.GetInt("id"))
+	operatorID := c.GetInt("id")
+	// 禁用2FA（与官方审计意图及站长安全通知同事务原子提交，失败则整笔回滚）
+	err = model.DisableTwoFAWithAuthVersionForActorWithAuditAndHook(userId, myRole, isAccessTokenRequest(c), &auditEvent, func(tx *gorm.DB, isSiteOwner bool) error {
+		if !isSiteOwner {
+			return nil
+		}
+		return service.CreateAdtySiteOwnerSecurityChangeNoticeTx(tx, userId, operatorID, "2fa_disabled", "")
+	}, operatorID)
 	cacheSyncFailed := errors.Is(err, model.ErrTwoFACommittedCacheSync)
 	if err != nil && !cacheSyncFailed {
 		if errors.Is(err, model.ErrRootTwoFARequired) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(model.ErrRootTwoFARequired.Error()), gin.H{"code": "ROOT_TWOFA_REQUIRED"})
 			return
 		}
-		if errors.Is(err, model.ErrAdminTargetSessionRequired) {
+		if errors.Is(err, model.ErrAdminTargetSessionRequired) || errors.Is(err, model.ErrSiteOwnerRootRequired) {
 			denyAdtyAdminAction(c)
 			return
 		}

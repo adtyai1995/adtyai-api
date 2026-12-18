@@ -24,9 +24,11 @@ const contextKeyTaskPluginEndpointModel = "task_plugin_endpoint_model_request"
 const contextKeyTaskPluginEndpointSelection = "task_plugin_endpoint_channel_selection"
 
 type taskPluginEndpointSelection struct {
-	Generation *pluginruntime.RoutingGeneration
-	Channel    *model.Channel
-	Model      string
+	Generation    *pluginruntime.RoutingGeneration
+	Channel       *model.Channel
+	Model         string
+	AffinityUsed  bool
+	AffinityGroup string
 }
 
 var errTaskPluginUnsupportedMediaType = errors.New("unsupported task plugin media type")

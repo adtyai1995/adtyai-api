@@ -413,22 +413,26 @@ func GetUnusedBackupCodeCount(userId int) (int, error) {
 // DisableTwoFAWithAuthVersion atomically removes the factor and invalidates
 // every access token issued against the previous security configuration.
 func DisableTwoFAWithAuthVersion(userId int) error {
-	return disableTwoFAWithAuthVersion(userId, nil, common.RoleRootUser, false, nil)
+	return disableTwoFAWithAuthVersion(userId, nil, common.RoleRootUser, false, nil, nil)
 }
 
 func DisableTwoFAWithAuthVersionForActor(userId int, actorRole int, denyAdminTarget bool, actorID ...int) error {
-	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, nil, actorID...)
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, nil, nil, actorID...)
 }
 
 func DisableTwoFAWithAuthVersionForActorWithAudit(userId int, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, actorID ...int) error {
-	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, auditEvent, actorID...)
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, auditEvent, nil, actorID...)
+}
+
+func DisableTwoFAWithAuthVersionForActorWithAuditAndHook(userId int, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, onTx func(tx *gorm.DB, isSiteOwner bool) error, actorID ...int) error {
+	return disableTwoFAWithAuthVersion(userId, nil, actorRole, denyAdminTarget, auditEvent, onTx, actorID...)
 }
 
 func DisableTwoFAForSession(identity AuthSessionIdentity) error {
-	return disableTwoFAWithAuthVersion(identity.UserID, &identity, 0, false, nil)
+	return disableTwoFAWithAuthVersion(identity.UserID, &identity, 0, false, nil, nil)
 }
 
-func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, actorIDs ...int) error {
+func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, onTx func(tx *gorm.DB, isSiteOwner bool) error, actorIDs ...int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := PreLockScopedEmployeeRowsTx(tx, userId); err != nil {
 			return err
@@ -468,6 +472,7 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 			}
 		}
 		var prevAuthVersion int64
+		isSiteOwner := false
 		if identity != nil {
 			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
 				return err
@@ -487,6 +492,14 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 			}
 			if denyAdminTarget && target.Role >= common.RoleAdminUser {
 				return ErrAdminTargetSessionRequired
+			}
+			var ownerErr error
+			isSiteOwner, ownerErr = AdtyIsAnySiteOwnerTx(tx, userId)
+			if ownerErr != nil {
+				return ownerErr
+			}
+			if isSiteOwner && actorRole > 0 && actorRole != common.RoleRootUser {
+				return ErrSiteOwnerRootRequired
 			}
 			prevAuthVersion = target.AuthVersion
 		}
@@ -509,6 +522,11 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity, acto
 		}
 		if err := tx.Unscoped().Delete(&twoFA).Error; err != nil {
 			return err
+		}
+		if onTx != nil {
+			if err := onTx(tx, isSiteOwner); err != nil {
+				return err
+			}
 		}
 		if auditEvent != nil {
 			return AppendAuditIntentTx(tx, *auditEvent)

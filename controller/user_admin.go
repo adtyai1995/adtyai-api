@@ -394,6 +394,16 @@ func UpdateUser(c *gin.Context) {
 				return err
 			}
 		}
+		if updatePassword {
+			isOwnerInTx, ownerErr := model.AdtyIsAnySiteOwnerTx(tx, updatedUser.Id)
+			if ownerErr != nil {
+				return ownerErr
+			}
+			if isOwnerInTx && myRole != common.RoleRootUser {
+				return errAdtyAdminActionDenied
+			}
+			targetIsSiteOwner = targetIsSiteOwner || isOwnerInTx
+		}
 		previousAuthVersion = current.AuthVersion
 		prevUsername = current.Username
 		targetEmail = current.Email
@@ -573,6 +583,14 @@ func AdminResetUserPassword(c *gin.Context) {
 		if isAccessTokenRequest(c) && current.Role >= common.RoleAdminUser {
 			return errAdtyAdminActionDenied
 		}
+		isOwnerInTx, ownerErr := model.AdtyIsAnySiteOwnerTx(tx, current.Id)
+		if ownerErr != nil {
+			return ownerErr
+		}
+		if isOwnerInTx && myRole != common.RoleRootUser {
+			return errAdtyAdminActionDenied
+		}
+		targetIsSiteOwner = targetIsSiteOwner || isOwnerInTx
 		nextAuthVersion, err := model.IncrementUserAuthVersionWithTx(tx, current.Id)
 		if err != nil {
 			return err
@@ -666,6 +684,9 @@ func AdminClearUserBinding(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	if _, ok := adtyGuardSiteOwnerSecurityChange(c, user.Id); !ok {
+		return
+	}
 	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserBindingClear, service.AdminUserBindingContext{UserID: user.Id, BindingType: bindingType})
 	if authorization == nil {
 		return
@@ -676,8 +697,14 @@ func AdminClearUserBinding(c *gin.Context) {
 		"username":            user.Username,
 		"verification_method": authorization.Method,
 	})
-	if err := user.ClearBindingForActorWithAudit(bindingType, myRole, isAccessTokenRequest(c), &auditEvent); err != nil {
-		if errors.Is(err, model.ErrAdminTargetSessionRequired) {
+	operatorID := c.GetInt("id")
+	if err := user.ClearBindingForActorWithAuditAndHook(bindingType, myRole, isAccessTokenRequest(c), &auditEvent, func(tx *gorm.DB, isSiteOwner bool) error {
+		if !isSiteOwner {
+			return nil
+		}
+		return service.CreateAdtySiteOwnerSecurityChangeNoticeTx(tx, user.Id, operatorID, "binding_cleared", bindingType)
+	}); err != nil {
+		if errors.Is(err, model.ErrAdminTargetSessionRequired) || errors.Is(err, model.ErrSiteOwnerRootRequired) {
 			denyAdtyAdminAction(c)
 			return
 		}

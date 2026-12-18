@@ -952,6 +952,8 @@ func RunAdtyEdgeCertOnce(ctx context.Context, now time.Time) error {
 	return errors.Join(failures...)
 }
 
+const adtyNotifyTypeEdgeCertExpiry = "adty_edge_cert_expiry"
+
 // adtyEmitEdgeCertExpiryAlerts notifies Root admins when active edge certificates
 // cross the <15d, <7d, or <=24h expiry thresholds (GAP-P2-05 / R3-P2-10).
 func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, activeCertNames []string, now time.Time) {
@@ -989,7 +991,7 @@ func adtyEmitEdgeCertExpiryAlerts(ctx context.Context, env string, activeCertNam
 		eventID := fmt.Sprintf("edge_cert_expiry:%s:%s:%s:%s", env, cert.CertName, tier, dayKey)
 		certName := cert.CertName
 		expAt := time.Unix(cert.NotAfter, 0).In(adtyFixedBusinessLocation()).Format("2006-01-02 15:04:05 MST")
-		notifyAdminsWithEventID(eventID, dto.NotifyTypeChannelUpdate, func(_ int, role int, _ dto.UserSetting) bool {
+		notifyAdminsWithEventID(eventID, adtyNotifyTypeEdgeCertExpiry, func(_ int, role int, _ dto.UserSetting) bool {
 			return role == common.RoleRootUser
 		}, func(lang string) (string, string) {
 			if stringsHasZH(lang) {

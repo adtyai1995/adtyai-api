@@ -315,6 +315,10 @@ func deliverWatcherOutboxEntry(outbox *AdtyChannelWatcherOutbox, receives func(u
 			receives = func(_ int, role int, _ dto.UserSetting) bool {
 				return role == common.RoleRootUser
 			}
+		case adtyNotifyTypeEdgeCertExpiry:
+			receives = func(_ int, role int, _ dto.UserSetting) bool {
+				return role == common.RoleRootUser
+			}
 		default:
 			receives = receivesChannelWatcherNotice
 		}
@@ -590,10 +594,10 @@ func adtyWatcherNoticeAccessWithHostTx(db *gorm.DB, userID int, site *model.Adty
 	return canChannel, canEpay
 }
 
-var adtyRootOnlyWatcherNotifyTypes = []string{adtyNotifyTypeEpayMaintenance, adtyNotifyTypePartnerLead}
+var adtyRootOnlyWatcherNotifyTypes = []string{adtyNotifyTypeEpayMaintenance, adtyNotifyTypePartnerLead, adtyNotifyTypeEdgeCertExpiry}
 
 func adtyIsRootOnlyWatcherNotifyType(notifyType string) bool {
-	return notifyType == adtyNotifyTypeEpayMaintenance || notifyType == adtyNotifyTypePartnerLead
+	return notifyType == adtyNotifyTypeEpayMaintenance || notifyType == adtyNotifyTypePartnerLead || notifyType == adtyNotifyTypeEdgeCertExpiry
 }
 
 func adtyWatcherNoticePermitted(notifyType string, canChannel, canEpay bool) bool {

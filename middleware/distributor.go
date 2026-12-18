@@ -99,17 +99,28 @@ func Distribute() func(c *gin.Context) {
 				UseCostRetryPlan: true,
 			}
 			directEndpointSelection := false
+			directAffinityUsed := false
+			directAffinityGroup := ""
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
 				if selected, ok := value.(taskPluginEndpointSelection); ok && selected.Model == modelRequest.Model && selected.Channel != nil && selected.Channel.Status == common.ChannelStatusEnabled {
 					if matches, _ := model.ChannelSatisfiesFilters(selected.Channel, modelRequest.Model, constraints.Filters); matches {
 						channel = selected.Channel
 						directEndpointSelection = true
+						directAffinityUsed = selected.AffinityUsed
+						directAffinityGroup = selected.AffinityGroup
 					}
 				}
 			}
 			if channel == nil {
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, retryParam)
 			} else if directEndpointSelection {
+				if directAffinityUsed {
+					affinityGroup := directAffinityGroup
+					if affinityGroup == "" {
+						affinityGroup = usingGroup
+					}
+					service.MarkChannelAffinityUsed(c, affinityGroup, channel.Id)
+				}
 				if err := retryParam.PrepareChannelRetryPlan(usingGroup); err != nil {
 					service.RecordUnavailableTraffic(c, usingGroup, modelRequest.Model)
 					logger.LogError(c, common.LogText("prepare channel retry plan failed for group=%s model=%s: %s", usingGroup, modelRequest.Model, err.Error()))

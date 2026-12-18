@@ -73,11 +73,12 @@ export function canManageTargetUser(
 }
 
 /**
- * Determine whether `operator` may reset or manually change `target`'s
- * password. Matches backend `adtyGuardSiteOwnerPasswordChange`: only Root may
- * change any active or archived site owner's password.
+ * Determine whether `operator` may perform high-risk security credential
+ * actions (password reset/change, 2FA reset, or clearing email/Telegram
+ * bindings) against `target`. Matches backend `adtyGuardSiteOwnerSecurityChange`:
+ * only Root may modify any active or archived site owner's security credentials.
  */
-export function canResetTargetPassword(
+export function canManageTargetSecurity(
   operator: { id: number; role: number } | null | undefined,
   target: {
     id: number
@@ -92,4 +93,22 @@ export function canResetTargetPassword(
     return false
   }
   return true
+}
+
+/**
+ * Determine whether `operator` may reset or manually change `target`'s
+ * password. Matches backend `adtyGuardSiteOwnerPasswordChange`: only Root may
+ * change any active or archived site owner's password.
+ */
+export function canResetTargetPassword(
+  operator: { id: number; role: number } | null | undefined,
+  target: {
+    id: number
+    role: number
+    adty_site_owner?: boolean
+    adty_archived_site_owner?: boolean
+    is_site_owner?: boolean
+  }
+): boolean {
+  return canManageTargetSecurity(operator, target)
 }

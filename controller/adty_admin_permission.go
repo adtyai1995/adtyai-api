@@ -67,11 +67,11 @@ func denyAdtyAdminAction(c *gin.Context) {
 	common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": AdtyPermissionDeniedCode})
 }
 
-// adtyGuardSiteOwnerPasswordChange 保证只有 Root 能改站长（含已归档站长）的密码：
-// 站长没开 2FA 时，谁能改密码谁就能登录其分站并提走收益。
+// adtyGuardSiteOwnerSecurityChange 保证只有 Root 能修改站长（含已归档站长）的高危安全凭据
+// （密码、2FA 禁用、邮箱/Telegram 解绑）：防止普通管理员绕过站长财务安全边界（R18-01）。
 // ok=false 表示已写好响应（拒绝，或查询失败时按拒绝处理），调用方直接返回；
-// ok=true 时 isOwner 说明目标是否站长，Root 改完要据此通知站长。
-func adtyGuardSiteOwnerPasswordChange(c *gin.Context, targetUserID int) (isOwner bool, ok bool) {
+// ok=true 时 isOwner 说明目标是否站长，Root 改完要据此在同事务内通知站长。
+func adtyGuardSiteOwnerSecurityChange(c *gin.Context, targetUserID int) (isOwner bool, ok bool) {
 	isOwner, err := service.AdtyIsAnySiteOwnerStrict(targetUserID)
 	if err != nil {
 		common.ApiError(c, err)
@@ -82,6 +82,10 @@ func adtyGuardSiteOwnerPasswordChange(c *gin.Context, targetUserID int) (isOwner
 		return true, false
 	}
 	return isOwner, true
+}
+
+func adtyGuardSiteOwnerPasswordChange(c *gin.Context, targetUserID int) (isOwner bool, ok bool) {
+	return adtyGuardSiteOwnerSecurityChange(c, targetUserID)
 }
 
 // adtyAccessTokenMayManage applies token scopes that the single manage route

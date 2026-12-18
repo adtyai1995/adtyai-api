@@ -759,11 +759,43 @@ func (user *User) EditWithOptionsTx(tx *gorm.DB, updatePassword bool, updateGrou
 	return tx.First(user, user.Id).Error
 }
 
+// ErrSiteOwnerRootRequired is returned when a non-root administrator attempts to
+// modify a site owner's (including archived owner's) password, 2FA, or bindings.
+var ErrSiteOwnerRootRequired = errors.New("only root administrator may modify site owner security credentials")
+
+// AdtyIsAnySiteOwnerTx reports inside tx whether userId owns any active, closing,
+// closed (archived), or deleting subsite. Performs a plain SELECT (no row lock).
+func AdtyIsAnySiteOwnerTx(tx *gorm.DB, userId int) (bool, error) {
+	if tx == nil || userId <= 0 {
+		return false, nil
+	}
+	hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
+	if err != nil || !hasSiteTable {
+		return false, err
+	}
+	var count int64
+	if err := tx.Model(&AdtySite{}).
+		Where("owner_user_id = ? AND status IN ?", userId, []string{
+			AdtySiteStatusActive,
+			AdtySiteStatusClosing,
+			AdtySiteStatusClosed,
+			AdtySiteStatusDeleting,
+		}).
+		Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (user *User) ClearBindingForActor(bindingType string, actorRole int, denyAdminTarget bool) error {
-	return user.ClearBindingForActorWithAudit(bindingType, actorRole, denyAdminTarget, nil)
+	return user.ClearBindingForActorWithAuditAndHook(bindingType, actorRole, denyAdminTarget, nil, nil)
 }
 
 func (user *User) ClearBindingForActorWithAudit(bindingType string, actorRole int, denyAdminTarget bool, auditEvent *AuditLog) error {
+	return user.ClearBindingForActorWithAuditAndHook(bindingType, actorRole, denyAdminTarget, auditEvent, nil)
+}
+
+func (user *User) ClearBindingForActorWithAuditAndHook(bindingType string, actorRole int, denyAdminTarget bool, auditEvent *AuditLog, onTx func(tx *gorm.DB, isSiteOwner bool) error) error {
 	if user.Id == 0 {
 		return errors.New("user id is empty")
 	}
@@ -789,8 +821,20 @@ func (user *User) ClearBindingForActorWithAudit(bindingType string, actorRole in
 		if denyAdminTarget && current.Role >= common.RoleAdminUser {
 			return ErrAdminTargetSessionRequired
 		}
+		isSiteOwner, ownerErr := AdtyIsAnySiteOwnerTx(tx, user.Id)
+		if ownerErr != nil {
+			return ownerErr
+		}
+		if isSiteOwner && actorRole > 0 && actorRole != common.RoleRootUser {
+			return ErrSiteOwnerRootRequired
+		}
 		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
 			return err
+		}
+		if onTx != nil {
+			if err := onTx(tx, isSiteOwner); err != nil {
+				return err
+			}
 		}
 		if auditEvent != nil {
 			return AppendAuditIntentTx(tx, *auditEvent)

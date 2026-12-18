@@ -75,6 +75,67 @@ func CreateAdtySiteOwnerPasswordResetNoticeTx(tx *gorm.DB, ownerUserID, operator
 	return tx.Create(&notice).Error
 }
 
+// CreateAdtySiteOwnerSecurityChangeNoticeTx notifies a site owner (active or archived)
+// inside the same transaction when Root disables their 2FA or clears an email/Telegram
+// binding. The notice never leaks operator identity or credentials (R18-01).
+func CreateAdtySiteOwnerSecurityChangeNoticeTx(tx *gorm.DB, ownerUserID, operatorID int, kind, bindingType string) error {
+	hasNoticeTable, err := model.AdtyTableExists(tx, &model.AdtyNotificationPublication{})
+	if err != nil {
+		return err
+	}
+	if !hasNoticeTable {
+		return nil
+	}
+	openSiteIDs, err := adtyUserOwnedOpenSiteIDsWithDB(tx, ownerUserID)
+	if err != nil {
+		return err
+	}
+	targetSiteID := 0
+	if len(openSiteIDs) > 0 {
+		targetSiteID = openSiteIDs[0]
+	}
+	var title, content, business, keyPrefix string
+	switch kind {
+	case "2fa_disabled":
+		title = "两步验证已被平台重置 / Your 2FA was reset by the platform"
+		content = "您的站长账号两步验证（2FA）已由平台超级管理员禁用，原有登录会话与访问令牌均已失效。请尽快重新开启两步验证；如非预期操作，请立即联系平台。\n\nTwo-factor authentication (2FA) on your site owner account was disabled by a platform super administrator. All previous sessions and access tokens have been revoked. Please re-enable 2FA promptly; if this was unexpected, contact the platform immediately."
+		business = "security_2fa_reset"
+		keyPrefix = "root-owner-2fa-reset:"
+	default:
+		labelZh, labelEn := "账号绑定", "account binding"
+		switch strings.ToLower(strings.TrimSpace(bindingType)) {
+		case "email":
+			labelZh, labelEn = "邮箱绑定", "email binding"
+		case "telegram":
+			labelZh, labelEn = "Telegram 绑定", "Telegram binding"
+		}
+		title = labelZh + "已被平台清除 / Your " + labelEn + " was cleared by the platform"
+		content = "您的站长账号" + labelZh + "已由平台超级管理员清除。如非预期操作，请立即联系平台并检查账号安全。\n\nThe " + labelEn + " on your site owner account was cleared by a platform super administrator. If this was unexpected, contact the platform immediately and review your account security."
+		business = "security_binding_cleared"
+		keyPrefix = "root-owner-binding-clear:" + strings.ToLower(strings.TrimSpace(bindingType)) + ":"
+	}
+	now := time.Now().Unix()
+	notice := model.AdtyNotificationPublication{
+		IssuerSiteId:   0,
+		PublisherId:    operatorID,
+		PublisherName:  "system",
+		Title:          title,
+		Content:        content,
+		Kind:           "system",
+		Audience:       "user",
+		TargetSiteId:   targetSiteID,
+		TargetSiteName: "user:" + strconv.Itoa(ownerUserID),
+		Business:       business,
+		Status:         "published",
+		Revision:       1,
+		PublishedAt:    now,
+		UpdatedAt:      now,
+		UpdatedBy:      operatorID,
+		ReadKey:        adtyNotificationVersion(keyPrefix + strconv.Itoa(ownerUserID) + ":" + common.GetUUID()),
+	}
+	return tx.Create(&notice).Error
+}
+
 // ResetAdtySiteCustomerPassword retains the legacy signature for internal callers
 // using a default audit reason; HTTP handlers must call ResetAdtySiteCustomerPasswordWithAudit.
 func ResetAdtySiteCustomerPassword(siteID, ownerUserID, customerID int, manualPassword string, random bool, length int) (targetUsername string, generatedPassword string, err error) {

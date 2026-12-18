@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 // User Actions
 // ============================================================================
 export {
+  canManageTargetSecurity,
   canManageTargetUser,
   canResetTargetPassword,
   getUserActionMessage,

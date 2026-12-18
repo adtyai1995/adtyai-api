@@ -107,6 +107,8 @@ type RetryParam struct {
 	RequestPath      string
 	Retry            *int
 	UseCostRetryPlan bool
+	ProbeOnly        bool
+	AffinityUsed     bool
 	RetryRounds      int
 	channelPlan      *ChannelRetryPlan
 	resetNextTry     bool
@@ -437,24 +439,30 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			sessionMode := RequestPolicy(c).SessionMode
 			affinityCooling := sessionMode != "strict" && IsChannelCoolingDown(preferredChannelID)
 			affinityUsable := false
+			channelEligible := false
 			if !affinityCooling {
 				preferred, err := model.CacheGetChannel(preferredChannelID)
-				affinitySatisfied := false
 				if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled && preferred.ValidateRoutingConfiguration() == nil {
-					affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
-				}
-				if affinitySatisfied {
 					if usingGroup != "auto" && SelectedBillingGroupAllowed(c, usingGroup, modelName) && model.IsChannelEnabledForGroupModel(usingGroup, modelName, preferred.Id) {
-						channel = preferred
-						selectGroup = usingGroup
-						affinityUsable = true
-						MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
+						channelEligible = true
+						if affinitySatisfied, _ := model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters); affinitySatisfied {
+							channel = preferred
+							selectGroup = usingGroup
+							affinityUsable = true
+							retry.AffinityUsed = true
+							if !retry.ProbeOnly {
+								MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
+							}
+						}
 					}
 				}
 			}
 			if !affinityUsable {
 				skippedAffinityChannelID = preferredChannelID
-				if !affinityCooling && !ShouldKeepChannelAffinityOnChannelDisabled() {
+				// R18-02: Never evict the session affinity cache during a non-strict pre-routing
+				// probe or when a healthy channel in the group-model only failed a request-scoped
+				// plugin/path filter; evict only when the bound channel itself is unavailable.
+				if (!retry.ProbeOnly || sessionMode == "strict") && !affinityCooling && !channelEligible && !ShouldKeepChannelAffinityOnChannelDisabled() {
 					ClearCurrentChannelAffinityCache(c)
 				}
 			}
