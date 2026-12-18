@@ -212,44 +212,7 @@ func (r *GeminiChatRequest) GetTokenCountMeta() *types.TokenCountMeta {
 					mediaParts = append(mediaParts, responseParts...)
 				}
 			}
-			for _, media := range mediaParts {
-				var source types.FileSource
-				var mimeType string
-				if media.InlineData != nil {
-					source = media.InlineData.ToFileSource()
-					mimeType = media.InlineData.MimeType
-				} else if media.FileData != nil {
-					source = media.FileData.ToFileSource()
-					mimeType = media.FileData.MimeType
-				}
-				if source == nil {
-					continue
-				}
-				var fileType types.FileType
-				if strings.HasPrefix(mimeType, "image/") {
-					fileType = types.FileTypeImage
-				} else if strings.HasPrefix(mimeType, "audio/") {
-					fileType = types.FileTypeAudio
-				} else if strings.HasPrefix(mimeType, "video/") {
-					fileType = types.FileTypeVideo
-				} else {
-					fileType = types.FileTypeFile
-				}
-				// Image cost depends on the media resolution; a part's own level
-				// overrides the request-wide one.
-				detail := string(r.GenerationConfig.MediaResolution)
-				var partResolution struct {
-					Level string `json:"level"`
-				}
-				if kitutil.Unmarshal(media.MediaResolution, &partResolution) == nil && partResolution.Level != "" {
-					detail = partResolution.Level
-				}
-				files = append(files, &types.FileMeta{
-					FileType: fileType,
-					Source:   source,
-					Detail:   detail,
-				})
-			}
+			files = append(files, extractGeminiPartFiles(mediaParts, string(r.GenerationConfig.MediaResolution))...)
 		}
 	}
 	if len(r.Tools) > 0 {
@@ -442,11 +405,76 @@ type GeminiFileData struct {
 	FileUri  string `json:"fileUri,omitempty"`
 }
 
+func (g *GeminiFileData) UnmarshalJSON(data []byte) error {
+	type Alias GeminiFileData
+	var aux struct {
+		Alias
+		MimeTypeSnake string `json:"mime_type"`
+		FileUriSnake  string `json:"file_uri"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*g = GeminiFileData(aux.Alias)
+	if aux.MimeTypeSnake != "" {
+		g.MimeType = aux.MimeTypeSnake
+	}
+	if aux.FileUriSnake != "" {
+		g.FileUri = aux.FileUriSnake
+	}
+	return nil
+}
+
 func (d *GeminiFileData) ToFileSource() types.FileSource {
 	if d == nil || strings.TrimSpace(d.FileUri) == "" {
 		return nil
 	}
-	return types.NewFileSourceFromData(d.FileUri, d.MimeType)
+	return types.NewURLFileSource(strings.TrimSpace(d.FileUri))
+}
+
+func extractGeminiPartFiles(parts []GeminiPart, defaultDetail string) []*types.FileMeta {
+	var files []*types.FileMeta
+	for _, media := range parts {
+		var source types.FileSource
+		var mimeType string
+		if media.InlineData != nil {
+			source = media.InlineData.ToFileSource()
+			mimeType = media.InlineData.MimeType
+		} else if media.FileData != nil {
+			source = media.FileData.ToFileSource()
+			mimeType = media.FileData.MimeType
+		}
+		if source == nil {
+			continue
+		}
+		mimeLower := strings.ToLower(strings.TrimSpace(mimeType))
+		var fileType types.FileType
+		switch {
+		case strings.HasPrefix(mimeLower, "image/"):
+			fileType = types.FileTypeImage
+		case strings.HasPrefix(mimeLower, "audio/"):
+			fileType = types.FileTypeAudio
+		case strings.HasPrefix(mimeLower, "video/"):
+			fileType = types.FileTypeVideo
+		default:
+			fileType = types.FileTypeFile
+		}
+		// Image cost depends on the media resolution; a part's own level
+		// overrides the request-wide one.
+		detail := defaultDetail
+		var partResolution struct {
+			Level string `json:"level"`
+		}
+		if kitutil.Unmarshal(media.MediaResolution, &partResolution) == nil && partResolution.Level != "" {
+			detail = partResolution.Level
+		}
+		files = append(files, &types.FileMeta{
+			FileType: fileType,
+			Source:   source,
+			Detail:   detail,
+		})
+	}
+	return files
 }
 
 type GeminiPart struct {
@@ -510,6 +538,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 		Alias
 		RawText              *string           `json:"text"`
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
+		FileDataSnake        *GeminiFileData   `json:"file_data,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 	}
 
@@ -529,6 +558,11 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 		p.InlineData = aux.InlineDataSnake
 	} else if aux.InlineData != nil { // Fallback to camelCase from Alias
 		p.InlineData = aux.InlineData
+	}
+	if aux.FileDataSnake != nil {
+		p.FileData = aux.FileDataSnake
+	} else if aux.FileData != nil {
+		p.FileData = aux.FileData
 	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
@@ -821,9 +855,11 @@ func (r *GeminiEmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
 			inputTexts = append(inputTexts, part.Text)
 		}
 	}
+	files := extractGeminiPartFiles(r.Content.Parts, "")
 	inputText := strings.Join(inputTexts, "\n")
 	return &types.TokenCountMeta{
 		CombineText: inputText,
+		Files:       files,
 	}
 }
 
@@ -844,18 +880,26 @@ func (r *GeminiBatchEmbeddingRequest) IsStream(c *http.Request) bool {
 
 func (r *GeminiBatchEmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	var inputTexts []string
+	var files []*types.FileMeta
 	for _, request := range r.Requests {
 		if request == nil {
 			continue
 		}
 		meta := request.GetTokenCountMeta()
-		if meta != nil && meta.CombineText != "" {
+		if meta == nil {
+			continue
+		}
+		if meta.CombineText != "" {
 			inputTexts = append(inputTexts, meta.CombineText)
+		}
+		if len(meta.Files) > 0 {
+			files = append(files, meta.Files...)
 		}
 	}
 	inputText := strings.Join(inputTexts, "\n")
 	return &types.TokenCountMeta{
 		CombineText: inputText,
+		Files:       files,
 	}
 }
 

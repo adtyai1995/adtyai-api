@@ -136,9 +136,25 @@ func claudeStreamContent(response *dto.ClaudeResponse) bool {
 	return claudeBlockContent(block)
 }
 
+func claudeHasHiddenThinkingOutput(stopReason string, outputTokens int) bool {
+	return strings.EqualFold(strings.TrimSpace(stopReason), "max_tokens") && outputTokens > 0
+}
+
+// HasHiddenThinkingOutput reports whether a Claude stream terminated due to
+// max_tokens after producing non-zero billed output tokens (for example,
+// omitted/hidden thinking on Claude Opus 4.7+ that exhausted the token budget
+// before emitting visible text).
+func HasHiddenThinkingOutput(claudeInfo *ClaudeResponseInfo) bool {
+	if claudeInfo == nil || claudeInfo.Usage == nil {
+		return false
+	}
+	return claudeHasHiddenThinkingOutput(claudeInfo.StopReason, claudeInfo.Usage.CompletionTokens)
+}
+
 func claudeBlockContent(block *dto.ClaudeMediaMessage) bool {
 	return strings.TrimSpace(block.GetText()) != "" ||
 		(block.Thinking != nil && strings.TrimSpace(*block.Thinking) != "") ||
+		((block.Type == "thinking" || block.Type == "signature_delta") && strings.TrimSpace(block.Signature) != "") ||
 		(block.PartialJson != nil && *block.PartialJson != "") ||
 		((block.Type == "tool_use" || block.Type == "server_tool_use") && block.Name != "") ||
 		block.Source != nil && (block.Source.Data != nil || block.Source.Url != "") || block.Data != "" || block.Content != nil
@@ -161,9 +177,15 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.ObserveResponseModel(claudeResponse.Message.Model)
 	}
 	if claudeResponse.StopReason != "" {
+		if claudeInfo != nil {
+			claudeInfo.StopReason = strings.TrimSpace(claudeResponse.StopReason)
+		}
 		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 	}
 	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
+		if claudeInfo != nil && strings.TrimSpace(*claudeResponse.Delta.StopReason) != "" {
+			claudeInfo.StopReason = strings.TrimSpace(*claudeResponse.Delta.StopReason)
+		}
 		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 	}
 	if claudeStreamContent(&claudeResponse) {
@@ -173,7 +195,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.MarkTrafficOutput(receivedAt)
 	}
 	if claudeResponse.Type == "message_stop" {
-		if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection {
+		if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !HasHiddenThinkingOutput(claudeInfo) {
 			return false, false, helper.EmptyResponse()
 		}
 		info.StreamStatus.MarkCompleted()
@@ -528,7 +550,11 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			}
 		}
 	}
-	if !hasOutput && !info.PerformanceBusinessRejection {
+	outputTokens := 0
+	if claudeResponse.Usage != nil {
+		outputTokens = claudeResponse.Usage.OutputTokens
+	}
+	if !hasOutput && !info.PerformanceBusinessRejection && !claudeHasHiddenThinkingOutput(claudeResponse.StopReason, outputTokens) {
 		return helper.EmptyResponse()
 	}
 	if claudeInfo.Usage == nil {

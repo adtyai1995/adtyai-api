@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -112,6 +113,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	wroteToClient := false
 	clientGone := false
 	terminals := make(relaycommon.CandidateTerminals)
+	lengthFinishedCandidates := make(map[int64]struct{})
+	var streamUsage *dto.Usage
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var lastStreamData string
@@ -262,7 +265,14 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		info.ObserveResponseModel(chunk.Model)
 		observeChatChunk(info, terminals, &chunk, data, sr.ReceivedAt)
-		observeStreamChoices(&chunk, seenStreamToolCalls, &streamFunctionCallNames)
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && *choice.FinishReason == constant.FinishReasonLength {
+				lengthFinishedCandidates[int64(choice.Index)] = struct{}{}
+			}
+		}
+		if frameUsage := observeStreamChoices(&chunk, seenStreamToolCalls, &streamFunctionCallNames); frameUsage != nil {
+			streamUsage = dto.MergeUsageNonZero(streamUsage, frameUsage)
+		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
 			if failResponsesStream(err) {
@@ -289,8 +299,16 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 
+	hasHiddenReasoning := len(lengthFinishedCandidates) > 0 &&
+		(chatUsageHasReasoningTokens(state.Usage()) || chatUsageHasReasoningTokens(streamUsage))
+	if hasHiddenReasoning {
+		for idx := range lengthFinishedCandidates {
+			terminals.Observe(idx, true, true)
+		}
+	}
+
 	terminals.Finish(info)
-	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !clientGone && streamErr == nil {
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasHiddenReasoning && !clientGone && streamErr == nil {
 		if upstreamFailure != nil {
 			return nil, upstreamFailure
 		}
@@ -343,6 +361,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	usage := state.Usage()
+	if streamUsage != nil {
+		usage = dto.MergeUsageNonZero(usage, streamUsage)
+	}
 	noUpstreamUsage := usage == nil || (usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0)
 	if upstreamFailure != nil {
 		if noUpstreamUsage && state.UsageText() == "" {

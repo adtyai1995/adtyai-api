@@ -488,7 +488,7 @@ streamLoop:
 	} else if streamErr != nil {
 		common.SysLog(common.LogText("AWS stream terminated with error after output written, billing delivered usage: %v", streamErr))
 	}
-	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !helper.ClientRequestCanceled(c) {
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !claude.HasHiddenThinkingOutput(claudeInfo) && !helper.ClientRequestCanceled(c) {
 		return helper.EmptyResponse(), nil
 	}
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)

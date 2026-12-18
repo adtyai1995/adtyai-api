@@ -21,7 +21,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool) (int, error) {
+func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool, allowURLFetch bool) (int, error) {
 	if fileMeta == nil || fileMeta.Source == nil {
 		return 0, fmt.Errorf("image_url_is_nil")
 	}
@@ -30,7 +30,7 @@ func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, strea
 	// Reading the size may download a URL image; operators can turn that off,
 	// and the estimate then assumes a typical image size.
 	measure := constant.GetMediaToken && (stream || constant.GetMediaTokenNotStream)
-	if !measure || !tokenkit.ImageNeedsSize(model, img.Detail) {
+	if !measure || (fileMeta.Source.IsURL() && !allowURLFetch) || !tokenkit.ImageNeedsSize(model, img.Detail) {
 		return tokenkit.ImageTokens(model, img), nil
 	}
 
@@ -164,7 +164,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	for i, file := range meta.Files {
 		switch file.FileType {
 		case types.FileTypeImage:
-			token, err := getImageToken(c, file, model, info.IsStream)
+			token, err := getImageToken(c, file, model, info.IsStream, shouldFetchFiles)
 			if err != nil {
 				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
 			}

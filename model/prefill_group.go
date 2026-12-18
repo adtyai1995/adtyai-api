@@ -1,8 +1,11 @@
 package model
 
 import (
+	"cmp"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"math"
 	"slices"
 	"strings"
 
@@ -95,12 +98,16 @@ func loadPrefillGroupStore(db *gorm.DB, lock bool) (prefillGroupStore, error) {
 		return prefillGroupStore{}, err
 	}
 	if store.NextID <= 0 {
+		maxID := 0
 		for _, item := range store.Items {
-			if item.Id >= store.NextID {
-				store.NextID = item.Id
+			if item.Id > maxID {
+				maxID = item.Id
 			}
 		}
-		store.NextID++
+		if maxID >= math.MaxInt {
+			return prefillGroupStore{}, errors.New("prefill group id exhausted")
+		}
+		store.NextID = maxID + 1
 	}
 	return store, nil
 }
@@ -115,16 +122,26 @@ func (g *PrefillGroup) Insert() error {
 		if err != nil {
 			return err
 		}
+		nextID := store.NextID
 		for _, item := range store.Items {
 			if item.Name == g.Name {
 				return gorm.ErrDuplicatedKey
 			}
+			if item.Id >= nextID {
+				if item.Id >= math.MaxInt {
+					return errors.New("prefill group id exhausted")
+				}
+				nextID = item.Id + 1
+			}
 		}
-		if g.Id <= 0 {
-			g.Id = store.NextID
-			store.NextID++
-		} else if g.Id >= store.NextID {
-			store.NextID = g.Id + 1
+		if nextID <= 0 {
+			nextID = 1
+		}
+		g.Id = nextID
+		if nextID == math.MaxInt {
+			store.NextID = math.MaxInt
+		} else {
+			store.NextID = nextID + 1
 		}
 		store.Items = append(store.Items, *g)
 		return WriteOptionStoreJSON(tx, adtyStorePrefillGroupsKey, &store)
@@ -150,7 +167,7 @@ func IsPrefillGroupNameDuplicated(id int, name string) (bool, error) {
 
 // Update 更新组。created_time 保持插入时的值；不存在的 id 不插入新行。
 func (g *PrefillGroup) Update() error {
-	if g.Id == 0 {
+	if g.Id <= 0 {
 		return gorm.ErrRecordNotFound
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -224,7 +241,7 @@ func GetAllPrefillGroups(groupType string) ([]*PrefillGroup, error) {
 		if a.CreatedTime < b.CreatedTime {
 			return 1
 		}
-		return b.Id - a.Id
+		return cmp.Compare(b.Id, a.Id)
 	})
 	return groups, nil
 }

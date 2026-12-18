@@ -338,6 +338,7 @@ func CheckModelContextLimit(modelName string, tokenCount int) error {
 }
 
 func (mi *Model) Insert() error {
+	mi.Id = 0
 	mi.ModelName = strings.TrimSpace(mi.ModelName)
 	if mi.ModelName == "" {
 		return common.NewMessage("Model name cannot be empty")
@@ -385,6 +386,9 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
+	if mi.Id <= 0 {
+		return gorm.ErrRecordNotFound
+	}
 	mi.ModelName = strings.TrimSpace(mi.ModelName)
 	if mi.ModelName == "" {
 		return common.NewMessage("Model name cannot be empty")

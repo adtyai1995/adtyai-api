@@ -28,6 +28,7 @@ func CreatePrefillGroup(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	g.Id = 0
 	g.Name = strings.TrimSpace(g.Name)
 	g.Type = strings.TrimSpace(g.Type)
 	if g.Name == "" || g.Type == "" {
@@ -57,7 +58,7 @@ func UpdatePrefillGroup(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if g.Id == 0 {
+	if g.Id <= 0 {
 		common.ApiErrorT(c, "Missing group ID")
 		return
 	}
@@ -87,7 +88,7 @@ func UpdatePrefillGroup(c *gin.Context) {
 func DeletePrefillGroup(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
-	if err != nil {
+	if err != nil || id <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

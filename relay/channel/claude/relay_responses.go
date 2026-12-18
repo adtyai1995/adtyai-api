@@ -134,9 +134,13 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 
 		if claudeResponse.StopReason != "" {
+			claudeInfo.StopReason = strings.TrimSpace(claudeResponse.StopReason)
 			maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 		}
 		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
+			if strings.TrimSpace(*claudeResponse.Delta.StopReason) != "" {
+				claudeInfo.StopReason = strings.TrimSpace(*claudeResponse.Delta.StopReason)
+			}
 			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 		}
 		if claudeStreamContent(&claudeResponse) {
@@ -146,7 +150,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			info.MarkTrafficOutput(sr.ReceivedAt)
 		}
 		if claudeResponse.Type == "message_stop" {
-			if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection {
+			if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !HasHiddenThinkingOutput(claudeInfo) {
 				streamErr = helper.EmptyResponse()
 				sr.Stop(streamErr)
 				return
@@ -210,7 +214,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		return errors.New("client closed request")
 	}
-	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !clientGone {
+	if info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !HasHiddenThinkingOutput(claudeInfo) && !clientGone {
 		if streamErr != nil {
 			return nil, streamErr
 		}

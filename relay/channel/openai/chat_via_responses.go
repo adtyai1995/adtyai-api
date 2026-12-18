@@ -197,10 +197,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	streamErr := (*types.NewAPIError)(nil)
 	// failedUsage records the usage reported by a response.failed / response.error event, if any.
 	var failedUsage *dto.Usage
+	var lastTerminalResp *dto.OpenAIResponsesResponse
 	wroteToClient := false
 	clientGone := false
 	receivedEvent := false
 	countedItemTools := false
+	hasBillableToolCall := false
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 
@@ -339,15 +341,21 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		service.ObserveResponsesOutcome(info, &streamResp, raw)
 		switch streamResp.Type {
 		case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+			if streamResp.Response != nil {
+				lastTerminalResp = streamResp.Response
+			}
 			if streamResp.Response != nil && !countedItemTools {
 				for _, output := range streamResp.Response.Output {
 					switch output.Type {
 					case dto.BuildInCallWebSearchCall:
 						info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+						hasBillableToolCall = true
 					case dto.BuildInCallFileSearchCall:
 						info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+						hasBillableToolCall = true
 					case dto.BuildInCallFunctionCall:
 						info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
+						hasBillableToolCall = true
 					}
 				}
 				countedItemTools = true
@@ -368,6 +376,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, dto.BuildInCallFunctionCall:
 					info.CountBillableToolCall(streamResp.Item.Type, streamResp.Item.Name)
 					countedItemTools = true
+					hasBillableToolCall = true
 				case dto.ResponsesOutputTypeImageGenerationCall:
 					if !imageCommitted {
 						imageCounter.Observe(streamResp.Item, streamResp.OutputIndex)
@@ -404,7 +413,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	isClientGone := clientGone || (info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)
 
 	hasBillableToolOrImage := func() bool {
-		if imageCounter.Count() > 0 || countedItemTools {
+		if imageCounter.Count() > 0 || hasBillableToolCall {
 			return true
 		}
 		if info == nil || info.ResponsesUsageInfo == nil {
@@ -492,8 +501,19 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 
-	if !isClientGone && info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasBillableToolOrImage() && state.UsageText() == "" {
-		switch info.StreamStatus.OutcomeSnapshot().Response {
+	currentStreamUsage := func() *dto.Usage {
+		usage := state.Usage()
+		if (usage == nil || (usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0)) &&
+			lastTerminalResp != nil && lastTerminalResp.Usage != nil {
+			return relayconvert.UsageFromResponsesUsage(lastTerminalResp.Usage)
+		}
+		return usage
+	}
+
+	outcome := info.StreamStatus.OutcomeSnapshot()
+	if !isClientGone && info.TrafficFirstOutputTime.IsZero() && !info.PerformanceBusinessRejection && !hasBillableToolOrImage() && state.UsageText() == "" &&
+		!responsesHasHiddenReasoningOutput(lastTerminalResp, state.Usage(), string(outcome.Response), outcome.IncompleteReason) {
+		switch outcome.Response {
 		case relaycommon.ResponseOutcomeCancelled, relaycommon.ResponseOutcomeIncomplete:
 			return nil, emptyConvertedTerminal()
 		}
@@ -504,7 +524,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			imageCounter.Commit(info)
 			imageCommitted = true
 		}
-		usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+		usage, _ := completeConvertedUsage(c, info, currentStreamUsage(), state.UsageText())
 		state.SetUsage(usage)
 		return usage
 	}
@@ -552,7 +572,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		imageCommitted = true
 	}
 
-	usage, _ := completeConvertedUsage(c, info, state.Usage(), state.UsageText())
+	usage, _ := completeConvertedUsage(c, info, currentStreamUsage(), state.UsageText())
 	if usage != nil {
 		state.SetUsage(usage)
 	}

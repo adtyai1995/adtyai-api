@@ -21,6 +21,7 @@ type ClaudeResponseInfo struct {
 	ResponseText strings.Builder
 	// ToolUseCount counts streamed tool_use blocks for the output-token fallback.
 	ToolUseCount int
+	StopReason   string
 	Usage        *dto.Usage
 	Done         bool
 
@@ -548,6 +549,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			}
 		}
 	} else if claudeResponse.Type == "message_delta" {
+		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil && strings.TrimSpace(*claudeResponse.Delta.StopReason) != "" {
+			claudeInfo.StopReason = strings.TrimSpace(*claudeResponse.Delta.StopReason)
+		}
 		if claudeResponse.Usage != nil {
 			claudeInfo.Usage.UsageSemantic = "anthropic"
 			if claudeResponse.Usage.InputTokens > 0 {
