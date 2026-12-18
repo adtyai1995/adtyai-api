@@ -445,6 +445,31 @@ func adtySiteFinalEarningsClearanceTx(tx *gorm.DB, site *model.AdtySite, ownerID
 	if err := checkAdtySiteMarginRefundPendingSettlementTx(tx, site.Id); err != nil {
 		return false, ignoreAdtySiteCloseBlocked(err)
 	}
+	if hasRC, rcErr := model.AdtyTableExists(tx, &model.ReferralCommission{}); rcErr != nil {
+		return false, rcErr
+	} else if hasRC {
+		var openSiteInviteComms int64
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND site_id = ? AND status IN ?",
+				model.ReferralProgramSiteInvite, site.Id,
+				[]string{model.AdtySiteCommissionPendingCoverage, model.AdtySiteCommissionRiskHeld, model.AdtySiteCommissionCovered}).
+			Count(&openSiteInviteComms).Error; err != nil {
+			return false, err
+		}
+		if openSiteInviteComms > 0 {
+			return false, nil
+		}
+		var pendingPartnerComms int64
+		if err := tx.Model(&model.ReferralCommission{}).
+			Where("program_kind = ? AND site_id = ? AND status = ?",
+				model.ReferralProgramSitePartner, site.Id, model.ReferralCommissionStatusPending).
+			Count(&pendingPartnerComms).Error; err != nil {
+			return false, err
+		}
+		if pendingPartnerComms > 0 {
+			return false, nil
+		}
+	}
 	return true, nil
 }
 

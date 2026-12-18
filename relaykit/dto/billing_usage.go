@@ -128,6 +128,63 @@ func NewEstimatedGeminiChatBillingUsage(usage *Usage) *BillingUsage {
 	return newGeminiChatBillingUsage(metadata, true)
 }
 
+// CloneBillingUsageWithEstimatedPrompt preserves the original upstream
+// billing dialect and fills a missing prompt/input count without rebuilding
+// the payload from a converted, potentially lossy Usage value.
+func CloneBillingUsageWithEstimatedPrompt(usage *BillingUsage, promptTokens int) *BillingUsage {
+	clone := CloneBillingUsage(usage)
+	if clone == nil || promptTokens <= 0 {
+		return clone
+	}
+
+	updated := false
+	switch {
+	case clone.OpenAIUsage != nil:
+		openAIUsage := clone.OpenAIUsage
+		clampOpenAIUsageCounters(openAIUsage)
+		if openAIUsage.PromptTokens <= 0 && openAIUsage.InputTokens <= 0 {
+			openAIUsage.PromptTokens = promptTokens
+			openAIUsage.InputTokens = promptTokens
+			outputTokens := openAIUsage.CompletionTokens
+			if outputTokens <= 0 {
+				outputTokens = openAIUsage.OutputTokens
+			}
+			if totalTokens := promptTokens + outputTokens; openAIUsage.TotalTokens < totalTokens {
+				openAIUsage.TotalTokens = totalTokens
+			}
+			updated = true
+		}
+	case clone.ClaudeUsage != nil:
+		claudeUsage := clone.ClaudeUsage
+		clampClaudeUsageCounters(claudeUsage)
+		if claudeUsage.InputTokens <= 0 &&
+			claudeUsage.CacheReadInputTokens <= 0 &&
+			claudeUsage.CacheCreationInputTokens <= 0 &&
+			claudeUsage.GetCacheCreation5mTokens() <= 0 &&
+			claudeUsage.GetCacheCreation1hTokens() <= 0 {
+			claudeUsage.InputTokens = promptTokens
+			updated = true
+		}
+	case clone.GeminiUsageMetadata != nil:
+		metadata := clone.GeminiUsageMetadata
+		clampGeminiUsageMetadataCounters(metadata)
+		if metadata.PromptTokenCount <= 0 && metadata.ToolUsePromptTokenCount <= 0 {
+			metadata.PromptTokenCount = promptTokens
+			if metadata.CandidatesTokenCount > 0 || metadata.ThoughtsTokenCount > 0 {
+				totalTokens := metadata.PromptTokenCount + metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount
+				if metadata.TotalTokenCount < totalTokens {
+					metadata.TotalTokenCount = totalTokens
+				}
+			}
+			updated = true
+		}
+	}
+	if updated {
+		clone.Estimated = true
+	}
+	return clone
+}
+
 // CloneBillingUsageWithEstimatedCompletion preserves the original upstream
 // billing dialect and fills a missing completion count without rebuilding the
 // payload from a converted, potentially lossy Usage value.

@@ -600,7 +600,7 @@ func DeleteExpiredUserAccessTokensForRetention(ctx context.Context, now int64, r
 }
 
 // DeleteOldAdtyOutboxDeliveriesBatchAfter removes terminal unified outbox rows
-// (email / telegram / channel watcher / site-close batches) older than cutoff.
+// (email / telegram / channel watcher) older than cutoff.
 func DeleteOldAdtyOutboxDeliveriesBatchAfter(ctx context.Context, cutoff, lastID int64, limit int) (int64, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -617,6 +617,7 @@ func DeleteOldAdtyOutboxDeliveriesBatchAfter(ctx context.Context, cutoff, lastID
 	}
 	terminalStatuses := []string{
 		"sent",
+		"delivered",
 		"expired",
 		"dead",
 		"canceled",

@@ -581,10 +581,13 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		if claudeInfo.Usage.UsageSemantic == "" {
 			claudeInfo.Usage.UsageSemantic = "anthropic"
 		}
-		if missingInputUsage && claudeResponse.Usage == nil {
-			claudeInfo.Usage.BillingUsage = nil
-		} else if missingOutputUsage && claudeInfo.Usage.BillingUsage != nil {
-			claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.CompletionTokens)
+		if claudeInfo.Usage.BillingUsage != nil {
+			if missingInputUsage {
+				claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.PromptTokens)
+			}
+			if missingOutputUsage {
+				claudeInfo.Usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(claudeInfo.Usage.BillingUsage, claudeInfo.Usage.CompletionTokens)
+			}
 		}
 	} else if claudeInfo.Usage.TotalTokens <= 0 {
 		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens

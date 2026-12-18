@@ -415,15 +415,22 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			// omits the output or the prompt is completed from the estimate of
 			// the delivered output and the prompt.
 			estimate := service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-			if usage.CompletionTokens == 0 {
+			patchedCompletion := usage.CompletionTokens == 0
+			patchedPrompt := usage.PromptTokens == 0
+			if patchedCompletion {
 				usage.CompletionTokens = estimate.CompletionTokens
 			}
-			if usage.PromptTokens == 0 {
+			if patchedPrompt {
 				usage.PromptTokens = estimate.PromptTokens
 			}
 			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 			if usage.BillingUsage != nil {
-				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				if patchedPrompt {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedPrompt(usage.BillingUsage, usage.PromptTokens)
+				}
+				if patchedCompletion {
+					usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+				}
 			}
 		}
 		if info.StreamStatus != nil {

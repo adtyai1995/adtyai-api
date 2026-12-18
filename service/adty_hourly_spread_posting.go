@@ -179,14 +179,28 @@ func (p *hourlySpreadPosting) apply(tx *gorm.DB, wallet *model.AdtySiteWallet, c
 			return nil, err
 		}
 		*sale = original
-		if original.SpreadUnlockAt <= posted.Unix() {
+		if !delta.IsNegative() {
 			return nil, nil
 		}
-		take := decimal.Min(delta.Abs(), traceable, current[original.SpreadUnlockAt])
-		if !take.IsPositive() {
-			return nil, nil
+		remaining := maps.Clone(current)
+		moves := spreadSchedule{}
+		take := decimal.Zero
+		if original.SpreadUnlockAt > posted.Unix() {
+			take = decimal.Min(delta.Abs(), traceable, remaining[original.SpreadUnlockAt])
+			if take.IsPositive() {
+				remaining[original.SpreadUnlockAt] = remaining[original.SpreadUnlockAt].Sub(take)
+				moves[original.SpreadUnlockAt] = moves[original.SpreadUnlockAt].Sub(take)
+			}
 		}
-		return model.AdtyJSONSlice[model.AdtySpreadMaturity]{{UnlockAt: original.SpreadUnlockAt, AmountUSD: take.Neg()}}, nil
+		if fallback := delta.Abs().Sub(take); fallback.IsPositive() {
+			// Mature or already-consumed original sales use mature funds first,
+			// then the oldest remaining immature credits.
+			free := wallet.Balance.Sub(wallet.FrozenUSD).Sub(wallet.ExcessFrozenUSD)
+			maturing, _ := siteSpreadMaturity(wallet, decimal.Max(free, decimal.Zero), posted.Unix())
+			mature := decimal.Max(free.Sub(maturing), decimal.Zero)
+			moves.add(takeSpreadMaturities(remaining.entries(), fallback.Sub(mature)), posted.Unix())
+		}
+		return moves.entries(), nil
 	}
 	sources, err := p.priorSales(tx, wallet.SiteId)
 	if err != nil {

@@ -498,6 +498,8 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 				if !settledAmt.Sub(settledClawed).IsPositive() {
 					finalStatus = model.AdtySiteCommissionClawedBack
 				}
+				unpaidClawed := decimal.Max(decimal.Zero, inv.ClawedUSD.Sub(settledClawed))
+				forfeited := decimal.Max(decimal.Zero, inv.AmountUSD.Sub(settledAmt).Sub(unpaidClawed)).Round(8)
 				updates := map[string]any{
 					"status":            finalStatus,
 					"commission_amount": settledAmt,
@@ -505,6 +507,9 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 					"clawed_usd":        settledClawed,
 					"earnings_hold_usd": decimal.Zero,
 					"margin_hold_usd":   decimal.Zero,
+				}
+				if c.RefundableCommissionUSD != nil {
+					updates["refundable_commission_usd"] = decimal.Max(decimal.Zero, c.RefundableCommissionUSD.Sub(forfeited)).Round(8)
 				}
 				if c.AvailableAt <= 0 {
 					updates["available_at"] = time.Now().Unix()
@@ -518,13 +523,18 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 				}
 				continue
 			}
+			forfeited := decimal.Max(decimal.Zero, inv.AmountUSD.Sub(inv.ClawedUSD)).Round(8)
+			voidUpdates := map[string]any{
+				"status":            model.ReferralCommissionStatusVoid,
+				"covered_usd":       decimal.Zero,
+				"earnings_hold_usd": decimal.Zero,
+				"margin_hold_usd":   decimal.Zero,
+			}
+			if c.RefundableCommissionUSD != nil {
+				voidUpdates["refundable_commission_usd"] = decimal.Max(decimal.Zero, c.RefundableCommissionUSD.Sub(forfeited)).Round(8)
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
-				Updates(map[string]any{
-					"status":            model.ReferralCommissionStatusVoid,
-					"covered_usd":       decimal.Zero,
-					"earnings_hold_usd": decimal.Zero,
-					"margin_hold_usd":   decimal.Zero,
-				}).Error; err != nil {
+				Updates(voidUpdates).Error; err != nil {
 				return err
 			}
 			if err := resolveClosedSiteCommissionShortfallAnomalyTx(tx, c.SiteId, int64(c.Id), 0, "Affiliate deleted; unpaid commission voided"); err != nil {
@@ -535,17 +545,27 @@ func forfeitUserAssetsServiceTx(tx *gorm.DB, userId int) error {
 		// Main referral commission (pending / risk_held / available).
 		if withdrawn := normalizeReferralMoney(withdrawnByCommID[c.Id]); withdrawn.IsPositive() {
 			// Partially withdrawn: preserve paid portion for payout reconciliation & future refund clawbacks.
+			forfeited := decimal.Max(decimal.Zero, normalizeReferralMoney(c.CommissionAmount).Sub(withdrawn)).Round(8)
+			paidUpdates := map[string]any{
+				"status":            model.ReferralCommissionStatusPaid,
+				"commission_amount": withdrawn,
+			}
+			if c.RefundableCommissionUSD != nil {
+				paidUpdates["refundable_commission_usd"] = decimal.Max(decimal.Zero, c.RefundableCommissionUSD.Sub(forfeited)).Round(8)
+			}
 			if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
-				Updates(map[string]any{
-					"status":            model.ReferralCommissionStatusPaid,
-					"commission_amount": withdrawn,
-				}).Error; err != nil {
+				Updates(paidUpdates).Error; err != nil {
 				return err
 			}
 			continue
 		}
+		forfeited := decimal.Max(decimal.Zero, normalizeReferralMoney(c.CommissionAmount)).Round(8)
+		voidUpdates := map[string]any{"status": model.ReferralCommissionStatusVoid}
+		if c.RefundableCommissionUSD != nil {
+			voidUpdates["refundable_commission_usd"] = decimal.Max(decimal.Zero, c.RefundableCommissionUSD.Sub(forfeited)).Round(8)
+		}
 		if err := tx.Model(&model.ReferralCommission{}).Where("id = ?", c.Id).
-			Update("status", model.ReferralCommissionStatusVoid).Error; err != nil {
+			Updates(voidUpdates).Error; err != nil {
 			return err
 		}
 	}

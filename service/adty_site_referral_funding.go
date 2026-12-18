@@ -270,8 +270,13 @@ func finalizeAdtySiteInviteFundingTx(tx *gorm.DB, op *model.BillingOperation) er
 	if !isLegacy && snapshot.Reason != "" {
 		return nil
 	}
-	if root.StreamWalletQuota != 0 {
+	if !isLegacy && root.StreamWalletQuota != 0 {
 		return model.ErrBillingOperationConflict
+	}
+	if isLegacy && root.StreamWalletQuota != 0 {
+		// Pre-cutover streaming sessions (e.g. Realtime) settle incremental
+		// direct:* chunks separately and do not reserve owner funds on root.
+		return nil
 	}
 	taskBilling := root.TaskDeliveryRequired || root.ReferenceId > 0
 	taskFailed := false

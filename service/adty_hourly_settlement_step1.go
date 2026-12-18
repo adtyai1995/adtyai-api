@@ -679,10 +679,15 @@ func reconcileDeferredPartnerHoursForReferrerLocked(referrerSiteID int, nowUnix 
 		SiteId   int
 		HourSlot string
 	}
+	isPG := model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres"
+	unsettledPartnerCond := `COALESCE(CAST(json_extract(partner_accounting, '$.settled') AS TEXT), 'false') NOT IN ('true', '1')`
+	if isPG {
+		unsettledPartnerCond = `COALESCE(partner_accounting ->> 'settled', 'false') <> 'true'`
+	}
 	var pairs []childSlot
 	if err := model.DB.Model(&model.AdtySiteEarningEvent{}).
 		Select("DISTINCT site_id, hour_slot").
-		Where("site_id IN ? AND projected = ? AND hour_slot <> ''", childIDs, true).
+		Where("site_id IN ? AND projected = ? AND hour_slot <> '' AND "+unsettledPartnerCond, childIDs, true).
 		Order("hour_slot ASC, site_id ASC").
 		Scan(&pairs).Error; err != nil {
 		return 0, err
@@ -738,6 +743,11 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 		SiteId         int
 		HourSlot       string
 	}
+	isPG := model.DB.Dialector != nil && model.DB.Dialector.Name() == "postgres"
+	unsettledPartnerCond := `COALESCE(CAST(json_extract(e.partner_accounting, '$.settled') AS TEXT), 'false') NOT IN ('true', '1')`
+	if isPG {
+		unsettledPartnerCond = `COALESCE(e.partner_accounting ->> 'settled', 'false') <> 'true'`
+	}
 	var pairs []deferredPair
 	if err := model.DB.Table("adty_site_earning_events e").
 		Select("DISTINCT s.referrer_site_id AS referrer_site_id, e.site_id AS site_id, e.hour_slot AS hour_slot").
@@ -746,7 +756,7 @@ func reconcileAllDeferredPartnerHoursLocked(nowUnix int64) (int, error) {
 			[]string{model.AdtySiteStatusPending, model.AdtySiteStatusDeleting}).
 		Joins("LEFT JOIN referral_commissions rc ON rc.program_kind = ? AND rc.site_id = s.referrer_site_id AND rc.referred_site_id = e.site_id AND rc.hour_slot = e.hour_slot",
 			model.ReferralProgramSitePartner).
-		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND (rc.id IS NULL OR e.settled_at >= rc.settle_at OR e.created_at > rc.settle_at)",
+		Where("e.projected = ? AND e.hour_slot <> '' AND (e.review_status IS NULL OR e.review_status NOT IN ?) AND "+unsettledPartnerCond+" AND (rc.id IS NULL OR e.partner_accounting IS NOT NULL OR e.settled_at > rc.settle_at OR e.created_at > rc.settle_at) AND e.created_at >= s.referrer_bound_at AND (e.quota < 0 OR ((s.referrer_stopped_at = 0 OR e.created_at <= s.referrer_stopped_at) AND (r.closed_at = 0 OR e.created_at <= r.closed_at)))",
 			true, []string{model.AdtyEarningNeedsReview, model.AdtyEarningOriginalSkipped, model.AdtyEarningTaskUnearned}).
 		Order("e.hour_slot ASC, e.site_id ASC").
 		Scan(&pairs).Error; err != nil {
