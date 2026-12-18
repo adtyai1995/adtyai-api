@@ -293,51 +293,72 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 		inviteeID := pair.UserId
 		var effects referralPostingEffects
 		var review error
-		txErr := model.DB.Transaction(func(tx *gorm.DB) error {
-			// Canonical lock order: AdtySite -> migrated Users -> AdtyOperatingPrincipalEvent ->
-			// ReferralCommission(id ASC) -> AdtySiteWallet(earnings -> margin) -> AdtyCommissionOffset.
-			var site model.AdtySite
-			siteExists := true
-			if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					siteExists = false
-				} else {
+		var extraLockKeys []string
+		var txErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			effects = referralPostingEffects{}
+			review = nil
+			var missingLockKeys []string
+			txErr = model.DB.Transaction(func(tx *gorm.DB) error {
+				// Canonical lock order: AdtySite -> BillingOperation(operation_key ASC) ->
+				// migrated Users -> AdtyOperatingPrincipalEvent(id ASC) ->
+				// ReferralCommission(id ASC) -> AdtySiteWallet(earnings -> margin) -> AdtyCommissionOffset.
+				var site model.AdtySite
+				siteExists := true
+				if err := model.AdtyLockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						siteExists = false
+					} else {
+						return err
+					}
+				}
+				lockedOps, err := preLockSiteInviteFundingOperationsTx(tx, siteID, inviteeID, windowEnd, extraLockKeys)
+				if err != nil {
 					return err
 				}
-			}
-			var binding model.ReferralBinding
-			if err := tx.Where("site_id = ? AND invitee_user_id = ?", siteID, inviteeID).Limit(1).Find(&binding).Error; err != nil {
-				return err
-			}
-			// Main-site team writers for migrated users no longer lock this site.
-			if site.Status == model.AdtySiteStatusClosed && binding.Id != 0 {
-				if err := lockReferralSettlementUsers(tx, binding.InviterUserId, inviteeID); err != nil {
+				var binding model.ReferralBinding
+				if err := tx.Where("site_id = ? AND invitee_user_id = ?", siteID, inviteeID).Limit(1).Find(&binding).Error; err != nil {
 					return err
 				}
-			}
-			events, err := referralDeliveredEventsTx(tx, siteID, inviteeID, windowEnd, hourSlot)
-			if err != nil || len(events) == 0 {
-				return err
-			}
-			legacy, funded, err := splitSiteInviteFundingTx(tx, &site, inviteeID, events)
-			if err != nil {
-				return err
-			}
-			eligible, err := eligibleTeamReferralEvents(tx, legacy, hourSlot, binding.InviterUserId)
-			if err != nil {
-				return err
-			}
-			for _, event := range events {
-				if _, ok := funded[event.OperationKey]; ok && event.Direction == "spend" {
-					eligible = append(eligible, event.AdtyOperatingPrincipalEvent)
+				// Main-site team writers for migrated users no longer lock this site.
+				if site.Status == model.AdtySiteStatusClosed && binding.Id != 0 {
+					if err := lockReferralSettlementUsers(tx, binding.InviterUserId, inviteeID); err != nil {
+						return err
+					}
 				}
-			}
-			return settleEligibleReferralBatchesTx(tx, eligible, hourSlot, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
-				return settleSiteInviteBatchTx(inner, batch, &site, siteExists, siteID, inviteeID, binding, hourSlot, now, &result.settled, &result.marginChanged)
-			}, func(inner *gorm.DB, spends []model.AdtyOperatingPrincipalEvent, result *referralPostingEffects) ([]model.AdtyOperatingPrincipalEvent, error) {
-				return postFundedSiteInviteSpendsTx(inner, spends, funded, hourSlot, now, result)
+				events, err := referralDeliveredEventsTx(tx, siteID, inviteeID, windowEnd, hourSlot)
+				if err != nil || len(events) == 0 {
+					return err
+				}
+				legacy, funded, err := splitSiteInviteFundingTx(tx, &site, inviteeID, events)
+				if err != nil {
+					return err
+				}
+				if missing := unprelockedSiteInviteFundingRoots(funded, lockedOps); len(missing) > 0 {
+					missingLockKeys = missing
+					return errRetrySiteInviteFundingPreLock
+				}
+				eligible, err := eligibleTeamReferralEvents(tx, legacy, hourSlot, binding.InviterUserId)
+				if err != nil {
+					return err
+				}
+				for _, event := range events {
+					if _, ok := funded[event.OperationKey]; ok && event.Direction == "spend" {
+						eligible = append(eligible, event.AdtyOperatingPrincipalEvent)
+					}
+				}
+				return settleEligibleReferralBatchesTx(tx, eligible, hourSlot, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
+					return settleSiteInviteBatchTx(inner, batch, &site, siteExists, siteID, inviteeID, binding, hourSlot, now, &result.settled, &result.marginChanged)
+				}, func(inner *gorm.DB, spends []model.AdtyOperatingPrincipalEvent, result *referralPostingEffects) ([]model.AdtyOperatingPrincipalEvent, error) {
+					return postFundedSiteInviteSpendsTx(inner, spends, funded, hourSlot, now, result)
+				})
 			})
-		})
+			if errors.Is(txErr, errRetrySiteInviteFundingPreLock) && len(missingLockKeys) > 0 {
+				extraLockKeys = append(extraLockKeys, missingLockKeys...)
+				continue
+			}
+			break
+		}
 		if txErr == nil {
 			if effects.marginChanged && siteID > 0 {
 				refreshAdtySiteAutoTierAfterMarginChange(siteID, "site invite refund clawback")

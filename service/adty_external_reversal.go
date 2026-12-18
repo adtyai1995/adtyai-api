@@ -253,11 +253,24 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 			}
 		}
 		for _, entry := range referral {
-			if entry.Commission.AffiliateUserId > 0 {
+			commSiteID := entry.Commission.SiteId
+			if commSiteID <= 0 {
+				commSiteID = order.SiteId
+			}
+			if entry.Commission.AffiliateUserId > 0 || commSiteID > 0 {
 				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
-					SiteID:    order.SiteId,
+					SiteID:    commSiteID,
 					AccountID: entry.Commission.AffiliateUserId,
 					OrderRef:  order.TradeNo,
+				}); err != nil {
+					return err
+				}
+			}
+			if src := strings.TrimSpace(entry.Commission.SourceTradeNo); src != "" && src != order.TradeNo {
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    commSiteID,
+					AccountID: entry.Commission.AffiliateUserId,
+					OrderRef:  src,
 				}); err != nil {
 					return err
 				}

@@ -208,7 +208,7 @@
     "The saved {{network}} fee changed to {{saved}} USDT. Your draft is {{draft}} USDT.": "The saved {{network}} fee changed to {{saved}} USDT. Your draft is {{draft}} USDT.",
     "Use my fee": "Use my fee",
     "Keep saved fee": "Keep saved fee",
-    "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 8 decimal places.": "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 8 decimal places.",
+    "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 6 decimal places.": "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 6 decimal places.",
     "Set the minimum withdrawal before enabling USDT withdrawals": "Set the minimum withdrawal before enabling USDT withdrawals",
     "No USDT withdrawal networks are enabled.": "No USDT withdrawal networks are enabled.",
     "Minimum {{min}} USD. Network fee {{fee}} USDT.": "Minimum {{min}} USD. Network fee {{fee}} USDT.",

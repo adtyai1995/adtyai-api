@@ -152,14 +152,12 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 				channel.HeaderOverride = nil
 			}
 			channel.ParamOverride = nil
-			if overrideBaseURL || overrideProxy {
-				previewSetting := channel.GetSetting()
-				if overrideBaseURL && req.Proxy == nil {
-					previewSetting.Proxy = ""
-				}
-				previewSetting.TLSInsecureSkipVerify = false
-				channel.SetSetting(previewSetting)
+			previewSetting := channel.GetSetting()
+			if req.Proxy == nil {
+				previewSetting.Proxy = ""
 			}
+			previewSetting.TLSInsecureSkipVerify = false
+			channel.SetSetting(previewSetting)
 			unsavedTarget = true
 		} else {
 			usedSavedKey = strings.TrimSpace(channel.Key) != "" ||

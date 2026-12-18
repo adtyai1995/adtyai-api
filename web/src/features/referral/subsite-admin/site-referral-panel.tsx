@@ -109,7 +109,17 @@ type SiteSettingsDraft = Record<UsdtNetwork, string> & {
   batch_register_window_hours: string
 }
 
+const FEE_DECIMAL_PLACES = 6
+
 type SiteFeeDrafts = Partial<Record<UsdtNetwork, string>>
+
+function isValidNetworkFee(raw: string): boolean {
+  const value = raw.trim()
+  if (!value) return true
+  if (/^[+-]?\d{13}/.test(value)) return false
+  const units = parseUsdUnits(value, { maxDecimals: FEE_DECIMAL_PLACES })
+  return units !== null && units >= 0n
+}
 
 function equalNetworkFee(left: string, right: string): boolean {
   const leftUnits = parseUsdUnits(left.trim() || '0')
@@ -476,13 +486,31 @@ export function SiteReferralPanel(props: {
     }
     setFeeConflicts((current) => current.filter((item) => item !== network))
   }
-  const invalidFee = USDT_NETWORKS.some((network) => {
-    const value = draft[network]
-    return (
-      value.trim() !== '' &&
-      !/^([0-9]{1,12}(\.[0-9]{0,8})?|\.[0-9]{1,8})$/.test(value.trim())
+  const invalidFeeNetworks = usdtEnabled
+    ? networks.filter((network) => !isValidNetworkFee(fees[network] ?? ''))
+    : []
+  const revertInvalidFeeDrafts = (targetNetworks: readonly UsdtNetwork[]) => {
+    const toRevert = targetNetworks.filter(
+      (network) =>
+        !isValidNetworkFee(draft[network]) &&
+        draft[network] !== committedFees[network]
     )
-  })
+    if (toRevert.length === 0) return
+    for (const network of toRevert) {
+      delete feeBaselines.current[network]
+    }
+    setDraft((prev) => {
+      if (!prev) return prev
+      const nextDraft = { ...prev }
+      for (const network of toRevert) {
+        nextDraft[network] = committedFees[network]
+      }
+      return nextDraft
+    })
+    setFeeConflicts((current) =>
+      current.filter((item) => !toRevert.includes(item))
+    )
+  }
   const cnyVal = Number(draft.cny_rate)
   const cnyMissingError =
     alipayEnabled &&
@@ -553,7 +581,7 @@ export function SiteReferralPanel(props: {
     rateInvalid ||
     usdtChainError ||
     minMissingError ||
-    invalidFee ||
+    invalidFeeNetworks.length > 0 ||
     cnyMissingError ||
     hasRuleError ||
     (enabled && !saved.enabled && cannotEnable)
@@ -563,6 +591,9 @@ export function SiteReferralPanel(props: {
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
     rememberRevision()
+    if (method === 'usdt' && !checked) {
+      revertInvalidFeeDrafts(USDT_NETWORKS)
+    }
     setMethods((prev) => {
       const next = checked
         ? [...prev, method]
@@ -810,6 +841,8 @@ export function SiteReferralPanel(props: {
             methods={methods}
             networks={networks}
             fees={fees}
+            feeDecimalPlaces={FEE_DECIMAL_PLACES}
+            invalidFees={invalidFeeNetworks}
             cnyRate={draft.cny_rate}
             usdtChainError={usdtChainError}
             cnyRateMissingError={cnyMissingError}
@@ -818,6 +851,9 @@ export function SiteReferralPanel(props: {
             onToggleMethod={toggleMethod}
             onNetworksChange={(next) => {
               rememberRevision()
+              revertInvalidFeeDrafts(
+                networks.filter((network) => !next.includes(network))
+              )
               setNetworks(next)
             }}
             onFeesChange={(next) => {
@@ -839,11 +875,14 @@ export function SiteReferralPanel(props: {
             }}
             onCnyRateChange={(value) => set('cny_rate', value)}
           />
-          {invalidFee && (
-            <p className='text-destructive text-xs'>
-              {t('Invalid parameters')}
+          {invalidFeeNetworks.map((network) => (
+            <p key={network} role='alert' className='text-destructive text-xs'>
+              {usdtNetworkLabel(network)} ·{' '}
+              {t(
+                'Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 6 decimal places.'
+              )}
             </p>
-          )}
+          ))}
           {conflicts.map((network) => (
             <div key={network} className='space-y-2'>
               <p role='alert' className='text-sm'>

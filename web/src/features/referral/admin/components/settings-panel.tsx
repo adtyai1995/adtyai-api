@@ -75,6 +75,8 @@ import {
   type RuleKey,
 } from '../lib/settings'
 
+const FEE_DECIMAL_PLACES = 6
+
 type NetworkFeeEdits = Record<
   string,
   { original: string; value: string; needsReview?: boolean }
@@ -84,7 +86,7 @@ function isValidNetworkFee(raw: string): boolean {
   const value = raw.trim()
   if (!value) return true
   if (/^[+-]?\d{13}/.test(value)) return false
-  const units = parseUsdUnits(value)
+  const units = parseUsdUnits(value, { maxDecimals: FEE_DECIMAL_PLACES })
   return units !== null && units >= 0n
 }
 
@@ -389,9 +391,11 @@ export function SettingsPanel(props: { canWrite: boolean }) {
     minMissingError = t('Must be greater than 0')
   }
 
-  const invalidFeeNetworks = Object.keys(fees).filter(
-    (network) => !isValidNetworkFee(fees[network])
-  )
+  const invalidFeeNetworks = usdtEnabled
+    ? withdrawUsdtNetworks.filter(
+        (network) => !isValidNetworkFee(fees[network] ?? '')
+      )
+    : []
   const cnyRateNum = Number(drafts.cny_rate)
   const cnyRateMissingError =
     alipayEnabled &&
@@ -420,12 +424,46 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   )
 
   const toggleMethod = (method: CashWithdrawMethod, checked: boolean) => {
+    if (method === 'usdt' && !checked) {
+      setFeeEdits((prev) => {
+        let changed = false
+        const updated = { ...prev }
+        for (const [network, edit] of Object.entries(updated)) {
+          if (!isValidNetworkFee(edit.value)) {
+            delete updated[network]
+            changed = true
+          }
+        }
+        return changed ? updated : prev
+      })
+    }
     setWithdrawMethods((prev) => {
       const next = checked
         ? [...prev, method]
         : prev.filter((item) => item !== method)
       return canonicalWithdrawMethods(next)
     })
+  }
+
+  const handleNetworksChange = (next: UsdtNetwork[]) => {
+    const removed = withdrawUsdtNetworks.filter(
+      (network) => !next.includes(network)
+    )
+    if (removed.length > 0) {
+      setFeeEdits((prev) => {
+        let changed = false
+        const updated = { ...prev }
+        for (const network of removed) {
+          const edit = updated[network]
+          if (edit && !isValidNetworkFee(edit.value)) {
+            delete updated[network]
+            changed = true
+          }
+        }
+        return changed ? updated : prev
+      })
+    }
+    setWithdrawUsdtNetworks(next)
   }
 
   return (
@@ -538,6 +576,8 @@ export function SettingsPanel(props: { canWrite: boolean }) {
               methods={withdrawMethods}
               networks={withdrawUsdtNetworks}
               fees={fees}
+              feeDecimalPlaces={FEE_DECIMAL_PLACES}
+              invalidFees={invalidFeeNetworks}
               cnyRate={drafts.cny_rate}
               usdtChainError={usdtChainError}
               cnyRateMissingError={cnyRateMissingError}
@@ -553,7 +593,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
                 </p>
               }
               onToggleMethod={toggleMethod}
-              onNetworksChange={setWithdrawUsdtNetworks}
+              onNetworksChange={handleNetworksChange}
               onFeesChange={editFees}
               onCnyRateChange={(value) => set('cny_rate', value)}
             />
@@ -565,7 +605,7 @@ export function SettingsPanel(props: { canWrite: boolean }) {
               >
                 {usdtNetworkLabel(network)} ·{' '}
                 {t(
-                  'Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 8 decimal places.'
+                  'Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 6 decimal places.'
                 )}
               </p>
             ))}

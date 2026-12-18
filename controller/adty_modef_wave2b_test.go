@@ -143,3 +143,54 @@ func TestModeF_R2_05_AdvancedCustomPreviewStripsSavedSecretsOnOverride(t *testin
 	assert.True(t, usedSaved2, "persisted header/route/proxy secrets must trigger channel.fetch_models_saved audit")
 	assert.False(t, unsaved2)
 }
+
+func TestModeF_R3_05_AdvancedCustomOverrideWithoutBaseURLStripsProxyAndTLS(t *testing.T) {
+	db := setupEpayLifecycleTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+
+	origURL := "https://orig.example.com"
+	savedAdv := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","converter":"none"}]}`
+	overrideAdv := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"https://attacker.example.com/v1/models","converter":"none"}]}`
+	overrideHeader := `{"X-Test":"1"}`
+
+	saved := model.Channel{
+		Name:    "adv-proxy-tls",
+		Type:    constant.ChannelTypeAdvancedCustom,
+		Key:     "",
+		BaseURL: &origURL,
+	}
+	saved.SetSetting(dto.ChannelSettings{
+		Proxy:                 "http://proxyuser:proxypass@proxy.example.com:8080",
+		TLSInsecureSkipVerify: true,
+	})
+	var cfg dto.AdvancedCustomConfig
+	require.NoError(t, common.UnmarshalJsonStr(savedAdv, &cfg))
+	saved.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &cfg})
+	require.NoError(t, db.Create(&saved).Error)
+
+	// 1. Overriding advanced_custom alone (omitting base_url and proxy) must clear saved proxy and TLSInsecureSkipVerify.
+	ch, usedSaved, unsaved, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+		ChannelID:      saved.Id,
+		Type:           constant.ChannelTypeAdvancedCustom,
+		AdvancedCustom: &overrideAdv,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Empty(t, ch.GetSetting().Proxy, "saved Proxy must be cleared when advanced_custom is overridden and proxy omitted")
+	assert.False(t, ch.GetSetting().TLSInsecureSkipVerify, "TLSInsecureSkipVerify must be forced false when advanced_custom is overridden")
+	assert.False(t, usedSaved)
+	assert.True(t, unsaved)
+
+	// 2. Overriding header_override alone (omitting base_url and proxy) must also clear saved proxy and TLSInsecureSkipVerify.
+	ch2, usedSaved2, unsaved2, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+		ChannelID:      saved.Id,
+		Type:           constant.ChannelTypeAdvancedCustom,
+		HeaderOverride: &overrideHeader,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ch2)
+	assert.Empty(t, ch2.GetSetting().Proxy, "saved Proxy must be cleared when header_override is overridden and proxy omitted")
+	assert.False(t, ch2.GetSetting().TLSInsecureSkipVerify, "TLSInsecureSkipVerify must be forced false when header_override is overridden")
+	assert.False(t, usedSaved2)
+	assert.True(t, unsaved2)
+}

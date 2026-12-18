@@ -285,7 +285,9 @@ func siteInviteToolLimit(info *relaycommon.RelayInfo, kind int, responses bool, 
 			return 1
 		}
 	case dto.BuildInToolWebSearch, dto.BuildInToolWebSearchPreview, dto.BuildInToolFileSearch, dto.BuildInToolImageGeneration:
-		if native && !responses && !(kind == constant.ChannelTypeXai && key == dto.BuildInToolWebSearch) {
+		if native && !responses &&
+			!(kind == constant.ChannelTypeXai && key == dto.BuildInToolWebSearch) &&
+			!(kind == constant.ChannelTypeZhipu && info.RelayFormat == types.RelayFormatClaude && key == dto.BuildInToolWebSearch) {
 			return 0
 		}
 		if kind == constant.ChannelTypeGemini || kind == constant.ChannelTypeAnthropic && key != dto.BuildInToolWebSearch {

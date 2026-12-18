@@ -37,6 +37,8 @@ type ReferralWithdrawMethodsFieldsProps = {
   methods: CashWithdrawMethod[]
   networks: UsdtNetwork[]
   fees: Record<string, string>
+  feeDecimalPlaces?: number
+  invalidFees?: UsdtNetwork[]
   cnyRate: string
   usdtChainError?: string
   cnyRateMissingError?: string
@@ -55,6 +57,8 @@ export function ReferralWithdrawMethodsFields({
   methods,
   networks,
   fees,
+  feeDecimalPlaces,
+  invalidFees,
   cnyRate,
   usdtChainError,
   cnyRateMissingError,
@@ -99,6 +103,8 @@ export function ReferralWithdrawMethodsFields({
             idPrefix={idPrefix}
             networks={networks}
             fees={fees}
+            feeDecimalPlaces={feeDecimalPlaces}
+            invalidFees={invalidFees}
             disabled={disabled}
             onToggleNetwork={(network, checked) =>
               onNetworksChange(

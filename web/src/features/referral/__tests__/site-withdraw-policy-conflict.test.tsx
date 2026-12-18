@@ -206,14 +206,20 @@ it('validates plain fee decimals before requesting verification', async () => {
   const save = screen.getByRole<HTMLButtonElement>('button', {
     name: 'Save Changes',
   })
-  for (const value of ['1e-8', '1000000000000', '0.000000001', '-1']) {
+  for (const value of [
+    '1e-6',
+    '1000000000000',
+    '0.0000001',
+    '0.00000001',
+    '-1',
+  ]) {
     fireEvent.change(trc, { target: { value } })
     expect(save.disabled).toBe(true)
     if (!save.form) throw new Error('Expected a settings form')
     fireEvent.submit(save.form)
     expect(requestVerification).not.toHaveBeenCalled()
   }
-  for (const value of ['0.00000001', '999999999999.99999999', '', '0']) {
+  for (const value of ['0.000001', '999999999999.999999', '', '0']) {
     fireEvent.change(trc, { target: { value } })
     expect(save.disabled).toBe(false)
     fireEvent.click(save)
@@ -301,4 +307,100 @@ it('preserves unrelated subsite drafts and confirms a concurrent fee edit before
       'site-proof'
     )
   )
+})
+
+it('reverts invalid unsaved fee drafts when unchecking a chain or disabling USDT in main settings', async () => {
+  vi.mocked(getReferralSettings).mockResolvedValue({
+    ...initial,
+    usdt_network_fees: {
+      TRC20: '1',
+      BEP20: '2',
+      POLYGON: '0.00000001',
+    },
+  })
+  vi.mocked(saveReferralSettings).mockResolvedValue({
+    ...initial,
+    withdraw_usdt_networks: ['BEP20'],
+  })
+  renderMainSettings()
+  const trc = await screen.findByLabelText<HTMLInputElement>(
+    'TRC20 withdrawal fee (USDT)'
+  )
+  const save = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Save Changes',
+  })
+  // Disabled POLYGON with a saved legacy 8-decimal fee must not lock Save.
+  expect(save.disabled).toBe(false)
+
+  // Enter >6 decimal places on enabled TRC20 -> locks Save, then uncheck TRC20 -> reverts & unlocks.
+  fireEvent.change(trc, { target: { value: '0.0000001' } })
+  expect(save.disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'TRC20' }))
+  expect(save.disabled).toBe(false)
+  expect(trc.value).toBe('1')
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(saveReferralSettings).toHaveBeenCalledWith(
+      expect.not.objectContaining({
+        usdt_network_fee_changes: expect.anything(),
+      }),
+      'site-proof'
+    )
+  )
+
+  // Re-check TRC20, enter invalid fee, then disable USDT -> reverts & unlocks.
+  await waitFor(() => expect(trc.disabled).toBe(true))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'TRC20' }))
+  expect(trc.disabled).toBe(false)
+  fireEvent.change(trc, { target: { value: '0.0000001' } })
+  expect(save.disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'USDT' }))
+  expect(save.disabled).toBe(false)
+})
+
+it('enforces 6-decimal fee validation and resets invalid drafts on uncheck in subsite referral settings', async () => {
+  const siteInitial = {
+    revision: 3,
+    rate: '0.1',
+    rate_configured: true,
+    min_usd: '10',
+    cny_rate: null,
+    observation_days: 7,
+    withdraw_methods: ['usdt'],
+    withdraw_usdt_networks: ['TRC20', 'BEP20'],
+    usdt_network_fees: { TRC20: '1', BEP20: '2', POLYGON: '0.00000001' },
+  }
+  vi.mocked(getOwnerSiteReferral).mockResolvedValue(siteInitial)
+  vi.mocked(saveOwnerSiteReferral).mockResolvedValue(undefined)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <SiteReferralPanel siteId={12} />
+    </QueryClientProvider>
+  )
+  const trc = await screen.findByLabelText<HTMLInputElement>(
+    'TRC20 withdrawal fee (USDT)'
+  )
+  const save = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Save Changes',
+  })
+
+  // 7-decimal edit on enabled chain must lock Save.
+  fireEvent.change(trc, { target: { value: '0.0000001' } })
+  expect(save.disabled).toBe(true)
+  expect(screen.getByRole('alert').textContent).toContain('6 decimal places')
+
+  // Unchecking TRC20 reverts the invalid draft and unlocks Save (dirty via network change).
+  fireEvent.click(screen.getByRole('checkbox', { name: 'TRC20' }))
+  expect(trc.value).toBe('1')
+  expect(save.disabled).toBe(false)
+
+  // Re-check TRC20, enter invalid draft, disable USDT -> reverts & unlocks.
+  fireEvent.click(screen.getByRole('checkbox', { name: 'TRC20' }))
+  fireEvent.change(trc, { target: { value: '0.0000001' } })
+  expect(save.disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'USDT' }))
+  expect(save.disabled).toBe(false)
 })

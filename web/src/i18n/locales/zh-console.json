@@ -204,7 +204,7 @@
     "The saved {{network}} fee changed to {{saved}} USDT. Your draft is {{draft}} USDT.": "{{network}} 的手续费已改为 {{saved}} USDT。你填写的是 {{draft}} USDT。",
     "Use my fee": "使用我填写的手续费",
     "Keep saved fee": "保留已保存的手续费",
-    "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 8 decimal places.": "请用普通十进制填写大于或等于 0 的手续费，整数最多 12 位，小数最多 8 位。",
+    "Enter a nonnegative fee in plain decimal notation, with up to 12 whole digits and 6 decimal places.": "请用普通十进制填写大于或等于 0 的手续费，整数最多 12 位，小数最多 6 位。",
     "Set the minimum withdrawal before enabling USDT withdrawals": "启用 USDT 提现前请先设置最低提现额",
     "No USDT withdrawal networks are enabled.": "尚未启用 USDT 提现网络。",
     "Minimum {{min}} USD. Network fee {{fee}} USDT.": "最低提现额为 {{min}} USD，所选链手续费为 {{fee}} USDT。",

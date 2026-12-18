@@ -856,13 +856,13 @@ GROUP BY site_id ORDER BY MAX(id) DESC LIMIT 20`
 	})
 }
 
-func adtySiteWithdrawalWalletParams(row *model.AdtySiteWithdrawal) (walletKind, paidType, releaseType, paidPrefix, releasePrefix, refType string, skipCycle bool) {
+func adtySiteWithdrawalWalletParams(row *model.AdtySiteWithdrawal) (walletKind, paidType, releaseType, paidPrefix, releasePrefix, supplementPrefix, refType string, skipCycle bool) {
 	if row != nil && row.Domain == model.AdtyWithdrawalDomainSiteOwnerMarginRefund {
 		return model.AdtySiteWalletMargin, "margin_refund_paid", "margin_refund_release",
-			"site-margin-refund-paid:", "site-margin-refund-release:", "site_margin_refund", true
+			"site-margin-refund-paid:", "site-margin-refund-release:", "site-margin-refund-supplement:", "site_margin_refund", true
 	}
 	return model.AdtySiteWalletEarnings, "earning_withdraw_paid", "earning_withdraw_release",
-		"site-withdraw-paid:", "site-withdraw-release:", "site_withdraw", false
+		"site-withdraw-paid:", "site-withdraw-release:", "site-withdraw-supplement:", "site_withdraw", false
 }
 
 // PageAdtySiteMarginRefunds lists archived-site full margin refund requests for siteID.
@@ -1584,7 +1584,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		if err := resolveSitePayoutAttempt(tx, &row, reviewerID, "paid", txID, proof); err != nil {
 			return err
 		}
-		walletKind, paidType, _, paidPrefix, _, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		walletKind, paidType, _, paidPrefix, _, supplementPrefix, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, row.AmountUSD.Neg(), AdtySiteWalletChange{
 			Type: paidType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(paidPrefix, row.SiteId, row.IdempotencyKey),
@@ -1592,7 +1592,7 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 		}); err != nil {
 			return err
 		}
-		if err := appendAdtySitePlatformSupplementTx(tx, &row, walletKind, refType, reviewerID); err != nil {
+		if err := appendAdtySitePlatformSupplementTx(tx, &row, walletKind, supplementPrefix, refType, reviewerID); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.AdtyWithdrawal{}).Where("id = ?", row.Id).Updates(map[string]any{
@@ -1621,11 +1621,11 @@ func MarkAdtySiteWithdrawalPaidWithAuditIP(id int64, reviewerID int, txID, proof
 // appendAdtySitePlatformSupplementTx records, once per withdrawal, the platform-funded top-up paid on
 // a final full clearance. The owner's wallet does not move: it is a zero-delta ledger line that carries
 // the supplement, keyed by the withdrawal so a replayed payment can never record it twice.
-func appendAdtySitePlatformSupplementTx(tx *gorm.DB, row *model.AdtySiteWithdrawal, walletKind, refType string, operatorID int) error {
+func appendAdtySitePlatformSupplementTx(tx *gorm.DB, row *model.AdtySiteWithdrawal, walletKind, supplementPrefix, refType string, operatorID int) error {
 	if !row.PlatformSupplementUSD.IsPositive() {
 		return nil
 	}
-	key := adtySiteWithdrawLedgerKey("site-withdraw-supplement:", row.SiteId, row.IdempotencyKey)
+	key := adtySiteWithdrawLedgerKey(supplementPrefix, row.SiteId, row.IdempotencyKey)
 	var existing model.AdtySiteWalletLedger
 	lookup := tx.Where("idempotency_key = ?", key).Limit(1).Find(&existing)
 	if lookup.Error != nil {
@@ -1672,7 +1672,7 @@ func RejectAdtySiteWithdrawalWithAudit(id int64, reviewerID int, reason string, 
 			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
-		walletKind, _, releaseType, _, releasePrefix, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		walletKind, _, releaseType, _, releasePrefix, _, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
 			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),
@@ -1729,7 +1729,7 @@ func releaseAdtySiteWithdrawalWithDomain(id int64, siteID, ownerID int, status s
 			return err
 		}
 		before := siteWithdrawalAuditSnapshot(&row)
-		walletKind, _, releaseType, _, releasePrefix, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
+		walletKind, _, releaseType, _, releasePrefix, _, refType, skipCycle := adtySiteWithdrawalWalletParams(&row)
 		if _, err := applyAdtySiteWalletChangeTx(tx, row.SiteId, walletKind, decimal.Zero, AdtySiteWalletChange{
 			Type: releaseType, HoldDelta: row.AmountUSD.Neg(), SkipMarginCycleCheck: skipCycle,
 			IdempotencyKey: adtySiteWithdrawLedgerKey(releasePrefix, row.SiteId, row.IdempotencyKey),

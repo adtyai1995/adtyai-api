@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,8 +16,108 @@ import (
 const fundedSiteInviteSource = "site_invite_funded"
 const legacyFrozenSiteInviteSource = "site_invite_legacy_frozen"
 
-// Resolve children to their accepted request. Read only: a billing writer can
-// hold operation locks while accounting for principal under the payer lock.
+var errRetrySiteInviteFundingPreLock = errors.New("retry site invite funding billing operation pre-lock")
+
+// preLockSiteInviteFundingOperationsTx locks the billing operations whose
+// site_invite_funding JSON may be updated during hourly settlement in strict
+// ascending operation_key order right after AdtySite and BEFORE acquiring any
+// User, AdtyOperatingPrincipalEvent, ReferralCommission, or AdtySiteWallet
+// locks, keeping the global lock order acyclic with ApplyBillingSettlement.
+func preLockSiteInviteFundingOperationsTx(tx *gorm.DB, siteID, userID int, windowEnd int64, extraKeys []string) (map[string]struct{}, error) {
+	hasOps, err := model.AdtyTableExists(tx, &model.BillingOperation{})
+	if err != nil || !hasOps {
+		return nil, err
+	}
+	var eventKeys []string
+	if err := tx.Model(&model.AdtyOperatingPrincipalEvent{}).
+		Distinct("operation_key").
+		Where("event_type = ? AND site_id = ? AND user_id = ? AND settled = ? AND created_at < ? AND direction = 'spend'",
+			model.AdtyPrincipalEventTypeConsume, siteID, userID, false, windowEnd).
+		Pluck("operation_key", &eventKeys).Error; err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(eventKeys)+len(extraKeys))
+	for _, key := range eventKeys {
+		if key != "" {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range extraKeys {
+		if key != "" {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+
+	var rootKeys []string
+	for start := 0; start < len(keys); start += 1000 {
+		var chunkRoots []string
+		if err := tx.Model(&model.BillingOperation{}).
+			Distinct("earning_root_key").
+			Where("user_id = ? AND site_id = ? AND operation_key IN ? AND earning_root_key <> ''",
+				userID, siteID, keys[start:min(start+1000, len(keys))]).
+			Pluck("earning_root_key", &chunkRoots).Error; err != nil {
+			return nil, err
+		}
+		rootKeys = append(rootKeys, chunkRoots...)
+	}
+	for _, rootKey := range rootKeys {
+		if rootKey != "" {
+			keys = append(keys, rootKey)
+		}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+
+	locked := make(map[string]struct{}, len(keys))
+	for start := 0; start < len(keys); start += 1000 {
+		var rows []struct {
+			OperationKey string
+		}
+		if err := model.AdtyLockForUpdate(tx).
+			Model(&model.BillingOperation{}).
+			Select("operation_key").
+			Where("user_id = ? AND site_id = ? AND operation_key IN ?",
+				userID, siteID, keys[start:min(start+1000, len(keys))]).
+			Order("operation_key ASC").
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			locked[row.OperationKey] = struct{}{}
+		}
+	}
+	return locked, nil
+}
+
+func unprelockedSiteInviteFundingRoots(funded map[string]fundedSiteInviteSpend, locked map[string]struct{}) []string {
+	var missing []string
+	for _, decision := range funded {
+		if !decision.legacyEntitlement && !decision.funded {
+			continue
+		}
+		key := decision.operation.OperationKey
+		if key == "" {
+			continue
+		}
+		if _, ok := locked[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 1 {
+		slices.Sort(missing)
+		missing = slices.Compact(missing)
+	}
+	return missing
+}
+
+// Resolve children to their accepted request. Read only so estimators stay
+// lock-free; settleSiteInviteConsumeHourTx pre-locks root operations in
+// operation_key ASC order right after AdtySite and before payer/wallet locks.
 func siteInviteFundingOperationsTx(tx *gorm.DB, siteID, userID int, events []deliveredReferralEvent) (map[string]model.BillingOperation, error) {
 	byKey := make(map[string]model.BillingOperation)
 	keys := make([]string, 0, len(events))
@@ -236,6 +338,9 @@ func postLegacySiteInviteSpendTx(tx *gorm.DB, spend model.AdtyOperatingPrincipal
 	}
 	if eligible && spend.Quota > 0 {
 		tradeNo := "site_invite_legacy:" + op.OperationKey
+		if snapshot.Posted {
+			tradeNo = compactSiteInviteHoldIdemBase("site_invite_legacy", fmt.Sprintf("%s:%s:%d", op.OperationKey, slot, spend.Id))
+		}
 		status := model.AdtySiteCommissionPendingCoverage
 		if gross.IsZero() {
 			status = model.AdtySiteCommissionAvailable

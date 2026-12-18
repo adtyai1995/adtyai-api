@@ -949,7 +949,7 @@ func revokeUserSessions(userID int, excludedSID string, issuedSiteID *int, reaso
 		var affected int64
 		var revoked []UserSession
 		err := DB.Transaction(func(tx *gorm.DB) error {
-			if err := lockForUpdate(tx).Where("sid IN ? AND status = ?", sids, UserSessionStatusActive).Find(&revoked).Error; err != nil {
+			if err := lockForUpdate(tx).Where("sid IN ? AND status = ?", sids, UserSessionStatusActive).Order("sid ASC").Find(&revoked).Error; err != nil {
 				return err
 			}
 			if len(revoked) == 0 {
