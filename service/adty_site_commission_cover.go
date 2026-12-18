@@ -566,6 +566,9 @@ func markSiteCommissionCovered(tx *gorm.DB, row *model.AdtySiteInviteCommission,
 			// PendingNegativeUSD and release the offset portion of owner holds atomically.
 			finalStatus, _, marginChanged, relErr := releaseMaturedSiteInviteCoveredRowTx(tx, row.SiteId, &rawRow, nowUnix, "cover")
 			if relErr != nil {
+				if errors.Is(relErr, model.ErrAdtyFundWriteRestricted) {
+					return marginChanged, nil
+				}
 				return marginChanged, relErr
 			}
 			row.Status = finalStatus

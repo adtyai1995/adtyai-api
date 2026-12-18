@@ -135,33 +135,69 @@ func ResetStatusCode(newApiErr *types.NewAPIError, statusCodeMappingStr string) 
 	}
 }
 
+func isValidHTTPStatusCode(statusCode int) bool {
+	return statusCode >= 100 && statusCode <= 599
+}
+
+// ValidateStatusCodeMapping verifies that a channel's status_code_mapping is
+// empty or a JSON object mapping valid HTTP status codes ([100, 599]) to valid
+// HTTP status codes ([100, 599]).
+func ValidateStatusCodeMapping(statusCodeMappingStr string) error {
+	trimmed := strings.TrimSpace(statusCodeMappingStr)
+	if trimmed == "" {
+		return nil
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return common.NewMessage("Status code mapping must use valid HTTP status codes")
+	}
+	mapping := make(map[string]any)
+	if err := common.Unmarshal([]byte(trimmed), &mapping); err != nil {
+		return common.NewMessage("Status code mapping must use valid HTTP status codes")
+	}
+	for k, v := range mapping {
+		srcCode, err := strconv.Atoi(k)
+		if err != nil || strconv.Itoa(srcCode) != k || !isValidHTTPStatusCode(srcCode) {
+			return common.NewMessage("Status code mapping must use valid HTTP status codes")
+		}
+		if _, ok := parseStatusCodeMappingValue(v); !ok {
+			return common.NewMessage("Status code mapping must use valid HTTP status codes")
+		}
+	}
+	return nil
+}
+
 func parseStatusCodeMappingValue(value any) (int, bool) {
+	var statusCode int
 	switch v := value.(type) {
 	case string:
 		if v == "" {
 			return 0, false
 		}
-		statusCode, err := strconv.Atoi(v)
-		if err != nil {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || strconv.Itoa(parsed) != v {
 			return 0, false
 		}
-		return statusCode, true
+		statusCode = parsed
 	case float64:
-		if v != math.Trunc(v) {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
 			return 0, false
 		}
-		return int(v), true
+		statusCode = int(v)
 	case int:
-		return v, true
+		statusCode = v
 	case json.Number:
-		statusCode, err := strconv.Atoi(v.String())
+		parsed, err := strconv.Atoi(v.String())
 		if err != nil {
 			return 0, false
 		}
-		return statusCode, true
+		statusCode = parsed
 	default:
 		return 0, false
 	}
+	if !isValidHTTPStatusCode(statusCode) {
+		return 0, false
+	}
+	return statusCode, true
 }
 
 func TaskErrorWrapperLocal(err error, code string, statusCode int) *taskdto.TaskError {

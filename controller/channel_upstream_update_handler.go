@@ -148,6 +148,8 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 			} else {
 				channel.Key = ""
 			}
+			channel.ChannelInfo.IsMultiKey = false
+			channel.ChannelInfo.MultiKeyStatusList = nil
 			if req.HeaderOverride == nil {
 				channel.HeaderOverride = nil
 			}
@@ -163,6 +165,8 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 			explicitKey := strings.TrimSpace(req.Key)
 			if explicitKey != "" {
 				channel.Key = strings.Split(explicitKey, "\n")[0]
+				channel.ChannelInfo.IsMultiKey = false
+				channel.ChannelInfo.MultiKeyStatusList = nil
 				usedSavedKey = headerOverrideHasSavedLiteralSecret(savedHeader) ||
 					advancedCustomHasSavedLiteralAuth(savedAdvCustom) ||
 					proxyHasSavedCredentials(savedProxy)

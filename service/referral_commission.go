@@ -1157,11 +1157,25 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 		return nil
 	}
 	freezeDays := adty_setting.EffectiveReferralFreezeDays()
+	deferImmediateRelease := false
+	if rawComm.IsPositive() && affiliate.SettlementEnabled && freezeDays == 0 {
+		if checkErr := checkReferralCommissionFundWriteTx(tx, &model.ReferralCommission{
+			SiteId:          0,
+			AffiliateUserId: affiliate.UserId,
+			InviteeUserId:   inviteeUserID,
+			SourceTradeNo:   tradeNo,
+		}); checkErr != nil {
+			if !errors.Is(checkErr, model.ErrAdtyFundWriteRestricted) {
+				return checkErr
+			}
+			deferImmediateRelease = true
+		}
+	}
 	var effective decimal.Decimal
 	var offsetApplied decimal.Decimal
 	if rawComm.IsZero() {
 		effective = decimal.Zero
-	} else if rawComm.IsPositive() && (!affiliate.SettlementEnabled || freezeDays > 0) {
+	} else if rawComm.IsPositive() && (!affiliate.SettlementEnabled || freezeDays > 0 || deferImmediateRelease) {
 		// P0-2 / ModeF-R6-P0-01: Frozen (freezeDays > 0) and risk-held commissions must
 		// NOT prematurely consume cross-bucket PendingNegativeUSD before maturity;
 		// otherwise an unmatured spend that later refunds would unlock existing available
@@ -1211,7 +1225,7 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 		return tx.Create(commission).Error
 	}
 	if affiliate.SettlementEnabled {
-		if freezeDays > 0 {
+		if freezeDays > 0 || deferImmediateRelease {
 			commission.Status = model.ReferralCommissionStatusPending
 			commission.SettleAt = now + int64(freezeDays)*86400
 			commission.AvailableAt = 0

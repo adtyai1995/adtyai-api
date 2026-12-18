@@ -1317,6 +1317,7 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 			}
 
 			var site model.AdtySite
+			var referrerSite model.AdtySite
 			if hasStop && input.VoidPending {
 				targetRefID := retryRefID
 				if !hasRetryHint {
@@ -1347,6 +1348,9 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 							site = row
 							foundSite = true
 						}
+						if lid == targetRefID {
+							referrerSite = row
+						}
 					}
 					if !foundSite {
 						return ErrAdtySiteNotFound
@@ -1356,6 +1360,8 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 						return ErrAdtySiteNotFound
 					}
 					return err
+				} else if site.Id == targetRefID {
+					referrerSite = site
 				}
 				// Re-verify locked referrer_site_id against the pre-locked targetRefID so a concurrent
 				// late-bind can never bypass canonical ascending-ID site locking.
@@ -1428,6 +1434,9 @@ func ManageAdtySitePartnerReferralWithAudit(siteID, operatorID int, input AdtySi
 							// preserve offset_applied_usd and clawed_usd without clawing back real
 							// balances, and keep the released part reversible by its own refunds.
 							for _, pending := range pendingRows {
+								if err := checkPartnerCommissionVoidFundWriteTx(tx, pending, referrerSite, site); err != nil {
+									return err
+								}
 								if _, err := voidPendingPartnerCommissionRowTx(tx, pending); err != nil {
 									return err
 								}
@@ -2668,6 +2677,29 @@ func releaseAdtySitePartnerCommissionsForSite(nowUnix int64, onlySiteID int) (in
 	return released, firstErr
 }
 
+func checkPartnerCommissionVoidFundWriteTx(tx *gorm.DB, row model.ReferralCommission, referrerSite, referredSite model.AdtySite) error {
+	src := strings.TrimSpace(row.SourceTradeNo)
+	if row.SiteId > 0 || referrerSite.OwnerUserId > 0 || src != "" {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    row.SiteId,
+			AccountID: referrerSite.OwnerUserId,
+			OrderRef:  src,
+		}); err != nil {
+			return err
+		}
+	}
+	if row.ReferredSiteId > 0 && row.ReferredSiteId != row.SiteId {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    row.ReferredSiteId,
+			AccountID: referredSite.OwnerUserId,
+			OrderRef:  src,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // VoidAdtySitePartnerCommissionWithAudit voids a single pending frozen
 // site_partner commission row (Root only, reason required) and writes an
 // official audit entry.
@@ -2710,10 +2742,13 @@ func VoidAdtySitePartnerCommissionWithAudit(commissionID int64, operatorID int, 
 				siteIDs = append(siteIDs, peek.ReferredSiteId)
 			}
 			slices.Sort(siteIDs)
+			lockedSites := make(map[int]model.AdtySite, len(siteIDs))
 			for _, sid := range siteIDs {
 				var s model.AdtySite
 				if siteRes := model.AdtyLockForUpdate(tx).Where("id = ?", sid).Limit(1).Find(&s); siteRes.Error != nil {
 					return siteRes.Error
+				} else if siteRes.RowsAffected > 0 {
+					lockedSites[sid] = s
 				}
 			}
 			if peek.ReferredSiteId > 0 && peek.HourSlot != "" {
@@ -2740,6 +2775,9 @@ func VoidAdtySitePartnerCommissionWithAudit(commissionID int64, operatorID int, 
 			}
 			if row.Status != model.ReferralCommissionStatusPending {
 				return common.NewMessage("Only pending frozen partner commission can be voided")
+			}
+			if err := checkPartnerCommissionVoidFundWriteTx(tx, row, lockedSites[row.SiteId], lockedSites[row.ReferredSiteId]); err != nil {
+				return err
 			}
 			// P0-2: Voiding a pending row cancels only its unreleased portion; preserve
 			// offset_applied_usd and clawed_usd without clawing back real balances, and

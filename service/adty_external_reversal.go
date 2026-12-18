@@ -276,6 +276,25 @@ func applyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput, on
 				}
 			}
 		}
+		earningKeys := make([]string, 0, len(earnings))
+		for k := range earnings {
+			earningKeys = append(earningKeys, k)
+		}
+		slices.Sort(earningKeys)
+		for _, k := range earningKeys {
+			entry := earnings[k]
+			src := strings.TrimSpace(entry.CommissionSourceTradeNo)
+			if entry.ParentID <= 0 || src == "" || src == order.TradeNo {
+				continue
+			}
+			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+				SiteID:    entry.ParentID,
+				AccountID: lockedSites[entry.ParentID].OwnerUserId,
+				OrderRef:  src,
+			}); err != nil {
+				return err
+			}
+		}
 		facts := adjustment.ReversalDetails.Data
 		principalToReclaim := facts.ProcessingPrincipalQuota
 		bonusToReclaim := facts.ProcessingBonusQuota
@@ -751,10 +770,11 @@ type externalReferralEntry struct {
 }
 
 type externalEarningEntry struct {
-	Sale         model.AdtySiteEarningEvent
-	ParentID     int
-	CommissionID int
-	NeedsReview  bool
+	Sale                    model.AdtySiteEarningEvent
+	ParentID                int
+	CommissionID            int
+	CommissionSourceTradeNo string
+	NeedsReview             bool
 }
 
 func discoverExternalEarningsTx(tx *gorm.DB, order *model.PaymentOrder) (map[string]externalEarningEntry, error) {
@@ -808,7 +828,7 @@ func discoverExternalEarningsTx(tx *gorm.DB, order *model.PaymentOrder) (map[str
 			}
 		}
 		if len(rows) == 1 {
-			entry.ParentID, entry.CommissionID = rows[0].SiteId, rows[0].Id
+			entry.ParentID, entry.CommissionID, entry.CommissionSourceTradeNo = rows[0].SiteId, rows[0].Id, rows[0].SourceTradeNo
 		}
 		entries[sale.OperationKey] = entry
 	}
@@ -1053,7 +1073,8 @@ func lockExternalRevenueTx(tx *gorm.DB, order *model.PaymentOrder, observed map[
 	for key, old := range earnings {
 		now, found := currentEarnings[key]
 		if !found || old.Sale.SiteId != now.Sale.SiteId || old.Sale.UserId != now.Sale.UserId ||
-			old.ParentID != now.ParentID || old.CommissionID != now.CommissionID {
+			old.ParentID != now.ParentID || old.CommissionID != now.CommissionID ||
+			old.CommissionSourceTradeNo != now.CommissionSourceTradeNo {
 			return errExternalReversalParticipantsChanged
 		}
 		earnings[key] = now

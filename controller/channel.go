@@ -1078,6 +1078,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
 		}
 	}
+	if err := service.ValidateStatusCodeMapping(channel.GetStatusCodeMapping()); err != nil {
+		return err
+	}
 
 	// VertexAI 特殊校验
 	if channel.Type == constant.ChannelTypeVertexAi {
