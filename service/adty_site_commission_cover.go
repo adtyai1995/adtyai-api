@@ -341,6 +341,18 @@ func coverAdtySiteInviteCommissionTx(tx *gorm.DB, id int64, now time.Time, resum
 		// lets existing refund/clawback and release transactions still commit.
 		return false, nil
 	}
+	for _, acctID := range []int{site.OwnerUserId, row.InviterId} {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    row.SiteId,
+			AccountID: acctID,
+			OrderRef:  row.TradeNo,
+		}); err != nil {
+			if !resume && errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+				return false, nil
+			}
+			return false, err
+		}
+	}
 	siteClosed := site.Status == model.AdtySiteStatusClosed
 	taken, err := freezeSiteCommissionSourceTx(tx, row.SiteId, model.AdtySiteWalletEarnings, need, row.TradeNo)
 	if err != nil {

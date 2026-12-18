@@ -602,10 +602,10 @@ func reviewSiteInviteWithdrawalWithAudit(ownerID, actorRole int, denyAdminTarget
 			return common.NewMessage("Enter the failed payout reference")
 		}
 		beforeSnap := map[string]any{"id": row.Id, "site_id": row.SiteId, "status": row.Status, "amount_usd": row.AmountUSD.String()}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
+			return err
+		}
 		if approve {
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
-				return err
-			}
 			if err := verifySiteInviteWithdrawalCollateralTx(tx, row.SiteId, row.UserId, affRows); err != nil {
 				return err
 			}
@@ -1070,6 +1070,9 @@ func releaseSiteInviteWithdrawalTx(tx *gorm.DB, raw *model.AdtyWithdrawal) (bool
 			if err := model.AdtyLockForUpdate(tx).Where("id = ? AND program_kind = ?", item.CommissionId, model.ReferralProgramSiteInvite).First(&rawComm).Error; err != nil {
 				return false, err
 			}
+			if err := checkReferralCommissionFundWriteTx(tx, &rawComm); err != nil {
+				return false, err
+			}
 			commission := rawComm.ToAdtySiteInviteCommission()
 			beforeMarginHold := commission.MarginHoldUSD
 			if err := consumeSiteCommissionHoldTx(tx, &commission, item.RefundUSD, true, fmt.Sprintf("failed-payout:%d", item.Id)); err != nil {
@@ -1224,6 +1227,9 @@ func CancelAdtySiteInviteWithdrawal(userID int, withdrawalID int64, now int64) e
 		row := lockedRaw.ToAdtySiteInviteWithdrawal()
 		if state := SiteInviteCancellation(&row, now); !state.CanCancel {
 			return common.NewMessage(state.CancelReason)
+		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: row.SiteId, AccountID: row.UserId}); err != nil {
+			return err
 		}
 		marginChanged, err := releaseSiteInviteWithdrawalTx(tx, lockedRaw)
 		if err != nil {

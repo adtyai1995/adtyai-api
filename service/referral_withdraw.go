@@ -504,6 +504,9 @@ func (s *ReferralService) CancelWithdrawal(withdrawalId, userId int, now int64) 
 		} else if now-withdrawal.SubmittedAt > window {
 			return common.NewMessage("The cancel window has passed")
 		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
+			return err
+		}
 		return s.releaseWithdrawalTx(tx, &withdrawal, model.ReferralWithdrawalStatusCanceled, userId, "user canceled", now)
 	})
 }

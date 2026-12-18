@@ -240,9 +240,23 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 		}
 		return &existing, nil
 	}
+	accountID := change.AccountID
+	if accountID == 0 && kind != model.AdtySiteWalletOperating && !change.AllowOperatingShortfallReview && siteID > 0 {
+		hasSites, tblErr := model.AdtyTableExists(tx, &model.AdtySite{})
+		if tblErr != nil {
+			return nil, tblErr
+		}
+		if hasSites {
+			var ownerID int
+			if err := tx.Model(&model.AdtySite{}).Select("owner_user_id").Where("id = ?", siteID).Limit(1).Scan(&ownerID).Error; err != nil {
+				return nil, err
+			}
+			accountID = ownerID
+		}
+	}
 	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
 		SiteID:                        siteID,
-		AccountID:                     change.AccountID,
+		AccountID:                     accountID,
 		OrderRef:                      change.RefID,
 		AllowOperatingShortfallReview: change.AllowOperatingShortfallReview,
 	}); err != nil {
@@ -272,7 +286,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 	}
 	if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
 		SiteID:                        siteID,
-		AccountID:                     change.AccountID,
+		AccountID:                     accountID,
 		OrderRef:                      change.RefID,
 		AllowOperatingShortfallReview: change.AllowOperatingShortfallReview,
 	}); err != nil {

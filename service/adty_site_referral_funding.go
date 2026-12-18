@@ -127,6 +127,18 @@ func reserveAdtySiteInviteFundingTx(tx *gorm.DB, site *model.AdtySite, op *model
 	if snapshot.Reason != "" {
 		return nil
 	}
+	if snapshot.InviterID > 0 {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    site.Id,
+			AccountID: snapshot.InviterID,
+		}); err != nil {
+			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+				snapshot.Reason = "settlement_hold"
+				return nil
+			}
+			return err
+		}
+	}
 	snapshot.QuotaCeiling = ceiling
 	needed := siteInviteAmountForQuota(ceiling, snapshot.Rate).RoundCeil(8)
 	funding, err := loadAdtySiteReferralFunding(tx, site.Id, true)

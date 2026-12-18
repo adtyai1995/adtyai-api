@@ -36,6 +36,6 @@ Even with automatic key masking enabled, avoid pasting full API keys, Personal A
 
 ## Checking Replies & Following Up
 
-- Open **Support** in the console at any time to check ticket status (`Open`, `Replied`, `Resolved` / `Closed`) and read staff responses.
+- Open **Support** in the console at any time to check ticket status (for example `New`, `In Progress`, `Waiting on You`, `Resolved`, or `Closed`) and read staff responses.
 - Reply within the same ticket thread if follow-up information is needed rather than opening duplicate tickets for the same issue.
-- Once your issue is resolved, you can mark the ticket closed directly from the thread view.
+- Once your issue is resolved, you can confirm the ticket as resolved directly from the thread view (and reopen it within the retention window if the issue recurs).

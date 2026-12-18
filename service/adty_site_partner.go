@@ -1788,6 +1788,7 @@ func clawbackSitePartnerDeficitTx(
 			RefType:        "site_partner",
 			RefID:          fmt.Sprintf("%d:%s", referredSiteID, hourSlot),
 			Reason:         walletReason,
+			AccountID:      referrerSite.OwnerUserId,
 			IdempotencyKey: idemKey,
 			AllowOverdraft: false,
 		}); err != nil {
@@ -2252,6 +2253,17 @@ func settleSitePartnerHourTxWithCutoff(tx *gorm.DB, referrerSite, referredSite *
 	externalDeficit := decimal.Zero
 	externalWalletDeducted := decimal.Zero
 	if grossUSD.IsNegative() {
+		sourceTradeNo := fmt.Sprintf("%s:%d:%d", hourSlot, referrerSite.Id, referredSite.Id)
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    referrerSite.Id,
+			AccountID: referrerSite.OwnerUserId,
+			OrderRef:  sourceTradeNo,
+		}); err != nil {
+			if errors.Is(err, model.ErrAdtyFundWriteRestricted) {
+				return false, nil
+			}
+			return false, err
+		}
 		deficit := grossUSD.Abs().Round(8)
 		// 1. Absorb against the same hour slot's own unreleased pending amount first
 		// (its commission_amount will be decremented by grossUSD on update below).

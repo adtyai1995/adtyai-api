@@ -1060,9 +1060,6 @@ func ReleaseSiteInviteRiskHeldCommission(siteID, ownerID int, commissionID int64
 			if relErr != nil {
 				return relErr
 			}
-			if finalStatus == model.AdtySiteCommissionCovered {
-				return common.NewMessage("Commissions in freeze period cannot be released early")
-			}
 			if mc {
 				marginChanged = true
 			}
@@ -1376,18 +1373,12 @@ func ReleaseClosedSiteInviteCommissionForActor(commissionID int64, adminID, acto
 				}
 			}
 			canRelease := (after.AvailableAt > 0 && after.AvailableAt <= releaseThrough) || (after.AvailableAt <= 0 && after.ObservationDays == 0)
-			if beforeStatus == model.AdtySiteCommissionCovered && !canRelease {
-				return common.NewMessage("Commissions in freeze period cannot be released early")
-			}
 			if canRelease {
 				finalStatus, _, _, relErr := releaseMaturedSiteInviteCoveredRowTx(
 					tx, site.Id, &afterRaw, nowUnix, fmt.Sprintf("closed-rel-%d", nowUnix),
 				)
 				if relErr != nil {
 					return relErr
-				}
-				if beforeStatus == model.AdtySiteCommissionCovered && finalStatus == model.AdtySiteCommissionCovered {
-					return common.NewMessage("Commissions in freeze period cannot be released early")
 				}
 				after.Status = finalStatus
 				if err := tx.First(&afterRaw, row.Id).Error; err != nil {

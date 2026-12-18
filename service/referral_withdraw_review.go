@@ -444,6 +444,9 @@ func (s *ReferralService) releaseWithdrawalTx(tx *gorm.DB, withdrawal *model.Ref
 					if err := tx.Where("id = ?", item.CommissionId).First(&comm).Error; err != nil {
 						return err
 					}
+					if err := checkReferralCommissionFundWriteTx(tx, &comm); err != nil {
+						return err
+					}
 					nextBook := decimal.Max(normalizeReferralMoney(comm.CommissionAmount).Sub(share), decimal.Zero)
 					updates := map[string]any{"commission_amount": normalizeReferralMoney(nextBook)}
 					if facts := comm.ExternalReversal.Data; facts != nil && item.ProviderClawbackUSD.IsPositive() {
@@ -505,10 +508,10 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 		if withdrawal.UserId != peekRaw.UserId {
 			return common.NewMessage("Withdrawal state changed concurrently, please retry")
 		}
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
+			return err
+		}
 		if approve {
-			if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{SiteID: 0, AccountID: withdrawal.UserId}); err != nil {
-				return err
-			}
 			if withdrawal.Status != model.ReferralWithdrawalStatusPending {
 				return common.NewMessage("Only pending withdrawals can be reviewed")
 			}

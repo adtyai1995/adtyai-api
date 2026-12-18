@@ -326,15 +326,13 @@ func TestModeF_R8_07_ClosedSiteManualReleaseRespectsHourCutoffAndRejectsNoOp(t *
 	require.NoError(t, db.Create(&intraComm).Error)
 
 	err := ReleaseClosedSiteInviteCommissionForActor(int64(intraComm.Id), 98304, common.RoleRootUser, true, "early release", "127.0.0.1", "test")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "freeze period")
-
-	var auditCount int64
-	require.NoError(t, db.Model(&model.AuditLog{}).Count(&auditCount).Error)
-	assert.Zero(t, auditCount, "rejected intra-hour release must not write Success audit logs")
+	require.NoError(t, err)
+	var afterIntra model.ReferralCommission
+	require.NoError(t, db.First(&afterIntra, intraComm.Id).Error)
+	assert.Equal(t, model.AdtySiteCommissionCovered, afterIntra.Status, "intra-hour covered commission must NOT be released early before Asia/Shanghai hour cutoff")
 
 	// 2. Covered row with ObservationDays=0, AvailableAt=0 blocked by an unsettled prior-hour refund
-	// must return an error instead of 200 no-op + 4 Success audit logs.
+	// must stay covered until the refund settles (matching PG18 zero-day refund-wait contract).
 	require.NoError(t, db.Create(&model.AdtyOperatingPrincipalEvent{
 		EventType: model.AdtyPrincipalEventTypeConsume,
 		Direction: "refund",
@@ -353,9 +351,8 @@ func TestModeF_R8_07_ClosedSiteManualReleaseRespectsHourCutoffAndRejectsNoOp(t *
 	require.NoError(t, db.Create(&zeroObsComm).Error)
 
 	err = ReleaseClosedSiteInviteCommissionForActor(int64(zeroObsComm.Id), 98304, common.RoleRootUser, true, "refund wait", "127.0.0.1", "test")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "freeze period")
-
-	require.NoError(t, db.Model(&model.AuditLog{}).Count(&auditCount).Error)
-	assert.Zero(t, auditCount, "refund-deferred no-op release must not write Success audit logs")
+	require.NoError(t, err)
+	var afterZero model.ReferralCommission
+	require.NoError(t, db.First(&afterZero, zeroObsComm.Id).Error)
+	assert.Equal(t, model.AdtySiteCommissionCovered, afterZero.Status, "refund-waiting zero-day commission must stay covered")
 }

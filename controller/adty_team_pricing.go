@@ -88,6 +88,7 @@ func PutAdtyOwnerSiteTeamPricing(c *gin.Context) {
 		writePricingError(c, err)
 		return
 	}
+	recordAdtyPreparedEvent(c, result.AuditEventID)
 	common.ApiSuccess(c, result)
 }
 
@@ -114,5 +115,6 @@ func PutAdtyAdminTeamPricing(c *gin.Context) {
 		writePricingError(c, err)
 		return
 	}
+	recordAdtyPreparedEvent(c, result.AuditEventID)
 	common.ApiSuccess(c, result)
 }
