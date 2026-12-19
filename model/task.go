@@ -757,6 +757,18 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 }
 
 func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, error) {
+	return t.updateWithStatusTx(tx, fromStatus, false)
+}
+
+// UpdatePluginDeliveryUnderReviewTx persists inherited plugin delivery facts for
+// a task locked under LockTaskBillingReviewTx whose initial request debit may
+// still be pending or dead (billing_initial_pending = true). It never mutates
+// billing_initial_pending or quota.
+func (t *Task) UpdatePluginDeliveryUnderReviewTx(tx *gorm.DB, fromStatus TaskStatus) (bool, error) {
+	return t.updateWithStatusTx(tx, fromStatus, true)
+}
+
+func (t *Task) updateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus, allowInitialPending bool) (bool, error) {
 	fromTerminal := fromStatus == TaskStatusSuccess || fromStatus == TaskStatusFailure
 	if fromTerminal && t.Status != fromStatus {
 		return false, fmt.Errorf("cannot transition task %s out of terminal status %s to %s", t.TaskID, fromStatus, t.Status)
@@ -769,11 +781,17 @@ func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, err
 			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)
 		}
 	}
-	query := TaskWithoutBillingResolution(tx.Model(t)).Where("status = ? AND billing_initial_pending = ?", fromStatus, false)
+	query := TaskWithoutBillingResolution(tx.Model(t)).Where("status = ?", fromStatus)
+	if !allowInitialPending {
+		query = query.Where("billing_initial_pending = ?", false)
+	}
 	var result *gorm.DB
-	if !terminal && !fromTerminal {
+	switch {
+	case allowInitialPending:
+		result = query.Select("*").Omit("billing_initial_pending", "quota").Updates(t)
+	case !terminal && !fromTerminal:
 		result = query.Where("billing_pending = ?", false).Select("*").Omit("billing_initial_pending", "billing_pending", "quota").Updates(t)
-	} else {
+	default:
 		result = query.Select("*").Updates(t)
 	}
 	if result.Error != nil {

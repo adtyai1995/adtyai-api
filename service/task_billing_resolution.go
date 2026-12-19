@@ -91,7 +91,7 @@ func ResolveTaskBillingReviewForActor(request model.TaskBillingResolutionRequest
 				if extractingPluginUsage(first) || (request.Decision == "settle") != (first.Status == model.TaskStatusSuccess) {
 					return model.ErrBillingOperationConflict
 				}
-				if err := savePluginDeliveryTx(tx, task, first); err != nil {
+				if err := savePluginDeliveryForReviewTx(tx, task, first); err != nil {
 					return err
 				}
 				wasTerminal = true

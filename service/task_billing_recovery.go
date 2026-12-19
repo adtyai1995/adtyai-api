@@ -446,7 +446,7 @@ func recoverPluginDelivery(ctx context.Context, id int64) error {
 			if err != nil || source == nil || extractingPluginUsage(source) {
 				return err
 			}
-			return savePluginDeliveryTx(tx, task, source)
+			return savePluginDeliveryForReviewTx(tx, task, source)
 		}
 		return nil
 	})

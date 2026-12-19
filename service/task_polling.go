@@ -1301,6 +1301,16 @@ func savePluginDeliveryTx(tx *gorm.DB, row, source *model.Task) error {
 	return err
 }
 
+func savePluginDeliveryForReviewTx(tx *gorm.DB, row, source *model.Task) error {
+	from := row.Status
+	copyPluginDelivery(row, source)
+	won, err := row.UpdatePluginDeliveryUnderReviewTx(tx, from)
+	if err == nil && !won {
+		return model.ErrBillingOperationConflict
+	}
+	return err
+}
+
 // Copy delivery facts only. Each row retains its own public ID, payer, charge,
 // group, price snapshot and pinned plugin. A host URL belongs to one public ID.
 func copyPluginDelivery(row, source *model.Task) {
