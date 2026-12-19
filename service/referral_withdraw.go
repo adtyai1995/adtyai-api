@@ -486,6 +486,11 @@ func (s *ReferralService) CancelWithdrawal(withdrawalId, userId int, now int64) 
 		if err := tx.Where("id = ? AND domain = ? AND user_id = ?", withdrawalId, model.AdtyWithdrawalDomainMainReferral, userId).First(&peekRaw).Error; err != nil {
 			return err
 		}
+		// Lock Order #6: Lock User -> ReferralAffiliate BEFORE ReferralCommission(id ASC) ->
+		// AdtyWithdrawal -> AdtyAccount so CancelWithdrawal serializes with hourly settlement.
+		if err := lockMainReferralWithdrawalPrincipalTx(tx, peekRaw.UserId, peekRaw.AffiliateId); err != nil {
+			return err
+		}
 		if err := lockWithdrawalCommissionRowsTx(tx, int(peekRaw.Id)); err != nil {
 			return err
 		}

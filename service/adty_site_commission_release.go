@@ -347,6 +347,26 @@ func settleSiteInviteConsumeHourTx(hourSlot string, windowEnd int64, now int64, 
 						eligible = append(eligible, event.AdtyOperatingPrincipalEvent)
 					}
 				}
+				// Canonical lock order: pre-lock all site_invite ReferralCommission rows
+				// for (siteID, inviteeID) in ascending id ASC order BEFORE refund savepoints
+				// or AdtySiteWallet locks so multi-refund hours never lock commissions in
+				// descending order or after acquiring AdtySiteWallet.
+				hasSiteInviteRefund := false
+				for _, ev := range eligible {
+					if ev.Direction == "refund" {
+						hasSiteInviteRefund = true
+						break
+					}
+				}
+				if hasSiteInviteRefund {
+					var prelockedComms []model.ReferralCommission
+					if err := model.AdtyLockForUpdate(tx).
+						Where("program_kind = ? AND site_id = ? AND invitee_user_id = ?", model.ReferralProgramSiteInvite, siteID, inviteeID).
+						Order("id ASC").
+						Find(&prelockedComms).Error; err != nil {
+						return err
+					}
+				}
 				return settleEligibleReferralBatchesTx(tx, eligible, hourSlot, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
 					return settleSiteInviteBatchTx(inner, batch, &site, siteExists, siteID, inviteeID, binding, hourSlot, now, &result.settled, &result.marginChanged)
 				}, func(inner *gorm.DB, spends []model.AdtyOperatingPrincipalEvent, result *referralPostingEffects) ([]model.AdtyOperatingPrincipalEvent, error) {

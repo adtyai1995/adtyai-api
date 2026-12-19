@@ -957,6 +957,28 @@ func settleMainReferralConsumeHourTx(hourSlot string, windowEnd int64, now int64
 			if err != nil {
 				return err
 			}
+			// Lock Order #6: When an hour contains any refund alongside positive spends,
+			// pre-lock ReferralAffiliate -> ReferralCommission(id ASC) BEFORE
+			// postReferralSpendsTx can acquire AdtyAccount, preventing AdtyAccount <->
+			// ReferralCommission lock-order inversion within a single settlement tx.
+			if binding.Id != 0 && binding.AffiliateId > 0 {
+				hasRefund := false
+				for _, ev := range events {
+					if ev.Direction == "refund" {
+						hasRefund = true
+						break
+					}
+				}
+				if hasRefund {
+					var aff model.ReferralAffiliate
+					if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", binding.AffiliateId).First(&aff).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					if _, err := referralRefundHistoryTx(model.AdtyLockForUpdate(tx), 0, binding.AffiliateId, inviteeUserID); err != nil {
+						return err
+					}
+				}
+			}
 			return settleReferralBatchesTx(tx, events, hourSlot, binding.InviterUserId, &effects, &review, func(inner *gorm.DB, batch *referralConsumeBatch, result *referralPostingEffects) error {
 				return settleMainReferralBatchTx(inner, batch, binding, hourSlot, now, &result.settled)
 			})

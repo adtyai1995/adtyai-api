@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -370,6 +371,32 @@ func checkMainReferralWithdrawalCommissionsFundWriteTx(tx *gorm.DB, raw *model.A
 	return nil
 }
 
+// lockMainReferralWithdrawalPrincipalTx enforces Lock Order #6 by locking
+// User -> ReferralAffiliate BEFORE ReferralCommission(id ASC) -> AdtyWithdrawal -> AdtyAccount.
+func lockMainReferralWithdrawalPrincipalTx(tx *gorm.DB, userID, affiliateID int) error {
+	if tx == nil {
+		return nil
+	}
+	if userID > 0 {
+		var u model.User
+		if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", userID).First(&u).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	if affiliateID > 0 {
+		var aff model.ReferralAffiliate
+		if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", affiliateID).First(&aff).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	} else if userID > 0 {
+		var aff model.ReferralAffiliate
+		if err := model.AdtyLockForUpdate(tx).Select("id").Where("site_id = 0 AND user_id = ?", userID).First(&aff).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // 退款扣回是先锁佣金，再锁相关提现，再锁账户；打款或驳回保持同一顺序，避免互相锁死。
 func lockWithdrawalCommissionRowsTx(tx *gorm.DB, withdrawalId int) error {
 	var raw model.AdtyWithdrawal
@@ -526,8 +553,11 @@ func (s *ReferralService) ReviewWithdrawalForActor(withdrawalId, adminId, actorR
 		if err != nil {
 			return err
 		}
-		// R3-08: Lock target user BEFORE referral commission/withdrawal/account rows.
+		// R3-08: Lock target user BEFORE referral affiliate/commission/withdrawal/account rows.
 		if err := CheckReferralAdminTargetUserTx(tx, peekRaw.UserId, adminId, actorRole, denyAdminTarget); err != nil {
+			return err
+		}
+		if err := lockMainReferralWithdrawalPrincipalTx(tx, peekRaw.UserId, peekRaw.AffiliateId); err != nil {
 			return err
 		}
 		if err := lockWithdrawalCommissionRowsTx(tx, int(peekRaw.Id)); err != nil {
@@ -622,8 +652,11 @@ func (s *ReferralService) MarkWithdrawalPaidForActor(withdrawalId, adminId, acto
 		if peek.AccountType == model.ReferralWithdrawToAlipay && cleanTxn == "" && cleanProof == "" {
 			return common.NewMessage("Enter the transfer number or upload payment proof")
 		}
-		// R3-08: Lock target user BEFORE referral commission/withdrawal/account rows.
+		// R3-08: Lock target user BEFORE referral affiliate/commission/withdrawal/account rows.
 		if err := CheckReferralAdminTargetUserTx(tx, peek.UserId, adminId, actorRole, denyAdminTarget); err != nil {
+			return err
+		}
+		if err := lockMainReferralWithdrawalPrincipalTx(tx, peek.UserId, peek.AffiliateId); err != nil {
 			return err
 		}
 		if err := lockWithdrawalCommissionRowsTx(tx, peek.Id); err != nil {

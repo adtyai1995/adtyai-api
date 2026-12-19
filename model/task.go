@@ -769,7 +769,13 @@ func (t *Task) UpdateWithStatusTx(tx *gorm.DB, fromStatus TaskStatus) (bool, err
 			t.PrivateData.CompletionBilling = types.FailTaskInfo(t.FailReason)
 		}
 	}
-	result := TaskWithoutBillingResolution(tx.Model(t)).Where("status = ?", fromStatus).Select("*").Updates(t)
+	query := TaskWithoutBillingResolution(tx.Model(t)).Where("status = ? AND billing_initial_pending = ?", fromStatus, false)
+	var result *gorm.DB
+	if !terminal && !fromTerminal {
+		result = query.Where("billing_pending = ?", false).Select("*").Omit("billing_initial_pending", "billing_pending", "quota").Updates(t)
+	} else {
+		result = query.Select("*").Updates(t)
+	}
 	if result.Error != nil {
 		return false, result.Error
 	}

@@ -533,6 +533,17 @@ func TaskReadyForPolling(task *model.Task) bool {
 	return taskAwaitingDelivery(task) && task.PrivateData.PollRetryAt <= time.Now().Unix()
 }
 
+// TaskAwaitingDelivery reports whether task has completed initial billing
+// settlement and is eligible for poll/realtime status transitions.
+func TaskAwaitingDelivery(task *model.Task) bool {
+	return task != nil && taskAwaitingDelivery(task)
+}
+
+// IsKnownPollStatus reports whether status is a valid persisted task poll state.
+func IsKnownPollStatus(status model.TaskStatus) bool {
+	return status != "" && status != model.TaskStatusUnknown && knownPollStatus(status)
+}
+
 // Backoff limits new requests, never the publication of an in-flight result.
 func taskAwaitingDelivery(task *model.Task) bool {
 	return task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure &&

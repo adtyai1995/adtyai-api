@@ -486,6 +486,13 @@ func lockSiteInviteWithdrawalCanonicalWithCollateralTx(tx *gorm.DB, withdrawalID
 		if err := requireSiteInviteProcessor(tx, ownerID, stub.SiteId, platform); err != nil {
 			return nil, nil, err
 		}
+	} else if stub.SiteId > 0 {
+		// Lock Order #7: Always lock AdtySite BEFORE User -> ReferralCommission(id ASC) -> AdtyWithdrawal
+		// so user-initiated CancelAdtySiteInviteWithdrawal serializes with hourly settlement.
+		var site model.AdtySite
+		if err := model.AdtyLockForUpdate(tx).Select("id").Where("id = ?", stub.SiteId).First(&site).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, err
+		}
 	}
 	if stub.UserId > 0 {
 		var target model.User

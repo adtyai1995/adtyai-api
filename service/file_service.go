@@ -45,6 +45,10 @@ func getBase64ContextCacheKey(data string, mimeType string) string {
 // LoadFileSource 加载文件源数据
 // 这是统一的入口，会自动处理缓存和不同的来源类型
 func LoadFileSource(c *gin.Context, source types.FileSource, reason ...string) (*types.CachedFileData, error) {
+	return loadFileSourceWithContext(nil, c, source, reason...)
+}
+
+func loadFileSourceWithContext(fallbackCtx context.Context, c *gin.Context, source types.FileSource, reason ...string) (*types.CachedFileData, error) {
 	if source == nil {
 		return nil, fmt.Errorf("file source is nil")
 	}
@@ -93,7 +97,7 @@ func LoadFileSource(c *gin.Context, source types.FileSource, reason ...string) (
 				return data, nil
 			}
 		}
-		cachedData, err = loadFromURL(c, s.URL, reason...)
+		cachedData, err = loadFromURLWithContext(fallbackCtx, c, s.URL, reason...)
 	case *types.Base64Source:
 		if c != nil {
 			contextKey = getBase64ContextCacheKey(s.Base64Data, s.MimeType)
@@ -159,15 +163,22 @@ func CleanupFileSources(c *gin.Context) {
 
 // loadFromURL 从 URL 加载文件
 func loadFromURL(c *gin.Context, url string, reason ...string) (*types.CachedFileData, error) {
+	return loadFromURLWithContext(nil, c, url, reason...)
+}
+
+func loadFromURLWithContext(fallbackCtx context.Context, c *gin.Context, url string, reason ...string) (*types.CachedFileData, error) {
 	// 下载文件
 	var maxFileSize = constant.MaxFileDownloadMB * 1024 * 1024
 
 	if common.DebugEnabled {
 		logger.LogDebug(c, "loadFromURL: initiating download")
 	}
-	reqCtx := context.Background()
+	reqCtx := fallbackCtx
 	if c != nil && c.Request != nil {
 		reqCtx = c.Request.Context()
+	}
+	if reqCtx == nil {
+		reqCtx = context.Background()
 	}
 	resp, err := DoDownloadRequestWithContext(reqCtx, url, reason...)
 	if err != nil {
@@ -428,7 +439,12 @@ func GetImageConfig(c *gin.Context, source types.FileSource) (image.Config, stri
 
 // GetBase64Data 获取 base64 编码的数据
 func GetBase64Data(c *gin.Context, source types.FileSource, reason ...string) (string, string, error) {
-	cachedData, err := LoadFileSource(c, source, reason...)
+	return GetBase64DataWithContext(nil, c, source, reason...)
+}
+
+// GetBase64DataWithContext 获取 base64 编码的数据；当 c 为 nil 时仍透传 fallbackCtx 以便及时取消下载。
+func GetBase64DataWithContext(fallbackCtx context.Context, c *gin.Context, source types.FileSource, reason ...string) (string, string, error) {
+	cachedData, err := loadFileSourceWithContext(fallbackCtx, c, source, reason...)
 	if err != nil {
 		return "", "", err
 	}

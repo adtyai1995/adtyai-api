@@ -279,8 +279,14 @@ func clawConvertedSiteCommissionTx(tx *gorm.DB, row *model.AdtySiteInviteCommiss
 				return decimal.Zero, err
 			}
 			if siteFound > 0 {
-				if err := adtyMoveOperatingPrincipalTx(tx, row.SiteId, -siteFound, "principal_clawback", "site_invite", row.TradeNo, "operating:"+key, false); err != nil {
+				siteClosed, err := adtySiteIsClosedTx(tx, row.SiteId)
+				if err != nil {
 					return decimal.Zero, err
+				}
+				if !siteClosed {
+					if err := adtyReduceOperatingPrincipalTx(tx, row.SiteId, row.InviterId, siteFound, "site_invite", row.TradeNo, "operating:"+key); err != nil {
+						return decimal.Zero, err
+					}
 				}
 			}
 		}

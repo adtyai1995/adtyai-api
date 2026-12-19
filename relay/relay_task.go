@@ -832,7 +832,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bool) []byte {
-	if task == nil || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+	if !service.TaskAwaitingDelivery(task) {
 		return nil
 	}
 	ctx, cancel := service.TaskPollContext(ctx)
@@ -906,21 +906,8 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		if ctx.Err() != nil {
 			return nil
 		}
-		// 仅更新未终态进度/状态，严禁经 else 分支写入终态或覆写已终态任务
-		if ti.Status != "" {
-			task.Status = status
-		}
-		if ti.Progress != "" {
-			task.Progress = ti.Progress
-		}
-		if strings.HasPrefix(ti.Url, "data:") {
-			// data: URI — kept in Data, not ResultURL
-		} else if ti.Url != "" {
-			task.PrivateData.ResultURL = ti.Url
-		}
-
-		if !snap.Equal(task.Snapshot()) {
-			_, _ = task.UpdateWithStatus(snap.Status)
+		if service.IsKnownPollStatus(status) {
+			_ = service.ApplyPolledTaskResult(ctx, adaptor, task, resp.StatusCode, body, ti)
 		}
 	}
 
