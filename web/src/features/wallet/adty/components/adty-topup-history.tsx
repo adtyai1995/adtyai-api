@@ -35,6 +35,7 @@ import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
 import { sceneBusinessLabels } from '@/lib/payment-scene-labels'
 
 import {
@@ -347,7 +348,19 @@ export function AdtyTopupHistory(props: {
                 const paid = Number(row.ext.paid_amount)
                 const value =
                   paid > 0 ? row.ext.paid_amount : row.ext.pay_amount
-                return `${value} ${row.ext.paid_currency || row.ext.pay_currency}`
+                if (!value || !currency) return '—'
+                if (currency === 'USD') {
+                  return formatUsd(Number(value), locale)
+                }
+                if (currency === 'USDT') {
+                  const units = parseUsdUnits(String(value), {
+                    overflow: 'truncate',
+                  })
+                  return units !== null
+                    ? `${formatUsdUnits(units, { minFractionDigits: 2 })} USDT`
+                    : `${value} USDT`
+                }
+                return `${value} ${currency}`
               },
             },
             {

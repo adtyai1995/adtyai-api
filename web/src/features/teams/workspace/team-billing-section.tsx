@@ -35,7 +35,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 import { financialDisplayText } from '@/lib/finance-display'
 import { formatQuota, formatTimestamp } from '@/lib/format'
-import { formatUsd } from '@/lib/money-bigint'
+import { formatUsd, formatUsdUnits, parseUsdUnits } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
@@ -149,7 +149,19 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                   }
                   const paid = Number(row.paid_amount)
                   const val = paid > 0 ? row.paid_amount : row.pay_amount
-                  return val && curr ? `${val} ${curr}` : '—'
+                  if (!val || !curr) return '—'
+                  if (curr === 'USD') {
+                    return formatUsd(Number(val), locale)
+                  }
+                  if (curr === 'USDT') {
+                    const units = parseUsdUnits(String(val), {
+                      overflow: 'truncate',
+                    })
+                    return units !== null
+                      ? `${formatUsdUnits(units, { minFractionDigits: 2 })} USDT`
+                      : `${val} USDT`
+                  }
+                  return `${val} ${curr}`
                 },
               },
               {

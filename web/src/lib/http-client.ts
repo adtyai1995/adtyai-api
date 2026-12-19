@@ -243,6 +243,44 @@ api.interceptors.response.use(
         })
       }
     }
+    if (status === 403 && isSameOriginRequest(config)) {
+      const responseData = error?.response?.data as
+        | { code?: unknown; error?: { code?: unknown } }
+        | undefined
+      const errCode = responseData?.error?.code ?? responseData?.code
+      if (
+        errCode === 'MUST_CHANGE_PASSWORD' ||
+        errCode === 'TWOFA_REBIND_REQUIRED'
+      ) {
+        const currentAuth = useAuthStore.getState().auth
+        if (currentAuth.user) {
+          const nextMustChange =
+            errCode === 'MUST_CHANGE_PASSWORD'
+              ? true
+              : currentAuth.user.must_change_password
+          const nextRebind =
+            errCode === 'TWOFA_REBIND_REQUIRED'
+              ? true
+              : currentAuth.user.twofa_rebind_required
+          if (
+            nextMustChange !== currentAuth.user.must_change_password ||
+            nextRebind !== currentAuth.user.twofa_rebind_required
+          ) {
+            currentAuth.setUser({
+              ...currentAuth.user,
+              must_change_password: nextMustChange,
+              twofa_rebind_required: nextRebind,
+            })
+          }
+        }
+        if (
+          typeof window !== 'undefined' &&
+          !window.location.pathname.startsWith('/security')
+        ) {
+          window.location.replace('/security')
+        }
+      }
+    }
     if (axios.isAxiosError(error)) error.message = getServerErrorMessage(error)
     throw error
   }

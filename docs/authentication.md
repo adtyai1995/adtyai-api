@@ -154,7 +154,7 @@ Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头
 - scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受内置无锁权限引擎（`service/authz`，持久化于 `authz_policies`）保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
 - 每条面板路由都必须声明所需 scope。未声明的路由一律拒绝（403 `ACCESS_TOKEN_ROUTE_UNDECLARED`），scope 不足返回 403 `ACCESS_TOKEN_SCOPE_DENIED`，令牌过期返回 401 `ACCESS_TOKEN_EXPIRED`。
 - PAT 不能创建、改名或撤销 PAT，也不能管理登录会话；这些接口只接受浏览器登录会话。
-- **PAT 禁止通过 Step-Up 二次验证**：`/api/verify`、`/api/verify/methods`、`/api/verify/email-code` 及全站所有挂载 `middleware.RequireSecurityProof` 的高危写操作路由均在中间件入口统一拒绝 PAT（`session-only`），仅允许交互式浏览器实时会话完成二次验证并执行（覆盖渠道密钥查看 `channel.key.read`、安全边界配置 `option.security.update`、任务插件写入、账户安全变更、`admin.user.*` 管理变更、财务/分站/站长/员工高危写操作等）。
+- **PAT 禁止通过 Step-Up 二次验证**：`/api/verify`、`/api/verify/methods`、`/api/verify/email-code` 及全站所有挂载 `middleware.RequireSecurityProof` 的高危写操作路由均在中间件入口统一拒绝 PAT（`session-only`），仅允许交互式浏览器实时会话完成二次验证并执行（覆盖安全边界配置 `option.security.update`、任务插件写入与绑定、账户安全变更、`admin.user.*` 管理变更、财务/分站/站长/员工高危写操作等）。
 - 浏览器会话完成的安全变更（如修改密码、2FA 等）会递增 `auth_version` 吊销旧浏览器登录会话；其余无需 Step-Up 但显式标记 `session-only` 的端点同样拒绝 PAT。
 - 用户被禁用期间，其令牌全部不可用，重新启用后恢复；注销或删除用户时，其令牌被删除。
 - 最后使用时间和 IP 每个令牌每分钟最多更新一次；更新失败不影响请求。
@@ -165,16 +165,15 @@ Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头
 
 Telegram 通知绑定功能本期暂缓上线（`ADTY_TELEGRAM_ALLOW_NETWORK=0` 默认关闭外发与前端入口）。当显式启用后，一次性绑定挑战码存放于 Redis（单机无 Redis 时回退进程内存）而非独立 SQL 表；用户向通知机器人发送 `/start <code>` 经由 Telegram webhook 暂存认领信息后，再由本人调用确认接口完成绑定，凭据仅可原子消费一次。
 
-敏感操作使用有效期 1 分钟的 `X-Security-Proof`：
+敏感操作使用有效期 1 分钟的 `X-Security-Proof`（如 `option.security.update` 安全边界配置变更、任务插件写入与绑定、财务与分站高危写操作等；渠道密钥实行只写不回显策略，不提供密钥回读路由）。
 
-- `channel.key.read`：查看渠道密钥。
-
-管理员对其他用户执行的高风险操作同样要求 Proof，且 scope 的 context 绑定被操作用户，签发给某个用户的 Proof 不能改用于另一个用户或另一种动作：
+管理员对其他用户执行的高风险操作同样要求 Proof，且 scope 的 context 绑定被操作用户与操作参数，签发给某个用户的 Proof 不能改用于另一个用户或另一种动作：
 
 - `admin.user.delete`（`{"user_id"}`）：`DELETE /api/user/:id` 与 `POST /api/user/manage` 的 `delete`；
-- `admin.user.manage`（`{"user_id","action"}`，action 为 `disable` / `enable` / `promote` / `demote`）：`POST /api/user/manage`；额度调整 `add_quota` 要求 `admin.user.quota`（`{"user_id"}`）Proof；
-- `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 在请求包含新密码或 `admin_permissions` 时要求；仅修改显示名、分组、备注不要求；
-- `admin.user.create`（`{"role"}`）：`POST /api/user/` 创建管理员角色时要求（仅浏览器登录会话，不支持 PAT）；创建普通用户不要求；
+- `admin.user.manage`（`{"user_id","action"}`，action 为 `disable` / `enable` / `promote` / `demote`）：`POST /api/user/manage`；
+- `admin.user.quota`（`{"user_id","mode","value","idempotency_key"}`）：`POST /api/user/quota` 手工额度调整；
+- `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 更新用户资料、分组、新密码或 `admin_permissions` 时均强制要求；重置生成一次性临时密码（`POST /api/user/:id/password/reset`）要求绑定 `{"user_id","action":"password_reset"}`；
+- `admin.user.create`（`{"role"}`）：`POST /api/user/` 后台创建任意角色用户时均强制要求（仅浏览器登录会话，不支持 PAT）；
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email}`）：`DELETE /api/user/:id/bindings/:binding_type`。
 

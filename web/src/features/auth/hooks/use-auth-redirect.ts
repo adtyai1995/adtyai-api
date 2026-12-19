@@ -64,6 +64,14 @@ export function useAuthRedirect() {
         await i18n.changeLanguage(savedLang)
       }
 
+      if (
+        bundle.user.must_change_password === true ||
+        bundle.user.twofa_rebind_required === true
+      ) {
+        await navigate({ to: '/security', replace: true })
+        return
+      }
+
       const targetPath =
         sanitizeAuthRedirect(redirectTo, window.location.origin) ?? '/dashboard'
       await navigate({ href: targetPath, replace: true })

@@ -93,7 +93,7 @@ import {
 import { PriceChangeCard } from './price-change-diff'
 
 export type ModelRatioVisualEditorHandle = {
-  commitOpenEditor: () => Promise<boolean>
+  commitOpenEditor: () => Promise<Record<string, string> | boolean>
   closeEditor: () => void
 }
 
@@ -451,6 +451,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     (data: ModelRatioData, targetNames: string[] = [data.name]) => {
       const updated = applyPricingDraft(draftOptions, data, targetNames)
       for (const [key, value] of Object.entries(updated)) onChange(key, value)
+      return updated
     },
     [draftOptions, onChange]
   )
@@ -497,9 +498,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
         if (!editorOpen || !editorPanelRef.current) return true
         const data = await editorPanelRef.current.commitDraft()
         if (!data) return false
-        persistPricingData(data)
+        const updated = persistPricingData(data)
         setEditData(data)
-        return true
+        return updated
       },
       closeEditor,
     }),

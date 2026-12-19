@@ -8,7 +8,7 @@
 
 除非单项另有说明，以下规则适用于所有已确认角标：
 
-- **只读实时重算与 `singleflight` 隔离**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标；前端配 `staleTime: 30_000` 节流，后端 `singleflight` 与短缓存键按调用者身份（`user_id`、`site_id`、`role`、`auth_version` 与会话/PAT 有效 scope）隔离，撤权或改权即时隔离。
+- **只读实时重算与 `singleflight` 隔离**：每次成功请求 `GET /api/adty/badges` 时按后端实时数据计算，读取接口不自动清零任何角标；前端配 `staleTime: 30_000` 节流，后端 `singleflight` 并发合并键按调用者身份（`user_id`、`site_id`、`role`、`auth_version` 与会话/PAT 有效 scope）隔离，撤权或改权即时隔离。
 - **高优财务 / 风控 / 审批 / 处理人待办状态驱动（不随点开清零）**：`site_withdrawals_pending`、`fund_anomalies_open`、`pending_partner_leads`、`payment_orphans_pending_review`、`referral_withdrawals_pending`、`referral_withdrawals_approved`、`referral_commissions_frozen`（统计 `risk_held`）、`invite_withdrawals_pending`、`site_invite_commissions_pending_coverage` 及处理人待办工单（`tickets_pending`、`platform_tickets_pending`、`owner_tickets_pending`）均直接按后端真实未处理数驱动，**点击或进入路由绝不通过 `seen_at` 清零**，仅在实际审核、打款、覆盖、释放/作废、结案或工单状态流转后自然减少至 0。
 - **普通提醒类点击即清零（`clear-on-view`）**：仅面向普通提醒类角标（如客户侧 `tickets_waiting_user`）生效；点击菜单或进入路由时前端乐观清零并调用 `POST /api/adty/badges/seen`（`{ "keys": [...] }`），后端在 `adty_user_inbox_states` 表（`scope = 'badge'`）按 `(user_id, scope, site_id, item_key)` 单调递增推进 `seen_at` 水位线，后续过滤 `<time_col> > seen_at`，直到出现更新记录前保持清零。
 - **业务写操作刷新**：审批、打款、覆盖、已读、工单状态变更、异常处置复核等写操作完成后，前端调用 `invalidateSidebarBadges` 触发重拉，确保角标与列表/详情一致。

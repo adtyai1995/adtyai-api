@@ -36,7 +36,6 @@ export const ADMIN_PERMISSION_ACTIONS = {
   OPERATE: 'operate',
   WRITE: 'write',
   SENSITIVE_WRITE: 'sensitive_write',
-  SECRET_VIEW: 'secret_view',
   BIND: 'bind',
 } as const
 

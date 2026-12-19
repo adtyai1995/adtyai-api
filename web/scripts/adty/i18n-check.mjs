@@ -367,6 +367,8 @@ const PUBLIC_ZH_REQUIRED_FILES = new Set([
 const PUBLIC_ZH_REQUIRED_PREFIXES = ['web/src/features/referral/public/']
 const PUBLIC_ZH_REQUIRED_KEYS = [
   'Site is not open for registration',
+  'Site referral is not enabled',
+  'This account could not be verified',
   'This team is closed',
   'This team registration link has already been used',
   'This team registration link has been revoked',

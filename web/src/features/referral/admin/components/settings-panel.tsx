@@ -82,11 +82,14 @@ type NetworkFeeEdits = Record<
   { original: string; value: string; needsReview?: boolean }
 >
 
-function isValidNetworkFee(raw: string): boolean {
+function isValidNetworkFee(
+  raw: string,
+  maxDecimals: number = FEE_DECIMAL_PLACES
+): boolean {
   const value = raw.trim()
   if (!value) return true
   if (/^[+-]?\d{13}/.test(value)) return false
-  const units = parseUsdUnits(value, { maxDecimals: FEE_DECIMAL_PLACES })
+  const units = parseUsdUnits(value, { maxDecimals })
   return units !== null && units >= 0n
 }
 
@@ -392,9 +395,16 @@ export function SettingsPanel(props: { canWrite: boolean }) {
   }
 
   const invalidFeeNetworks = usdtEnabled
-    ? withdrawUsdtNetworks.filter(
-        (network) => !isValidNetworkFee(fees[network] ?? '')
-      )
+    ? withdrawUsdtNetworks.filter((network) => {
+        const rawFee = fees[network] ?? ''
+        const committedFee = saved.usdt_network_fees?.[network] ?? ''
+        const isUnmodifiedLegacy =
+          !Object.hasOwn(feeEdits, network) && rawFee === committedFee
+        return !isValidNetworkFee(
+          rawFee,
+          isUnmodifiedLegacy ? 8 : FEE_DECIMAL_PLACES
+        )
+      })
     : []
   const cnyRateNum = Number(drafts.cny_rate)
   const cnyRateMissingError =

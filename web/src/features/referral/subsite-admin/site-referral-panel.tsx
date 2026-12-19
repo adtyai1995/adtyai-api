@@ -113,11 +113,14 @@ const FEE_DECIMAL_PLACES = 6
 
 type SiteFeeDrafts = Partial<Record<UsdtNetwork, string>>
 
-function isValidNetworkFee(raw: string): boolean {
+function isValidNetworkFee(
+  raw: string,
+  maxDecimals: number = FEE_DECIMAL_PLACES
+): boolean {
   const value = raw.trim()
   if (!value) return true
   if (/^[+-]?\d{13}/.test(value)) return false
-  const units = parseUsdUnits(value, { maxDecimals: FEE_DECIMAL_PLACES })
+  const units = parseUsdUnits(value, { maxDecimals })
   return units !== null && units >= 0n
 }
 
@@ -487,7 +490,17 @@ export function SiteReferralPanel(props: {
     setFeeConflicts((current) => current.filter((item) => item !== network))
   }
   const invalidFeeNetworks = usdtEnabled
-    ? networks.filter((network) => !isValidNetworkFee(fees[network] ?? ''))
+    ? networks.filter((network) => {
+        const rawFee = fees[network] ?? ''
+        const committedFee = committedFees[network] ?? ''
+        const isUnmodifiedLegacy =
+          rawFee.trim() === committedFee.trim() &&
+          equalNetworkFee(rawFee, committedFee)
+        return !isValidNetworkFee(
+          rawFee,
+          isUnmodifiedLegacy ? 8 : FEE_DECIMAL_PLACES
+        )
+      })
     : []
   const revertInvalidFeeDrafts = (targetNetworks: readonly UsdtNetwork[]) => {
     const toRevert = targetNetworks.filter(

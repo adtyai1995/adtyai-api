@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -119,6 +119,16 @@ export function RechargeAudit(props: {
     }
   }, [canComplete])
 
+  const {
+    page: _unusedSummaryPage,
+    pageSize: _unusedSummaryPageSize,
+    ...summaryFilterKey
+  } = filters
+  const showRechargeSummary =
+    props.ownerMode !== true &&
+    (!filters.order_type ||
+      filters.order_type === 'topup' ||
+      filters.order_type === 'voucher')
   const ordersQuery = useAuthQuery({
     queryKey: [
       'recharge-audit',
@@ -130,6 +140,7 @@ export function RechargeAudit(props: {
       archivedSiteId,
     ],
     queryFn: () => getRechargeAudit(filters, props.ownerMode, archivedSiteId),
+    placeholderData: keepPreviousData,
     enabled: canRead,
   })
   const summaryQuery = useAuthQuery({
@@ -139,10 +150,16 @@ export function RechargeAudit(props: {
       props.ownerMode === true,
       props.ownerSiteId,
       'summary',
-      { ...filters, page: 1 },
+      summaryFilterKey,
     ],
-    queryFn: () => getRechargeAuditSummary(filters),
-    enabled: props.ownerMode !== true && canRead,
+    queryFn: () =>
+      getRechargeAuditSummary({
+        ...summaryFilterKey,
+        page: 1,
+        pageSize: PAGE_SIZE,
+      }),
+    placeholderData: keepPreviousData,
+    enabled: showRechargeSummary && canRead,
   })
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['recharge-audit'] })
@@ -159,11 +176,13 @@ export function RechargeAudit(props: {
   ) : (
     <>
       <div className='flex flex-col gap-4'>
-        {props.ownerMode !== true && summaryQuery.isError && (
+        {showRechargeSummary && summaryQuery.isError && !summaryQuery.data && (
           <ErrorState onRetry={() => void summaryQuery.refetch()} />
         )}
-        {props.ownerMode !== true && summaryQuery.isPending && <LoadingState />}
-        {props.ownerMode !== true && summaryQuery.data && (
+        {showRechargeSummary &&
+          summaryQuery.isPending &&
+          !summaryQuery.data && <LoadingState />}
+        {showRechargeSummary && summaryQuery.data && (
           <div className='border-border bg-border grid gap-px overflow-hidden rounded-[14px] border sm:grid-cols-3'>
             {[
               {

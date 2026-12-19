@@ -148,6 +148,8 @@ export function ModelPricingSection(props: {
   const [baseline, setBaseline] = useState<ModelPricingConfig | null>(null)
   const [savedState, setSavedState] = useState<PricingState | null>(null)
   const [draftState, setDraftState] = useState<PricingState | null>(null)
+  const draftStateRef = useRef<PricingState | null>(null)
+  draftStateRef.current = draftState
   const [editorDirty, setEditorDirty] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false)
@@ -239,108 +241,137 @@ export function ModelPricingSection(props: {
     return buildPriceChangeRows(savedState.options, draftState.options)
   }, [savedState, draftState])
 
-  const handleFieldChange = useCallback((field: string, value: string) => {
-    const fieldMap: Record<string, PricingKey> = {
-      ModelPrice: 'ModelPrice',
-      ModelRatio: 'ModelRatio',
-      CompletionRatio: 'CompletionRatio',
-      CacheRatio: 'CacheRatio',
-      CreateCacheRatio: 'CreateCacheRatio',
-      ImageRatio: 'ImageRatio',
-      AudioRatio: 'AudioRatio',
-      AudioCompletionRatio: 'AudioCompletionRatio',
-      BillingMode: 'billing_setting.billing_mode',
-      BillingExpr: 'billing_setting.billing_expr',
-      PluginBillingExpr: 'billing_setting.plugin_billing_expr',
-      'billing_setting.billing_mode': 'billing_setting.billing_mode',
-      'billing_setting.billing_expr': 'billing_setting.billing_expr',
-      'billing_setting.plugin_billing_expr':
-        'billing_setting.plugin_billing_expr',
-    }
-    const targetKey = fieldMap[field]
-    if (!targetKey) return
-    setDraftState((current) =>
-      current
-        ? {
-            ...current,
-            options: { ...current.options, [targetKey]: value },
-          }
-        : current
-    )
-  }, [])
+  const applyFieldPatchToDraft = useCallback(
+    (base: PricingState, patch: Record<string, string>): PricingState => {
+      const fieldMap: Record<string, PricingKey> = {
+        ModelPrice: 'ModelPrice',
+        ModelRatio: 'ModelRatio',
+        CompletionRatio: 'CompletionRatio',
+        CacheRatio: 'CacheRatio',
+        CreateCacheRatio: 'CreateCacheRatio',
+        ImageRatio: 'ImageRatio',
+        AudioRatio: 'AudioRatio',
+        AudioCompletionRatio: 'AudioCompletionRatio',
+        BillingMode: 'billing_setting.billing_mode',
+        BillingExpr: 'billing_setting.billing_expr',
+        PluginBillingExpr: 'billing_setting.plugin_billing_expr',
+        'billing_setting.billing_mode': 'billing_setting.billing_mode',
+        'billing_setting.billing_expr': 'billing_setting.billing_expr',
+        'billing_setting.plugin_billing_expr':
+          'billing_setting.plugin_billing_expr',
+      }
+      const nextOptions = { ...base.options }
+      let changed = false
+      for (const [field, value] of Object.entries(patch)) {
+        const targetKey = fieldMap[field]
+        if (!targetKey) continue
+        nextOptions[targetKey] = value
+        changed = true
+      }
+      return changed ? { ...base, options: nextOptions } : base
+    },
+    []
+  )
 
-  const persistDraft = useCallback(async () => {
-    if (!baseline || !savedState || !draftState) return
-    const normalizedDraft = normalizeOptions(draftState.options)
-    const changes = buildPricingChanges(
-      baseline,
-      pricingOptions(savedState.options),
-      pricingOptions(normalizedDraft)
-    )
-    const visibilityChanged =
-      draftState.exposeRatioEnabled !== savedState.exposeRatioEnabled
-    if (!changes.length && !visibilityChanged) {
-      toast.info(t('No model price changes to save'))
-      return
-    }
-    try {
-      if (changes.length > 0) {
-        const proof = await requestVerification({
-          scope: 'adty.admin.pricing_policy',
-          context: { action: 'model_pricing' },
-          title: t('Confirm it is you'),
-          description: t(
-            'Updating model pricing requires a fresh verification.'
-          ),
-        })
-        if (!proof?.proof_token) return
-        await savePricing.mutateAsync({
-          changes,
-          proofToken: proof.proof_token,
-        })
-        const refreshed = await pricingQuery.refetch()
-        if (refreshed.data) {
-          setBaseline(refreshed.data)
+  const handleFieldChange = useCallback(
+    (field: string, value: string) => {
+      setDraftState((current) => {
+        if (!current) return current
+        const next = applyFieldPatchToDraft(current, { [field]: value })
+        draftStateRef.current = next
+        return next
+      })
+    },
+    [applyFieldPatchToDraft]
+  )
+
+  const persistDraft = useCallback(
+    async (overrideDraft?: PricingState | null) => {
+      const activeDraft = overrideDraft ?? draftStateRef.current ?? draftState
+      if (!baseline || !savedState || !activeDraft) return
+      const normalizedDraft = normalizeOptions(activeDraft.options)
+      const changes = buildPricingChanges(
+        baseline,
+        pricingOptions(savedState.options),
+        pricingOptions(normalizedDraft)
+      )
+      const visibilityChanged =
+        activeDraft.exposeRatioEnabled !== savedState.exposeRatioEnabled
+      if (!changes.length && !visibilityChanged) {
+        toast.info(t('No model price changes to save'))
+        return
+      }
+      try {
+        if (changes.length > 0) {
+          const proof = await requestVerification({
+            scope: 'adty.admin.pricing_policy',
+            context: { action: 'model_pricing' },
+            title: t('Confirm it is you'),
+            description: t(
+              'Updating model pricing requires a fresh verification.'
+            ),
+          })
+          if (!proof?.proof_token) return
+          await savePricing.mutateAsync({
+            changes,
+            proofToken: proof.proof_token,
+          })
+          const refreshed = await pricingQuery.refetch()
+          if (refreshed.data) {
+            setBaseline(refreshed.data)
+          }
         }
+        if (visibilityChanged) {
+          await silentUpdateOption.mutateAsync({
+            key: 'ExposeRatioEnabled',
+            value: activeDraft.exposeRatioEnabled,
+            silent: true,
+          })
+        }
+        const nextSaved: PricingState = {
+          options: normalizedDraft,
+          exposeRatioEnabled: activeDraft.exposeRatioEnabled,
+        }
+        draftStateRef.current = nextSaved
+        setSavedState(nextSaved)
+        setDraftState(nextSaved)
+        setSaveConfirmOpen(false)
+        toast.success(t('Model pricing saved'))
+      } catch (error) {
+        handleServerError(error)
       }
-      if (visibilityChanged) {
-        await silentUpdateOption.mutateAsync({
-          key: 'ExposeRatioEnabled',
-          value: draftState.exposeRatioEnabled,
-          silent: true,
-        })
-      }
-      const nextSaved: PricingState = {
-        options: normalizedDraft,
-        exposeRatioEnabled: draftState.exposeRatioEnabled,
-      }
-      setSavedState(nextSaved)
-      setDraftState(nextSaved)
-      setSaveConfirmOpen(false)
-      toast.success(t('Model pricing saved'))
-    } catch (error) {
-      handleServerError(error)
-    }
-  }, [
-    baseline,
-    draftState,
-    pricingQuery,
-    requestVerification,
-    savePricing,
-    savedState,
-    silentUpdateOption,
-    t,
-  ])
+    },
+    [
+      baseline,
+      draftState,
+      pricingQuery,
+      requestVerification,
+      savePricing,
+      savedState,
+      silentUpdateOption,
+      t,
+    ]
+  )
 
   const handleRequestSave = useCallback(async () => {
     const committed = await visualEditorRef.current?.commitOpenEditor()
     if (committed === false) return
-    if (changeRows.length > 0) {
+    let latestDraft = draftStateRef.current ?? draftState
+    if (committed && typeof committed === 'object' && latestDraft) {
+      latestDraft = applyFieldPatchToDraft(latestDraft, committed)
+      draftStateRef.current = latestDraft
+      setDraftState(latestDraft)
+    }
+    const nextChangeRows =
+      savedState && latestDraft
+        ? buildPriceChangeRows(savedState.options, latestDraft.options)
+        : changeRows
+    if (nextChangeRows.length > 0) {
       setSaveConfirmOpen(true)
       return
     }
-    await persistDraft()
-  }, [changeRows.length, persistDraft])
+    await persistDraft(latestDraft)
+  }, [applyFieldPatchToDraft, changeRows, draftState, persistDraft, savedState])
 
   const handleDiscard = useCallback(() => {
     visualEditorRef.current?.closeEditor()
