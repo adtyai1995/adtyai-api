@@ -229,7 +229,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 
 **充值额度兑换码**：全平台只有一种兑换码。Root 先设置主站发行额度后，才能发主站用户本金码或指定分站站长保证金充值码（`site_margin`）。站长仅签发本站客户码（`site_customer`；原站长本人消费码已退役移除，历史记录保留只读兼容），按「可用收益优先 + 超出当前等级底线的超额保证金自动补足」自动冻结（记录 `frozen_earnings_usd` 与 `frozen_margin_usd`，不再要求 Root 单独开启保证金发码开关）。兑换成功写订单和流水，不加赠、不计邀请佣金。完整码只在生成时返回一次。未兑换码可以冻结，冻结后不能兑换，取消按原拆单金额精准释放各自钱包。关站后未兑换码由主站承接原受众，不变成主站通用码。
 
-**站长不可更换**：正式站长不能更换。`POST /api/adty/admin/sites/:id/owner` 仍只对 Root 和 `option:write` 开放，但调用一律拒绝，不改站长、协议、员工、会话或余额。分站详情不再提供更换表单。历史 `adty_site_ownerships` 记录保留，不作为新的转让入口。
+**站长不可更换**：正式站长不能更换。原更换站长接口 `POST /api/adty/admin/sites/:id/owner` 已退役移除（物理删除返回 404），分站详情不再提供更换表单。历史 `adty_site_ownerships` 记录保留，不作为新的转让入口。
 
 已有交接记录仍按原财务归属解释：新请求、异步任务和充值冻结实际接受时的财务站长；后续调整、到账、加赠及退款沿原单归属。旧记录未记归属时仅归首份交接记录的原站长，不按秒级时间推断。当前产品不再产生新的站长交接。站长端不返回经营钱包和充值汇总；后台三钱包记账保留。站长收益钱包、结算和独立提现见「收益、冻结、结算、提现」和「新规范实施状态」。
 
@@ -360,7 +360,7 @@ BEpusdt 使用官方 `POST /api/v1/pay/info`，只信任与冻结付款链接同
 - **迁移凭证**：客户归属变更与原分站全部个人/团队模型 API Key 软删除在同一事务内提交，同时递增受影响客户与禁用员工的 `auth_version` 并同事务调用 `DeleteUserAccessTokensWithTx` 删除旧 PAT（双重吊销），事务提交后跨节点清缓存（重放不撤销迁入后新签发凭据）；历史 Key 行、额度和消费日志保留，客户登录主站后重新创建 Key 与 PAT。
 - **关站闭环保障**：前置异常阻断、当小时尾账冲刷、负额核销、存量推广提现主站代付及归档保证金全额清退共同构成端到端关站资金闭环（见 `service/adty_site_close.go` 与 `service/adty_hourly_settlement_step1.go`）。
 - 关站中：客户照常使用，不能注册新用户，站长不能改价。
-- **暂停已退役**：暂停/恢复的写入口不再接受（遗留 `status=paused` 的行只能由 Root 用 `POST /api/adty/admin/sites/:id/paused-repair` 一次性修复成 active 或关站）。遗留 paused 行按 active 处理：客户照常使用、收益照常结算、站长可改价和提现（`service/adty_site_close.go、service/adty_site_query.go`、`service/adty_site_settlement_task.go`）。
+- **暂停已退役**：暂停/恢复写入口及原一次性修复接口 `POST /api/adty/admin/sites/:id/paused-repair` 均已退役移除（物理删除返回 404）。历史遗留 `status=paused` 行运行时按 `active` 处理：客户照常使用、收益照常结算、站长可改价和提现，Root 如需关站统一走 `PUT /api/adty/admin/sites/:id/status`（`status=closed`）（`service/adty_site_close.go`、`service/adty_site_query.go`、`service/adty_site_settlement_task.go`）。
 - 站长申请关站有接口 `POST /api/adty/site/close`，只记下申请时间，站点状态不变。
 
 ### 按域名识别站点、注册和登录
@@ -644,7 +644,7 @@ Root 在支付设置的 General 页新增、编辑、停用或删除支付场景
 
 修改权限、禁用、恢复、改密和删除均在同一审计事务内递增授权版本，旧 JWT 和 refresh 不能恢复；删除保留员工身份墓碑。管理及员工端点只接受会话，PAT 不可替代；员工默认拒绝白名单外的后台接口，钱包、提现、调额、客户 Key、站长/全局管理和跨站访问始终禁止。缓存 schema 5 包含员工标记，局部更新遇旧 schema 会丢弃旧缓存并重新从 SQL 读取。
 
-站长可授予 `customers.disable`，员工逐次以 `site.staff.customer.manage` 验证本人，单次证明绑定动作与客户编号。员工不能替客户重置密码、取得客户凭据或代登；`POST /api/adty/staff/customers/:id/password-reset` 对已授权员工亦拒绝，不发送重置邮件或令牌。客户密码恢复由客户本人通过已验证的自助渠道完成。`POST /api/adty/staff/customers/:id/disable` 禁用客户并递增授权版本，旧会话失效；员工不能恢复客户。事务内重新核对授权、站点状态、客户归属并原子记录脱敏审计，不能修改站长、历史站长、管理员、员工或跨站客户，关闭中的站点拒绝客户写操作。
+站长可授予 `customers.disable`，员工逐次以 `site.staff.customer.manage` 验证本人，单次证明绑定动作与客户编号。员工不能替客户重置密码、取得客户凭据或代登（原 `POST /api/adty/staff/customers/:id/password-reset` 已退役移除，物理删除返回 404）；客户密码恢复由客户本人通过已验证的自助渠道完成。`POST /api/adty/staff/customers/:id/disable` 禁用客户并递增授权版本，旧会话失效；员工不能恢复客户。事务内重新核对授权、站点状态、客户归属并原子记录脱敏审计，不能修改站长、历史站长、管理员、员工或跨站客户，关闭中的站点拒绝客户写操作。
 
 **员工调额申请已退役（返回 404）**：原员工调额权限 `customers.balance_request` 及员工调额申请/审批写接口均已退役移除（返回 404）。分站员工仅在授权范围内处理本站客户与工单，禁止直接退款或发起客户余额调整；向客户发放额度统一由站长签发站点兑换码（`site_customer`）完成。历史已落库的 `adty_staff_balance_requests` 记录保留只读审计查询。
 

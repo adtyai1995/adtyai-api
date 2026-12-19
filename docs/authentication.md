@@ -171,8 +171,8 @@ Telegram 通知绑定功能本期暂缓上线（`ADTY_TELEGRAM_ALLOW_NETWORK=0` 
 
 - `admin.user.delete`（`{"user_id"}`）：`DELETE /api/user/:id` 与 `POST /api/user/manage` 的 `delete`；
 - `admin.user.manage`（`{"user_id","action"}`，action 为 `disable` / `enable` / `promote` / `demote`）：`POST /api/user/manage`；
-- `admin.user.quota`（`{"user_id","mode","value","idempotency_key"}`）：`POST /api/user/quota` 手工额度调整；
-- `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 更新用户资料、分组、新密码或 `admin_permissions` 时均强制要求；重置生成一次性临时密码（`POST /api/user/:id/password/reset`）要求绑定 `{"user_id","action":"password_reset"}`；
+- `admin.user.quota`（`{"user_id","mode","value","idempotency_key"}`）：`POST /api/user/manage`（`action` 为 `add_quota`）Root 手工额度调整；
+- `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 更新用户资料、分组、新密码或 `admin_permissions` 时均强制要求；管理员专用重置密码（`POST /api/user/:id/reset-password`，支持指定新密码或生成随机密码）要求绑定 `{"user_id","action":"password_reset"}`；
 - `admin.user.create`（`{"role"}`）：`POST /api/user/` 后台创建任意角色用户时均强制要求（仅浏览器登录会话，不支持 PAT）；
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}`，`binding_type ∈ {email}`）：`DELETE /api/user/:id/bindings/:binding_type`。
