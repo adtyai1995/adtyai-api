@@ -81,10 +81,13 @@ func fundAdtyFinancialAdjustmentTx(tx *gorm.DB, row model.AdtyFinancialAdjustmen
 	switch row.FundingSource {
 	case model.AdtyStaffFundingSourceEarnings:
 		kind = model.AdtySiteWalletEarnings
+		if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletOperating); err != nil {
+			return err
+		}
 	case model.AdtyStaffFundingSourceMargin:
 		kind = model.AdtySiteWalletMargin
 		marginExcessOnly = true
-		if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+		if err := preLockAdtySiteWalletsTx(tx, row.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin, model.AdtySiteWalletOperating); err != nil {
 			return err
 		}
 	default:

@@ -27,10 +27,10 @@ var (
 )
 
 type AdtySiteWalletChange struct {
-	hourlySpread            *hourlySpreadPosting
-	Type                    string
-	RefType                 string
-	RefID                   string
+	hourlySpread                  *hourlySpreadPosting
+	Type                          string
+	RefType                       string
+	RefID                         string
 	Reason                        string
 	OperatorID                    int
 	AccountID                     int
@@ -38,16 +38,16 @@ type AdtySiteWalletChange struct {
 	AllowOverdraft                bool
 	AllowOperatingShortfallReview bool
 	OpenMarginCycle               bool
-	MarginExcessOnly        bool
-	SkipMarginCycleCheck    bool
-	CycleTier               decimal.Decimal
-	ReleaseCycleUsed        decimal.Decimal
-	HoldDelta               decimal.Decimal
-	GiftOperationID         string
-	GiftQuotaDelta          int64
-	transferredSpreadDebits []model.AdtySpreadMaturity
-	OnAudit                 func(model.AuditLog)
-	AfterWalletUpdateTx     func(*gorm.DB) error
+	MarginExcessOnly              bool
+	SkipMarginCycleCheck          bool
+	CycleTier                     decimal.Decimal
+	ReleaseCycleUsed              decimal.Decimal
+	HoldDelta                     decimal.Decimal
+	GiftOperationID               string
+	GiftQuotaDelta                int64
+	transferredSpreadDebits       []model.AdtySpreadMaturity
+	OnAudit                       func(model.AuditLog)
+	AfterWalletUpdateTx           func(*gorm.DB) error
 }
 
 // AdtyOwnerFundingSplit records the earnings-first + excess-margin breakdown
@@ -441,7 +441,8 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 				}
 			}
 		}
-		if kind == model.AdtySiteWalletMargin && delta.IsNegative() && cycleTier.IsPositive() && !change.AllowOverdraft {
+		hasActiveMarginCycle := cycleTier.IsPositive() || wallet.CycleNumber > 0 || wallet.CycleCarryFrozenUSD.IsPositive()
+		if kind == model.AdtySiteWalletMargin && delta.IsNegative() && hasActiveMarginCycle && !change.AllowOverdraft {
 			newDraw := delta.Abs()
 			if change.HoldDelta.IsNegative() {
 				consumed := decimal.Min(change.HoldDelta.Abs(), newDraw)
@@ -461,7 +462,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 			cycleUsed = cycleUsed.Add(delta.Abs())
 		}
-		if kind == model.AdtySiteWalletMargin && delta.IsZero() && change.HoldDelta.IsPositive() && cycleTier.IsPositive() && !change.AllowOverdraft {
+		if kind == model.AdtySiteWalletMargin && delta.IsZero() && change.HoldDelta.IsPositive() && hasActiveMarginCycle && !change.AllowOverdraft {
 			neg, err := loadUncoveredNeg()
 			if err != nil {
 				return nil, err
@@ -527,7 +528,7 @@ func applyAdtySiteWalletChangeTx(tx *gorm.DB, siteID int, kind string, delta dec
 			}
 		} else {
 			cycleTier = decimal.Zero
-			cycleAccum = decimal.Zero
+			cycleAccum = cycleAccum.Add(delta)
 		}
 	}
 	if kind == model.AdtySiteWalletMargin && !change.MarginExcessOnly && !change.OpenMarginCycle {

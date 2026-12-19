@@ -471,6 +471,12 @@ func settleSiteInviteBatchTx(tx *gorm.DB, batch *referralConsumeBatch, site *mod
 		rate = rate.Round(6) // Match the persisted grouping key.
 	}
 	if isNegative {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    siteID,
+			AccountID: invite.InviterId,
+		}); err != nil {
+			return err
+		}
 		// Lock all commissions for this pair (including offset-settled clawed_back rows)
 		// in ascending id order BEFORE locking site wallets or commission offsets so
 		// lifetime net-commission cap preserves cross-invitee debt repayment tracked in

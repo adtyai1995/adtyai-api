@@ -88,6 +88,52 @@ func adtyBEpusdtQueryableEndpoint(ext *model.PaymentOrder) (*url.URL, bool) {
 	return endpoint, true
 }
 
+// ApplyBEpusdtCheckoutFields overlays in-memory BEpusdt checkout fields onto a
+// copy of base so recovery can query the gateway even when DB writeback failed
+// or matched zero rows due to a concurrent status transition.
+func ApplyBEpusdtCheckoutFields(base *model.PaymentOrder, fields map[string]any) *model.PaymentOrder {
+	if base == nil {
+		return nil
+	}
+	cp := *base
+	if len(fields) == 0 {
+		return &cp
+	}
+	if v, ok := fields["gateway_trade_id"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.GatewayTradeId = strings.TrimSpace(v)
+	}
+	if v, ok := fields["pay_address"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.PayAddress = strings.TrimSpace(v)
+	}
+	if v, ok := fields["pay_url"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.PayURL = strings.TrimSpace(v)
+	}
+	if v, ok := fields["checkout_gateway"].(string); ok && strings.TrimSpace(v) != "" {
+		cp.CheckoutGateway = strings.TrimSpace(v)
+	}
+	switch v := fields["pay_amount"].(type) {
+	case decimal.Decimal:
+		if v.IsPositive() {
+			cp.PayAmount = v
+		}
+	case string:
+		if parsed, err := decimal.NewFromString(strings.TrimSpace(v)); err == nil && parsed.IsPositive() {
+			cp.PayAmount = parsed
+		}
+	}
+	switch v := fields["expire_at"].(type) {
+	case int64:
+		if v > 0 {
+			cp.ExpireAt = v
+		}
+	case int:
+		if v > 0 {
+			cp.ExpireAt = int64(v)
+		}
+	}
+	return &cp
+}
+
 // adtyBEpusdtProvider 把 BEpusdt 登记进钱包的支付商（任务 4.2）。
 type adtyBEpusdtProvider struct{}
 

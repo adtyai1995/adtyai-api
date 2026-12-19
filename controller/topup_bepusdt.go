@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -122,12 +121,16 @@ func RequestBEpusdtPay(c *gin.Context) {
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrAdtyPaymentDetected) {
-			recoveryOrder := topUp
-			if out != nil && len(out.Fields) > 0 {
-				if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, out.Fields); updErr != nil {
+			var fields map[string]any
+			if out != nil {
+				fields = out.Fields
+			}
+			recoveryOrder := service.ApplyBEpusdtCheckoutFields(topUp, fields)
+			if len(fields) > 0 {
+				if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(topUp.TradeNo, fields); updErr != nil {
 					common.SysError(common.LogText("bepusdt persist detected payment identity failed trade_no=%s: %s", topUp.TradeNo, updErr.Error()))
 				} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(topUp.TradeNo); loadErr == nil && reloaded != nil {
-					recoveryOrder = reloaded
+					recoveryOrder = service.ApplyBEpusdtCheckoutFields(reloaded, fields)
 				}
 			}
 			if recErr := service.RecoverAdtyHostedPayment(c.Request.Context(), recoveryOrder); recErr != nil {
@@ -317,46 +320,7 @@ func BEpusdtTopUpNotify(c *gin.Context) {
 // applyBEpusdtCheckoutFields overlays in-memory BEpusdt checkout fields onto a
 // copy of base so recovery can query the gateway even when DB writeback failed.
 func applyBEpusdtCheckoutFields(base *model.PaymentOrder, fields map[string]any) *model.PaymentOrder {
-	if base == nil {
-		return nil
-	}
-	cp := *base
-	if len(fields) == 0 {
-		return &cp
-	}
-	if v, ok := fields["gateway_trade_id"].(string); ok && strings.TrimSpace(v) != "" {
-		cp.GatewayTradeId = strings.TrimSpace(v)
-	}
-	if v, ok := fields["pay_address"].(string); ok && strings.TrimSpace(v) != "" {
-		cp.PayAddress = strings.TrimSpace(v)
-	}
-	if v, ok := fields["pay_url"].(string); ok && strings.TrimSpace(v) != "" {
-		cp.PayURL = strings.TrimSpace(v)
-	}
-	if v, ok := fields["checkout_gateway"].(string); ok && strings.TrimSpace(v) != "" {
-		cp.CheckoutGateway = strings.TrimSpace(v)
-	}
-	switch v := fields["pay_amount"].(type) {
-	case decimal.Decimal:
-		if v.IsPositive() {
-			cp.PayAmount = v
-		}
-	case string:
-		if parsed, err := decimal.NewFromString(strings.TrimSpace(v)); err == nil && parsed.IsPositive() {
-			cp.PayAmount = parsed
-		}
-	}
-	switch v := fields["expire_at"].(type) {
-	case int64:
-		if v > 0 {
-			cp.ExpireAt = v
-		}
-	case int:
-		if v > 0 {
-			cp.ExpireAt = int64(v)
-		}
-	}
-	return &cp
+	return service.ApplyBEpusdtCheckoutFields(base, fields)
 }
 
 func recoverBEpusdtDetectedAfterWriteback(c *gin.Context, topUp *model.PaymentOrder, out *service.AdtyBEpusdtCheckoutOutput, retryWriteback bool) bool {

@@ -468,6 +468,12 @@ func reverseFundedSiteInviteCommissionsTx(tx *gorm.DB, siteID, inviteeID int, ba
 			continue
 		}
 		row := raw.ToAdtySiteInviteCommission()
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    siteID,
+			AccountID: row.InviterId,
+		}); err != nil {
+			return nil, err
+		}
 		release := decimal.Min(take, siteInviteCommissionFree(&row), decimal.Max(decimal.Zero, row.AmountUSD.Sub(row.ClawedUSD)))
 		beforeMargin := row.MarginHoldUSD
 		if release.IsPositive() {

@@ -1062,6 +1062,12 @@ func settleMainReferralBatchTx(tx *gorm.DB, batch *referralConsumeBatch, binding
 		}
 	}
 	if isNegative {
+		if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+			SiteID:    0,
+			AccountID: affiliate.UserId,
+		}); err != nil {
+			return err
+		}
 		// Canonical lock order: Affiliate -> ReferralCommission(id ASC) -> Account -> AdtyCommissionOffset.
 		// Lock all non-void consume commissions (including offset-settled clawed_back rows)
 		// so lifetime net-commission cap includes cross-invitee debt repayments tracked in

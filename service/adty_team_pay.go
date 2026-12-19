@@ -608,12 +608,12 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 	}
 	fields, recoverErr := recoverTeamCheckout(ctx, &extSnapshot, epayChannel, clientIP, dev, isReplay)
 	if errors.Is(recoverErr, ErrAdtyPaymentDetected) {
-		recoveryOrder := &extSnapshot
+		recoveryOrder := ApplyBEpusdtCheckoutFields(&extSnapshot, fields)
 		if len(fields) > 0 {
 			if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(tradeNo, fields); updErr != nil {
 				common.SysError(common.LogText("team topup persist detected payment identity failed trade_no=%s: %s", tradeNo, updErr.Error()))
 			} else if reloaded, loadErr := model.GetPaymentOrderByTradeNo(tradeNo); loadErr == nil && reloaded != nil {
-				recoveryOrder = reloaded
+				recoveryOrder = ApplyBEpusdtCheckoutFields(reloaded, fields)
 			}
 		}
 		if err := RecoverAdtyHostedPayment(ctx, recoveryOrder); err != nil {
@@ -733,6 +733,32 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 				cancelCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				cancelErr := CancelBEpusdtOrderContext(cancelCtx, gwID)
 				cancelCleanup()
+				if errors.Is(cancelErr, ErrAdtyPaymentDetected) {
+					recoveryOrder := ApplyBEpusdtCheckoutFields(&extSnapshot, fields)
+					if err != nil && len(fields) > 0 {
+						if _, updErr := model.UpdatePendingAdtyTopupOrderCheckout(tradeNo, fields); updErr != nil {
+							common.SysError(common.LogText("team topup retry persist detected payment identity failed trade_no=%s: %s", tradeNo, updErr.Error()))
+						}
+					}
+					if reloaded, loadErr := model.GetPaymentOrderByTradeNo(tradeNo); loadErr == nil && reloaded != nil {
+						recoveryOrder = ApplyBEpusdtCheckoutFields(reloaded, fields)
+					}
+					recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					recErr := RecoverAdtyHostedPayment(recCtx, recoveryOrder)
+					recCancel()
+					if recErr != nil {
+						common.SysError(common.LogText("team topup immediate recovery after cancel payment_detected failed trade_no=%s: %s", tradeNo, recErr.Error()))
+					}
+					if latest, loadErr := model.GetPaymentOrderByTradeNo(tradeNo); loadErr == nil && latest != nil {
+						if latest.Status == common.TopUpStatusSuccess {
+							return latest.View().Ext, nil
+						}
+						if latest.IsConfirmingTransfer() {
+							return nil, ErrAdtyPaymentDetected
+						}
+					}
+					return nil, ErrAdtyPaymentDetected
+				}
 				if cancelErr != nil {
 					common.SysError(common.LogText("failed to cancel discarded team BEpusdt order %s: %s", gwID, cancelErr.Error()))
 					if err == nil && !alreadyReady && terminalStatus == "" {
@@ -747,6 +773,16 @@ func ResumeAdtyTeamTopupPayment(leaderID int, teamID int64, tradeNo, clientIP st
 							idFields["checkout_gateway"] = strings.TrimSpace(gwBase)
 						}
 						_, _ = model.UpdatePendingAdtyTopupOrderCheckout(tradeNo, idFields)
+					}
+					if !alreadyReady {
+						latest, loadErr := model.GetPaymentOrderByTradeNo(tradeNo)
+						if loadErr != nil || latest == nil || latest.Status != common.TopUpStatusSuccess {
+							writeReason := err
+							if writeReason == nil {
+								writeReason = errors.New("team order state changed before checkout writeback")
+							}
+							recordTeamBEpusdtWritebackUncertainOrphan(&extSnapshot, fields, writeReason, cancelErr)
+						}
 					}
 				} else {
 					cancelledRemote = true
@@ -898,4 +934,56 @@ func recoverTeamCheckout(ctx context.Context, ext *model.PaymentOrder, channel *
 		return nil, err
 	}
 	return fields, nil
+}
+
+func recordTeamBEpusdtWritebackUncertainOrphan(ext *model.PaymentOrder, fields map[string]any, writeErr, cancelErr error) {
+	if ext == nil || len(fields) == 0 {
+		return
+	}
+	gwID, _ := fields["gateway_trade_id"].(string)
+	gwID = strings.TrimSpace(gwID)
+	if gwID == "" {
+		return
+	}
+	payAddr, _ := fields["pay_address"].(string)
+	gwBase, _ := fields["checkout_gateway"].(string)
+	payAmtStr := ""
+	switch v := fields["pay_amount"].(type) {
+	case decimal.Decimal:
+		payAmtStr = v.String()
+	case string:
+		payAmtStr = strings.TrimSpace(v)
+	}
+	payloadMap := map[string]any{
+		"trade_no":         ext.TradeNo,
+		"gateway_trade_id": gwID,
+		"pay_address":      strings.TrimSpace(payAddr),
+		"pay_amount":       payAmtStr,
+		"checkout_gateway": strings.TrimSpace(gwBase),
+	}
+	if writeErr != nil {
+		payloadMap["writeback_error"] = writeErr.Error()
+	}
+	if cancelErr != nil {
+		payloadMap["cancel_error"] = cancelErr.Error()
+	}
+	payloadBytes, _ := common.Marshal(payloadMap)
+	errText := "checkout writeback failed without confirmed remote cancel"
+	if cancelErr != nil {
+		errText = errText + ": " + cancelErr.Error()
+	} else if writeErr != nil {
+		errText = errText + ": " + writeErr.Error()
+	}
+	if recErr := model.RecordPaymentOrphanEvent(&model.PaymentOrphanEvent{
+		Provider:    model.PaymentProviderAdtyBEpusdt,
+		EventID:     "bepusdt-writeback-uncertain:" + ext.TradeNo,
+		EventType:   "channel_deleted_unknown",
+		ReferenceID: ext.TradeNo,
+		SessionID:   gwID,
+		Reason:      "BEpusdt checkout writeback failed and remote cancel could not be confirmed",
+		Error:       errText,
+		Payload:     string(payloadBytes),
+	}); recErr != nil {
+		common.SysError(common.LogText("team bepusdt record writeback uncertain orphan failed trade_no=%s: %s", ext.TradeNo, recErr.Error()))
+	}
 }

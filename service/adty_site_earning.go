@@ -110,11 +110,31 @@ func upsertAdtySiteEarningTx(tx *gorm.DB, day string, entry adtySiteEarningEntry
 				settledAt = now
 			}
 		}
+		var immediateSite model.AdtySite
 		if immediateCredit {
 			// R7-004: Pre-lock earnings wallet BEFORE AdtySiteEarningDaily so every
 			// writer obeys canonical AdtySiteWallet(earnings) -> AdtySiteEarningDaily order.
 			if !entry.Earning.IsZero() {
-				if err := preLockAdtySiteWalletsTx(tx, entry.SiteId, model.AdtySiteWalletEarnings); err != nil {
+				if entry.SiteId > 0 {
+					if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+						SiteID:    entry.SiteId,
+						AccountID: ownerID,
+					}); err != nil {
+						return err
+					}
+					if hasSiteTbl, tblErr := model.AdtyTableExists(tx, &model.AdtySite{}); tblErr != nil {
+						return tblErr
+					} else if hasSiteTbl {
+						if err := tx.Select("id", "owner_user_id", "status").First(&immediateSite, entry.SiteId).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+							return err
+						}
+					}
+				}
+				if immediateSite.Status == model.AdtySiteStatusClosed {
+					if err := preLockAdtySiteWalletsTx(tx, entry.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+						return err
+					}
+				} else if err := preLockAdtySiteWalletsTx(tx, entry.SiteId, model.AdtySiteWalletEarnings); err != nil {
 					return err
 				}
 			}
@@ -225,6 +245,11 @@ func upsertAdtySiteEarningTx(tx *gorm.DB, day string, entry adtySiteEarningEntry
 							return err
 						}
 					}
+					if immediateSite.Status == model.AdtySiteStatusClosed {
+						if err := reconcileClosedSiteNegativeAnomalyTx(tx, &immediateSite, "customer-risk-review"); err != nil {
+							return err
+						}
+					}
 				} else if deltaUSD.IsNegative() {
 					deficit := deltaUSD.Neg().Round(8)
 					var earnWallet model.AdtySiteWallet
@@ -248,6 +273,11 @@ func upsertAdtySiteEarningTx(tx *gorm.DB, day string, entry adtySiteEarningEntry
 					if carry.IsPositive() {
 						if err := addSiteOwnerNegativeCarryTx(tx, model.AdtyCommissionOffsetScopeSiteEarning, ownerKey, carry); err != nil {
 							return err
+						}
+						if immediateSite.Status == model.AdtySiteStatusClosed {
+							if err := settleAdtySiteCloseResidualNegativeTx(tx, &immediateSite, fmt.Sprintf("risk-review:%s", entry.OperationKey)); err != nil {
+								return err
+							}
 						}
 					}
 				}
@@ -705,6 +735,18 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 				}
 			}
 			if convertSkipped {
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    hint.SiteId,
+					AccountID: site.OwnerUserId,
+				}); err != nil {
+					return err
+				}
+				if err := model.RejectRestrictedAdtyFundWrite(tx, model.AdtyFundWrite{
+					SiteID:    hint.SiteId,
+					AccountID: userId,
+				}); err != nil {
+					return err
+				}
 				var unresolvedReview int64
 				if hasEarnEv, evErr := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); evErr != nil {
 					return evErr
@@ -720,9 +762,13 @@ func ReviewAdtySiteCustomerWithAuditForActor(userId, adminId, actorRole int, den
 		}
 		// R7-004: Pre-lock site earnings wallet BEFORE AdtySiteCustomer when converting
 		// skipped rows so lock order matches ApplyBillingSettlement
-		// (AdtySite -> User -> AdtySiteWallet(earnings) -> AdtySiteCustomer -> AdtySiteEarningDaily).
+		// (AdtySite -> User -> AdtySiteWallet(earnings[, margin]) -> AdtySiteCustomer -> AdtySiteEarningDaily).
 		if convertSkipped && hint.SiteId > 0 {
-			if err := preLockAdtySiteWalletsTx(tx, hint.SiteId, model.AdtySiteWalletEarnings); err != nil {
+			if site.Status == model.AdtySiteStatusClosed {
+				if err := preLockAdtySiteWalletsTx(tx, hint.SiteId, model.AdtySiteWalletEarnings, model.AdtySiteWalletMargin); err != nil {
+					return err
+				}
+			} else if err := preLockAdtySiteWalletsTx(tx, hint.SiteId, model.AdtySiteWalletEarnings); err != nil {
 				return err
 			}
 		}
