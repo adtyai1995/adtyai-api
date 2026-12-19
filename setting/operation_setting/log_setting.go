@@ -7,7 +7,10 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
-const LogMaxRangeDaysOptionKey = "log_setting.max_range_days"
+const (
+	LogMaxRangeDaysOptionKey = "log_setting.max_range_days"
+	MaxLogRangeDays          = 36500
+)
 
 // LogSetting limits how far regular users can reach into usage logs.
 type LogSetting struct {
@@ -36,13 +39,17 @@ func GetLogSetting() *LogSetting {
 }
 
 func (s *LogSetting) MaxRangeSeconds() int64 {
-	return int64(max(s.MaxRangeDays, 1)) * 24 * 60 * 60
+	days := min(max(s.MaxRangeDays, 1), MaxLogRangeDays)
+	return int64(days) * 24 * 60 * 60
 }
 
 func ValidateLogMaxRangeDays(value string) error {
 	days, err := strconv.Atoi(value)
 	if err != nil || days < 1 {
 		return common.NewMessage("The longest log time range must be at least 1 day")
+	}
+	if days > MaxLogRangeDays {
+		return common.NewMessage("The longest log time range must be at most 36500 days")
 	}
 	return nil
 }

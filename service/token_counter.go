@@ -115,6 +115,9 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	} else {
 		tkm += tokenkit.Count(model, meta.CombineText)
 	}
+	if meta.PreTokenizedTokens > 0 {
+		tkm += meta.PreTokenizedTokens
+	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
 		tkm += meta.ToolsCount * 8

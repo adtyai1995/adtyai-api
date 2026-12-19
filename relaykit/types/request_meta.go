@@ -18,9 +18,10 @@ const (
 )
 
 type TokenCountMeta struct {
-	TokenType     TokenType   `json:"token_type,omitempty"`     // Type of tokens used in the request
-	CombineText   string      `json:"combine_text,omitempty"`   // Combined text from all messages
-	ToolsCount    int         `json:"tools_count,omitempty"`    // Number of tools used
+	TokenType          TokenType   `json:"token_type,omitempty"`           // Type of tokens used in the request
+	CombineText        string      `json:"combine_text,omitempty"`         // Combined text from all messages
+	PreTokenizedTokens int         `json:"pre_tokenized_tokens,omitempty"` // Pre-tokenized integer token IDs (e.g. /v1/embeddings or /v1/completions []int / [][]int)
+	ToolsCount         int         `json:"tools_count,omitempty"`          // Number of tools used
 	NameCount     int         `json:"name_count,omitempty"`     // Number of names in the request
 	MessagesCount int         `json:"messages_count,omitempty"` // Number of messages in the request
 	Files         []*FileMeta `json:"files,omitempty"`          // List of files, each with type and content

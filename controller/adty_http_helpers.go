@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -44,7 +45,12 @@ func parseAdtyPagination(c *gin.Context, defaultPageSize, maxPageSize int) (page
 	if pageSize > maxPageSize {
 		pageSize = maxPageSize
 	}
-	return page, pageSize, (page - 1) * pageSize
+	if page-1 > math.MaxInt/pageSize {
+		offset = math.MaxInt
+	} else {
+		offset = (page - 1) * pageSize
+	}
+	return page, pageSize, offset
 }
 
 // adtyPageQuery wraps common.GetPageQuery and accepts ?page= when ?p= is omitted.

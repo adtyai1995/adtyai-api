@@ -408,7 +408,11 @@ func isSelfDocsRedirect(rawTarget, requestHost string) bool {
 	if err != nil || parsed.Host == "" {
 		return true
 	}
-	if service.AdtyNormalizeHost(parsed.Host) != service.AdtyNormalizeHost(requestHost) {
+	targetHost, ok := service.AdtyCanonicalURLHost(parsed.Host)
+	if !ok {
+		return true
+	}
+	if targetHost != service.AdtyNormalizeHost(requestHost) {
 		return false
 	}
 	return parsed.Path == "/docs" || strings.HasPrefix(parsed.Path, "/docs/")

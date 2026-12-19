@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -132,7 +133,11 @@ func GetAdtyNotificationTodos(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		offset = (p - 1) * limit
+		if p-1 > math.MaxInt/limit {
+			offset = math.MaxInt
+		} else {
+			offset = (p - 1) * limit
+		}
 	}
 	var tokenScopes [][]string
 	if isAccessTokenRequest(c) {

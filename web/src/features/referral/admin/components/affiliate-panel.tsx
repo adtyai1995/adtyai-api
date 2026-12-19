@@ -40,6 +40,8 @@ import { invalidateSidebarBadges } from '@/hooks/use-sidebar-badges'
 import { formatUserIdentity } from '@/lib/format-user-identity'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createIdempotencyKey } from '@/lib/idempotency'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   ADMIN_REFERRAL_PAGE_SIZE,
@@ -55,6 +57,9 @@ export function AffiliatePanel(props: {
   onViewCommissions?: (affiliate: AdminReferralAffiliate) => void
 }) {
   const { t } = useTranslation()
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const queryClient = useQueryClient()
   const verification = useSecureVerification()
   const [page, setPage] = useState(1)
@@ -119,6 +124,9 @@ export function AffiliatePanel(props: {
       const trimmedReason = reason.trim()
       let adjustKey: string | undefined
       if (input.action === 'adjust') {
+        if (!isRoot) {
+          throw new Error(t('No permission to perform this action'))
+        }
         const signature = JSON.stringify([
           input.affiliate.id,
           input.affiliate.user_id,
@@ -173,6 +181,7 @@ export function AffiliatePanel(props: {
   const act = (affiliate: AdminReferralAffiliate, action: AffiliateAction) => {
     if (busy) return
     if (action === 'rate' && rateInvalid) return
+    if (action === 'adjust' && !isRoot) return
     update.mutate({ affiliate, action })
   }
 
@@ -341,29 +350,33 @@ export function AffiliatePanel(props: {
                 </p>
               )}
             </div>
-            <div className='flex items-end gap-2'>
-              <div className='flex-1 space-y-2'>
-                <Label htmlFor='adjust-amount'>
-                  {t('Adjust withdrawable (USD, negative to deduct)')}
-                </Label>
-                <Input
-                  id='adjust-amount'
-                  type='number'
-                  step='0.01'
-                  disabled={busy}
-                  value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
-                />
+            {isRoot && (
+              <div className='flex items-end gap-2'>
+                <div className='flex-1 space-y-2'>
+                  <Label htmlFor='adjust-amount'>
+                    {t('Adjust withdrawable (USD, negative to deduct)')}
+                  </Label>
+                  <Input
+                    id='adjust-amount'
+                    type='number'
+                    step='0.01'
+                    disabled={busy}
+                    value={amount}
+                    onChange={(event) => setAmount(event.target.value)}
+                  />
+                </div>
+                <Button
+                  type='button'
+                  variant='brand'
+                  disabled={
+                    busy || amount.trim() === '' || reason.trim() === ''
+                  }
+                  onClick={() => act(editing, 'adjust')}
+                >
+                  {t('Apply')}
+                </Button>
               </div>
-              <Button
-                type='button'
-                variant='brand'
-                disabled={busy || amount.trim() === '' || reason.trim() === ''}
-                onClick={() => act(editing, 'adjust')}
-              >
-                {t('Apply')}
-              </Button>
-            </div>
+            )}
             <div className='space-y-2 border-t pt-4'>
               <p className='text-muted-foreground text-xs font-medium'>
                 {t('Account controls')}

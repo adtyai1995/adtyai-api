@@ -186,23 +186,20 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	var fileMeta = make([]*types.FileMeta, 0)
 
 	if r.Prompt != nil {
-		switch v := r.Prompt.(type) {
-		case string:
-			texts = append(texts, v)
-		case []any:
-			for _, item := range v {
-				if str, ok := item.(string); ok {
-					texts = append(texts, str)
-				}
+		beforeTexts := len(texts)
+		beforePre := tokenCountMeta.PreTokenizedTokens
+		collectPreTokenizedOrTextInput(r.Prompt, &texts, &tokenCountMeta.PreTokenizedTokens)
+		if len(texts) == beforeTexts && tokenCountMeta.PreTokenizedTokens == beforePre {
+			switch r.Prompt.(type) {
+			case []any, []string, []int, []int64, []float64, [][]int, [][]int64:
+			default:
+				texts = append(texts, fmt.Sprintf("%v", r.Prompt))
 			}
-		default:
-			texts = append(texts, fmt.Sprintf("%v", r.Prompt))
 		}
 	}
 
 	if r.Input != nil {
-		inputs := r.ParseInput()
-		texts = append(texts, inputs...)
+		collectPreTokenizedOrTextInput(r.Input, &texts, &tokenCountMeta.PreTokenizedTokens)
 	}
 
 	maxTokens := lo.FromPtrOr(r.MaxTokens, uint(0))

@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -412,11 +413,14 @@ func ListAdtyTeamTopupsPage(leaderID int, teamID int64, status string, page, pag
 	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if total == 0 {
-		return []model.PaymentOrderView{}, 0, nil
+	if total == 0 || page-1 > math.MaxInt/pageSize {
+		return []model.PaymentOrderView{}, total, nil
+	}
+	offset := (page - 1) * pageSize
+	if int64(offset) >= total {
+		return []model.PaymentOrderView{}, total, nil
 	}
 	var orders []model.PaymentOrder
-	offset := (page - 1) * pageSize
 	if err := base.Session(&gorm.Session{}).Order("id DESC").Offset(offset).Limit(pageSize).Find(&orders).Error; err != nil {
 		return nil, 0, err
 	}
@@ -456,11 +460,14 @@ func ListAdtyTeamLedgersForLeader(leaderID int, teamID int64, page, pageSize int
 	if err := model.DB.Model(&model.AdtyBalanceLedger{}).Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID).Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if total == 0 {
-		return []model.AdtyTeamLedger{}, 0, nil
+	if total == 0 || page-1 > math.MaxInt/pageSize {
+		return []model.AdtyTeamLedger{}, total, nil
+	}
+	offset := (page - 1) * pageSize
+	if int64(offset) >= total {
+		return []model.AdtyTeamLedger{}, total, nil
 	}
 	var rawRows []model.AdtyBalanceLedger
-	offset := (page - 1) * pageSize
 	if err := model.DB.Where("owner_type = ? AND owner_id = ?", model.AdtyBalanceOwnerTeam, teamID).Order("id DESC").Offset(offset).Limit(pageSize).Find(&rawRows).Error; err != nil {
 		return nil, 0, err
 	}

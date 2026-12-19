@@ -276,8 +276,8 @@ func sanitizePublicHomePageContent(c *gin.Context, site *model.AdtySite, raw str
 		if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
 			return ""
 		}
-		targetHost := service.AdtyNormalizeHost(parsed.Host)
-		if targetHost == "" {
+		targetHost, ok := service.AdtyCanonicalURLHost(parsed.Host)
+		if !ok {
 			return ""
 		}
 		if c != nil && targetHost == service.AdtyNormalizeHost(c.Request.Host) {

@@ -58,10 +58,10 @@ func parseExplicitModelModifiers(modelName string) (parsedModelModifiers, error)
 					fmt.Sprintf("invalid thinking modifier value %q", modifier.Value),
 				)
 			}
-			if parsed.hasThinking && intent.Mode != reasoning.ModeDisabled && intent.BudgetTokens == nil {
+			if parsed.hasThinking && parsed.intent.Mode != reasoning.ModeDisabled && parsed.intent.Effort != reasoning.EffortNone && intent.Mode != reasoning.ModeDisabled && intent.BudgetTokens == nil {
 				parsed.intent.Mode = intent.Mode
 				parsed.intent.Source = reasoning.SourceSuffix
-			} else if parsed.hasThinking && intent.Mode != reasoning.ModeDisabled {
+			} else if parsed.hasThinking && parsed.intent.Mode != reasoning.ModeDisabled && parsed.intent.Effort != reasoning.EffortNone && intent.Mode != reasoning.ModeDisabled {
 				parsed.intent.Mode = intent.Mode
 				parsed.intent.BudgetTokens = intent.BudgetTokens
 				parsed.intent.BudgetSource = intent.BudgetSource
@@ -233,12 +233,16 @@ func applyModelControls(req dto.Request, parsed parsedModelModifiers) error {
 		}
 		if parsed.hasThinking {
 			request.ReasoningConversion = reasoning.StateFromIntent(parsed.intent)
-			if parsed.intent.Effort != "" {
+			effort := reasoning.EffectiveEffort(parsed.intent)
+			if effort == "" && parsed.intent.BudgetTokens != nil {
+				effort = reasoning.EffortFromBudget(*parsed.intent.BudgetTokens)
+			}
+			if effort != "" {
 				if request.Reasoning == nil {
 					request.Reasoning = &dto.Reasoning{}
 				}
-				request.Reasoning.Effort = string(parsed.intent.Effort)
-			} else if request.Reasoning != nil && parsed.intent.BudgetTokens == nil {
+				request.Reasoning.Effort = string(effort)
+			} else if request.Reasoning != nil {
 				request.Reasoning.Effort = ""
 			}
 		}

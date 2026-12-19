@@ -21,8 +21,41 @@ type EmbeddingRequest struct {
 	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
 }
 
+func collectPreTokenizedOrTextInput(v any, texts *[]string, preTokenized *int) {
+	switch item := v.(type) {
+	case string:
+		*texts = append(*texts, item)
+	case []string:
+		*texts = append(*texts, item...)
+	case float64, float32, int, int64, int32, int16, int8, uint, uint64, uint32, uint16, uint8:
+		*preTokenized++
+	case interface{ Int64() (int64, error) }:
+		*preTokenized++
+	case []int:
+		*preTokenized += len(item)
+	case []int64:
+		*preTokenized += len(item)
+	case []float64:
+		*preTokenized += len(item)
+	case [][]int:
+		for _, sub := range item {
+			*preTokenized += len(sub)
+		}
+	case [][]int64:
+		for _, sub := range item {
+			*preTokenized += len(sub)
+		}
+	case []any:
+		for _, elem := range item {
+			collectPreTokenizedOrTextInput(elem, texts, preTokenized)
+		}
+	}
+}
+
 func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
-	texts := r.ParseInput()
+	var texts []string
+	var preTokenized int
+	collectPreTokenizedOrTextInput(r.Input, &texts, &preTokenized)
 	var files []*types.FileMeta
 	// Chat-style parts count like chat message content: text parts as text,
 	// image and video parts as files.
@@ -50,8 +83,9 @@ func (r *EmbeddingRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	}
 
 	return &types.TokenCountMeta{
-		CombineText: strings.Join(texts, "\n"),
-		Files:       files,
+		CombineText:        strings.Join(texts, "\n"),
+		PreTokenizedTokens: preTokenized,
+		Files:              files,
 	}
 }
 

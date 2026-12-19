@@ -69,9 +69,12 @@ func adtyMatchesPlatformBaseSettings(h string) bool {
 // in-memory settings and the synchronized site snapshot (zero DB queries on
 // anonymous read paths such as GET /api/home_page_content).
 func AdtyIsPlatformOrSiteDomainHost(host string) bool {
-	h := AdtyNormalizeHost(host)
-	if h == "" {
+	if strings.TrimSpace(host) == "" {
 		return false
+	}
+	h, ok := AdtyCanonicalURLHost(host)
+	if !ok {
+		return true
 	}
 	if AdtyIsMainHost(h) || adtyMatchesPlatformBaseSettings(h) {
 		return true
@@ -86,7 +89,11 @@ func AdtyIsPlatformOrSiteDomainHost(host string) bool {
 // A writer may already hold the only connection. Check the persisted hosts on
 // that handle, never through the public snapshot (which can reload on model.DB).
 func validateAdtySiteLinkHostTx(tx *gorm.DB, host string, platformErr error) error {
-	host = strings.TrimRight(AdtyNormalizeHost(host), ".")
+	canonical, ok := AdtyCanonicalURLHost(host)
+	if !ok {
+		return platformErr
+	}
+	host = canonical
 	if AdtyIsMainHost(host) || adtyMatchesPlatformBaseSettings(host) {
 		return platformErr
 	}
@@ -257,10 +264,14 @@ func normalizeAdtySiteBrandTx(tx *gorm.DB, input AdtySiteBrandInput) (AdtySiteBr
 	if out.DocsURL != "" {
 		out.DocsURL = strings.TrimSpace(adtyStripBrandControlChars(out.DocsURL))
 		parsed, err := url.Parse(out.DocsURL)
-		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || parsed.Scheme != "https" || parsed.Hostname() == "" || len(out.DocsURL) > 500 {
+		canonicalHost, hostOK := "", false
+		if err == nil && parsed != nil {
+			canonicalHost, hostOK = AdtyCanonicalURLHost(parsed.Host)
+		}
+		if err != nil || strings.ContainsAny(out.DocsURL, " \t\r\n") || parsed.Scheme != "https" || !hostOK || len(out.DocsURL) > 500 {
 			return out, common.NewMessage("Documentation link must be a valid https:// URL")
 		}
-		if err := validateAdtySiteLinkHostTx(tx, parsed.Hostname(), common.NewMessage("Documentation link cannot point to a platform domain")); err != nil {
+		if err := validateAdtySiteLinkHostTx(tx, canonicalHost, common.NewMessage("Documentation link cannot point to a platform domain")); err != nil {
 			return out, err
 		}
 	}
@@ -351,10 +362,14 @@ func validateAdtySiteHomePageContentTx(tx *gorm.DB, rawHome string) error {
 				return common.NewMessage("Home page URL must start with https://")
 			}
 			parsed, err := url.Parse(compact)
-			if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
+			canonicalHost, hostOK := "", false
+			if err == nil && parsed != nil {
+				canonicalHost, hostOK = AdtyCanonicalURLHost(parsed.Host)
+			}
+			if err != nil || parsed.Scheme != "https" || !hostOK {
 				return common.NewMessage("Home page URL must start with https://")
 			}
-			checkedHost = parsed.Hostname()
+			checkedHost = canonicalHost
 			if err := validateAdtySiteLinkHostTx(tx, checkedHost, common.NewMessage("Home page URL cannot point to a platform domain")); err != nil {
 				return err
 			}
@@ -379,11 +394,15 @@ func validateAdtySiteHomePageContentTx(tx *gorm.DB, rawHome string) error {
 			}
 			if validScheme {
 				parsed, err := url.Parse(cleanHome)
-				if err != nil || parsed.Scheme != "https" || strings.TrimSpace(parsed.Hostname()) == "" {
+				canonicalHost, hostOK := "", false
+				if err == nil && parsed != nil {
+					canonicalHost, hostOK = AdtyCanonicalURLHost(parsed.Host)
+				}
+				if err != nil || parsed.Scheme != "https" || !hostOK {
 					return common.NewMessage("Home page URL must start with https://")
 				}
-				if parsed.Hostname() != checkedHost {
-					return validateAdtySiteLinkHostTx(tx, parsed.Hostname(), common.NewMessage("Home page URL cannot point to a platform domain"))
+				if canonicalHost != checkedHost {
+					return validateAdtySiteLinkHostTx(tx, canonicalHost, common.NewMessage("Home page URL cannot point to a platform domain"))
 				}
 			}
 		}

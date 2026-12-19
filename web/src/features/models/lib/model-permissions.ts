@@ -28,7 +28,8 @@ export function canSaveModelMetadata(
   draft: Pick<Model, 'model_name' | 'name_rule' | 'status'>
 ): boolean {
   if (!currentModel?.id) {
-    return canAdmin(user, ADTY_PERMISSIONS.MODEL_CREATE)
+    if (!canAdmin(user, ADTY_PERMISSIONS.MODEL_CREATE)) return false
+    return draft.status !== 0 || canAdmin(user, ADTY_PERMISSIONS.MODEL_DELETE)
   }
   if (!canAdmin(user, ADTY_PERMISSIONS.MODEL_WRITE)) return false
 

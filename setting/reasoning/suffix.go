@@ -160,10 +160,10 @@ func billingIntentFromModifiers(spec kitreasoning.ModelModifierSpec) (kitreasoni
 			if !ok {
 				continue
 			}
-			if hasThinking && parsed.Mode != kitreasoning.ModeDisabled && parsed.BudgetTokens == nil {
+			if hasThinking && intent.Mode != kitreasoning.ModeDisabled && intent.Effort != kitreasoning.EffortNone && parsed.Mode != kitreasoning.ModeDisabled && parsed.BudgetTokens == nil {
 				intent.Mode = parsed.Mode
 				intent.Source = kitreasoning.SourceSuffix
-			} else if hasThinking && parsed.Mode != kitreasoning.ModeDisabled {
+			} else if hasThinking && intent.Mode != kitreasoning.ModeDisabled && intent.Effort != kitreasoning.EffortNone && parsed.Mode != kitreasoning.ModeDisabled {
 				intent.Mode = parsed.Mode
 				intent.BudgetTokens = parsed.BudgetTokens
 				intent.BudgetSource = parsed.BudgetSource
@@ -223,16 +223,25 @@ func canonicalNamesFromIntent(base string, intent kitreasoning.Intent) []string 
 }
 
 func normalizeBillingThinking(intent kitreasoning.Intent) (thinking string, effort string, ok bool) {
-	if intent.Effort == kitreasoning.EffortNone || intent.Mode == kitreasoning.ModeDisabled {
+	if intent.Mode == kitreasoning.ModeDisabled {
 		return "off", "", true
 	}
-	if intent.BudgetTokens != nil && *intent.BudgetTokens == 0 {
+	if intent.BudgetTokens != nil {
+		if *intent.BudgetTokens == 0 {
+			return "off", "", true
+		}
+		if intent.Effort != "" && intent.Effort != kitreasoning.EffortNone {
+			return "on", strings.ToLower(string(intent.Effort)), true
+		}
+		return "on", "", true
+	}
+	if intent.Effort == kitreasoning.EffortNone {
 		return "off", "", true
 	}
-	if intent.Effort != "" && intent.Effort != kitreasoning.EffortNone {
+	if intent.Effort != "" {
 		return "on", strings.ToLower(string(intent.Effort)), true
 	}
-	if intent.Mode == kitreasoning.ModeEnabled || intent.Mode == kitreasoning.ModeAdaptive || intent.BudgetTokens != nil {
+	if intent.Mode == kitreasoning.ModeEnabled || intent.Mode == kitreasoning.ModeAdaptive {
 		return "on", "", true
 	}
 	return "", "", false

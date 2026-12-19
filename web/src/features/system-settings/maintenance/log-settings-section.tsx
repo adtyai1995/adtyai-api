@@ -55,7 +55,8 @@ const logSettingsSchema = z.object({
     max_range_days: z
       .number({ error: 'Please enter a valid number' })
       .int('Enter a positive integer')
-      .min(1, 'The longest log time range must be at least 1 day'),
+      .min(1, 'The longest log time range must be at least 1 day')
+      .max(36500, 'The longest log time range must be at most 36500 days'),
   }),
 })
 
@@ -219,6 +220,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       <Input
                         type='number'
                         min={1}
+                        max={36500}
                         step={1}
                         {...safeNumberFieldProps(field)}
                       />

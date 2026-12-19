@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"golang.org/x/net/idna"
 	"gorm.io/gorm"
 )
 
@@ -476,13 +478,57 @@ func AdtySiteAPIBaseURLForUser(userId int, fallback *model.AdtySite) string {
 // AdtySiteContextKey 是 gin 上下文里当前站点的键（11.2 的中间件写入）。
 const AdtySiteContextKey = "adty_site"
 
-// AdtyNormalizeHost 去掉端口、末尾的点，转小写。
+// AdtyCanonicalURLHost converts a URL host (with optional port, IP literal,
+// percent-escaped UTF-8 host bytes, or UTS#46 Unicode/fullwidth characters)
+// into a lowercase ASCII host. Returns ("", false) when empty or invalid.
+func AdtyCanonicalURLHost(host string) (string, bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSpace(host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" {
+		return "", false
+	}
+	unescaped, err := url.PathUnescape(host)
+	if err != nil {
+		return "", false
+	}
+	host = strings.TrimSpace(unescaped)
+	if host == "" {
+		return "", false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return strings.ToLower(addr.String()), true
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil {
+		return "", false
+	}
+	ascii = strings.ToLower(strings.TrimSpace(ascii))
+	ascii = strings.TrimSuffix(ascii, ".")
+	if ascii == "" || strings.HasPrefix(ascii, ".") || strings.HasSuffix(ascii, ".") || strings.Contains(ascii, "..") {
+		return "", false
+	}
+	return ascii, true
+}
+
+// AdtyNormalizeHost 去掉端口、末尾的点，按 IDNA/UTS#46 规整并转小写。
 func AdtyNormalizeHost(host string) string {
+	if canonical, ok := AdtyCanonicalURLHost(host); ok {
+		return canonical
+	}
 	host = strings.TrimSpace(host)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.TrimRight(strings.ToLower(host), ".")
 }
 
 func hostOfURL(raw string) string {
