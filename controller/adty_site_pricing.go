@@ -56,18 +56,31 @@ func parseRetailMarkup(raw string) (decimal.Decimal, error) {
 	return value, nil
 }
 
-func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
+func decodeAdtySitePricingInput(c *gin.Context, site *model.AdtySite) (service.AdtySitePricingInput, bool) {
+	if site == nil || (site.Status != model.AdtySiteStatusActive && site.Status != model.AdtySiteStatusClosing) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You do not have an open site"))
+		return service.AdtySitePricingInput{}, false
+	}
+	if site.Status != model.AdtySiteStatusActive {
+		writePricingError(c, service.ErrAdtySiteStatus)
+		return service.AdtySitePricingInput{}, false
+	}
 	var body adtySitePricingBody
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
-		return
+		return service.AdtySitePricingInput{}, false
 	}
 	if len(body.ModelMarkups) > 0 {
 		common.ApiErrorT(c, "Invalid parameters")
-		return
+		return service.AdtySitePricingInput{}, false
 	}
 	groupMarkups := make(map[string]decimal.Decimal, len(body.GroupMarkups))
 	for group, raw := range body.GroupMarkups {
+		trimmedGroup := strings.TrimSpace(group)
+		if trimmedGroup == "" || model.IsReservedAdtyGroupID(trimmedGroup) {
+			common.ApiError(c, service.ErrAdtySiteSingleMultiplierOnly)
+			return service.AdtySitePricingInput{}, false
+		}
 		if strings.TrimSpace(raw) == "0" {
 			groupMarkups[group] = decimal.Zero
 			continue
@@ -75,7 +88,7 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 		value, err := parseRetailMarkup(raw)
 		if err != nil {
 			common.ApiError(c, err)
-			return
+			return service.AdtySitePricingInput{}, false
 		}
 		groupMarkups[group] = value
 	}
@@ -91,16 +104,32 @@ func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
 		value, err := parseRetailMarkup(*body.DefaultMarkup)
 		if err != nil {
 			common.ApiError(c, err)
-			return
+			return service.AdtySitePricingInput{}, false
 		}
 		input.DefaultMarkup = &value
 	}
+	if input.ClearDefault && input.DefaultMarkup != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return service.AdtySitePricingInput{}, false
+	}
+	return input, true
+}
+
+func commitAdtySitePricing(c *gin.Context, input service.AdtySitePricingInput) {
 	result, err := service.SaveAdtySitePricing(input)
 	if err != nil {
 		writePricingError(c, err)
 		return
 	}
 	common.ApiSuccess(c, result)
+}
+
+func saveAdtySitePricing(c *gin.Context, site *model.AdtySite) {
+	input, ok := decodeAdtySitePricingInput(c, site)
+	if !ok {
+		return
+	}
+	commitAdtySitePricing(c, input)
 }
 
 // putAdtySitePricing 保存全站默认倍率和可选的分组零售倍率覆盖：必须经由

@@ -759,13 +759,18 @@ func adtyCSVField(value string) string {
 
 // PutAdtySitePricingWithProof：全站定价，target = 0。
 func PutAdtySitePricingWithProof(c *gin.Context) {
-	if _, ok := adtyOwnerSiteOr403(c); !ok {
+	site, ok := adtyOwnerSiteOr403(c)
+	if !ok {
+		return
+	}
+	input, ok := decodeAdtySitePricingInput(c, site)
+	if !ok {
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionPricing, 0) {
 		return
 	}
-	putAdtySitePricing(c)
+	commitAdtySitePricing(c, input)
 }
 
 // RemoveAdtySiteDomainWithProof：删除自定义域名，target = 域名 id。

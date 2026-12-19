@@ -219,7 +219,22 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 			return false
 		}
 		if fullUser.Password != "" {
+			if common.LoginLockedUser(fullUser.Id) || common.LoginLocked(fullUser.Username) || (fullUser.Email != "" && common.LoginLockedForSite(fullUser.Email, fullUser.SiteId)) {
+				writeSecurityOperationError(c, model.ErrPasswordVerificationLocked)
+				return false
+			}
+			attempt, attemptOK := common.BeginLoginAttempt(fullUser.Username, fullUser.SiteId, fullUser.Id)
+			if !attemptOK {
+				writeSecurityOperationError(c, model.ErrPasswordVerificationLocked)
+				return false
+			}
+			defer attempt.Done()
 			if strings.TrimSpace(body.Password) == "" || !common.ValidatePasswordAndHash(body.Password, fullUser.Password) {
+				if recErr := common.RecordLoginFailureUser(fullUser.Id); recErr != nil {
+					common.SysError(common.LogText("security verification login failure lock unavailable: %s", recErr.Error()))
+					writeSecurityOperationError(c, model.ErrPasswordVerificationLocked)
+					return false
+				}
 				common.ApiErrorT(c, "Invalid password")
 				return false
 			}
@@ -231,6 +246,9 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 				common.ApiErrorT(c, "Two-factor verification failed")
 				return false
 			}
+		}
+		if fullUser.Password != "" {
+			model.ClearAccountLoginFailures(fullUser.Id, fullUser.Username, fullUser.Email, fullUser.SiteId)
 		}
 		return true
 	}

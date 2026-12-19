@@ -236,9 +236,6 @@ func UpdateReferralSettings(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("settings.update", 0)) == nil {
-		return
-	}
 	values := map[string]string{}
 	maxReferralSettingNum := decimal.NewFromInt(1_000_000_000)
 	putDecimal := func(key string, value *common.DecimalNumber, minimum decimal.Decimal) bool {
@@ -300,7 +297,7 @@ func UpdateReferralSettings(c *gin.Context) {
 			return
 		}
 		encoded, err := common.Marshal(methods)
-		if err != nil {
+		if !ok || err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -335,6 +332,9 @@ func UpdateReferralSettings(c *gin.Context) {
 	}
 	if body.Enabled != nil {
 		values["adty_referral_setting.enabled"] = strconv.FormatBool(*body.Enabled)
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("settings.update", 0)) == nil {
+		return
 	}
 	if err := service.Referral.SaveReferralSettingsWithFeeChanges(values, body.USDTNetworkFeeChanges, body.ExpectedUSDTNetworkFees, body.WithdrawCNYRate, c.GetInt("id"), c.ClientIP(), c.Request.UserAgent()); err != nil {
 		if errors.Is(err, service.ErrAdtyWithdrawPolicyChanged) {

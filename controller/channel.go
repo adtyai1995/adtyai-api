@@ -1021,6 +1021,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	}
 
 	setting := channel.GetSetting()
+	if channel.Type != constant.ChannelTypeTaskPlugin && channel.Type != constant.ChannelTypeNewAPI && strings.TrimSpace(setting.TaskPluginKey) != "" {
+		return common.NewMessage("Invalid parameters")
+	}
 	if channel.Type != constant.ChannelTypeNewAPI && len(setting.TaskExtendPluginKeys) > 0 {
 		return common.NewMessage("task_extend_plugin_keys is only supported on New API channels")
 	}

@@ -507,6 +507,19 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	reason := strings.TrimSpace(body.Reason)
+	switch action {
+	case "recall":
+		if reason == "" {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Recall reason is required"))
+			return
+		}
+	case "reject":
+		if reason == "" {
+			common.ApiErrorT(c, "Reject reason is required")
+			return
+		}
+	}
 	if middleware.RequireSecurityProof(c, service.AdtySiteWithdrawalReviewOperation(id, action, body.Attempt, body.Reason, body.TxID, body.Proof)) == nil {
 		return
 	}
@@ -518,22 +531,12 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 	case "paying":
 		eventID, replayed, err = service.MarkAdtySiteWithdrawalPayingWithAuditIP(id, c.GetInt("id"), clientIP, body.Attempt)
 	case "recall":
-		reason := strings.TrimSpace(body.Reason)
-		if reason == "" {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Recall reason is required"))
-			return
-		}
 		if body.TxID != "" {
 			eventID, err = service.ConfirmAdtySiteWithdrawalFailedWithAudit(id, c.GetInt("id"), body.Attempt, reason, body.TxID, clientIP)
 		} else {
 			eventID, replayed, err = service.RecallAdtySiteWithdrawalToPendingWithAuditIP(id, c.GetInt("id"), reason, clientIP, body.Attempt)
 		}
 	case "reject":
-		reason := strings.TrimSpace(body.Reason)
-		if reason == "" {
-			common.ApiErrorT(c, "Reject reason is required")
-			return
-		}
 		eventID, err = service.RejectAdtySiteWithdrawalWithAudit(id, c.GetInt("id"), reason, clientIP)
 	default:
 		eventID, replayed, err = service.MarkAdtySiteWithdrawalPaidWithAuditIP(id, c.GetInt("id"), body.TxID, body.Proof, clientIP, body.Attempt)

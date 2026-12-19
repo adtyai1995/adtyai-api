@@ -278,6 +278,16 @@ type ChannelStatusRequest struct {
 	Status int `json:"status"`
 }
 
+func effectiveChannelTaskPluginBindings(ch *model.Channel) []string {
+	if ch == nil {
+		return nil
+	}
+	if ch.Type != constant.ChannelTypeTaskPlugin && ch.Type != constant.ChannelTypeNewAPI {
+		return nil
+	}
+	return ch.GetSetting().TaskPluginBindings()
+}
+
 // UpdateChannel applies authorized channel edits and refreshes routing state.
 // Replacing all keys clears their old disable state and restores exhausted channels.
 func UpdateChannel(c *gin.Context) {
@@ -413,6 +423,16 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	// Changing which plugins a channel effectively binds (including activating or
+	// deactivating a binding by switching channel type while omitting "setting")
+	// requires TaskPluginBind on any channel type; resubmitting an unchanged New API
+	// binding list does not, so administrators without it can still edit the rest of a gateway channel.
+	if (!slices.Equal(effectiveChannelTaskPluginBindings(&candidate), effectiveChannelTaskPluginBindings(originChannel)) ||
+		!slices.Equal(candidate.GetSetting().TaskPluginBindings(), originChannel.GetSetting().TaskPluginBindings())) &&
+		!canActWithPermission(c, authz.TaskPluginBind) {
+		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
+		return
+	}
 	if err := validateChannel(&candidate, false); err != nil {
 		common.ApiError(c, err)
 		return
@@ -428,15 +448,6 @@ func UpdateChannel(c *gin.Context) {
 		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
 		proxyChanged = originProxyErr != nil || normalizedOriginProxy != newProxy
-	}
-	// Changing which plugins a channel binds needs the bind permission on any
-	// channel type; resubmitting an unchanged New API binding list does not, so
-	// administrators without it can still edit the rest of a gateway channel.
-	if settingPresent &&
-		!slices.Equal(channel.GetSetting().TaskPluginBindings(), originChannel.GetSetting().TaskPluginBindings()) &&
-		!canActWithPermission(c, authz.TaskPluginBind) {
-		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
-		return
 	}
 
 	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.

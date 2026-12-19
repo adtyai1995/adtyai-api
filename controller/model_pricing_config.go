@@ -66,16 +66,16 @@ func UpdateModelPricingConfig(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
+	partialParam := strings.TrimSpace(c.Query("partial"))
+	partial := request.Partial || strings.EqualFold(partialParam, "true") || partialParam == "1"
+	if partial && len(request.Changes) == 0 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Select model pricing changes before saving"))
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("model_pricing", 0)) == nil {
 		return
 	}
-	partialParam := strings.TrimSpace(c.Query("partial"))
-	partial := request.Partial || strings.EqualFold(partialParam, "true") || partialParam == "1"
 	if partial {
-		if len(request.Changes) == 0 {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Select model pricing changes before saving"))
-			return
-		}
 		updated, failed, err := model.UpdateModelPricingPartial(request.Changes)
 		if err != nil {
 			common.ApiError(c, err)
