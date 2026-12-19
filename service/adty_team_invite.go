@@ -286,60 +286,61 @@ func CreateAdtyTeamInvite(actorId int, teamId int64, ttl time.Duration) (*AdtyTe
 	return issued, nil
 }
 
-func lockActiveSiteForTeamTx(tx *gorm.DB, siteID int) error {
+func lockActiveSiteForTeamTx(tx *gorm.DB, siteID int) (*model.AdtySite, error) {
 	if siteID <= 0 {
-		return nil
+		return nil, nil
 	}
 	hasSiteTable, err := adtyTeamTableReadyForStrict(tx, &model.AdtySite{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !hasSiteTable {
-		return nil
+		return nil, nil
 	}
 	var site model.AdtySite
 	if err := model.AdtyLockForUpdate(tx).First(&site, siteID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return model.ErrSiteRegistrationUnavailable
+			return nil, model.ErrSiteRegistrationUnavailable
 		}
-		return err
+		return nil, err
 	}
 	if site.Status != model.AdtySiteStatusActive {
-		return model.ErrSiteRegistrationUnavailable
+		return nil, model.ErrSiteRegistrationUnavailable
 	}
-	return nil
+	return &site, nil
 }
 
 // Read the immutable team identity first, then lock site -> team -> invite in canonical DAG order.
-func lockAdtyTeamInviteTx(tx *gorm.DB, hash string) (*model.AdtyTeam, *model.AdtyTeamInvite, error) {
+func lockAdtyTeamInviteTx(tx *gorm.DB, hash string) (*model.AdtyTeam, *model.AdtyTeamInvite, *model.AdtySite, error) {
 	var candidate model.AdtyTeamInvite
 	if err := tx.Where("code_hash = ? AND kind <> ?", hash, model.AdtyTeamInviteKindRegistration).Limit(1).Find(&candidate).Error; err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if candidate.Id == 0 {
-		return nil, nil, ErrAdtyTeamInvalid
+		return nil, nil, nil, ErrAdtyTeamInvalid
 	}
-	if err := lockActiveSiteForTeamTx(tx, candidate.SiteId); err != nil {
-		return nil, nil, err
+	lockedSite, err := lockActiveSiteForTeamTx(tx, candidate.SiteId)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	team, err := lockActiveTeam(tx, candidate.TeamId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if team.SiteId != candidate.SiteId {
 		if candidate.SiteId == 0 && team.SiteId > 0 {
-			return nil, nil, model.ErrSiteRegistrationUnavailable
+			return nil, nil, nil, model.ErrSiteRegistrationUnavailable
 		}
-		return nil, nil, ErrAdtyTeamInvalid
+		return nil, nil, nil, ErrAdtyTeamInvalid
 	}
 	var invite model.AdtyTeamInvite
 	if err := model.AdtyLockForUpdate(tx).Where("id = ? AND team_id = ? AND code_hash = ? AND kind <> ?", candidate.Id, team.Id, hash, model.AdtyTeamInviteKindRegistration).Limit(1).Find(&invite).Error; err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if invite.Id == 0 || invite.SiteId != team.SiteId || invite.Purpose != model.AdtyTeamEmployeeInvitePurpose || model.AdtyTeamInviteStatus(invite, time.Now().Unix()) != model.AdtyTeamInviteStatusOutstanding {
-		return nil, nil, ErrAdtyTeamInvalid
+		return nil, nil, nil, ErrAdtyTeamInvalid
 	}
-	return team, &invite, nil
+	return team, &invite, lockedSite, nil
 }
 
 func ListAdtyTeamInvites(actorId int, teamId int64) ([]AdtyTeamInviteView, error) {

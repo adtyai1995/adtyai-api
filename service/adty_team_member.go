@@ -311,7 +311,7 @@ func CreateAdtyTeamEmployee(leaderId int, teamId int64, username, password, disp
 			}
 			return err
 		}
-		if err := lockActiveSiteForTeamTx(tx, preTeam.SiteId); err != nil {
+		if _, err := lockActiveSiteForTeamTx(tx, preTeam.SiteId); err != nil {
 			return err
 		}
 		team, err := lockActiveTeam(tx, teamId)
@@ -372,7 +372,7 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 	var event model.AuditLog
 	var consentEvent *model.AuditLog
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		team, lockedInvite, err := lockAdtyTeamInviteTx(tx, hash)
+		team, lockedInvite, lockedSite, err := lockAdtyTeamInviteTx(tx, hash)
 		if err != nil {
 			return err
 		}
@@ -380,6 +380,13 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 		now := time.Now().Unix()
 		if requestedSiteID < 0 || requestedSiteID != team.SiteId {
 			return ErrAdtyTeamForbidden
+		}
+		var consentSite *model.AdtySite
+		if team.SiteId > 0 {
+			consentSite = lockedSite
+			if consentSite == nil {
+				consentSite = clientMeta.RequestSite
+			}
 		}
 		user, member, err := createIndependentTeamEmployeeTx(tx, team, username, password, displayName, clientMeta)
 		if err != nil {
@@ -401,18 +408,9 @@ func RegisterAdtyTeamEmployee(code, username, password, displayName string, requ
 		if err != nil {
 			return err
 		}
-		if clientMeta.AgreementAccepted {
-			consentSite := clientMeta.RequestSite
-			if consentSite == nil && team.SiteId > 0 {
-				var siteRow model.AdtySite
-				if siteErr := tx.First(&siteRow, team.SiteId).Error; siteErr == nil {
-					consentSite = &siteRow
-				}
-			}
-			consentEvent, err = adtyAppendLegalConsentAuditWithIPTx(tx, clientMeta.IP, user.Id, consentSite, "team_employee_registration")
-			if err != nil {
-				return err
-			}
+		consentEvent, err = AdtyValidateAndAppendLegalConsentTx(tx, clientMeta.IP, user.Id, consentSite, clientMeta.AgreementAccepted, "team_employee_registration")
+		if err != nil {
+			return err
 		}
 		return nil
 	})

@@ -245,7 +245,9 @@ func DeleteAdtyAdminSite(c *gin.Context) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = common.DecodeJson(c.Request.Body, &body)
+	if !decodeOptionalJSONBody(c, &body) {
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "delete")) == nil {
 		return
 	}

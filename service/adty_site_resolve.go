@@ -764,11 +764,12 @@ func adtySiteRouteForHost(db *gorm.DB, host string) (AdtySiteRoute, error) {
 		Subdomain            string
 		RootDomain           string
 		Brand                string
+		LegalDocs            string
 		CloseExecuteAt       int64
 	}
 	err := db.Table("adty_sites").
 		Select(`adty_sites.id AS site_id, adty_sites.status AS site_status, adty_sites.subdomain,
-			adty_sites.root_domain, adty_sites.brand, adty_sites.close_execute_at,
+			adty_sites.root_domain, adty_sites.brand, adty_sites.legal_docs, adty_sites.close_execute_at,
 			d.id, d.hostname, d.managed_by, d.role, d.status, d.desired_state`).
 		Joins("LEFT JOIN adty_site_domains d ON d.site_id = adty_sites.id AND d.hostname = ?", host).
 		Where("adty_sites.id = COALESCE((?), (?), ?)", owner, website, apiID).
@@ -784,7 +785,7 @@ func adtySiteRouteForHost(db *gorm.DB, host string) (AdtySiteRoute, error) {
 		return AdtySiteRoute{}, err
 	}
 	site.Status, site.Subdomain, site.RootDomain = row.SiteStatus, row.Subdomain, row.RootDomain
-	site.Brand, site.CloseExecuteAt = row.Brand, row.CloseExecuteAt
+	site.Brand, site.LegalDocs, site.CloseExecuteAt = row.Brand, row.LegalDocs, row.CloseExecuteAt
 	if row.Id != 0 {
 		if !adtyDomainRoutesSite(&row.AdtySiteDomain, &site) {
 			return AdtySiteRoute{}, nil

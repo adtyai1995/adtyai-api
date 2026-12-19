@@ -527,21 +527,6 @@ func PostAdtyOwnerSiteInviteWithdrawalReview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawReview, int(id)) {
-		return
-	}
-	processSiteWithdrawalReview(c, func(ownerID int, id int64, approve bool, reason string) error {
-		return service.ReviewAdtySiteInviteWithdrawalWithClientMeta(ownerID, id, approve, reason, c.ClientIP(), c.Request.UserAgent())
-	})
-}
-func PostClosedSiteInviteWithdrawalReview(c *gin.Context) {
-	processClosedSiteWithdrawalReview(c, "closed_site_withdrawal.review", service.ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta)
-}
-func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, string) error) {
-	id, ok := parseAdtyPositiveInt64Param(c, "id")
-	if !ok {
-		return
-	}
 	var body struct {
 		Approve bool   `json:"approve"`
 		Reason  string `json:"reason"`
@@ -550,11 +535,17 @@ func processSiteWithdrawalReview(c *gin.Context, process func(int, int64, bool, 
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := process(c.GetInt("id"), id, body.Approve, body.Reason); err != nil {
+	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawReview, int(id)) {
+		return
+	}
+	if err := service.ReviewAdtySiteInviteWithdrawalWithClientMeta(c.GetInt("id"), id, body.Approve, body.Reason, c.ClientIP(), c.Request.UserAgent()); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{"reviewed": true})
+}
+func PostClosedSiteInviteWithdrawalReview(c *gin.Context) {
+	processClosedSiteWithdrawalReview(c, "closed_site_withdrawal.review", service.ReviewClosedAdtySiteInviteWithdrawalWithAuditForActorMeta)
 }
 
 func processClosedSiteWithdrawalReview(c *gin.Context, proofAction string, process func(int, int, bool, int64, bool, string, string, string) (string, bool, error)) {
@@ -590,12 +581,22 @@ func PostAdtyOwnerSiteInviteWithdrawalPaid(c *gin.Context) {
 	if !ok {
 		return
 	}
+	var body struct {
+		TxID  string `json:"tx_id"`
+		Proof string `json:"proof"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawPaid, int(id)) {
 		return
 	}
-	processSiteWithdrawalPaid(c, func(ownerID int, id int64, txID, proof string) error {
-		return service.MarkAdtySiteInviteWithdrawalPaidWithClientMeta(ownerID, id, txID, proof, c.ClientIP(), c.Request.UserAgent())
-	})
+	if err := service.MarkAdtySiteInviteWithdrawalPaidWithClientMeta(c.GetInt("id"), id, body.TxID, body.Proof, c.ClientIP(), c.Request.UserAgent()); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"paid": true})
 }
 func PostClosedSiteInviteWithdrawalFailed(c *gin.Context) {
 	processClosedSiteWithdrawalReview(c, "closed_site_withdrawal.failed", service.ConfirmClosedSiteInvitePayoutFailureWithAuditForActorMeta)
@@ -622,25 +623,6 @@ func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 		return
 	}
 	recordAdtyPreparedAudit(c, eventID, replayed)
-	common.ApiSuccess(c, gin.H{"paid": true})
-}
-func processSiteWithdrawalPaid(c *gin.Context, process func(int, int64, string, string) error) {
-	id, ok := parseAdtyPositiveInt64Param(c, "id")
-	if !ok {
-		return
-	}
-	var body struct {
-		TxID  string `json:"tx_id"`
-		Proof string `json:"proof"`
-	}
-	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if err := process(c.GetInt("id"), id, body.TxID, body.Proof); err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	common.ApiSuccess(c, gin.H{"paid": true})
 }
 

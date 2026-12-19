@@ -194,10 +194,16 @@ func VerifyBEpusdtCallbackMethod(ctx context.Context, tradeNo string, facts *mod
 		facts.Method = ext.Method
 		return nil
 	}
-	if model.PaymentOrderIsExpired(ext, common.GetTimestamp()) || ext.Status == common.TopUpStatusExpired {
+	if model.PaymentOrderIsExpired(ext, common.GetTimestamp()) ||
+		ext.Status == common.TopUpStatusExpired ||
+		ext.Status == model.TopUpStatusReplaced ||
+		ext.Status == model.TopUpStatusRefunded {
 		return model.ErrTopUpStatusInvalid
 	}
 	if ext.GatewayTradeId == "" || ext.PayAddress == "" {
+		if ext.Status != common.TopUpStatusPending {
+			return model.ErrTopUpStatusInvalid
+		}
 		return errors.New("bepusdt checkout details are not available yet")
 	}
 	verified, err := (adtyBEpusdtProvider{}).Query(ctx, ext)

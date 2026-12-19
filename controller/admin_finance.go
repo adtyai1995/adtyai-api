@@ -603,14 +603,14 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 		}
 	}
 	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
-		like := "%" + keyword + "%"
+		like := "%" + escapeAdtyLikePattern(keyword) + "%"
 		// 只筛「这个视图真的会返回」的列：站长视图里 manual 来源的 paid_tx_hash 会被清空
 		// （见 getRechargeAudit），gateway_trade_id 从不返回。这两列若能筛，空/非空就是一个
 		// 逐字符的盲注 oracle，绕过同一文件里已经写下的遮蔽。
-		conds := "a.trade_no LIKE ? OR u.username LIKE ?"
+		conds := "a.trade_no LIKE ? ESCAPE '!' OR COALESCE(u.username, '') LIKE ? ESCAPE '!'"
 		args := []any{like, like}
 		if ownerSiteID == nil {
-			conds += " OR a.paid_tx_hash LIKE ? OR a.gateway_trade_id LIKE ?"
+			conds += " OR a.paid_tx_hash LIKE ? ESCAPE '!' OR a.gateway_trade_id LIKE ? ESCAPE '!'"
 			args = append(args, like, like)
 		}
 		query = query.Where("("+conds+")", args...)
@@ -618,15 +618,15 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 	if status := strings.TrimSpace(c.Query("status")); status != "" && status != "all" {
 		query = query.Where(auditPaymentStatus("a.status")+" = ?", status)
 	}
-	if provider := strings.TrimSpace(c.Query("provider")); provider != "" {
+	if provider := strings.TrimSpace(c.Query("provider")); provider != "" && provider != "all" {
 		query = query.Where("a.provider = ?", provider)
 	}
-	if method := strings.TrimSpace(c.Query("method")); method != "" {
+	if method := strings.TrimSpace(c.Query("method")); method != "" && method != "all" {
 		query = query.Where("a.method = ?", method)
 	}
 	if raw := strings.TrimSpace(c.Query("channel_id")); raw != "" {
 		id, err := strconv.Atoi(raw)
-		if err != nil {
+		if err != nil || id < 0 {
 			common.ApiErrorT(c, "Invalid parameters")
 			return nil, false
 		}
@@ -634,17 +634,39 @@ func rechargeAuditQuery(c *gin.Context, ownerSiteID *int) (*gorm.DB, bool) {
 	}
 	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
 		id, err := strconv.Atoi(raw)
-		if err != nil {
+		if err != nil || id < 0 {
 			common.ApiErrorT(c, "Invalid parameters")
 			return nil, false
 		}
 		query = query.Where("a.user_id = ?", id)
 	}
-	if start, err := strconv.ParseInt(c.Query("start_timestamp"), 10, 64); err == nil && start > 0 {
-		query = query.Where("a.created_at >= ?", start)
+	if raw := strings.TrimSpace(c.Query("team_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return nil, false
+		}
+		query = query.Where("COALESCE(a.team_id, 0) = ?", id)
 	}
-	if end, err := strconv.ParseInt(c.Query("end_timestamp"), 10, 64); err == nil && end > 0 {
-		query = query.Where("a.created_at <= ?", end)
+	if raw := strings.TrimSpace(c.Query("start_timestamp")); raw != "" {
+		start, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || start < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return nil, false
+		}
+		if start > 0 {
+			query = query.Where("a.created_at >= ?", start)
+		}
+	}
+	if raw := strings.TrimSpace(c.Query("end_timestamp")); raw != "" {
+		end, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || end < 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return nil, false
+		}
+		if end > 0 {
+			query = query.Where("a.created_at <= ?", end)
+		}
 	}
 	return query, true
 }

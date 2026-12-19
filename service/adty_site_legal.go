@@ -185,6 +185,30 @@ func adtyLegalConsentAfter(ip string, userID int, site *model.AdtySite, flow str
 	return siteID, resolvedIP, after
 }
 
+// AdtyValidateAndAppendLegalConsentTx enforces legal-terms acceptance against
+// the authoritative FOR UPDATE locked AdtySite row (or main-site settings when
+// lockedSite is nil), failing closed on corrupted subsite legal_docs JSON even
+// when accepted is false, and writes the SHA-256 consent audit in the same tx.
+func AdtyValidateAndAppendLegalConsentTx(tx *gorm.DB, ip string, userID int, lockedSite *model.AdtySite, accepted bool, flow string) (*model.AuditLog, error) {
+	required := false
+	if lockedSite != nil {
+		legal, err := AdtySiteLegalForWithError(lockedSite)
+		if err != nil {
+			return nil, fmt.Errorf("subsite %d legal documents are unreadable: %w", lockedSite.Id, err)
+		}
+		required = AdtyHasLegalText(legal.UserAgreement) || AdtyHasLegalText(legal.PrivacyPolicy)
+	} else {
+		required = AdtyMainLegalConsentRequired()
+	}
+	if required && !accepted {
+		return nil, common.NewMessage("Accept the current terms first")
+	}
+	if !accepted {
+		return nil, nil
+	}
+	return adtyAppendLegalConsentAuditWithIPTx(tx, ip, userID, lockedSite, flow)
+}
+
 func adtyAppendLegalConsentAuditWithIPTx(tx *gorm.DB, ip string, userID int, site *model.AdtySite, flow string) (*model.AuditLog, error) {
 	if tx == nil || userID <= 0 {
 		return nil, nil

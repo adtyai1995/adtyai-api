@@ -346,18 +346,20 @@ func Register(c *gin.Context) {
 	if authCfg.EmailVerificationEnabled {
 		cleanUser.Email = user.Email
 	}
-	// The consent record is written in the same transaction as the account: an
-	// account that accepted the terms must never exist without its record.
+	// The consent check and SHA-256 audit record run inside the same transaction
+	// against the FOR UPDATE locked AdtySite row so concurrent legal-doc publishes
+	// or updates cannot bypass consent or log stale hashes.
 	var consentAudit *model.AuditLog
-	var recordConsent func(tx *gorm.DB, created *model.User) error
-	if payload.AgreementAccepted {
-		recordConsent = func(tx *gorm.DB, created *model.User) error {
-			var auditErr error
-			consentAudit, auditErr = service.AdtyAppendLegalConsentAuditTx(tx, c, created.Id, reqSite, "register")
-			return auditErr
+	recordConsent := func(tx *gorm.DB, created *model.User, lockedSite *model.AdtySite) error {
+		consentSite := lockedSite
+		if consentSite == nil && created.SiteId > 0 {
+			consentSite = reqSite
 		}
+		var auditErr error
+		consentAudit, auditErr = service.AdtyValidateAndAppendLegalConsentTx(tx, c.ClientIP(), created.Id, consentSite, payload.AgreementAccepted, "register")
+		return auditErr
 	}
-	if err := cleanUser.InsertWithHook(0, recordConsent); err != nil {
+	if err := cleanUser.InsertWithSiteHook(0, recordConsent); err != nil {
 		if errors.Is(err, model.ErrSiteRegistrationUnavailable) {
 			common.ApiErrorT(c, "New user registration has been disabled by administrator")
 			return

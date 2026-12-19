@@ -10,28 +10,28 @@ import (
 	"strings"
 )
 
-func ensureRegistrableSiteTx(tx *gorm.DB, siteID int) error {
+func ensureRegistrableSiteTx(tx *gorm.DB, siteID int) (*AdtySite, error) {
 	if siteID <= 0 {
-		return nil
+		return nil, nil
 	}
 	hasSiteTable, err := AdtyTableExists(tx, &AdtySite{})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !hasSiteTable {
-		return nil
+		return nil, nil
 	}
 	var site AdtySite
 	if err := lockForUpdate(tx).Where("id = ?", siteID).First(&site).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrSiteRegistrationUnavailable
+			return nil, ErrSiteRegistrationUnavailable
 		}
-		return err
+		return nil, err
 	}
 	if site.Status != AdtySiteStatusActive {
-		return ErrSiteRegistrationUnavailable
+		return nil, ErrSiteRegistrationUnavailable
 	}
-	return nil
+	return &site, nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB, hashPassword bool) error {
@@ -111,7 +111,21 @@ func (user *User) Insert(_ int) error {
 // same transaction once the row exists and has its id: if it returns an error
 // the user is not created at all. Registration uses it to write records that
 // must exist for every new account, such as the legal consent audit.
-func (user *User) InsertWithHook(_ int, afterCreate func(tx *gorm.DB, created *User) error) error {
+func (user *User) InsertWithHook(inviterId int, afterCreate func(tx *gorm.DB, created *User) error) error {
+	var wrapped func(tx *gorm.DB, created *User, _ *AdtySite) error
+	if afterCreate != nil {
+		wrapped = func(tx *gorm.DB, created *User, _ *AdtySite) error {
+			return afterCreate(tx, created)
+		}
+	}
+	return user.InsertWithSiteHook(inviterId, wrapped)
+}
+
+// InsertWithSiteHook creates a user like InsertWithHook and additionally passes
+// the FOR UPDATE locked AdtySite row (nil for main site or when adty_sites is
+// absent) to afterCreate so registration hooks validate and audit against the
+// authoritative transactional site state.
+func (user *User) InsertWithSiteHook(_ int, afterCreate func(tx *gorm.DB, created *User, lockedSite *AdtySite) error) error {
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = NormalizeEmail(user.Email)
 	if user.Username == "" || !ValidateUsernameNoControl(user.Username) {
@@ -127,7 +141,8 @@ func (user *User) InsertWithHook(_ int, afterCreate func(tx *gorm.DB, created *U
 		user.Password = hashed
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := ensureRegistrableSiteTx(tx, user.SiteId); err != nil {
+		lockedSite, err := ensureRegistrableSiteTx(tx, user.SiteId)
+		if err != nil {
 			return err
 		}
 		return withNormalizedEmailLock(tx, user.Email, user.SiteId, func(tx *gorm.DB) error {
@@ -147,7 +162,7 @@ func (user *User) InsertWithHook(_ int, afterCreate func(tx *gorm.DB, created *U
 				return err
 			}
 			if afterCreate != nil {
-				return afterCreate(tx, user)
+				return afterCreate(tx, user, lockedSite)
 			}
 			return nil
 		})
@@ -198,7 +213,7 @@ func (user *User) FinishInsert(_ int) {
 // This is used for OAuth registration where user creation and binding need to be atomic.
 // Post-creation tasks (sidebar config, logs) are handled after the transaction commits.
 func (user *User) InsertWithTx(tx *gorm.DB, _ int) error {
-	if err := ensureRegistrableSiteTx(tx, user.SiteId); err != nil {
+	if _, err := ensureRegistrableSiteTx(tx, user.SiteId); err != nil {
 		return err
 	}
 	return withNormalizedEmailLock(tx, user.Email, user.SiteId, func(tx *gorm.DB) error {

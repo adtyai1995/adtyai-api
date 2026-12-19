@@ -209,7 +209,9 @@ func CreditPaymentOrphan(c *gin.Context) {
 	var body struct {
 		Note string `json:"note"`
 	}
-	_ = common.DecodeJson(c.Request.Body, &body)
+	if !decodeOptionalJSONBody(c, &body) {
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyPaymentOrphanCreditOperation(id, body.Note)) == nil {
 		return
 	}

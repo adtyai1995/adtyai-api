@@ -455,7 +455,10 @@ func DeleteSelf(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	body := decodeAccountDeletionRequestBody(c)
+	body, ok := decodeAccountDeletionRequestBody(c)
+	if !ok {
+		return
+	}
 	waiveAssets := body.ConfirmForfeitAssets || body.WaiveAssets
 	// Precheck account deletion eligibility BEFORE burning one-time security proof or email code.
 	if err := model.CheckUserDeletePreconditions(account.Id); err != nil {

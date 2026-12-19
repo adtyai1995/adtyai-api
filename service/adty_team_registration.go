@@ -392,16 +392,14 @@ func CompleteAdtyTeamRegistration(code, username, password, teamName string, req
 			if auditErr != nil {
 				return auditErr
 			}
-			if clientMeta.AgreementAccepted {
-				consentSite := clientMeta.RequestSite
-				if consentSite == nil && link.SiteId > 0 && lockedSiteID == link.SiteId {
-					siteCopy := lockedSite
-					consentSite = &siteCopy
-				}
-				consentEvent, auditErr = adtyAppendLegalConsentAuditWithIPTx(tx, clientMeta.IP, link.UsedBy, consentSite, "team_registration")
-				if auditErr != nil {
-					return auditErr
-				}
+			var consentSite *model.AdtySite
+			if link.SiteId > 0 && lockedSiteID == link.SiteId {
+				siteCopy := lockedSite
+				consentSite = &siteCopy
+			}
+			consentEvent, auditErr = AdtyValidateAndAppendLegalConsentTx(tx, clientMeta.IP, link.UsedBy, consentSite, clientMeta.AgreementAccepted, "team_registration")
+			if auditErr != nil {
+				return auditErr
 			}
 			return nil
 		})

@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -173,12 +175,33 @@ type accountDeletionRequestBody struct {
 	WaiveAssets          bool   `json:"waive_assets"`
 }
 
-func decodeAccountDeletionRequestBody(c *gin.Context) accountDeletionRequestBody {
-	var body accountDeletionRequestBody
-	if c.Request != nil && c.Request.Body != nil {
-		_ = common.DecodeJson(c.Request.Body, &body)
+func decodeOptionalJSONBody(c *gin.Context, dst any) bool {
+	if c == nil || c.Request == nil || c.Request.Body == nil || c.Request.Body == http.NoBody {
+		return true
 	}
-	return body
+	const maxOptionalBody = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxOptionalBody+1))
+	if err != nil || len(raw) > maxOptionalBody {
+		common.ApiErrorT(c, "Invalid parameters")
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	if err := common.DecodeJson(bytes.NewReader(trimmed), dst); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return false
+	}
+	return true
+}
+
+func decodeAccountDeletionRequestBody(c *gin.Context) (accountDeletionRequestBody, bool) {
+	var body accountDeletionRequestBody
+	if !decodeOptionalJSONBody(c, &body) {
+		return body, false
+	}
+	return body, true
 }
 
 func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody, authorization *model.AuthFlowAuthorization) bool {

@@ -7,7 +7,6 @@ const (
 	ActionOperate        = "operate"
 	ActionWrite          = "write"
 	ActionSensitiveWrite = "sensitive_write"
-	ActionSecretView     = "secret_view"
 	ActionCreate         = "create"
 )
 
@@ -16,7 +15,6 @@ var (
 	ChannelOperate        = Permission{Resource: ResourceChannel, Action: ActionOperate}
 	ChannelWrite          = Permission{Resource: ResourceChannel, Action: ActionWrite}
 	ChannelSensitiveWrite = Permission{Resource: ResourceChannel, Action: ActionSensitiveWrite}
-	ChannelSecretView     = Permission{Resource: ResourceChannel, Action: ActionSecretView}
 	ChannelCreate         = Permission{Resource: ResourceChannel, Action: ActionCreate}
 	ChannelDelete         = Permission{Resource: ResourceChannel, Action: ActionDelete}
 )
@@ -58,11 +56,6 @@ func init() {
 				Action:         ActionDelete,
 				LabelKey:       "Delete channels",
 				DescriptionKey: "Delete individual channels, selected channels, or disabled channels.",
-			},
-			{
-				Action:         ActionSecretView,
-				LabelKey:       "View channel secrets",
-				DescriptionKey: "Reserved for viewing complete channel keys after secure verification.",
 			},
 		},
 	})
