@@ -30,7 +30,30 @@ func (m *ratioJSONMap) UnmarshalJSON(b []byte) error {
 }
 
 func (m *ratioJSONMap) MarshalJSON() ([]byte, error) {
-	return m.floats.MarshalJSON()
+	return m.marshalDecimalJSON()
+}
+
+func (m *ratioJSONMap) marshalDecimalJSON() ([]byte, error) {
+	if m == nil || m.decimals == nil {
+		if m != nil && m.floats != nil {
+			return m.floats.MarshalJSON()
+		}
+		return []byte("{}"), nil
+	}
+	all := m.decimals.ReadAll()
+	raw := make(map[string]json.RawMessage, len(all))
+	for key, val := range all {
+		raw[key] = json.RawMessage(val.String())
+	}
+	return common.Marshal(raw)
+}
+
+func (m *ratioJSONMap) marshalDecimalJSONString() string {
+	b, err := m.marshalDecimalJSON()
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 func (m *ratioJSONMap) loadJSON(jsonStr string) error {

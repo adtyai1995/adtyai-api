@@ -301,9 +301,10 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	// reasoning_effort stays untouched unless a modifier or conversion applies.
 	// OpenRouter retains its own dialect normalization below.
 	preserveSuffix := model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) || model_setting.ShouldPreserveThinkingSuffix(info.UpstreamModelName)
+	preAppliedSuffix := request.ReasoningConversion != nil || info.ReasoningState() != nil
 	upstreamEffort, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(info.UpstreamModelName)
 	originEffort, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(info.OriginModelName)
-	renderReasoning := len(request.Reasoning) > 0 || len(info.RequestConversionChain) > 1 || request.ReasoningConversion != nil || info.ReasoningState() != nil ||
+	renderReasoning := len(request.Reasoning) > 0 || len(info.RequestConversionChain) > 1 || preAppliedSuffix ||
 		!preserveSuffix && (upstreamEffort != "" || originEffort != "")
 	if info.ChannelType != constant.ChannelTypeOpenRouter && !renderReasoning {
 		info.SetReasoningEffort(request.ReasoningEffort)
@@ -361,7 +362,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 				info.UpstreamModelName = baseModel
 				request.Model = baseModel
 			}
-			if info.OriginModelName != info.UpstreamModelName {
+			if !preAppliedSuffix && info.OriginModelName != info.UpstreamModelName {
 				if err := mergeEffortSuffix(info.OriginModelName); err != nil {
 					return nil, kitreasoning.AsClientError(err)
 				}
@@ -439,7 +440,7 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		if err := mergeSuffix(info.UpstreamModelName, effort); err != nil {
 			return nil, kitreasoning.AsClientError(err)
 		}
-		if !preserveSuffix && info.OriginModelName != info.UpstreamModelName {
+		if !preserveSuffix && !preAppliedSuffix && info.OriginModelName != info.UpstreamModelName {
 			originEffort, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(info.OriginModelName)
 			if err := mergeSuffix(info.OriginModelName, originEffort); err != nil {
 				return nil, kitreasoning.AsClientError(err)
@@ -449,7 +450,11 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 			info.UpstreamModelName = baseModel
 			request.Model = baseModel
 		}
-		if canonicalEffort := kitreasoning.EffectiveEffort(currentIntent); canonicalEffort != "" {
+		canonicalEffort := kitreasoning.EffectiveEffort(currentIntent)
+		if canonicalEffort == "" && currentIntent.BudgetTokens != nil {
+			canonicalEffort = kitreasoning.EffortFromBudget(*currentIntent.BudgetTokens)
+		}
+		if canonicalEffort != "" {
 			request.ReasoningEffort = string(canonicalEffort)
 			info.SetReasoningEffort(string(canonicalEffort))
 		}
@@ -841,10 +846,11 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 		recordReasoningDiagnostics(c, info, diagnostics)
 		return err
 	}
+	preAppliedRespSuffix := request.ReasoningConversion != nil || (info != nil && info.ReasoningState() != nil)
 	if err := mergeSuffix(request.Model, effort); err != nil {
 		return nil, kitreasoning.AsClientError(err)
 	}
-	if !preserveSuffix && info != nil && info.OriginModelName != request.Model {
+	if !preserveSuffix && !preAppliedRespSuffix && info != nil && info.OriginModelName != request.Model {
 		originEffort, _ := reasoning.ParseOpenAIReasoningEffortFromModelSuffix(info.OriginModelName)
 		if err := mergeSuffix(info.OriginModelName, originEffort); err != nil {
 			return nil, kitreasoning.AsClientError(err)
@@ -856,7 +862,11 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 			info.UpstreamModelName = originModel
 		}
 	}
-	if canonicalEffort := kitreasoning.EffectiveEffort(currentIntent); canonicalEffort != "" {
+	canonicalEffort := kitreasoning.EffectiveEffort(currentIntent)
+	if canonicalEffort == "" && currentIntent.BudgetTokens != nil {
+		canonicalEffort = kitreasoning.EffortFromBudget(*currentIntent.BudgetTokens)
+	}
+	if canonicalEffort != "" {
 		if request.Reasoning == nil {
 			request.Reasoning = &dto.Reasoning{}
 		}

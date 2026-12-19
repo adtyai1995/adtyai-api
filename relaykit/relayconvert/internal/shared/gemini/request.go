@@ -125,8 +125,8 @@ func ApplyThinkingConfig(ctx context.Context, geminiRequest *dto.GeminiChatReque
 	baseModel := modelName
 	suffix := reasoning.IntentFromState(convmeta.ReasoningStateOf(info))
 	preserveSuffix := opts.ShouldPreserveThinkingSuffix(modelName)
-	if info != nil && opts.ShouldPreserveThinkingSuffix(info.GetOriginModelName()) {
-		preserveSuffix = true
+	if info != nil && info.GetOriginModelName() != "" && info.GetOriginModelName() != modelName {
+		preserveSuffix = preserveSuffix && opts.ShouldPreserveThinkingSuffix(info.GetOriginModelName())
 	}
 	if preserveSuffix {
 		suffix = reasoning.Intent{}

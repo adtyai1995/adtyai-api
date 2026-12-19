@@ -23,8 +23,8 @@ func ApplyReasoning(ctx context.Context, req *dto.ClaudeRequest, info convmeta.M
 	capabilityModel := baseModel
 	suffix := reasoning.IntentFromState(convmeta.ReasoningStateOf(info))
 	preserveSuffix := opts.ShouldPreserveThinkingSuffix(req.Model)
-	if info != nil && opts.ShouldPreserveThinkingSuffix(info.GetOriginModelName()) {
-		preserveSuffix = true
+	if info != nil && info.GetOriginModelName() != "" && info.GetOriginModelName() != req.Model {
+		preserveSuffix = preserveSuffix && opts.ShouldPreserveThinkingSuffix(info.GetOriginModelName())
 	}
 	if preserveSuffix {
 		suffix = reasoning.Intent{}

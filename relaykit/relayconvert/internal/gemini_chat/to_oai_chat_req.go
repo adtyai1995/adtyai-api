@@ -42,12 +42,14 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		sourceModelName = info.GetOriginModelName()
 	}
 	opts := convmeta.OptionsOf(info)
-	preserveSuffix := opts.ShouldPreserveThinkingSuffix(sourceModelName)
+	preserveSourceSuffix := opts.ShouldPreserveThinkingSuffix(sourceModelName)
+	preserveAllSuffixes := preserveSourceSuffix &&
+		(modelName == "" || modelName == sourceModelName || opts.ShouldPreserveThinkingSuffix(modelName))
 	// Capability lookups need the unsuffixed Gemini model the client addressed.
 	// The host already folded any alias into ReasoningState; mirror its parser
 	// so gemini-pro-latest-thinking still resolves to gemini-pro-latest.
 	baseSourceModel := sourceModelName
-	if !preserveSuffix {
+	if !preserveSourceSuffix {
 		baseSourceModel = reasoning.ParseModelModifiers(sourceModelName).Base
 		if base, _, found, err := reasoning.ParseGeminiModelSuffix(baseSourceModel, opts.Gemini.ThinkingAdapterEnabled); err == nil && found {
 			baseSourceModel = base
@@ -65,7 +67,7 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 		return nil, reasoning.AsClientError(err)
 	}
 	convdiag.Add(ctx, diagnostics...)
-	if !preserveSuffix {
+	if !preserveAllSuffixes {
 		if suffix := reasoning.IntentFromState(convmeta.ReasoningStateOf(info)); !suffix.IsEmpty() {
 			reasoningIntent, diagnostics, err = reasoning.MergeExplicitAndSuffix(reasoningIntent, suffix, sourceModelName)
 			if err != nil {

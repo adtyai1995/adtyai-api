@@ -334,7 +334,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil && p.BillingOperationKey == "" && p.TokenConsumedQuota == nil && p.CompletionBilling == nil && p.MidjourneyBilling == nil && p.BillingReviewReason == "" &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 && p.PollRetryAt == 0 && p.PollReviewReason == "" &&
-		!p.ResultDiscarded {
+		!p.ResultDiscarded && !p.SubmitTrafficExcluded && !p.TrafficOutcomeExcluded {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。

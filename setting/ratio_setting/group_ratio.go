@@ -58,7 +58,7 @@ func ContainsGroupRatio(name string) bool {
 }
 
 func GroupRatio2JSONString() string {
-	return groupRatioMap.MarshalJSONString()
+	return groupRatioStore.marshalDecimalJSONString()
 }
 
 func UpdateGroupRatioByJSONString(jsonStr string) error {

@@ -259,7 +259,7 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 				}
 			}
 		}
-		if client.CheckRedirect != nil {
+		if usesChannelBase && client.CheckRedirect != nil {
 			if err := client.CheckRedirect(next, via); err != nil {
 				if err == http.ErrUseLastResponse {
 					return err
@@ -272,9 +272,14 @@ func (a *TaskAdaptor) doFetchDescriptor(pollCtx context.Context, baseURL, key, p
 			return nil
 		}
 		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
+			redirectPolicyErr = fmt.Errorf("stopped after 10 redirects")
+			return redirectPolicyErr
 		}
-		return service.ValidateSSRFProtectedFetchURL(next.URL.String())
+		if err := service.ValidateSSRFProtectedFetchURL(next.URL.String()); err != nil {
+			redirectPolicyErr = errors.New(strings.ReplaceAll(err.Error(), next.URL.String(), next.URL.Scheme+"://"+next.URL.Host))
+			return redirectPolicyErr
+		}
+		return nil
 	}
 	started := time.Now()
 	resp, err := queryClient.Do(req)

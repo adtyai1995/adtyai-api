@@ -64,15 +64,15 @@ func SyncActiveAdtyGroupsToOptions() error {
 		if err != nil {
 			return err
 		}
-		ratios := map[string]float64{}
-		if err := adtyUnmarshalObject(ratioRaw, &ratios); err != nil {
+		ratios, err := adtyUnmarshalGroupRatioTokens(ratioRaw)
+		if err != nil {
 			return err
 		}
 		ratioChanged := false
 		for _, g := range activeGroups {
 			id := strings.TrimSpace(g.ID)
 			if _, exists := ratios[id]; !exists {
-				ratios[id] = 1
+				ratios[id] = common.RawMessage("1")
 				ratioChanged = true
 			}
 		}
@@ -180,6 +180,24 @@ func adtyGroupOptionSource(load func(string) (string, error), key, memory string
 	return raw, nil
 }
 
+func adtyUnmarshalGroupRatioTokens(raw string) (map[string]common.RawMessage, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]common.RawMessage{}, nil
+	}
+	if err := ratio_setting.CheckGroupRatio(trimmed); err != nil {
+		return nil, err
+	}
+	tokens := map[string]common.RawMessage{}
+	if err := adtyUnmarshalObject(trimmed, &tokens); err != nil {
+		return nil, err
+	}
+	for k, v := range tokens {
+		tokens[k] = common.RawMessage(strings.TrimSpace(string(v)))
+	}
+	return tokens, nil
+}
+
 // adtyGroupOptionsWithout 返回去掉这个分组以后、内容有变化的分组配置（键 → 新的 JSON）。
 // load 返回数据库里锁住的当前值。有行就以它为准，避免用删除开始前的内存快照盖掉后写入的倍率。
 func adtyGroupOptionsWithout(id string, load func(string) (string, error)) (map[string]string, error) {
@@ -200,8 +218,8 @@ func adtyGroupOptionsWithout(id string, load func(string) (string, error)) (map[
 	if err != nil {
 		return nil, err
 	}
-	ratios := map[string]float64{}
-	if err := adtyUnmarshalObject(ratioRaw, &ratios); err != nil {
+	ratios, err := adtyUnmarshalGroupRatioTokens(ratioRaw)
+	if err != nil {
 		return nil, err
 	}
 	_, had := ratios[id]

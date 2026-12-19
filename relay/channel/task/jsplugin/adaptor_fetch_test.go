@@ -209,3 +209,66 @@ func TestVertexPinnedVideoLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestModeFR28_P2_06_QueryRedirectAllowsAllowedHostAndStripsUntrustedOrigin(t *testing.T) {
+	prev := system_setting.GetFetchSetting()
+	applyFetch := func(enableSSRF, allowPrivate bool, ports []string) {
+		rawPorts, err := common.Marshal(ports)
+		require.NoError(t, err)
+		b := func(v bool) string {
+			if v {
+				return "true"
+			}
+			return "false"
+		}
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"fetch_setting.enable_ssrf_protection": b(enableSSRF),
+			"fetch_setting.allow_private_ip":       b(allowPrivate),
+			"fetch_setting.allowed_ports":          string(rawPorts),
+		}))
+	}
+	t.Cleanup(func() {
+		applyFetch(prev.EnableSSRFProtection, prev.AllowPrivateIp, prev.AllowedPorts)
+	})
+
+	var apiSawAuth, cdnSawAuth atomic.Value
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "93.184.216.34":
+			apiSawAuth.Store(r.Header.Get("Authorization"))
+			http.Redirect(w, r, "http://93.184.216.35/signed-result.json", http.StatusFound)
+		case "93.184.216.35":
+			cdnSawAuth.Store(r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"done"}`))
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer proxySrv.Close()
+
+	applyFetch(true, true, []string{"80", "443"})
+
+	current, ok := runtimeplugin.DefaultRegistry.FactoryPlugin("alibaba")
+	require.True(t, ok)
+	copied := *current
+	copied.Meta.AllowedHosts = []string{"93.184.216.34"}
+	a := New(&copied)
+	a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType:    constant.ChannelTypeTaskPlugin,
+		ChannelBaseUrl: "http://base.vendor.example",
+		ApiKey:         "secret-key",
+		ChannelSetting: appdto.ChannelSettings{Proxy: proxySrv.URL},
+	}})
+
+	resp, err := a.doFetchDescriptor(t.Context(), "http://base.vendor.example", "secret-key", proxySrv.URL, requestDescriptor{
+		Method:  http.MethodGet,
+		URL:     "http://93.184.216.34/tasks/123",
+		Headers: map[string]string{"Authorization": "Bearer secret-key"},
+	})
+	require.NoError(t, err, "redirect from allowedHosts to public CDN with stripped credentials must succeed")
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "Bearer secret-key", apiSawAuth.Load())
+	assert.Equal(t, "", cdnSawAuth.Load(), "credentials must be stripped when redirecting outside allowedHosts")
+}

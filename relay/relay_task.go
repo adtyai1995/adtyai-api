@@ -886,12 +886,14 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		return nil
 	}
 
+	origTask := *task
 	ti, err := adaptor.ParseTaskResult(ctx, task, resp, body)
 	if err != nil || ti == nil {
+		*task = origTask
 		return nil
 	}
 
-	snap := task.Snapshot()
+	snap := origTask.Snapshot()
 	status := model.TaskStatus(ti.Status)
 	finished := status == model.TaskStatusSuccess || status == model.TaskStatusFailure
 	if finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
@@ -901,13 +903,20 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		// already received must survive a client disconnect.
 		settlementCtx, settlementCancel := service.TaskPollContext(context.WithoutCancel(ctx))
 		defer settlementCancel()
-		_ = service.ApplyPolledTaskResult(settlementCtx, adaptor, task, resp.StatusCode, body, ti)
+		if err := service.ApplyPolledTaskResult(settlementCtx, adaptor, task, resp.StatusCode, body, ti); err != nil {
+			*task = origTask
+			return nil
+		}
 	} else if !finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
 		if ctx.Err() != nil {
+			*task = origTask
 			return nil
 		}
 		if service.IsKnownPollStatus(status) {
-			_ = service.ApplyPolledTaskResult(ctx, adaptor, task, resp.StatusCode, body, ti)
+			if err := service.ApplyPolledTaskResult(ctx, adaptor, task, resp.StatusCode, body, ti); err != nil {
+				*task = origTask
+				return nil
+			}
 		}
 	}
 

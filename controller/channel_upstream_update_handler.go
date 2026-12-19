@@ -14,6 +14,7 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -69,6 +70,10 @@ func FetchUpstreamModels(c *gin.Context) {
 			return
 		}
 		writeChannelSafeError(c, "failed to get channel", err, "Failed to fetch channel. Please try again later")
+		return
+	}
+	if channel.Type == constant.ChannelTypeTaskPlugin && !canActWithPermission(c, authz.TaskPluginBind) {
+		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
 
@@ -400,6 +405,11 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	hasTaskPluginBind := canActWithPermission(c, authz.TaskPluginBind)
+	if channel.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
+		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
+		return
+	}
 	beforeSettings := channel.GetOtherSettings()
 	ignoredModels := intersectModelNames(req.IgnoreModels, beforeSettings.UpstreamModelUpdateLastDetectedModels)
 
@@ -408,6 +418,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		req.AddModels,
 		req.IgnoreModels,
 		req.RemoveModels,
+		hasTaskPluginBind,
 	)
 	if err != nil {
 		common.ApiError(c, err)
@@ -457,6 +468,10 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 			return
 		}
 		common.ApiError(c, err)
+		return
+	}
+	if channel.Type == constant.ChannelTypeTaskPlugin && !canActWithPermission(c, authz.TaskPluginBind) {
+		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
 
@@ -509,6 +524,7 @@ func applyChannelUpstreamModelUpdates(
 	addModelsInput []string,
 	ignoreModelsInput []string,
 	removeModelsInput []string,
+	hasTaskPluginBind bool,
 ) (
 	addedModels []string,
 	removedModels []string,
@@ -524,6 +540,9 @@ func applyChannelUpstreamModelUpdates(
 		var locked model.Channel
 		if err := model.AdtyLockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
 			return err
+		}
+		if locked.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
+			return common.NewMessage("Task plugin channels require the task_plugin.bind permission")
 		}
 		settings := locked.GetOtherSettings()
 		pendingAddModels := normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
@@ -593,6 +612,7 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 	}()
 	addedModelCount := 0
 	removedModelCount := 0
+	hasTaskPluginBind := canActWithPermission(c, authz.TaskPluginBind)
 
 	lastID := 0
 	for {
@@ -608,6 +628,9 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 
 		for _, channel := range channels {
 			if channel == nil {
+				continue
+			}
+			if channel.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
 				continue
 			}
 
@@ -626,6 +649,7 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 				pendingAddModels,
 				nil,
 				pendingRemoveModels,
+				hasTaskPluginBind,
 			)
 			if err != nil {
 				failed = append(failed, channel.Id)

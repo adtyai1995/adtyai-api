@@ -319,12 +319,12 @@ func CreateAdtyGroup(name, desc string) (*AdtyGroup, error) {
 			if err != nil {
 				return err
 			}
-			ratios := map[string]float64{}
-			if err := adtyUnmarshalObject(ratioRaw, &ratios); err != nil {
+			ratios, err := adtyUnmarshalGroupRatioTokens(ratioRaw)
+			if err != nil {
 				return err
 			}
 			if _, exists := ratios[id]; !exists {
-				ratios[id] = 1
+				ratios[id] = common.RawMessage("1")
 			}
 			ratioBytes, err := common.Marshal(ratios)
 			if err != nil {

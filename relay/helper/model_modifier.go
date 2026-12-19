@@ -191,37 +191,34 @@ func applyModelControls(req dto.Request, parsed parsedModelModifiers) error {
 		}
 		if parsed.hasThinking {
 			request.ReasoningConversion = reasoning.StateFromIntent(parsed.intent)
-			reasoningConfig := make(map[string]any)
 			if len(request.Reasoning) > 0 {
 				if common.GetJsonType(request.Reasoning) != "object" {
 					return fmt.Errorf("OpenAI reasoning must be a JSON object")
 				}
+				reasoningConfig := make(map[string]any)
 				if err := common.Unmarshal(request.Reasoning, &reasoningConfig); err != nil {
 					return fmt.Errorf("invalid OpenAI reasoning config: %w", err)
 				}
-			}
-			if parsed.intent.BudgetTokens != nil {
-				reasoningConfig["enabled"] = parsed.intent.Mode != reasoning.ModeDisabled
-				reasoningConfig["max_tokens"] = *parsed.intent.BudgetTokens
-				delete(reasoningConfig, "effort")
-				request.ReasoningEffort = ""
-			} else {
 				delete(reasoningConfig, "enabled")
 				delete(reasoningConfig, "effort")
 				delete(reasoningConfig, "max_tokens")
-				request.ReasoningEffort = ""
-				if effort := reasoning.EffectiveEffort(parsed.intent); effort != "" {
-					request.ReasoningEffort = string(effort)
+				if len(reasoningConfig) == 0 {
+					request.Reasoning = nil
+				} else {
+					encoded, err := common.Marshal(reasoningConfig)
+					if err != nil {
+						return err
+					}
+					request.Reasoning = encoded
 				}
 			}
-			if len(reasoningConfig) == 0 {
-				request.Reasoning = nil
-			} else {
-				encoded, err := common.Marshal(reasoningConfig)
-				if err != nil {
-					return err
-				}
-				request.Reasoning = encoded
+			effort := reasoning.EffectiveEffort(parsed.intent)
+			if effort == "" && parsed.intent.BudgetTokens != nil {
+				effort = reasoning.EffortFromBudget(*parsed.intent.BudgetTokens)
+			}
+			request.ReasoningEffort = ""
+			if effort != "" {
+				request.ReasoningEffort = string(effort)
 			}
 		}
 	case *dto.OpenAIResponsesRequest:
