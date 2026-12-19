@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -150,7 +149,7 @@ func EditTagChannels(c *gin.Context) {
 	}
 	requiresPluginBind := false
 	for i := range taggedChannels {
-		if taggedChannels[i].Type == constant.ChannelTypeTaskPlugin || len(taggedChannels[i].GetSetting().TaskPluginBindings()) > 0 {
+		if channelRequiresTaskPluginBind(&taggedChannels[i]) {
 			requiresPluginBind = true
 			break
 		}
@@ -326,6 +325,7 @@ func BatchSetChannelSource(c *gin.Context) {
 
 	var event model.AuditLog
 	missing := make([]int, 0, len(ids))
+	hasTaskPluginBind := canActWithPermission(c, authz.TaskPluginBind)
 	err = model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		channels, err := model.LockChannelSources(tx, ids)
 		if err != nil {
@@ -334,9 +334,12 @@ func BatchSetChannelSource(c *gin.Context) {
 		if len(channels) != len(ids) {
 			return common.NewMessage("Channel does not exist")
 		}
-		for _, channel := range channels {
-			if channel.ChannelSource == "" {
-				missing = append(missing, channel.Id)
+		for i := range channels {
+			if !hasTaskPluginBind && channelRequiresTaskPluginBind(&channels[i]) {
+				return common.NewMessage("Task plugin channels require the task_plugin.bind permission")
+			}
+			if channels[i].ChannelSource == "" {
+				missing = append(missing, channels[i].Id)
 			}
 		}
 		if len(missing) == 0 {
@@ -368,6 +371,19 @@ func BatchSetChannelTag(c *gin.Context) {
 	if err != nil || len(channelBatch.Ids) == 0 || len(channelBatch.Ids) > maxChannelBatchSize {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
+	}
+	if !canActWithPermission(c, authz.TaskPluginBind) {
+		var targetChannels []model.Channel
+		if err := model.DB.Select("id", "type", "setting").Where("id IN ?", channelBatch.Ids).Find(&targetChannels).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		for i := range targetChannels {
+			if channelRequiresTaskPluginBind(&targetChannels[i]) {
+				common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
+				return
+			}
+		}
 	}
 	err = model.BatchSetChannelTag(channelBatch.Ids, channelBatch.Tag)
 	if err != nil {

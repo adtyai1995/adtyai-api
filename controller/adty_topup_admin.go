@@ -507,7 +507,8 @@ func writeAdtyFinanceError(c *gin.Context, err error) {
 
 type adtyGiftFulfillmentAdminItem struct {
 	model.AdtyGiftFulfillment
-	Username string `json:"username"`
+	Username   string `json:"username"`
+	SiteClosed bool   `json:"site_closed"`
 }
 
 // GetAdtyGiftFulfillments lists site gift fulfillment records for Root review (R2-039).
@@ -528,8 +529,29 @@ func GetAdtyGiftFulfillments(c *gin.Context) {
 		return
 	}
 	ids := make([]int, 0, len(rows))
+	siteIDSet := make(map[int]struct{}, len(rows))
+	siteIDs := make([]int, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.UserId)
+		if row.SiteId > 0 {
+			if _, ok := siteIDSet[row.SiteId]; !ok {
+				siteIDSet[row.SiteId] = struct{}{}
+				siteIDs = append(siteIDs, row.SiteId)
+			}
+		}
+	}
+	closedSites := make(map[int]bool, len(siteIDs))
+	if len(siteIDs) > 0 && model.DB != nil {
+		if hasSite, tblErr := model.AdtyTableExists(model.DB, &model.AdtySite{}); tblErr == nil && hasSite {
+			var closedIDs []int
+			if qErr := model.DB.Model(&model.AdtySite{}).
+				Where("id IN ? AND status = ?", siteIDs, model.AdtySiteStatusClosed).
+				Pluck("id", &closedIDs).Error; qErr == nil {
+				for _, sid := range closedIDs {
+					closedSites[sid] = true
+				}
+			}
+		}
 	}
 	names := loadAdtyUserDisplayMap(ids...)
 	items := make([]adtyGiftFulfillmentAdminItem, len(rows))
@@ -537,6 +559,7 @@ func GetAdtyGiftFulfillments(c *gin.Context) {
 		items[i] = adtyGiftFulfillmentAdminItem{
 			AdtyGiftFulfillment: row,
 			Username:            names[row.UserId],
+			SiteClosed:          closedSites[row.SiteId],
 		}
 	}
 	common.ApiSuccess(c, gin.H{

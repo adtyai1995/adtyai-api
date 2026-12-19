@@ -212,7 +212,8 @@ export function GiftFulfillmentsPanel() {
                     className: 'text-right',
                     cellClassName: 'text-right',
                     cell: (row) =>
-                      row.status === 'pending_review' ? (
+                      row.status === 'pending_review' ||
+                      (row.status === 'pending' && Boolean(row.site_closed)) ? (
                         <Button
                           size='sm'
                           variant='outline'
@@ -257,7 +258,11 @@ function GiftFulfillmentReviewDialog(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const id = useId()
   const verification = useSecureVerification()
-  const [action, setAction] = useState<'approve' | 'reject' | ''>('')
+  const rejectOnly =
+    props.record.status === 'pending' || Boolean(props.record.site_closed)
+  const [action, setAction] = useState<'approve' | 'reject' | ''>(
+    rejectOnly ? 'reject' : ''
+  )
   const [note, setNote] = useState('')
   const mutation = useMutation({
     mutationFn: async () => {
@@ -364,9 +369,11 @@ function GiftFulfillmentReviewDialog(props: {
               <NativeSelectOption value=''>
                 {t('Select decision')}
               </NativeSelectOption>
-              <NativeSelectOption value='approve'>
-                {t('Approve and fulfill')}
-              </NativeSelectOption>
+              {!rejectOnly && (
+                <NativeSelectOption value='approve'>
+                  {t('Approve and fulfill')}
+                </NativeSelectOption>
+              )}
               <NativeSelectOption value='reject'>
                 {t('Reject and cancel bonus')}
               </NativeSelectOption>

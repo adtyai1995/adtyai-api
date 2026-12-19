@@ -150,7 +150,7 @@ func SearchChannels(keyword string, group string, model string, idSort bool, sor
 // Lock in ID order so overlapping batches acquire rows in the same order.
 func LockChannelSources(tx *gorm.DB, ids []int) ([]Channel, error) {
 	var channels []Channel
-	err := lockForUpdate(tx).Select("id", "channel_source").Where("id IN ?", ids).Order("id").Find(&channels).Error
+	err := lockForUpdate(tx).Select("id", "type", "setting", "channel_source").Where("id IN ?", ids).Order("id").Find(&channels).Error
 	return channels, err
 }
 

@@ -35,7 +35,12 @@ import {
 } from '@/components/ui/tooltip'
 
 import { useChannelPermissions } from '../hooks/use-channel-permissions'
-import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
+import {
+  channelRequiresTaskPluginBind,
+  handleEnableTagChannels,
+  handleDisableTagChannels,
+  type TagRow,
+} from '../lib'
 import type { Channel } from '../types'
 import { useChannels } from './channels-provider'
 
@@ -48,7 +53,13 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   const tag = row.original.tag
   const { setOpen, setCurrentTag } = useChannels()
   const queryClient = useQueryClient()
-  const { canWrite, canOperate } = useChannelPermissions()
+  const { canWrite, canOperate, canBindTaskPlugin } = useChannelPermissions()
+  const children = (row.original as TagRow).children
+  const requiresPluginBind =
+    Array.isArray(children) &&
+    children.some((child) => channelRequiresTaskPluginBind(child))
+  const canEditTagRow =
+    canWrite && (!requiresPluginBind || Boolean(canBindTaskPlugin))
 
   if (!tag) return null
 
@@ -63,13 +74,13 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   }
 
   const handleBatchEdit = () => {
-    if (!canWrite) return
+    if (!canEditTagRow) return
     setCurrentTag(tag)
     setOpen('tag-batch-edit')
   }
 
   const handleEditTag = () => {
-    if (!canWrite) return
+    if (!canEditTagRow) return
     setCurrentTag(tag)
     setOpen('edit-tag')
   }
@@ -81,7 +92,7 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
           <Button
             variant='ghost'
             size='icon-sm'
-            disabled={!canWrite}
+            disabled={!canEditTagRow}
             onClick={handleEditTag}
             aria-label={t('Edit Tag')}
           >
@@ -89,15 +100,17 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
           </Button>
         </TooltipTrigger>
         <TooltipContent>
-          {canWrite ? t('Edit Tag') : t('No permission to perform this action')}
+          {canEditTagRow
+            ? t('Edit Tag')
+            : t('No permission to perform this action')}
         </TooltipContent>
       </Tooltip>
 
       <DataTableRowActionMenu ariaLabel={t('Open menu')}>
         {/* Batch Edit */}
         <DropdownMenuItem
-          disabled={!canWrite}
-          onClick={canWrite ? handleBatchEdit : undefined}
+          disabled={!canEditTagRow}
+          onClick={canEditTagRow ? handleBatchEdit : undefined}
         >
           {t('Batch Edit')}
           <DropdownMenuShortcut>

@@ -534,6 +534,31 @@ export function transformFormDataToUpdatePayload(
   return payload
 }
 
+export function channelRequiresTaskPluginBind(
+  channel: Pick<Channel, 'type' | 'setting'> | null | undefined
+): boolean {
+  if (!channel) return false
+  if (channel.type === CHANNEL_TYPE_TASK_PLUGIN) return true
+  if (!channel.setting) return false
+  try {
+    const parsed: unknown = JSON.parse(channel.setting)
+    if (!isJsonObjectValue(parsed)) return false
+    if (
+      typeof parsed.task_plugin_key === 'string' &&
+      parsed.task_plugin_key.trim() !== ''
+    ) {
+      return true
+    }
+    return Array.isArray(parsed.task_extend_plugin_keys)
+      ? parsed.task_extend_plugin_keys.some(
+          (k) => typeof k === 'string' && k.trim() !== ''
+        )
+      : false
+  } catch {
+    return false
+  }
+}
+
 function parseGroups(groups: string): string[] {
   if (!groups) return []
   return groups

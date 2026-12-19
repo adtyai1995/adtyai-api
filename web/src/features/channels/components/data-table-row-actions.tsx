@@ -61,6 +61,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { MODEL_FETCHABLE_TYPES } from '../constants'
 import { useChannelPermissions } from '../hooks/use-channel-permissions'
 import {
+  channelRequiresTaskPluginBind,
   channelsQueryKeys,
   handleDeleteChannel,
   handleTestChannel,
@@ -88,10 +89,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
-  const { canCreate, canWrite, canOperate, canDelete } = useChannelPermissions()
+  const { canCreate, canWrite, canOperate, canDelete, canBindTaskPlugin } =
+    useChannelPermissions()
+  const pluginAllowed =
+    !channelRequiresTaskPluginBind(channel) || Boolean(canBindTaskPlugin)
+  const canEditRow = canWrite && pluginAllowed
+  const canCopyRow = canCreate && pluginAllowed
+  const canSyncModelsRow = canOperate && pluginAllowed
 
   const handleEdit = () => {
-    if (!canWrite) return
+    if (!canEditRow) return
     setCurrentRow(channel)
     setOpen('update-channel')
   }
@@ -122,13 +129,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleFetchModels = () => {
-    if (!canOperate) return
+    if (!canSyncModelsRow) return
     setCurrentRow(channel)
     setOpen('fetch-models')
   }
 
   const handleCopy = () => {
-    if (!canCreate) return
+    if (!canCopyRow) return
     setCurrentRow(channel)
     setOpen('copy-channel')
   }
@@ -167,7 +174,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <Button
               variant='ghost'
               size='icon-sm'
-              disabled={!canWrite}
+              disabled={!canEditRow}
               onClick={(e) => {
                 e.stopPropagation()
                 handleEdit()
@@ -178,7 +185,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            {canWrite ? t('Edit') : t('No permission to perform this action')}
+            {canEditRow ? t('Edit') : t('No permission to perform this action')}
           </TooltipContent>
         </Tooltip>
       )}
@@ -272,8 +279,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <DropdownMenuContent align='end' className='w-48'>
           {layout === 'card' && (
             <DropdownMenuItem
-              disabled={!canWrite}
-              onClick={canWrite ? handleEdit : undefined}
+              disabled={!canEditRow}
+              onClick={canEditRow ? handleEdit : undefined}
             >
               {t('Edit')}
               <DropdownMenuShortcut>
@@ -306,8 +313,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Fetch Models */}
           <DropdownMenuItem
-            disabled={!canOperate}
-            onClick={canOperate ? handleFetchModels : undefined}
+            disabled={!canSyncModelsRow}
+            onClick={canSyncModelsRow ? handleFetchModels : undefined}
           >
             {t('Fetch Models')}
             <DropdownMenuShortcut>
@@ -318,9 +325,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           {/* Detect Upstream Updates (only for fetchable channel types) */}
           {MODEL_FETCHABLE_TYPES.has(channel.type) && (
             <DropdownMenuItem
-              disabled={!canOperate}
+              disabled={!canSyncModelsRow}
               onClick={
-                canOperate
+                canSyncModelsRow
                   ? () => upstream.detectChannelUpdates(channel)
                   : undefined
               }
@@ -336,15 +343,15 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Copy Channel */}
           <DropdownMenuItem
-            disabled={!canCreate}
-            onClick={canCreate ? handleCopy : undefined}
+            disabled={!canCopyRow}
+            onClick={canCopyRow ? handleCopy : undefined}
           >
             {t('Copy Channel')}
             <DropdownMenuShortcut>
               <Copy size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
-          {!canCreate && (
+          {!canCopyRow && (
             <DropdownMenuItem disabled className='text-xs normal-case'>
               {t('No permission to perform this action')}
             </DropdownMenuItem>

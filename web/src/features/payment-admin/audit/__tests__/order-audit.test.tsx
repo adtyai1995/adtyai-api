@@ -751,4 +751,75 @@ describe('Order audit details and payment reviews', () => {
       'proof-123'
     )
   })
+
+  it('allows Root to reject legacy pending gift fulfillments on closed subsites while keeping active pending rows read-only', async () => {
+    getAdminGiftFulfillmentsMock.mockResolvedValue({
+      total: 2,
+      page: 1,
+      page_size: 20,
+      items: [
+        {
+          id: 51,
+          trade_no: 'T-CLOSED-PENDING',
+          user_id: 7,
+          username: 'alice',
+          site_id: 9,
+          site_closed: true,
+          bonus_usd: '5',
+          bonus_quota: 2500000,
+          original_source: 'earning',
+          original_earning: '0',
+          original_margin: '0',
+          status: 'pending',
+          reason: 'site gift guarantee is not covered',
+          created_at: 1700000000,
+          updated_at: 1700000000,
+        },
+        {
+          id: 52,
+          trade_no: 'T-ACTIVE-PENDING',
+          user_id: 8,
+          username: 'bob',
+          site_id: 10,
+          site_closed: false,
+          bonus_usd: '3',
+          bonus_quota: 1500000,
+          original_source: 'earning',
+          original_earning: '0',
+          original_margin: '0',
+          status: 'pending',
+          reason: 'site gift guarantee is not covered',
+          created_at: 1700000000,
+          updated_at: 1700000000,
+        },
+      ],
+    })
+    reviewAdminGiftFulfillmentMock.mockResolvedValue({
+      item: { id: 51, status: 'canceled' },
+      fulfilled: false,
+    })
+
+    renderWithQuery(<GiftFulfillmentsPanel />)
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Review' })).toHaveLength(1)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }))
+
+    expect(
+      screen.queryByRole('option', { name: 'Approve and fulfill' })
+    ).toBeNull()
+    fireEvent.change(screen.getByLabelText('Review note'), {
+      target: { value: 'closed subsite cleanup' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+
+    await waitFor(() => {
+      expect(reviewAdminGiftFulfillmentMock).toHaveBeenCalledWith(
+        51,
+        { action: 'reject', note: 'closed subsite cleanup' },
+        'proof-123'
+      )
+    })
+  })
 })

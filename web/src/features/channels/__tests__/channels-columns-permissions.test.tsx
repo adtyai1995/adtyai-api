@@ -53,6 +53,7 @@ import type { Channel } from '../types'
 const permissionsState = {
   canWrite: false,
   canOperate: false,
+  canBindTaskPlugin: false,
   sensitiveVisible: true,
 }
 
@@ -73,6 +74,7 @@ vi.mock('../hooks/use-channel-permissions', () => ({
     canRead: true,
     canWrite: permissionsState.canWrite,
     canOperate: permissionsState.canOperate,
+    canBindTaskPlugin: permissionsState.canBindTaskPlugin,
   }),
 }))
 
@@ -147,6 +149,7 @@ const tagRow: TagRow = {
 beforeEach(() => {
   permissionsState.canWrite = false
   permissionsState.canOperate = false
+  permissionsState.canBindTaskPlugin = false
   openModalMock.mockReset()
   setCurrentRowMock.mockReset()
   setOpenMock.mockReset()
@@ -426,5 +429,58 @@ describe('missing channel sources', () => {
     await waitFor(() =>
       expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
     )
+  })
+
+  test('locks inline edits and UpstreamUpdateTags on plugin-bound type 60 channels without task_plugin:bind', () => {
+    permissionsState.canWrite = true
+    permissionsState.canBindTaskPlugin = false
+    const pluginBoundNewApi: Channel = {
+      ...baseChannel,
+      id: 160,
+      type: 60,
+      channel_source: undefined,
+      setting: JSON.stringify({ task_extend_plugin_keys: ['vidu'] }),
+    }
+
+    const { rerender } = renderWithQueryClient(
+      <div>
+        <ChannelSourceCell channel={pluginBoundNewApi} />
+        <SupplyCostCell
+          channel={{ ...pluginBoundNewApi, channel_source: 'official_pool' }}
+        />
+        <UpstreamUpdateTags channel={pluginBoundNewApi} />
+      </div>
+    )
+
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Set channel source' })
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('+1'))
+    expect(openModalMock).not.toHaveBeenCalled()
+
+    permissionsState.canBindTaskPlugin = true
+    rerender(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <div>
+          <ChannelSourceCell channel={pluginBoundNewApi} />
+          <SupplyCostCell
+            channel={{ ...pluginBoundNewApi, channel_source: 'official_pool' }}
+          />
+          <UpstreamUpdateTags channel={pluginBoundNewApi} />
+        </div>
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByRole('textbox')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Set channel source' })
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByText('+1'))
+    expect(openModalMock).toHaveBeenCalledTimes(1)
   })
 })

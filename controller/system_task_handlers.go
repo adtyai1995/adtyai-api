@@ -84,7 +84,8 @@ func (modelUpdateHandler) NewPayload() any { return nil }
 // semantics: force a re-check regardless of the interval and never auto-apply,
 // so the admin reviews and applies changes explicitly.
 type modelUpdateTaskPayload struct {
-	Manual bool `json:"manual,omitempty"`
+	Manual                 bool `json:"manual,omitempty"`
+	SkipTaskPluginChannels bool `json:"skip_task_plugin_channels,omitempty"`
 }
 
 func (modelUpdateHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -93,7 +94,7 @@ func (modelUpdateHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		finishSystemTaskHandler(ctx, task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
 	}
-	summary, err := runChannelUpstreamModelUpdateTaskOnce(ctx, payload.Manual, !payload.Manual, service.NewSystemTaskProgressReporter(task, runnerID))
+	summary, err := runChannelUpstreamModelUpdateTaskOnceWithScope(ctx, payload.Manual, !payload.Manual, payload.SkipTaskPluginChannels, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(ctx, task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return

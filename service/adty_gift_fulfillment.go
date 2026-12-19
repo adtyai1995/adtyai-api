@@ -77,6 +77,21 @@ func stringsHasZH(lang string) bool {
 	return len(lang) >= 2 && (lang == "zh-CN" || lang == "zh" || lang == "zhCN" || (len(lang) >= 2 && (lang[0] == 'z' || lang[0] == 'Z') && (lang[1] == 'h' || lang[1] == 'H')))
 }
 
+func isAdtySiteClosedTx(tx *gorm.DB, siteID int) (bool, error) {
+	if tx == nil || siteID <= 0 {
+		return false, nil
+	}
+	hasSiteTable, err := model.AdtyTableExists(tx, &model.AdtySite{})
+	if err != nil || !hasSiteTable {
+		return false, err
+	}
+	var siteStatus string
+	if err := tx.Model(&model.AdtySite{}).Select("status").Where("id = ?", siteID).Limit(1).Scan(&siteStatus).Error; err != nil {
+		return false, err
+	}
+	return siteStatus == model.AdtySiteStatusClosed, nil
+}
+
 func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatus string, facts model.AdtyPaymentFacts) (int64, error) {
 	totalBonus := topUpBonusQuota(ext)
 	if tx == nil || ext == nil || totalBonus <= 0 {
@@ -117,6 +132,72 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatu
 	if grantedWithoutWithheld < 0 {
 		grantedWithoutWithheld = 0
 	}
+	if ext.ExpireAt > 0 && facts.PaidTimeVerified && facts.PaidAt >= ext.ExpireAt {
+		if priorStatus == common.TopUpStatusPending && ext.SiteId > 0 {
+			if err := ReleaseAdtySiteGiftTx(tx, ext); err != nil {
+				return 0, err
+			}
+		}
+		if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
+			return 0, err
+		}
+		ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
+		return grantedWithoutWithheld, nil
+	}
+	// DEC-NEW-01 (Option A): When a subsite is already formally closed and the order no longer
+	// holds an active full gift reserve, credit 100% of the paid principal to the main site and
+	// directly cancel the gift with an explicit closed-site audit record instead of debiting the
+	// closed subsite or creating a deadlocked pending / pending_review row.
+	if ext.SiteId > 0 {
+		siteClosed, err := isAdtySiteClosedTx(tx, ext.SiteId)
+		if err != nil {
+			return 0, err
+		}
+		if siteClosed {
+			if priorStatus == common.TopUpStatusPending && ext.ExpireAt > 0 && (!facts.PaidTimeVerified || facts.PaidAt <= 0) {
+				if err := ReleaseAdtySiteGiftTx(tx, ext); err != nil {
+					return 0, err
+				}
+			}
+			held, err := netGiftHoldTx(tx, ext.SiteId, ext.TradeNo)
+			if err != nil {
+				return 0, err
+			}
+			if held.LessThan(bonus) {
+				if held.IsPositive() {
+					if err := ReleaseAdtySiteGiftTx(tx, ext); err != nil {
+						return 0, err
+					}
+				}
+				const cancelReason = "canceled: subsite already closed without active gift reserve"
+				if err := upsertGiftFulfillmentTx(tx, ext, giftQuota, model.AdtyGiftFulfillmentCanceled, "canceled_site_closed", cancelReason); err != nil {
+					return 0, err
+				}
+				if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
+					return 0, err
+				}
+				ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
+				opParams := map[string]any{"trade_no": ext.TradeNo}
+				if ext.UserId > 0 {
+					opParams["customer_id"] = ext.UserId
+				}
+				if _, err := appendAdtyGiftOfficialAuditWithParamsTx(tx, max(facts.OperatorId, 0), ext.SiteId, ext.TradeNo,
+					"adty.gift.fulfillment.cancel", cancelReason, opParams,
+					map[string]any{"site_id": ext.SiteId, "site_status": model.AdtySiteStatusClosed},
+					map[string]any{
+						"trade_no":  ext.TradeNo,
+						"site_id":   ext.SiteId,
+						"status":    model.AdtyGiftFulfillmentCanceled,
+						"bonus_usd": ext.BonusUSD.String(),
+						"quota":     0,
+						"reason":    cancelReason,
+					}); err != nil {
+					return 0, err
+				}
+				return grantedWithoutWithheld, nil
+			}
+		}
+	}
 	// ISS-R1-0009 / R3-013: Payments completed after cancel/expiry (or after ExpireAt while pending)
 	// require verified payment effective-time evidence inside the order window before auto-granting gifts.
 	if ext.ExpireAt > 0 {
@@ -134,18 +215,6 @@ func prepareTopUpGiftOnCreditTx(tx *gorm.DB, ext *model.PaymentOrder, priorStatu
 				return 0, err
 			}
 			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentPendingReview
-			return grantedWithoutWithheld, nil
-		}
-		if facts.PaidAt >= ext.ExpireAt {
-			if priorStatus == common.TopUpStatusPending && ext.SiteId > 0 {
-				if err := ReleaseAdtySiteGiftTx(tx, ext); err != nil {
-					return 0, err
-				}
-			}
-			if err := tx.Model(&model.PaymentOrder{}).Where("id = ?", ext.Id).Update("gift_fulfillment_status", model.AdtyGiftFulfillmentCanceled).Error; err != nil {
-				return 0, err
-			}
-			ext.GiftFulfillmentStatus = model.AdtyGiftFulfillmentCanceled
 			return grantedWithoutWithheld, nil
 		}
 	}
@@ -303,6 +372,11 @@ func reacquireAdtySiteGiftAmountTx(tx *gorm.DB, ext *model.PaymentOrder, bonus d
 	if !needed.IsPositive() {
 		return nil
 	}
+	if siteClosed, err := isAdtySiteClosedTx(tx, ext.SiteId); err != nil {
+		return err
+	} else if siteClosed {
+		return errGiftGuaranteeShort
+	}
 	if held, err := adtySiteNewFundingHeldTx(tx, ext.SiteId); err != nil {
 		return err
 	} else if held {
@@ -430,6 +504,22 @@ func upsertGiftFulfillmentTx(tx *gorm.DB, ext *model.PaymentOrder, bonusQuota in
 	}
 	if lookup.RowsAffected > 0 {
 		if existing.Status == model.AdtyGiftFulfillmentPending || existing.Status == model.AdtyGiftFulfillmentPendingReview {
+			if status == model.AdtyGiftFulfillmentCanceled {
+				history := adtyGiftFulfillmentHistory(existing.History, map[string]any{
+					"at":      time.Now().Unix(),
+					"action":  action,
+					"status":  status,
+					"reason":  reason,
+					"source":  ext.GiftReserveSource,
+					"earning": ext.GiftReserveEarning.String(),
+					"margin":  ext.GiftReserveMargin.String(),
+				})
+				return tx.Model(&existing).Updates(map[string]any{
+					"status":  status,
+					"reason":  reason,
+					"history": history,
+				}).Error
+			}
 			return nil
 		}
 		// A later official fulfillment or cancel is not overwritten here.

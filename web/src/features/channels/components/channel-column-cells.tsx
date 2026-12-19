@@ -38,7 +38,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { updateChannel } from '../api'
 import { CHANNEL_SOURCE_OPTIONS, MODEL_FETCHABLE_TYPES } from '../constants'
 import { useChannelPermissions } from '../hooks/use-channel-permissions'
-import { channelsQueryKeys, isTagAggregateRow } from '../lib'
+import {
+  channelRequiresTaskPluginBind,
+  channelsQueryKeys,
+  isTagAggregateRow,
+} from '../lib'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
@@ -52,7 +56,10 @@ export const SENSITIVE_MASK = '••••'
  */
 export function UpstreamUpdateTags({ channel }: { channel: Channel }) {
   const { upstream, setCurrentRow } = useChannels()
-  const { canWrite } = useChannelPermissions()
+  const { canWrite, canBindTaskPlugin } = useChannelPermissions()
+  const canEditChannel =
+    canWrite &&
+    (!channelRequiresTaskPluginBind(channel) || Boolean(canBindTaskPlugin))
   if (!MODEL_FETCHABLE_TYPES.has(channel.type)) {
     return null
   }
@@ -76,9 +83,9 @@ export function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           variant='success'
           size='sm'
           copyable={false}
-          className={canWrite ? 'cursor-pointer' : undefined}
+          className={canEditChannel ? 'cursor-pointer' : undefined}
           onClick={
-            canWrite
+            canEditChannel
               ? (e: React.MouseEvent) => {
                   e.stopPropagation()
                   setCurrentRow(channel)
@@ -99,9 +106,9 @@ export function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           variant='danger'
           size='sm'
           copyable={false}
-          className={canWrite ? 'cursor-pointer' : undefined}
+          className={canEditChannel ? 'cursor-pointer' : undefined}
           onClick={
-            canWrite
+            canEditChannel
               ? (e: React.MouseEvent) => {
                   e.stopPropagation()
                   setCurrentRow(channel)
@@ -126,7 +133,10 @@ function formatSupplyCost(value: number | null | undefined) {
 
 export function ChannelSourceCell({ channel }: { channel: Channel }) {
   const { t } = useTranslation()
-  const { canWrite } = useChannelPermissions()
+  const { canWrite, canBindTaskPlugin } = useChannelPermissions()
+  const canEditChannel =
+    canWrite &&
+    (!channelRequiresTaskPluginBind(channel) || Boolean(canBindTaskPlugin))
   const { setCurrentRow, setOpen } = useChannels()
   if (isTagAggregateRow(channel)) {
     return <span className='text-muted-foreground'>-</span>
@@ -135,7 +145,7 @@ export function ChannelSourceCell({ channel }: { channel: Channel }) {
     (option) => option.value === channel.channel_source
   )
   if (source) return <span>{t(source.label)}</span>
-  if (!canWrite) {
+  if (!canEditChannel) {
     return <span className='text-muted-foreground'>{t('Not set')}</span>
   }
   return (
@@ -241,13 +251,16 @@ function SupplyCostInput({ channel }: { channel: Channel }) {
 
 export function SupplyCostCell({ channel }: { channel: Channel }) {
   const { t } = useTranslation()
-  const { canWrite } = useChannelPermissions()
+  const { canWrite, canBindTaskPlugin } = useChannelPermissions()
+  const canEditChannel =
+    canWrite &&
+    (!channelRequiresTaskPluginBind(channel) || Boolean(canBindTaskPlugin))
   const { sensitiveVisible } = useChannels()
   if (isTagAggregateRow(channel)) {
     return <span className='text-muted-foreground'>-</span>
   }
   if (!sensitiveVisible) return <span>{SENSITIVE_MASK}</span>
-  if (!canWrite || !channel.channel_source) {
+  if (!canEditChannel || !channel.channel_source) {
     return (
       <span className='tabular-nums'>
         {formatSupplyCost(channel.supply_cost_multiplier) || t('Not set')}

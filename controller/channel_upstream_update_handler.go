@@ -72,7 +72,7 @@ func FetchUpstreamModels(c *gin.Context) {
 		writeChannelSafeError(c, "failed to get channel", err, "Failed to fetch channel. Please try again later")
 		return
 	}
-	if channel.Type == constant.ChannelTypeTaskPlugin && !canActWithPermission(c, authz.TaskPluginBind) {
+	if channelRequiresTaskPluginBind(channel) && !canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
@@ -406,7 +406,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		return
 	}
 	hasTaskPluginBind := canActWithPermission(c, authz.TaskPluginBind)
-	if channel.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
+	if channelRequiresTaskPluginBind(channel) && !hasTaskPluginBind {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
@@ -470,7 +470,7 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel.Type == constant.ChannelTypeTaskPlugin && !canActWithPermission(c, authz.TaskPluginBind) {
+	if channelRequiresTaskPluginBind(channel) && !canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
 	}
@@ -541,7 +541,7 @@ func applyChannelUpstreamModelUpdates(
 		if err := model.AdtyLockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
 			return err
 		}
-		if locked.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
+		if channelRequiresTaskPluginBind(&locked) && !hasTaskPluginBind {
 			return common.NewMessage("Task plugin channels require the task_plugin.bind permission")
 		}
 		settings := locked.GetOtherSettings()
@@ -630,7 +630,7 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 			if channel == nil {
 				continue
 			}
-			if channel.Type == constant.ChannelTypeTaskPlugin && !hasTaskPluginBind {
+			if channelRequiresTaskPluginBind(channel) && !hasTaskPluginBind {
 				continue
 			}
 
@@ -698,7 +698,10 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 // manual run is rejected so the caller does not mistake a scheduled run for this
 // manual one.
 func DetectAllChannelUpstreamModelUpdates(c *gin.Context) {
-	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeModelUpdate, modelUpdateTaskPayload{Manual: true})
+	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeModelUpdate, modelUpdateTaskPayload{
+		Manual:                 true,
+		SkipTaskPluginChannels: !canActWithPermission(c, authz.TaskPluginBind),
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return

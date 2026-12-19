@@ -350,6 +350,7 @@ export type GiftFulfillment = {
   user_id: number
   username?: string
   site_id: number
+  site_closed?: boolean
   bonus_usd: string
   bonus_quota: number
   original_source: string

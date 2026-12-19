@@ -307,11 +307,13 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 			}
 			return err
 		}
+		siteClosed := false
 		if peek.SiteId > 0 {
 			var site model.AdtySite
 			if err := model.AdtyLockForUpdate(tx).Where("id = ?", peek.SiteId).Limit(1).Find(&site).Error; err != nil {
 				return err
 			}
+			siteClosed = site.Id == peek.SiteId && site.Status == model.AdtySiteStatusClosed
 		}
 		var ext model.PaymentOrder
 		if err := model.AdtyLockForUpdate(tx).Where("trade_no = ?", peek.TradeNo).Limit(1).Find(&ext).Error; err != nil {
@@ -344,8 +346,23 @@ func ReviewAdtyGiftFulfillmentWithAudit(id int64, action, note string, operatorI
 			}
 			return err
 		}
-		if row.Status != model.AdtyGiftFulfillmentPendingReview {
+		canReviewPendingReview := row.Status == model.AdtyGiftFulfillmentPendingReview
+		canRejectClosedPending := row.Status == model.AdtyGiftFulfillmentPending && siteClosed && action == "reject"
+		if !canReviewPendingReview && !canRejectClosedPending {
 			return common.NewMessage("Only pending review records can be reviewed")
+		}
+		if action == "approve" && siteClosed {
+			targetBonusUSD := row.BonusUSD
+			if !targetBonusUSD.IsPositive() {
+				targetBonusUSD = adtyBonusUSDForSite(&ext)
+			}
+			held, holdErr := netGiftHoldTx(tx, peek.SiteId, row.TradeNo)
+			if holdErr != nil {
+				return holdErr
+			}
+			if targetBonusUSD.IsPositive() && held.LessThan(targetBonusUSD) {
+				return common.NewMessage("Closed subsite gift without reserve cannot be approved; reject to cancel this bonus")
+			}
 		}
 		if action == "approve" && hasActiveRefund {
 			return common.NewMessage("Complete or terminate the active refund before approving this gift")

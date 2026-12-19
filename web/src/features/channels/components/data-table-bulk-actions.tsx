@@ -43,6 +43,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { useChannelPermissions } from '../hooks/use-channel-permissions'
 import {
+  channelRequiresTaskPluginBind,
   handleBatchDelete,
   handleBatchDisable,
   handleBatchEnable,
@@ -58,7 +59,8 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
   const [showTagDialog, setShowTagDialog] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [tagValue, setTagValue] = useState('')
-  const { canWrite, canOperate, canDelete } = useChannelPermissions()
+  const { canWrite, canOperate, canDelete, canBindTaskPlugin } =
+    useChannelPermissions()
 
   // Tag parents cannot be selected. Present selected children as rows to
   // the shared toolbar, which counts only the top level of the row model.
@@ -77,11 +79,22 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
     .map((row) => row.original)
     .filter((channel) => typeof channel.id === 'number')
   const selectedIds = selected.map((channel) => channel.id)
-  const missingSourceIds = selected
-    .filter((channel) => !channel.channel_source)
-    .map((channel) => channel.id)
+  const missingSourceChannels = selected.filter(
+    (channel) => !channel.channel_source
+  )
+  const missingSourceIds = missingSourceChannels.map((channel) => channel.id)
+  const canWriteMissingSources =
+    canWrite &&
+    (!missingSourceChannels.some((channel) =>
+      channelRequiresTaskPluginBind(channel)
+    ) ||
+      Boolean(canBindTaskPlugin))
+  const canWriteSelectedTags =
+    canWrite &&
+    (!selected.some((channel) => channelRequiresTaskPluginBind(channel)) ||
+      Boolean(canBindTaskPlugin))
   let sourceAction = t('Fill missing channel sources')
-  if (!canWrite) {
+  if (!canWriteMissingSources) {
     sourceAction = t('No permission to perform this action')
   } else if (!missingSourceIds.length) {
     sourceAction = t('All selected channels already have a source.')
@@ -89,7 +102,9 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
     sourceAction = t('Select up to 500 channels at a time.')
   }
   const canFillSources =
-    canWrite && missingSourceIds.length > 0 && missingSourceIds.length <= 500
+    canWriteMissingSources &&
+    missingSourceIds.length > 0 &&
+    missingSourceIds.length <= 500
 
   const handleClearSelection = () => {
     table.resetRowSelection(true)
@@ -121,7 +136,7 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
   }
 
   const handleSetTag = () => {
-    if (!canWrite) return
+    if (!canWriteSelectedTags) return
     handleBatchSetTag(selectedIds, tagValue || null, queryClient, () => {
       setShowTagDialog(false)
       setTagValue('')
@@ -229,17 +244,17 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
                 variant='outline'
                 size='icon'
                 onClick={() => {
-                  if (!canWrite) return
+                  if (!canWriteSelectedTags) return
                   setShowTagDialog(true)
                 }}
-                aria-disabled={!canWrite}
+                aria-disabled={!canWriteSelectedTags}
                 className={cn(
                   'size-8',
-                  !canWrite && 'cursor-not-allowed opacity-50'
+                  !canWriteSelectedTags && 'cursor-not-allowed opacity-50'
                 )}
                 aria-label={t('Set tag for selected channels')}
                 title={
-                  canWrite
+                  canWriteSelectedTags
                     ? t('Set tag for selected channels')
                     : t('No permission to perform this action')
                 }
@@ -253,7 +268,7 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
           </TooltipTrigger>
           <TooltipContent>
             <p>
-              {canWrite
+              {canWriteSelectedTags
                 ? t('Set tag for selected channels')
                 : t('No permission to perform this action')}
             </p>
@@ -297,7 +312,7 @@ export function DataTableBulkActions({ table }: { table: Table<Channel> }) {
         </Tooltip>
       </BulkActionsToolbar>
 
-      {sourceIds.length > 0 && canWrite && (
+      {sourceIds.length > 0 && canWriteMissingSources && (
         <BatchSourceDialog
           ids={sourceIds}
           onClose={() => setSourceIds([])}

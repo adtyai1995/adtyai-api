@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -118,7 +117,7 @@ func AddChannel(c *gin.Context) {
 	}
 	// Binding a plugin needs the same permission on a New API channel as the
 	// type-61 channel dedicated to it.
-	if (addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin || len(addChannelRequest.Channel.GetSetting().TaskPluginBindings()) > 0) &&
+	if channelRequiresTaskPluginBind(addChannelRequest.Channel) &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
@@ -278,14 +277,11 @@ type ChannelStatusRequest struct {
 	Status int `json:"status"`
 }
 
-func effectiveChannelTaskPluginBindings(ch *model.Channel) []string {
+func channelRequiresTaskPluginBind(ch *model.Channel) bool {
 	if ch == nil {
-		return nil
+		return false
 	}
-	if ch.Type != constant.ChannelTypeTaskPlugin && ch.Type != constant.ChannelTypeNewAPI {
-		return nil
-	}
-	return ch.GetSetting().TaskPluginBindings()
+	return ch.Type == constant.ChannelTypeTaskPlugin || len(ch.GetSetting().TaskPluginBindings()) > 0
 }
 
 // UpdateChannel applies authorized channel edits and refreshes routing state.
@@ -423,12 +419,10 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	// Changing which plugins a channel effectively binds (including activating or
-	// deactivating a binding by switching channel type while omitting "setting")
-	// requires TaskPluginBind on any channel type; resubmitting an unchanged New API
-	// binding list does not, so administrators without it can still edit the rest of a gateway channel.
-	if (!slices.Equal(effectiveChannelTaskPluginBindings(&candidate), effectiveChannelTaskPluginBindings(originChannel)) ||
-		!slices.Equal(candidate.GetSetting().TaskPluginBindings(), originChannel.GetSetting().TaskPluginBindings())) &&
+	// DEC-NEW-02 (Option A) / rules/02 §4.1: Strict whole-channel TaskPluginBind lock
+	// on both type-61 task-plugin channels and any channel (such as type-60 New API)
+	// carrying task plugin bindings, whether before or after the requested update.
+	if (channelRequiresTaskPluginBind(originChannel) || channelRequiresTaskPluginBind(&candidate)) &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
@@ -726,7 +720,7 @@ func CopyChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to fetch channel. Please try again later")
 		return
 	}
-	if (origin.Type == constant.ChannelTypeTaskPlugin || len(origin.GetSetting().TaskPluginBindings()) > 0) &&
+	if channelRequiresTaskPluginBind(origin) &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return

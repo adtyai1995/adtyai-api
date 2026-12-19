@@ -256,6 +256,10 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 // all" trigger calls (force=true, allowAutoApply=false) so it always re-checks
 // and only stages changes for explicit review.
 func runChannelUpstreamModelUpdateTaskOnce(ctx context.Context, force bool, allowAutoApply bool, report func(processed, total int)) (upstreamModelUpdateSummary, error) {
+	return runChannelUpstreamModelUpdateTaskOnceWithScope(ctx, force, allowAutoApply, false, report)
+}
+
+func runChannelUpstreamModelUpdateTaskOnceWithScope(ctx context.Context, force bool, allowAutoApply bool, skipTaskPluginChannels bool, report func(processed, total int)) (upstreamModelUpdateSummary, error) {
 	checkedChannels := 0
 	failedChannels := 0
 	failedChannelIDs := make([]int, 0)
@@ -316,6 +320,9 @@ scanLoop:
 			processed++
 			if report != nil {
 				report(processed, int(totalChannels))
+			}
+			if skipTaskPluginChannels && channelRequiresTaskPluginBind(channel) {
+				continue
 			}
 
 			settings := channel.GetOtherSettings()
