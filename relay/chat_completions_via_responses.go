@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,11 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 		var overriddenChatReq dto.GeneralOpenAIRequest
 		if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
 			return nil, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
+		}
+		if chatRequest.ReasoningConversion != nil &&
+			overriddenChatReq.ReasoningEffort == chatRequest.ReasoningEffort &&
+			bytes.Equal(bytes.TrimSpace(overriddenChatReq.Reasoning), bytes.TrimSpace(chatRequest.Reasoning)) {
+			overriddenChatReq.ReasoningConversion = chatRequest.ReasoningConversion
 		}
 		request = &overriddenChatReq
 	}

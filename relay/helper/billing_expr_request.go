@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -81,7 +83,7 @@ func prepareIncomingBillingExprBody(c *gin.Context, info *relaycommon.RelayInfo)
 		}
 	}
 	if info != nil {
-		bodyBytes, err = applyClientModelModifiersToBillingBody(bodyBytes, info)
+		bodyBytes, err = applyClientModelModifiersToBillingBody(c, bodyBytes, info)
 		if err != nil {
 			return nil, err
 		}
@@ -89,12 +91,40 @@ func prepareIncomingBillingExprBody(c *gin.Context, info *relaycommon.RelayInfo)
 	return bodyBytes, nil
 }
 
-func applyClientModelModifiersToBillingBody(raw []byte, info *relaycommon.RelayInfo) ([]byte, error) {
+func isBillingPassThroughBody(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		return true
+	}
+	if info != nil && info.ChannelMeta != nil {
+		return info.ChannelSetting.PassThroughBodyEnabled
+	}
+	if c == nil {
+		return false
+	}
+	if channelSetting, ok := common.GetContextKeyType[appdto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok && channelSetting.PassThroughBodyEnabled {
+		return true
+	}
+	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	if channelType == constant.ChannelTypeAdvancedCustom && c.Request != nil && c.Request.URL != nil {
+		if otherSettings, ok := common.GetContextKeyType[appdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting); ok {
+			origin := ""
+			if info != nil {
+				origin = info.OriginModelName
+			}
+			route, matched := otherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, origin)
+			if matched && route.PassThroughBodyEnabled {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func applyClientModelModifiersToBillingBody(c *gin.Context, raw []byte, info *relaycommon.RelayInfo) ([]byte, error) {
 	if info == nil {
 		return raw, nil
 	}
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled ||
-		(info.ChannelMeta != nil && info.ChannelSetting.PassThroughBodyEnabled) {
+	if isBillingPassThroughBody(c, info) {
 		return raw, nil
 	}
 	origin := info.GetOriginModelName()

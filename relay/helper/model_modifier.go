@@ -210,8 +210,8 @@ func applyModelControls(req dto.Request, parsed parsedModelModifiers) error {
 				delete(reasoningConfig, "effort")
 				delete(reasoningConfig, "max_tokens")
 				request.ReasoningEffort = ""
-				if parsed.intent.Effort != "" {
-					request.ReasoningEffort = string(parsed.intent.Effort)
+				if effort := reasoning.EffectiveEffort(parsed.intent); effort != "" {
+					request.ReasoningEffort = string(effort)
 				}
 			}
 			if len(reasoningConfig) == 0 {

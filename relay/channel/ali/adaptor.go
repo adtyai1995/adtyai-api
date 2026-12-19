@@ -53,8 +53,16 @@ func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dt
 
 func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayInfo, req *dto.ClaudeRequest) (any, error) {
 	if supportsAliAnthropicMessages(info.UpstreamModelName) {
-		ensureAnthropicWebSearchEntrypoint(req)
-		return req, nil
+		converted, err := (&claude.Adaptor{}).ConvertClaudeRequest(c, info, req)
+		if err != nil {
+			return nil, err
+		}
+		claudeReq, ok := converted.(*dto.ClaudeRequest)
+		if !ok {
+			return converted, nil
+		}
+		ensureAnthropicWebSearchEntrypoint(claudeReq)
+		return claudeReq, nil
 	}
 
 	result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAI, req)
