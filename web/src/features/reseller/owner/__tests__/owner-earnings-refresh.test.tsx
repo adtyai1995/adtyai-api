@@ -237,6 +237,17 @@ function installPagedEarningsTransport(search = '') {
   })
 }
 
+async function expectFirstEarningRow() {
+  // Locate the exact request first so jsdom only computes one row's accessible
+  // name instead of walking all 50 rows on every retry.
+  const table = screen.getByRole('table', { name: 'Request earnings' })
+  const request = await within(table).findByText('req-initial-1')
+  const row = request.closest('tr')
+  expect(row).toHaveRole('row')
+  expect(row).toBeVisible()
+  expect(row).toHaveAccessibleName(/req-initial-1\b/)
+}
+
 it.each([
   ['model', 'claude-target'],
   ['request ID', 'req-page-51'],
@@ -247,7 +258,7 @@ it.each([
   async (_field, search) => {
     const transport = installPagedEarningsTransport(search)
     renderEarningsPanel()
-    await screen.findByRole('row', { name: /req-initial-1\b/ })
+    await expectFirstEarningRow()
 
     fireEvent.change(
       screen.getByRole('textbox', { name: 'Filter by model or request ID' }),
@@ -269,7 +280,7 @@ it.each([
 it('offers groups from later pages and resets to page one when a group is selected', async () => {
   const transport = installPagedEarningsTransport()
   renderEarningsPanel()
-  await screen.findByRole('row', { name: /req-initial-1\b/ })
+  await expectFirstEarningRow()
   expect(
     screen.getByRole('option', { name: 'Later page group' })
   ).toBeInTheDocument()
@@ -296,7 +307,7 @@ it('offers groups from later pages and resets to page one when a group is select
 it('resets to page one when a search is entered after visiting page two', async () => {
   const transport = installPagedEarningsTransport('claude-target')
   renderEarningsPanel()
-  await screen.findByRole('row', { name: /req-initial-1\b/ })
+  await expectFirstEarningRow()
   fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
   await screen.findByRole('row', { name: /req-page-51/ })
 
@@ -318,11 +329,11 @@ it('resets to page one when a search is entered after visiting page two', async 
 it('shows a search empty state and restores earnings when both filters are cleared', async () => {
   const transport = installPagedEarningsTransport()
   renderEarningsPanel()
-  await screen.findByRole('row', { name: /req-initial-1\b/ })
+  await expectFirstEarningRow()
   fireEvent.change(screen.getByRole('combobox', { name: 'Filter by group' }), {
     target: { value: 'default' },
   })
-  await screen.findByRole('row', { name: /req-initial-1\b/ })
+  await expectFirstEarningRow()
   fireEvent.change(
     screen.getByRole('textbox', { name: 'Filter by model or request ID' }),
     { target: { value: 'missing-record' } }
@@ -330,14 +341,13 @@ it('shows a search empty state and restores earnings when both filters are clear
 
   expect(await screen.findByText('No results found')).toBeInTheDocument()
   expect(screen.queryByText('No earnings yet')).toBeNull()
+  expect(screen.queryByText('req-initial-1')).toBeNull()
   const emptyRequest = transport.lineRequests.at(-1)
   expect(emptyRequest?.searchParams.get('search')).toBe('missing-record')
   expect(emptyRequest?.searchParams.get('group')).toBe('default')
   fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
 
-  expect(
-    await screen.findByRole('row', { name: /req-initial-1\b/ })
-  ).toBeInTheDocument()
+  await expectFirstEarningRow()
   expect(
     screen.getByRole('textbox', { name: 'Filter by model or request ID' })
   ).toHaveValue('')
@@ -362,7 +372,7 @@ it('stops pagination when the server total is exactly one full page', async () =
   })
   renderEarningsPanel()
 
-  await screen.findByRole('row', { name: /req-initial-1\b/ })
+  await expectFirstEarningRow()
 
   expect(screen.queryByRole('button', { name: 'Next page' })).toBeNull()
 })
