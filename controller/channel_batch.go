@@ -149,7 +149,7 @@ func EditTagChannels(c *gin.Context) {
 	}
 	requiresPluginBind := false
 	for i := range taggedChannels {
-		if channelRequiresTaskPluginBind(&taggedChannels[i]) {
+		if taggedChannels[i].RequiresTaskPluginBind() {
 			requiresPluginBind = true
 			break
 		}
@@ -335,7 +335,7 @@ func BatchSetChannelSource(c *gin.Context) {
 			return common.NewMessage("Channel does not exist")
 		}
 		for i := range channels {
-			if !hasTaskPluginBind && channelRequiresTaskPluginBind(&channels[i]) {
+			if !hasTaskPluginBind && channels[i].RequiresTaskPluginBind() {
 				return common.NewMessage("Task plugin channels require the task_plugin.bind permission")
 			}
 			if channels[i].ChannelSource == "" {
@@ -379,7 +379,7 @@ func BatchSetChannelTag(c *gin.Context) {
 			return
 		}
 		for i := range targetChannels {
-			if channelRequiresTaskPluginBind(&targetChannels[i]) {
+			if targetChannels[i].RequiresTaskPluginBind() {
 				common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 				return
 			}

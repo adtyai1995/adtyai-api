@@ -117,7 +117,7 @@ func AddChannel(c *gin.Context) {
 	}
 	// Binding a plugin needs the same permission on a New API channel as the
 	// type-61 channel dedicated to it.
-	if channelRequiresTaskPluginBind(addChannelRequest.Channel) &&
+	if addChannelRequest.Channel.RequiresTaskPluginBind() &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
@@ -277,13 +277,6 @@ type ChannelStatusRequest struct {
 	Status int `json:"status"`
 }
 
-func channelRequiresTaskPluginBind(ch *model.Channel) bool {
-	if ch == nil {
-		return false
-	}
-	return ch.Type == constant.ChannelTypeTaskPlugin || len(ch.GetSetting().TaskPluginBindings()) > 0
-}
-
 // UpdateChannel applies authorized channel edits and refreshes routing state.
 // Replacing all keys clears their old disable state and restores exhausted channels.
 func UpdateChannel(c *gin.Context) {
@@ -422,7 +415,7 @@ func UpdateChannel(c *gin.Context) {
 	// DEC-NEW-02 (Option A) / rules/02 §4.1: Strict whole-channel TaskPluginBind lock
 	// on both type-61 task-plugin channels and any channel (such as type-60 New API)
 	// carrying task plugin bindings, whether before or after the requested update.
-	if (channelRequiresTaskPluginBind(originChannel) || channelRequiresTaskPluginBind(&candidate)) &&
+	if (originChannel.RequiresTaskPluginBind() || candidate.RequiresTaskPluginBind()) &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return
@@ -720,7 +713,7 @@ func CopyChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to fetch channel. Please try again later")
 		return
 	}
-	if channelRequiresTaskPluginBind(origin) &&
+	if origin.RequiresTaskPluginBind() &&
 		!canActWithPermission(c, authz.TaskPluginBind) {
 		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
 		return

@@ -1145,6 +1145,17 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	return created, err
 }
 
+// A pending top-up can reserve only earnings. The margin wallet alone
+// does not show that obligation. Released orders retain their snapshots.
+func pendingSiteGiftReserve(tx *gorm.DB, siteID int) (bool, error) {
+	if hasOrders, err := model.AdtyTableExists(tx, &model.PaymentOrder{}); err != nil || !hasOrders {
+		return false, err
+	}
+	var order model.PaymentOrder
+	res := tx.Select("id").Where("site_id = ? AND status = ? AND (gift_reserve_earning > 0 OR gift_reserve_margin > 0)", siteID, common.TopUpStatusPending).Limit(1).Find(&order)
+	return res.RowsAffected > 0, res.Error
+}
+
 // checkAdtySiteMarginRefundPendingSettlementTx blocks final full margin refund
 // while any unsettled earnings, daily rows, principal events, or in-flight billing
 // operations for the closed site (or unprojected negative child-site earnings where
@@ -1152,6 +1163,11 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 func checkAdtySiteMarginRefundPendingSettlementTx(tx *gorm.DB, siteID int) error {
 	if tx == nil || siteID <= 0 {
 		return nil
+	}
+	if pending, err := pendingSiteGiftReserve(tx, siteID); err != nil {
+		return err
+	} else if pending {
+		return ErrAdtySiteCloseBlocked
 	}
 	if hasEarn, err := model.AdtyTableExists(tx, &model.AdtySiteEarningEvent{}); err != nil {
 		return err

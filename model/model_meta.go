@@ -414,7 +414,7 @@ func (mi *Model) Update() error {
 }
 
 func (mi *Model) Delete() error {
-	_, err := DeleteModelMetadata([]int{mi.Id}, false, false)
+	_, err := DeleteModelMetadata([]int{mi.Id}, ModelDeleteOptions{})
 	return err
 }
 
@@ -423,10 +423,16 @@ type ModelDeleteResult struct {
 	UpdatedChannels int `json:"updated_channels"`
 }
 
+type ModelDeleteOptions struct {
+	RemoveFromChannels bool
+	RemovePricing      bool
+	CanBindTaskPlugin  bool
+}
+
 // DeleteModelMetadata optionally removes exact model names from every channel.
 // Channel removal requires exact-match metadata records. Pricing removal
 // clears the selected names without expanding metadata matching rules.
-func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (ModelDeleteResult, error) {
+func DeleteModelMetadata(ids []int, opts ModelDeleteOptions) (ModelDeleteResult, error) {
 	result := ModelDeleteResult{}
 	if len(ids) == 0 || len(ids) > 1000 {
 		return result, errors.New("select between 1 and 1000 models")
@@ -453,16 +459,16 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 			return errors.New("selected models changed; reload before deleting")
 		}
 		for _, record := range records {
-			if removeFromChannels && record.NameRule != NameRuleExact {
+			if opts.RemoveFromChannels && record.NameRule != NameRuleExact {
 				return errors.New("only exact-match models can be removed from channels")
 			}
 			names[record.ModelName] = struct{}{}
 		}
-		if removeFromChannels {
+		if opts.RemoveFromChannels {
 			var channels []Channel
-			// Read only routing fields. Lock channels in a consistent order, then
+			// Read only routing and plugin permission fields. Lock channels in a consistent order, then
 			// update models and abilities in the same transaction as metadata.
-			if err := lockForUpdate(tx).Select("id", "models", "status", "group", "tag").Order("id").Find(&channels).Error; err != nil {
+			if err := lockForUpdate(tx).Select("id", "models", "status", "group", "tag", "type", "setting").Order("id").Find(&channels).Error; err != nil {
 				return err
 			}
 			for _, channel := range channels {
@@ -475,6 +481,9 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 				}
 				if len(remaining) == len(models) {
 					continue
+				}
+				if !opts.CanBindTaskPlugin && channel.RequiresTaskPluginBind() {
+					return common.NewMessage("Task plugin channels require the task_plugin.bind permission")
 				}
 				channel.Models = strings.Join(remaining, ",")
 				if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("models", channel.Models).Error; err != nil {
@@ -493,7 +502,7 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 		return nil
 	}
 	var err error
-	if removePricing {
+	if opts.RemovePricing {
 		// Use the pricing mutation path so both option persistence and runtime
 		// publication stay serialized with ordinary pricing saves. All database
 		// writes share one transaction; runtime prices publish only after commit.

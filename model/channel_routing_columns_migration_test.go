@@ -82,7 +82,7 @@ func TestDeleteModelMetadataAfterRoutingColumnsRemoved(t *testing.T) {
 	channel := Channel{Name: "models", Key: "key", Models: "gpt-4o,gpt-5", Group: "default", Status: 1, ChannelSource: ChannelSourceOfficialPool, SupplyCostMultiplier: &cost}
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, channel.AddAbilities(db))
-	result, err := DeleteModelMetadata([]int{record.Id}, true, false)
+	result, err := DeleteModelMetadata([]int{record.Id}, ModelDeleteOptions{RemoveFromChannels: true})
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.DeletedCount)
 	assert.Equal(t, 1, result.UpdatedChannels)

@@ -578,6 +578,25 @@ describe('ArchivedAccountsPanel margin refund idempotency and quote_changed refr
     )
   })
 
+  it('waits for pending gift reservations even when no margin is frozen', async () => {
+    vi.mocked(getArchivedOwnerWallets).mockResolvedValue([
+      {
+        id: 702,
+        kind: 'margin',
+        balance: '500',
+        frozen_usd: '0',
+        pending_gift_reserve: true,
+      },
+    ] as never)
+    renderWithQuery(<ArchivedAccountsPanel />)
+    await screen.findByText(
+      'Wait for pending top-up gift reservations to clear before requesting a full margin refund.'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Request full USDT margin refund' })
+    ).toBeNull()
+  })
+
   it('waits for a wallet refresh at the last spread release before accepting the refund', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const now = new Date('2026-12-04T12:00:00Z')

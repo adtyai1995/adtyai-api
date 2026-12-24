@@ -192,9 +192,11 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
     queryKey: siteOwnerKeys.list('archived-wallets', { siteId }),
     queryFn: () => getArchivedOwnerWallets(siteId),
     refetchInterval: (query) => {
-      const release = query.state.data?.find(
+      const margin = query.state.data?.find(
         (wallet) => wallet.kind === 'margin'
-      )?.full_refund_available_at
+      )
+      if (margin?.pending_gift_reserve) return 30_000
+      const release = margin?.full_refund_available_at
       if (!release) return false
       const remaining = release * 1000 - Date.now()
       return remaining > 0 && remaining <= 86_400_000 ? remaining : 30_000
@@ -217,7 +219,10 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
   const totalFrozenUnits = frozenUnits + excessFrozenUnits
   const refundAt = marginWallet?.full_refund_available_at
   const hasRefundableMargin =
-    balanceUnits > 0n && totalFrozenUnits === 0n && !refundAt
+    balanceUnits > 0n &&
+    totalFrozenUnits === 0n &&
+    !refundAt &&
+    !marginWallet?.pending_gift_reserve
   const { networks, network, selectNetwork, accountNo, setAccountNo } =
     useOwnerWithdrawalRecipient(rules.data?.networks)
   const fee = (network && rules.data?.usdt_network_fees?.[network]) || '0'
@@ -373,6 +378,13 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
         <p className='text-muted-foreground text-xs'>
           {t(
             'Margin wallet still has frozen funds; wait until all freezes are released'
+          )}
+        </p>
+      )}
+      {marginWallet?.pending_gift_reserve && balanceUnits > 0n && (
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Wait for pending top-up gift reservations to clear before requesting a full margin refund.'
           )}
         </p>
       )}

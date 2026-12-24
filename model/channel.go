@@ -384,6 +384,10 @@ func (channel *Channel) ValidateSettings() error {
 	return nil
 }
 
+func (channel *Channel) RequiresTaskPluginBind() bool {
+	return channel != nil && (channel.Type == constant.ChannelTypeTaskPlugin || len(channel.GetSetting().TaskPluginBindings()) > 0)
+}
+
 func (channel *Channel) GetSetting() dto.ChannelSettings {
 	setting := dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {

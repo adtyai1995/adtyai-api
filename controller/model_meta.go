@@ -322,7 +322,10 @@ func DeleteModelMeta(c *gin.Context) {
 	if removePricing && middleware.RequireSecurityProof(c, service.AdtyModelPricingDeleteOperation([]int{id}, removeFromChannels)) == nil {
 		return
 	}
-	result, err := model.DeleteModelMetadata([]int{id}, removeFromChannels, removePricing)
+	result, err := model.DeleteModelMetadata([]int{id}, model.ModelDeleteOptions{
+		RemoveFromChannels: removeFromChannels, RemovePricing: removePricing,
+		CanBindTaskPlugin: canActWithPermission(c, authz.TaskPluginBind),
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -356,7 +359,10 @@ func BatchDeleteModelMeta(c *gin.Context) {
 	if request.RemovePricing && middleware.RequireSecurityProof(c, service.AdtyModelPricingDeleteOperation(request.ModelIDs, request.RemoveFromChannels)) == nil {
 		return
 	}
-	result, err := model.DeleteModelMetadata(request.ModelIDs, request.RemoveFromChannels, request.RemovePricing)
+	result, err := model.DeleteModelMetadata(request.ModelIDs, model.ModelDeleteOptions{
+		RemoveFromChannels: request.RemoveFromChannels, RemovePricing: request.RemovePricing,
+		CanBindTaskPlugin: canActWithPermission(c, authz.TaskPluginBind),
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return

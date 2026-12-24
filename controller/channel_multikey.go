@@ -132,6 +132,11 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
+	if request.Action != "get_key_status" && channel.RequiresTaskPluginBind() && !canActWithPermission(c, authz.TaskPluginBind) {
+		common.ApiErrorT(c, "Task plugin channels require the task_plugin.bind permission")
+		return
+	}
+
 	if !channel.ChannelInfo.IsMultiKey {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return

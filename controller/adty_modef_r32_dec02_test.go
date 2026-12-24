@@ -21,7 +21,7 @@ import (
 func TestModeFR32_DEC02_Type60PluginBoundChannelsEnforceWholeChannelTaskPluginBind(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := setupEpayLifecycleTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.AuthzPolicy{}, &model.AdtyGroup{}, &model.SystemTask{}, &model.AuditIntent{}, &model.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.AuthzPolicy{}, &model.AdtyGroup{}, &model.SystemTask{}, &model.AuditIntent{}, &model.AuditLog{}))
 	require.NoError(t, db.Create(&model.AdtyGroup{ID: "default", Names: model.AdtyLangText{"en": "Default"}}).Error)
 	require.NoError(t, db.Create(&model.AdtyGroup{ID: "vip", Names: model.AdtyLangText{"en": "VIP"}}).Error)
 
@@ -30,9 +30,11 @@ func TestModeFR32_DEC02_Type60PluginBoundChannelsEnforceWholeChannelTaskPluginBi
 	require.NoError(t, db.Create(&subAdmin).Error)
 	require.NoError(t, db.Create(&bindAdmin).Error)
 
+	authz.AdtyRegisterResources()
 	require.NoError(t, authz.Init(db))
 	// Grant subAdmin full channel CRUD/sensitive/operate EXCEPT TaskPluginBind.
 	require.NoError(t, authz.SetUserPermissionsInTx(db, subAdmin.Id, authz.PermissionsMap{
+		authz.ResourceAdtyModel: {authz.ActionDelete: true},
 		authz.ResourceChannel: {
 			authz.ActionRead:           true,
 			authz.ActionCreate:         true,
@@ -44,6 +46,7 @@ func TestModeFR32_DEC02_Type60PluginBoundChannelsEnforceWholeChannelTaskPluginBi
 	}))
 	// Grant bindAdmin the same permissions PLUS TaskPluginBind.
 	require.NoError(t, authz.SetUserPermissionsInTx(db, bindAdmin.Id, authz.PermissionsMap{
+		authz.ResourceAdtyModel: {authz.ActionDelete: true},
 		authz.ResourceChannel: {
 			authz.ActionRead:           true,
 			authz.ActionCreate:         true,
@@ -214,6 +217,64 @@ func TestModeFR32_DEC02_Type60PluginBoundChannelsEnforceWholeChannelTaskPluginBi
 	assert.Contains(t, wBindApply.Body.String(), `"success":true`)
 	require.NoError(t, db.First(&reloadedBound, boundCh.Id).Error)
 	assert.Contains(t, reloadedBound.Models, "gpt-4.1")
+
+	t.Run("multi-key writes follow the binding on the locked channel", func(t *testing.T) {
+		ch := model.Channel{Name: "multi", Type: constant.ChannelTypeNewAPI, Key: "k0\nk1", Group: "default", Models: "other", Status: common.ChannelStatusEnabled,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+		require.NoError(t, db.Create(&ch).Error)
+		snapshot, err := model.GetChannelById(ch.Id, true)
+		require.NoError(t, err)
+		require.NoError(t, db.Model(&ch).Update("setting", boundSetting).Error)
+		snapshot.ChannelInfo.MultiKeyStatusList = map[int]int{0: 2}
+		require.Error(t, snapshot.SaveMultiKeyManagement())
+		manage := func(user model.User, action string) string {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("id", user.Id)
+			c.Set("role", user.Role)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", strings.NewReader(`{"channel_id":`+strconv.Itoa(ch.Id)+`,"action":"`+action+`","key_index":0}`))
+			ManageMultiKeys(c)
+			return w.Body.String()
+		}
+		assert.Contains(t, manage(subAdmin, "get_key_status"), `"success":true`)
+		assert.Contains(t, manage(subAdmin, "disable_key"), "task_plugin.bind")
+		stored, err := model.GetChannelById(ch.Id, true)
+		require.NoError(t, err)
+		assert.Empty(t, stored.ChannelInfo.MultiKeyStatusList)
+		assert.Contains(t, manage(bindAdmin, "disable_key"), `"success":true`)
+	})
+
+	t.Run("metadata removal checks only affected channels and rolls back the whole batch", func(t *testing.T) {
+		ordinary := model.Model{ModelName: "plain-only"}
+		shared := model.Model{ModelName: "gpt-4o"}
+		require.NoError(t, db.Create(&ordinary).Error)
+		require.NoError(t, db.Create(&shared).Error)
+		require.NoError(t, db.Model(&plainCh).Update("models", "plain-only,gpt-4o").Error)
+		remove := func(user model.User, ids ...int) string {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("id", user.Id)
+			c.Set("role", user.Role)
+			if len(ids) == 1 {
+				c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(ids[0])}}
+				c.Request = httptest.NewRequest(http.MethodDelete, "/api/models/"+strconv.Itoa(ids[0])+"?remove_from_channels=true", nil)
+				DeleteModelMeta(c)
+			} else {
+				payload, err := common.Marshal(gin.H{"model_ids": ids, "remove_from_channels": true})
+				require.NoError(t, err)
+				c.Request = httptest.NewRequest(http.MethodPost, "/api/models/batch_delete", strings.NewReader(string(payload)))
+				BatchDeleteModelMeta(c)
+			}
+			return w.Body.String()
+		}
+		assert.Contains(t, remove(subAdmin, ordinary.Id, shared.Id), "task_plugin.bind")
+		assert.Contains(t, remove(subAdmin, shared.Id), "task_plugin.bind")
+		var unchanged model.Channel
+		require.NoError(t, db.First(&unchanged, plainCh.Id).Error)
+		assert.Equal(t, "plain-only,gpt-4o", unchanged.Models)
+		assert.Contains(t, remove(subAdmin, ordinary.Id), `"success":true`)
+		assert.Contains(t, remove(bindAdmin, shared.Id), `"success":true`)
+	})
 }
 
 func TestModeFR32_DEC01_GetAdtyGiftFulfillmentsIncludesClosedSiteFlag(t *testing.T) {

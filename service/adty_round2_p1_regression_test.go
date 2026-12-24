@@ -306,6 +306,14 @@ func TestRound2P1_04_CloseAndMarginRefundBlockersCoverPendingGiftsAndSiteInvite(
 
 	require.NoError(t, db.Model(&model.AdtyGiftFulfillment{}).Where("site_id = ?", 71).Update("status", model.AdtyGiftFulfillmentFulfilled).Error)
 	require.NoError(t, checkAdtySiteCloseBlockersTx(db, 71))
+
+	order := model.PaymentOrder{SiteId: 71, TradeNo: "EARN_GIFT_71", Status: common.TopUpStatusPending, GiftReserveEarning: decimal.NewFromInt(3)}
+	require.NoError(t, db.Create(&order).Error)
+	require.NoError(t, checkAdtySiteCloseBlockersTx(db, 71), "an unpaid reservation does not prevent emergency closure")
+	require.ErrorIs(t, checkAdtySiteMarginRefundPendingSettlementTx(db, 71), ErrAdtySiteCloseBlocked)
+	require.NoError(t, checkAdtySiteMarginRefundPendingSettlementTx(db, 72))
+	require.NoError(t, db.Model(&order).Update("status", model.TopUpStatusCanceled).Error)
+	require.NoError(t, checkAdtySiteMarginRefundPendingSettlementTx(db, 71), "closed orders keep the original reservation snapshot")
 }
 
 func TestRound2P1_06_ResolvePollingChannelVerifiesDBOnStaleCacheMiss(t *testing.T) {

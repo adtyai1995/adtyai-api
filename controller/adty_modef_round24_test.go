@@ -51,9 +51,9 @@ func TestModeF_R24_01_PrefillGroupIgnoresClientIDAndGuardsOverflow(t *testing.T)
 
 	// 1. Client-supplied positive, duplicate, negative, and MaxInt64 IDs are all ignored.
 	cases := []struct {
-		name      string
-		clientID  int64
-		wantID    int
+		name     string
+		clientID int64
+		wantID   int
 	}{
 		{name: "r24-pg-1", clientID: 999, wantID: 1},
 		{name: "r24-pg-2", clientID: 1, wantID: 2},
@@ -122,7 +122,7 @@ func TestModeF_R24_02_CreateModelMetaIgnoresClientIDAndRejectsNegativeUpdate(t *
 	assert.Greater(t, createdID, 0)
 
 	// Confirm the created model is deletable via DeleteModelMetadata (would fail if id <= 0).
-	delRes, err := model.DeleteModelMetadata([]int{createdID}, false, false)
+	delRes, err := model.DeleteModelMetadata([]int{createdID}, model.ModelDeleteOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, delRes.DeletedCount)
 

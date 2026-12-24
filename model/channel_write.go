@@ -67,7 +67,9 @@ func (channel *Channel) SaveMultiKeyManagement() error {
 		if err := lockForUpdate(tx).First(&locked, "id = ?", channel.Id).Error; err != nil {
 			return err
 		}
-		if !channel.multiKeyBase.matches(locked.Key, locked.ChannelInfo) {
+		// The controller authorized the loaded channel. Recheck the permission
+		// boundary in case a plugin was attached on a different replica.
+		if channel.RequiresTaskPluginBind() != locked.RequiresTaskPluginBind() || !channel.multiKeyBase.matches(locked.Key, locked.ChannelInfo) {
 			return ErrChannelChangedConcurrently
 		}
 		// R7-20: Derive effective status from the locked authoritative row so a

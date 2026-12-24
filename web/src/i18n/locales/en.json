@@ -4066,6 +4066,7 @@
     "Margin wallet": "Margin wallet",
     "Margin wallet balance": "Margin wallet balance",
     "Margin wallet balance is zero": "Margin wallet balance is zero",
+    "Wait for pending top-up gift reservations to clear before requesting a full margin refund.": "Wait for pending top-up gift reservations to clear before requesting a full margin refund.",
     "Margin wallet still has frozen funds; wait until all freezes are released": "Margin wallet still has frozen funds; wait until all freezes are released",
     "Mark as paid": "Mark as paid",
     "Mark as paying": "Mark as paying",

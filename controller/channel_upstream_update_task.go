@@ -321,7 +321,7 @@ scanLoop:
 			if report != nil {
 				report(processed, int(totalChannels))
 			}
-			if skipTaskPluginChannels && channelRequiresTaskPluginBind(channel) {
+			if skipTaskPluginChannels && channel.RequiresTaskPluginBind() {
 				continue
 			}
 

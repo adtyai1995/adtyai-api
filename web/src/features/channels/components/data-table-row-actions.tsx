@@ -95,7 +95,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     !channelRequiresTaskPluginBind(channel) || Boolean(canBindTaskPlugin)
   const canEditRow = canWrite && pluginAllowed
   const canCopyRow = canCreate && pluginAllowed
-  const canSyncModelsRow = canOperate && pluginAllowed
+  const canOperatePluginRow = canOperate && pluginAllowed
 
   const handleEdit = () => {
     if (!canEditRow) return
@@ -129,7 +129,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleFetchModels = () => {
-    if (!canSyncModelsRow) return
+    if (!canOperatePluginRow) return
     setCurrentRow(channel)
     setOpen('fetch-models')
   }
@@ -141,7 +141,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleManageKeys = () => {
-    if (!canOperate) return
+    if (!canOperatePluginRow) return
     setCurrentRow(channel)
     setOpen('multi-key-manage')
   }
@@ -313,8 +313,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Fetch Models */}
           <DropdownMenuItem
-            disabled={!canSyncModelsRow}
-            onClick={canSyncModelsRow ? handleFetchModels : undefined}
+            disabled={!canOperatePluginRow}
+            onClick={canOperatePluginRow ? handleFetchModels : undefined}
           >
             {t('Fetch Models')}
             <DropdownMenuShortcut>
@@ -325,9 +325,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           {/* Detect Upstream Updates (only for fetchable channel types) */}
           {MODEL_FETCHABLE_TYPES.has(channel.type) && (
             <DropdownMenuItem
-              disabled={!canSyncModelsRow}
+              disabled={!canOperatePluginRow}
               onClick={
-                canSyncModelsRow
+                canOperatePluginRow
                   ? () => upstream.detectChannelUpdates(channel)
                   : undefined
               }
@@ -360,8 +360,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           {/* Manage Keys (only for multi-key channels) */}
           {isMultiKey && (
             <DropdownMenuItem
-              disabled={!canOperate}
-              onClick={canOperate ? handleManageKeys : undefined}
+              disabled={!canOperatePluginRow}
+              onClick={canOperatePluginRow ? handleManageKeys : undefined}
             >
               {t('Manage Keys')}
               <DropdownMenuShortcut>

@@ -458,6 +458,7 @@ type AdtyOwnerFundingWallet struct {
 	model.AdtySiteWallet
 	FundingAvailableUSD   decimal.Decimal  `json:"funding_available_usd"`
 	FundingFloorUSD       *decimal.Decimal `json:"funding_floor_usd,omitempty"`
+	PendingGiftReserve    bool             `json:"pending_gift_reserve,omitempty"`
 	FullRefundAvailableAt int64            `json:"full_refund_available_at,omitempty"`
 }
 
@@ -482,9 +483,14 @@ func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
 	if err != nil {
 		return nil, err
 	}
+	pendingGift, err := pendingSiteGiftReserve(model.DB, siteID)
+	if err != nil {
+		return nil, err
+	}
 	return []AdtyOwnerFundingWallet{
 		{AdtySiteWallet: earnWallet, FundingAvailableUSD: earnings},
 		{AdtySiteWallet: marginWallet, FundingAvailableUSD: margin, FundingFloorUSD: &floor,
+			PendingGiftReserve:    pendingGift,
 			FullRefundAvailableAt: fullMarginRefundAvailableAt(&marginWallet, model.DB.NowFunc().Unix())},
 	}, nil
 }

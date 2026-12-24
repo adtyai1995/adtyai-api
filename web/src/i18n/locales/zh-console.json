@@ -3670,6 +3670,7 @@
     "Margin wallet": "保证金钱包",
     "Margin wallet balance": "保证金钱包余额",
     "Margin wallet balance is zero": "保证金钱包余额为零",
+    "Wait for pending top-up gift reservations to clear before requesting a full margin refund.": "还有待支付的充值单占用赠金预留款，待预留解除后才能申请全额退还保证金。",
     "Margin wallet still has frozen funds; wait until all freezes are released": "保证金钱包仍有冻结资金，请待全部解冻后再申请清退",
     "Mark as paid": "标记已打款",
     "Mark as paying": "标记为打款中",
