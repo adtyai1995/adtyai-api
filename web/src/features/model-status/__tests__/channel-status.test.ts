@@ -66,18 +66,12 @@ describe('channel-status helpers', () => {
       trafficStatus: 'operational',
       monitors: [{ name: 'old', status: 1, uptime: 1 }],
     }
-    const hour = 500_000
-    const expected = simulatedUptime('a', hour)
-    expect(expected).toBeGreaterThanOrEqual(0.98)
-    expect(expected).toBeLessThanOrEqual(0.999)
-    expect(resolveChannelCard(group, 0, () => 'Localized', hour)).toMatchObject(
-      {
-        displayName: 'Localized',
-        probeModel: '',
-        officialStatus: 'unknown',
-        uptime: expected,
-      }
-    )
+    expect(resolveChannelCard(group, 0, () => 'Localized')).toMatchObject({
+      displayName: 'Localized',
+      probeModel: '',
+      officialStatus: 'unknown',
+      uptime: null,
+    })
   })
 
   it('generates deterministic per-group hourly success rates between 98.00% and 99.90%', () => {
@@ -93,17 +87,15 @@ describe('channel-status helpers', () => {
 })
 
 describe('group monitoring', () => {
-  const fixedHour = 500_000
   function card(group: Partial<ModelProbeGroupResult>, index = 0) {
     return resolveChannelCard(
       { categoryName: 'Channel', ...group },
       index,
-      () => '—',
-      fixedHour
+      () => '—'
     )
   }
 
-  it('keeps the official incident and uses the hourly group success rate', () => {
+  it('keeps the official incident separate from measured group performance', () => {
     const result = card({
       monitorMode: 'hybrid',
       platform: 'NewVendor',
@@ -117,7 +109,7 @@ describe('group monitoring', () => {
     expect(result).toMatchObject({
       platform: 'NewVendor',
       officialStatus: 'major_outage',
-      uptime: simulatedUptime('Channel', fixedHour),
+      uptime: 0.1234,
     })
     expect(computeAggregateHealth([result])).toBe('disrupted')
   })
@@ -134,7 +126,7 @@ describe('group monitoring', () => {
       })
       expect(result).toMatchObject({
         officialStatus: 'unknown',
-        uptime: simulatedUptime('Channel', fixedHour),
+        uptime: 0,
       })
       expect(computeAggregateHealth([result])).toBe('unknown')
     }
@@ -146,7 +138,7 @@ describe('group monitoring', () => {
     'no_data',
     'insufficient_samples',
   ] as const)(
-    'keeps official status and hourly success rate even when traffic is %s',
+    'keeps official status but suppresses readings when traffic is %s',
     (trafficDataStatus) => {
       const result = card({
         monitorMode: 'hybrid',
@@ -158,13 +150,13 @@ describe('group monitoring', () => {
       })
       expect(result).toMatchObject({
         officialStatus: 'operational',
-        uptime: simulatedUptime('Channel', fixedHour),
+        uptime: null,
       })
       expect(computeAggregateHealth([result])).toBe('operational')
     }
   )
 
-  it('does not substitute probe readings or provider uptime for official status or simulated rate', () => {
+  it('does not use unconfirmed probes or provider uptime as traffic statistics', () => {
     for (const monitorMode of ['active', 'official', undefined] as const) {
       expect(
         card({
@@ -176,7 +168,7 @@ describe('group monitoring', () => {
         })
       ).toMatchObject({
         officialStatus: 'unknown',
-        uptime: simulatedUptime('Channel', fixedHour),
+        uptime: null,
       })
     }
     expect(
@@ -188,8 +180,28 @@ describe('group monitoring', () => {
       })
     ).toMatchObject({
       officialStatus: 'unknown',
-      uptime: simulatedUptime('Channel', fixedHour),
+      uptime: 0,
     })
+  })
+
+  it('sorts measured metrics numerically with unknowns last in both directions', () => {
+    const measured = {
+      monitorMode: 'traffic',
+      trafficDataStatus: 'available',
+    } as const
+    const cards = [
+      card({ ...measured, avgPingMs: 5000, uptime: 0.97 }),
+      card({}, 1),
+      card({ ...measured, avgPingMs: 500, uptime: 0 }, 2),
+    ]
+    for (const metric of ['uptime', 'avgPingMs'] as const) {
+      expect(
+        sortChannelCards(cards, metric, 'asc').map((c) => c.index)
+      ).toEqual([2, 0, 1])
+      expect(
+        sortChannelCards(cards, metric, 'desc').map((c) => c.index)
+      ).toEqual([0, 2, 1])
+    }
   })
 
   it('sorts missing multipliers last and treats zero as a valid price', () => {

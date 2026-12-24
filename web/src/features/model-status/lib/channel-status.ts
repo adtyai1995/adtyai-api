@@ -24,11 +24,11 @@ import type {
 } from '@/features/model-status/api'
 import dayjs, { formatShanghai } from '@/lib/dayjs'
 
-import { currentMonitorHour, resolveMonitoring } from './channel-monitoring'
+import { resolveMonitoring, type LatencyKind } from './channel-monitoring'
 
 export type ChannelPlatformFilter = ModelProbePlatform | null
 
-export type ChannelSortKey = 'ratio' | 'status'
+export type ChannelSortKey = 'ratio' | 'uptime' | 'avgPingMs' | 'status'
 
 export type ChannelSortDirection = 'asc' | 'desc'
 
@@ -77,6 +77,8 @@ export const DEFAULT_SORT_DIRECTIONS: Record<
   ChannelSortDirection
 > = {
   ratio: 'asc',
+  uptime: 'desc',
+  avgPingMs: 'asc',
   status: 'asc',
 }
 
@@ -150,8 +152,7 @@ export function inferChannelPlatform(
 export function resolveChannelCard(
   group: ModelProbeGroupResult,
   index: number,
-  resolveGroupName: (id: string) => string,
-  hour = currentMonitorHour()
+  resolveGroupName: (id: string) => string
 ): ChannelStatusCardItem {
   // Older responses only identified the primary model by its position.
   // A current response without a probe model can still list secondary models.
@@ -191,7 +192,7 @@ export function resolveChannelCard(
       group.groupRatio >= 0
         ? group.groupRatio
         : null,
-    ...resolveMonitoring(group, key, hour),
+    ...resolveMonitoring(group),
     trafficScope: group.trafficScope,
   }
 }
@@ -212,6 +213,18 @@ export function computeAggregateHealth(
   }
   if (states.has('maintenance')) return 'maintenance'
   return 'unknown'
+}
+
+export function formatLatency(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`
+}
+
+export function getSuccessRateToneClass(uptime: number | null): string {
+  if (uptime === null) return 'text-muted-foreground'
+  if (uptime >= 0.95) return 'text-success'
+  if (uptime >= 0.8) return 'text-warning'
+  return 'text-destructive'
 }
 
 export function formatSuccessRate(uptime: number | null | undefined): string {
@@ -237,6 +250,17 @@ export function formatCheckedTimestamp(
   const parsed = dayjs(trimmed)
   if (!parsed.isValid()) return trimmed
   return formatShanghai(trimmed, 'YYYY-MM-DD HH:mm:ss')
+}
+
+// Keep the kind order fixed. Reversing the sort only reverses comparable readings.
+const LATENCY_RANK: Record<LatencyKind, number> = {
+  ttft: 0,
+  response: 1,
+  image: 2,
+  task: 3,
+  probe: 4,
+  mixed: 5,
+  unknown: 6,
 }
 
 const HEALTH_RANK: Record<ModelProbeHealth, number | null> = {
@@ -270,6 +294,19 @@ export function sortChannelCards(
     switch (sortKey) {
       case 'ratio':
         diff = compareNullableNumbers(a.groupRatio, b.groupRatio, direction)
+        break
+      case 'avgPingMs':
+        if (
+          a.avgPingMs !== null &&
+          b.avgPingMs !== null &&
+          a.latencyKind !== b.latencyKind
+        ) {
+          return LATENCY_RANK[a.latencyKind] - LATENCY_RANK[b.latencyKind]
+        }
+        diff = compareNullableNumbers(a.avgPingMs, b.avgPingMs, direction)
+        break
+      case 'uptime':
+        diff = compareNullableNumbers(a.uptime, b.uptime, direction)
         break
       case 'status':
         diff = compareNullableNumbers(

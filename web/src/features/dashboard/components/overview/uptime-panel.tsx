@@ -23,9 +23,8 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { ChannelStatusCard } from '@/features/model-status/components/channel-status-card'
+import { ChannelStatusSummary } from '@/features/model-status/components/channel-status-card'
 import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
-import { usePreviewHour } from '@/features/model-status/hooks/use-preview-hour'
 import { resolveChannelCard } from '@/features/model-status/lib/channel-status'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -38,15 +37,14 @@ export function UptimePanel() {
   const groupDisplay = useGroupDisplay()
 
   const uptimeQuery = useModelProbeStatus({ refetchInterval: 60_000 })
-  const monitorHour = usePreviewHour()
   const rows = useMemo(
     () =>
       [...uptimeQuery.groups]
         .sort((a, b) => groupDisplay.compare(a.groupId ?? '', b.groupId ?? ''))
         .map((group, index) =>
-          resolveChannelCard(group, index, groupDisplay.name, monitorHour)
+          resolveChannelCard(group, index, groupDisplay.name)
         ),
-    [uptimeQuery.groups, groupDisplay, monitorHour]
+    [uptimeQuery.groups, groupDisplay]
   )
   const errorMessage = uptimeQuery.isError
     ? getServerErrorMessage(
@@ -95,7 +93,7 @@ export function UptimePanel() {
     >
       <ScrollArea className='h-80'>
         {rows.map((item) => (
-          <ChannelStatusCard key={item.key} item={item} compact />
+          <ChannelStatusSummary key={item.key} item={item} />
         ))}
       </ScrollArea>
     </PanelWrapper>

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect } from 'react'
+
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -34,7 +36,7 @@ import {
 function currentReading(
   group: ModelProbeGroupResult,
   expired: Expiry
-): ModelProbeGroupResult {
+): ModelProbeGroupResult & { metricsExpired?: boolean } {
   // A hybrid group's primary deadline can describe recent site traffic.
   // Its expiry has no bearing on the provider reading.
   const official =
@@ -45,6 +47,19 @@ function currentReading(
     group.officialImpacts,
     expired
   )
+  const metricsExpired =
+    group.monitorMode === 'active'
+      ? expired(group.activeMetricsValidUntil) || expired(group.validUntil)
+      : expired(group.trafficValidUntil)
+  if (metricsExpired && (group.uptime != null || group.avgPingMs != null)) {
+    return {
+      ...group,
+      officialStatus,
+      metricsExpired,
+      uptime: null,
+      avgPingMs: null,
+    }
+  }
   if (officialStatus === group.officialStatus) {
     return group
   }
@@ -54,6 +69,7 @@ function currentReading(
 export function useModelProbeStatus(options?: {
   enabled?: boolean
   refetchInterval?: number | false
+  refreshOnExpiry?: boolean
 }) {
   const userId = useAuthStore((s) => s.auth.user?.id ?? 0)
   const query = useAuthQuery({
@@ -74,12 +90,32 @@ export function useModelProbeStatus(options?: {
   const data = query.isError ? undefined : query.data
   const groups = useMonitorDeadlines(data, query.dataUpdatedAt, currentReading)
 
+  // One GET for the whole snapshot. Join any pending manual or periodic read.
+  const { refetch, isEnabled } = query
+  const needsRefresh =
+    isEnabled &&
+    (options?.refreshOnExpiry ?? true) &&
+    groups.some((group) => group.metricsExpired)
+  useEffect(() => {
+    if (!needsRefresh) return
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return
+      document.removeEventListener('visibilitychange', refresh)
+      void refetch({ cancelRefetch: false })
+    }
+    if (document.visibilityState === 'hidden') {
+      document.addEventListener('visibilitychange', refresh)
+      return () => document.removeEventListener('visibilitychange', refresh)
+    }
+    refresh()
+  }, [needsRefresh, refetch])
+
   return {
     groups,
     isLoading: query.isLoading,
     isFetching: query.isFetching,
     isError: query.isError,
     error: query.error,
-    refetch: query.refetch,
+    refetch,
   }
 }

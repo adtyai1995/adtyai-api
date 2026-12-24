@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { KeyRound, Layers } from 'lucide-react'
+import { Activity, Clock, KeyRound, Layers } from 'lucide-react'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,17 +26,46 @@ import { Card } from '@/components/ui/card'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import { HEALTH_TONE, officialStatusLabel } from '../lib/channel-labels'
 import {
+  HEALTH_TONE,
+  latencyLabel,
+  officialStatusLabel,
+} from '../lib/channel-labels'
+import {
+  formatCheckedTimestamp,
   formatGroupRatio,
+  formatLatency,
   formatSuccessRate,
   getPlatformMeta,
+  getSuccessRateToneClass,
   type ChannelStatusCardItem,
 } from '../lib/channel-status'
+import { ChannelHeartbeatBars } from './channel-heartbeat-bars'
+
+function OfficialStatus({ item }: { item: ChannelStatusCardItem }) {
+  const { t } = useTranslation()
+  return (
+    <StatusBadge
+      type='text'
+      role='status'
+      aria-label={t('Official status')}
+      variant={HEALTH_TONE[item.officialStatus]}
+      label={officialStatusLabel(item.officialStatus, t)}
+      showDot
+      copyable={false}
+      className={cn(
+        'shrink-0 max-w-[55%] text-[13px] [&>span:last-child]:whitespace-normal [&>span:last-child]:text-end',
+        item.officialStatus === 'degraded' &&
+          'text-yellow-700 dark:text-yellow-300 [&>span:first-child]:bg-yellow-500',
+        item.officialStatus === 'partial_outage' &&
+          'text-orange-700 dark:text-orange-300 [&>span:first-child]:bg-orange-500'
+      )}
+    />
+  )
+}
 
 interface ChannelStatusCardProps {
   item: ChannelStatusCardItem
-  compact?: boolean
   onCreateApiKey?: (groupId: string) => void
 }
 
@@ -44,22 +73,152 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
   props: ChannelStatusCardProps
 ) {
   const { t } = useTranslation()
-  const { item, compact, onCreateApiKey } = props
-  const groupId = item.groupId
-  const { lobeIcon } = getPlatformMeta(item.platform)
-  const Heading = compact ? 'h4' : 'h3'
-  const createLabel = t('Create API Key for {{group}}', {
-    group: item.displayName,
-  })
+  const { item, onCreateApiKey } = props
+  const { groupId } = item
+  const platformMeta = getPlatformMeta(item.platform)
+  const checkedAt = formatCheckedTimestamp(item.lastCheckedAt)
+  const successRateTone = getSuccessRateToneClass(item.uptime)
 
   return (
     <Card
-      data-card-hover={compact ? 'false' : undefined}
-      className={cn(
-        'min-w-0 gap-3 p-4 shadow-none xl:max-2xl:px-3',
-        compact &&
-          'border-border/60 gap-2 rounded-none border-b px-4 py-3 ring-0 last:border-b-0'
-      )}
+      role='article'
+      aria-label={item.displayName}
+      className='min-w-0 gap-3.5 rounded-2xl p-4 shadow-none xl:max-2xl:px-3'
+    >
+      {/* Top row: platform icon + title/status + tags */}
+      <div className='flex items-start gap-3 xl:max-2xl:gap-2'>
+        <div
+          className='border-border/80 bg-muted/35 flex size-10 shrink-0 items-center justify-center rounded-xl border xl:max-2xl:size-8'
+          aria-hidden='true'
+        >
+          {platformMeta.lobeIcon ? (
+            getLobeIcon(platformMeta.lobeIcon, 20)
+          ) : (
+            <Layers className='text-muted-foreground size-5' />
+          )}
+        </div>
+
+        <div className='min-w-0 flex-1'>
+          <div className='flex items-center justify-between gap-1.5'>
+            <h3
+              className='text-foreground min-w-0 text-[15px] font-semibold wrap-anywhere'
+              title={item.displayName}
+            >
+              {item.displayName}
+            </h3>
+            <OfficialStatus item={item} />
+          </div>
+
+          <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
+            <span className='bg-info-soft text-info inline-flex max-w-full items-center rounded-md px-2 py-0.5 text-[11px] font-medium wrap-anywhere'>
+              {platformMeta.id === 'other' ? t('Other') : platformMeta.labelKey}
+            </span>
+
+            {item.groupRatio !== null && (
+              <span className='bg-warning-soft text-warning inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium tabular-nums'>
+                {t('Multiplier x{{ratio}}', {
+                  ratio: formatGroupRatio(item.groupRatio),
+                })}
+              </span>
+            )}
+
+            {item.probeModel && (
+              <span
+                className='bg-muted text-muted-foreground max-w-full rounded-md px-2 py-0.5 font-mono text-[11px] wrap-anywhere'
+                title={item.probeModel}
+              >
+                {item.probeModel}
+              </span>
+            )}
+
+            {item.probeType === 'image' && (
+              <span className='bg-secondary text-secondary-foreground border-border/60 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium'>
+                {t('Image')}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <dl className='mt-auto grid grid-cols-2 gap-2'>
+        <div className='border-border/70 bg-muted/25 flex min-w-0 flex-col rounded-xl border p-2.5 xl:max-2xl:px-1.5'>
+          <dt className='text-muted-foreground flex-1 text-xs'>
+            <Clock className='me-1 inline size-3' aria-hidden='true' />
+            {latencyLabel(item.latencyKind, t)}
+            <span className='mt-0.5 block text-[11px]'>{t('Last 24h')}</span>
+          </dt>
+          <dd className='mt-1.5 text-lg leading-6 font-bold tabular-nums'>
+            {formatLatency(item.avgPingMs)}
+          </dd>
+        </div>
+        <div className='border-border/70 bg-muted/25 flex min-w-0 flex-col rounded-xl border p-2.5 xl:max-2xl:px-1.5'>
+          <dt className='text-muted-foreground flex-1 text-xs'>
+            <Activity className='me-1 inline size-3' aria-hidden='true' />
+            {item.active ? t('Probe success rate') : t('Success rate')}
+            <span className='mt-0.5 block text-[11px]'>{t('Last 24h')}</span>
+          </dt>
+          <dd
+            className={cn(
+              'mt-1.5 text-lg leading-6 font-bold tabular-nums',
+              successRateTone
+            )}
+          >
+            {formatSuccessRate(item.uptime)}
+          </dd>
+        </div>
+      </dl>
+
+      <div className='border-border/80 flex flex-wrap items-center justify-between gap-1 border-t pt-3'>
+        <div className='min-w-0'>
+          <div className='text-muted-foreground text-[11px] leading-tight'>
+            {t('Last check time')}
+          </div>
+          <div className='text-muted-foreground mt-0.5 text-[11px] leading-tight tabular-nums'>
+            {checkedAt}
+          </div>
+        </div>
+
+        {onCreateApiKey &&
+          groupId &&
+          groupId !== 'auto' &&
+          item.groupRatio !== null && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              aria-label={t('Create API Key for {{group}}', {
+                group: item.displayName,
+              })}
+              onClick={() => onCreateApiKey(groupId)}
+              className='h-7 shrink-0 gap-1.5 rounded-full px-2.5 text-xs font-medium shadow-none xl:max-2xl:gap-1 xl:max-2xl:px-1.5'
+            >
+              <KeyRound className='size-3' aria-hidden='true' />
+              <span>{t('Create API Key')}</span>
+            </Button>
+          )}
+      </div>
+
+      {/* Bottom 24-Bar Heartbeat Timeline */}
+      <ChannelHeartbeatBars
+        heartbeats={item.heartbeats}
+        serverTime={item.serverTime}
+      />
+    </Card>
+  )
+})
+
+export const ChannelStatusSummary = memo(function ChannelStatusSummary({
+  item,
+}: {
+  item: ChannelStatusCardItem
+}) {
+  const { t } = useTranslation()
+  const { lobeIcon } = getPlatformMeta(item.platform)
+
+  return (
+    <Card
+      data-card-hover='false'
+      className='border-border/60 min-w-0 gap-2 rounded-none border-b px-4 py-3 shadow-none ring-0 last:border-b-0'
     >
       <div className='flex min-w-0 items-center gap-1.5'>
         <span className='inline-flex shrink-0 items-center' aria-hidden='true'>
@@ -69,12 +228,12 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
             <Layers className='text-muted-foreground size-4.5' />
           )}
         </span>
-        <Heading
-          className='min-w-0 font-semibold tracking-tight wrap-anywhere'
+        <h4
+          className='min-w-0 font-semibold wrap-anywhere'
           title={item.displayName}
         >
           {item.displayName}
-        </Heading>
+        </h4>
         <span
           className='bg-muted text-foreground shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium tabular-nums'
           title={t('Multiplier')}
@@ -83,29 +242,8 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
             ? '—'
             : `${formatGroupRatio(item.groupRatio)}×`}
         </span>
-        {onCreateApiKey &&
-          groupId &&
-          groupId !== 'auto' &&
-          item.groupRatio !== null && (
-            <Button
-              variant='ghost'
-              size='icon'
-              type='button'
-              className='text-muted-foreground hover:text-foreground -my-1 ms-auto -me-1.5 size-7 shrink-0'
-              onClick={() => onCreateApiKey(groupId)}
-              aria-label={createLabel}
-              title={createLabel}
-            >
-              <KeyRound className='size-4' aria-hidden='true' />
-            </Button>
-          )}
       </div>
-      <dl
-        className={cn(
-          'text-muted-foreground grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-[13px]',
-          compact && 'gap-y-1'
-        )}
-      >
+      <dl className='text-muted-foreground grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 text-[13px]'>
         <dt>{t('Monitored model')}</dt>
         <dd
           className='text-foreground text-end font-mono text-xs wrap-anywhere'
@@ -115,30 +253,10 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
         </dd>
         <dt>{t('Status')}</dt>
         <dd className='flex min-w-0 justify-end'>
-          <StatusBadge
-            type='text'
-            role='status'
-            aria-label={t('Official status')}
-            variant={HEALTH_TONE[item.officialStatus]}
-            label={officialStatusLabel(item.officialStatus, t)}
-            showDot
-            copyable={false}
-            className={cn(
-              'text-[13px] [&>span:last-child]:whitespace-normal [&>span:last-child]:text-end',
-              item.officialStatus === 'degraded' &&
-                'text-yellow-700 dark:text-yellow-300 [&>span:first-child]:bg-yellow-500',
-              item.officialStatus === 'partial_outage' &&
-                'text-orange-700 dark:text-orange-300 [&>span:first-child]:bg-orange-500'
-            )}
-          />
+          <OfficialStatus item={item} />
         </dd>
-        <dt>{t('Success rate')}</dt>
-        <dd
-          className={cn(
-            'text-end text-sm font-semibold tabular-nums',
-            item.uptime !== null && 'text-foreground'
-          )}
-        >
+        <dt>{item.active ? t('Probe success rate') : t('Success rate')}</dt>
+        <dd className='text-foreground text-end text-sm font-semibold tabular-nums'>
           {formatSuccessRate(item.uptime)}
         </dd>
       </dl>

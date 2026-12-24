@@ -30,8 +30,6 @@ import {
   MODEL_PROBE_STATUS_QUERY_KEY,
   type ModelProbeGroupResult,
 } from '../api'
-import { currentMonitorHour, simulatedUptime } from '../lib/channel-monitoring'
-import { formatSuccessRate } from '../lib/channel-status'
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 vi.mock('react-i18next', () => ({
@@ -158,9 +156,6 @@ it('catches up immediately when a suspended tab returns after expiry', async () 
 
 it('expires a provider incident without substituting a recent healthy site reading', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
-  const expectedRate = formatSuccessRate(
-    simulatedUptime('Primary', currentMonitorHour(1_800_000_000_000))
-  )
   renderStatus({
     ...live,
     officialStatus: 'major_outage',
@@ -178,14 +173,11 @@ it('expires a provider incident without substituting a recent healthy site readi
     )
   ).toBeNull()
   expect(screen.getByText('Stale data')).toBeTruthy()
-  expect(screen.getByText(expectedRate)).toBeTruthy()
+  expect(screen.getByText('12.00%')).toBeTruthy()
 })
 
 it('retains the official status after local health expires without showing the vendor percentage', async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
-  const expectedRate = formatSuccessRate(
-    simulatedUptime('Primary', currentMonitorHour(1_800_000_000_000))
-  )
   renderStatus({
     ...live,
     officialUptime: 0.81,
@@ -195,11 +187,11 @@ it('retains the official status after local health expires without showing the v
   })
   await act(() => vi.advanceTimersByTimeAsync(2_000))
   expect(screen.getByText('Running normally')).toBeTruthy()
-  expect(screen.getByText(expectedRate)).toBeTruthy()
-  expect(screen.queryByText(/81.00%|12.00%|Stale data/)).toBeNull()
+  expect(screen.getByText('12.00%')).toBeTruthy()
+  expect(screen.queryByText(/81.00%|Stale data/)).toBeNull()
   await act(() => vi.advanceTimersByTimeAsync(6_000))
   expect(screen.queryByText('Running normally')).toBeNull()
-  expect(screen.getByText(expectedRate)).toBeTruthy()
+  expect(screen.getByText('12.00%')).toBeTruthy()
 })
 
 it('expires a provider reading at its own deadline even when the group deadline is later', async () => {
@@ -232,32 +224,80 @@ it('shows a partial outage when a major outage is the only known reading', async
   expect(screen.queryByText('Incomplete provider data')).toBeNull()
 })
 
-it('keeps the hourly success rate across traffic deadlines and rotates it on the hour without refetching', async () => {
-  const start = 1_799_999_998_000
-  vi.useFakeTimers({ now: start })
-  const hourBefore = currentMonitorHour(start)
-  const hourAfter = hourBefore + 1
-  const rateBefore = formatSuccessRate(simulatedUptime('Primary', hourBefore))
-  const rateAfter = formatSuccessRate(simulatedUptime('Primary', hourAfter))
+it('refreshes both expired measurements together before the next polling tick', async () => {
+  const serverTime = 1800000000
+  vi.useFakeTimers({ now: (serverTime - 120) * 1000 })
+  const request = renderStatus(
+    { ...live, serverTime, trafficValidUntil: serverTime + 2, avgPingMs: 450 },
+    {
+      categoryName: 'Paid',
+      monitorMode: 'active',
+      serverTime,
+      activeDataStatus: 'available',
+      activeMetricsValidUntil: serverTime + 2,
+      uptime: 0.3,
+    }
+  )
+  await act(() => vi.advanceTimersByTimeAsync(1900))
+  expect(screen.getByText('450ms')).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(1)
+  request.mockResolvedValueOnce(
+    response(
+      {
+        ...live,
+        serverTime: serverTime + 2,
+        trafficValidUntil: serverTime + 70,
+        uptime: 0.92,
+        avgPingMs: 300,
+      },
+      {
+        categoryName: 'Paid',
+        monitorMode: 'active',
+        activeDataStatus: 'available',
+        uptime: 0.4,
+      }
+    )
+  )
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(screen.getByText('92.00%')).toBeTruthy()
+  expect(screen.getByText('300ms')).toBeTruthy()
+  expect(screen.getByText('40.00%')).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the actual snapshot time when auto-refresh is off for an hour', async () => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-15T10:00:00Z') })
   const request = renderStatus({
     ...live,
-    statusReason: 'traffic',
-    health: 'major_outage',
-    trafficStatus: 'major_outage',
-    trafficValidUntil: 1_799_999_999,
-    officialValidUntil: 1_800_000_010,
+    heartbeats: [{ time: '2026-12-15T10:00:00Z', status: 1, ping: 100 }],
   })
-  await act(() => vi.advanceTimersByTimeAsync(1_500))
+  await act(() => vi.advanceTimersByTimeAsync(100))
   fireEvent.change(screen.getByLabelText('Auto-refresh'), {
     target: { value: '0' },
   })
-  expect(screen.getByText(rateBefore)).toBeTruthy()
-  expect(screen.queryByText(/100\.00%|Service outage/)).toBeNull()
-  expect(screen.getByText('All providers operational')).toBeTruthy()
-  expect(screen.getByText('Running normally')).toBeTruthy()
+  await act(() => vi.advanceTimersByTimeAsync(3600000))
+  expect(screen.queryByText('Now')).toBeNull()
+  expect(screen.getByText('12-15 18:00')).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('clears rolling metrics at the traffic deadline even with auto-refresh off', async () => {
+  vi.useFakeTimers({ now: 1_799_999_998_000 })
+  const request = renderStatus({
+    ...live,
+    avgPingMs: 450,
+    trafficValidUntil: 1_799_999_999,
+    officialValidUntil: 1_800_000_010,
+  })
   await act(() => vi.advanceTimersByTimeAsync(500))
-  expect(screen.queryByText(rateBefore)).toBeNull()
-  expect(screen.getByText(rateAfter)).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Auto-refresh'), {
+    target: { value: '0' },
+  })
+  expect(screen.getByText('100.00%')).toBeTruthy()
+  expect(screen.getByText('450ms')).toBeTruthy()
+  await act(() => vi.advanceTimersByTimeAsync(500))
+  expect(screen.queryByText(/100\.00%|450ms/)).toBeNull()
   expect(screen.getByText('Running normally')).toBeTruthy()
   expect(request).toHaveBeenCalledTimes(1)
 })
@@ -266,9 +306,6 @@ it('uses server time and steps down overlapping official impacts independently o
   const serverTime = 1800000000
   const startMs = (serverTime - 120) * 1000
   vi.useFakeTimers({ now: startMs })
-  const hour = currentMonitorHour(startMs)
-  const primaryRate = formatSuccessRate(simulatedUptime('Primary', hour))
-  const paidRate = formatSuccessRate(simulatedUptime('Paid', hour))
   const get = vi.spyOn(api, 'get').mockResolvedValue(
     response(
       {
@@ -310,9 +347,30 @@ it('uses server time and steps down overlapping official impacts independently o
   fireEvent.change(screen.getByLabelText('Auto-refresh'), {
     target: { value: '0' },
   })
-  expect(screen.queryByText(/50\.00%|100\.00%|75 ?ms/)).toBeNull()
-  expect(screen.getAllByText(primaryRate)).toHaveLength(2)
-  expect(screen.getAllByText(paidRate)).toHaveLength(2)
+  expect(screen.getAllByText('50.00%')).toHaveLength(2)
+  expect(screen.getByText('75ms')).toBeTruthy()
+  expect(screen.getAllByText('100.00%')).toHaveLength(2)
+  get.mockResolvedValueOnce(
+    response(
+      {
+        ...live,
+        serverTime: serverTime + 2,
+        officialStatus: 'major_outage',
+        officialImpacts: {
+          major_outage: serverTime + 3,
+          maintenance: serverTime + 4,
+          degraded: serverTime + 5,
+        },
+        trafficDataStatus: 'insufficient_samples',
+        uptime: null,
+      },
+      {
+        categoryName: 'Paid',
+        monitorMode: 'active',
+        activeDataStatus: 'no_data',
+      }
+    )
+  )
   await act(() => vi.advanceTimersByTimeAsync(1500))
   expect(screen.queryByText(/50\.00%|100\.00%|75 ?ms/)).toBeNull()
   expect(screen.getAllByText('No data')).toHaveLength(2)
@@ -321,7 +379,7 @@ it('uses server time and steps down overlapping official impacts independently o
     await act(() => vi.advanceTimersByTimeAsync(1000))
     expect(screen.getAllByText(state)).toHaveLength(2)
   }
-  expect(get).toHaveBeenCalledTimes(1)
+  expect(get).toHaveBeenCalledTimes(2)
 })
 it('lets a slow automatic refresh finish across the next polling tick', async () => {
   vi.useFakeTimers({ now: 1800000000000 })

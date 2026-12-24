@@ -1,17 +1,19 @@
 # Channel Availability
 
-Sign in and open [Channel Status](https://www.adtyai.com/model-status). Filter by provider or sort by price multiplier or provider status. The summary always covers all monitored groups visible on your site, even when you filter the list.
+Sign in and open [Channel Status](https://www.adtyai.com/model-status). Filter by provider or sort by price multiplier, success rate, average latency, or provider status. The summary always covers all monitored groups visible on your site, even when you filter the list.
 
 ## Reading the Channel Status Dashboard
 
-Channel Status and Overview use the same group cards.
+Channel Status shows measured results for the last 24 hours. Overview uses the same measured success rates.
 
-- **Group and multiplier** show the group name and the price multiplier for your account. Select the key icon on Channel Status to preselect that group when creating an API key.
+- **Group and multiplier** show the group name and the price multiplier for your account. Select **Create API Key** at the bottom of a card to preselect that group when creating an API key.
 - **Monitored model** identifies the representative model. See **Pricing** for the complete model list.
 - **Status** comes from the provider and can cover a service component or region shared by several groups. A provider may report normal operation while an individual route is failing. Missing readings show **No data**. Expired readings show **Stale data**.
-- **Success rate** shows the hourly channel success rate for each group, updating automatically each hour.
+- **Average latency and success rate** use the last 24 hours of site traffic or, for active monitoring, probe results. A dash indicates unavailable, insufficient, or expired data. Provider-only groups have no local metrics.
+- **Latency sorting** compares similar measurements only. Time to first token is ranked separately from full response time, image generation, tasks, and active probes.
+- **Hourly history** shows the start and end of the recorded period in Shanghai time (UTC+8). Hover over a bar or use the arrow keys to check its source and status. Gray means no valid reading.
 
-Refresh reloads collected provider readings. Provider feeds update on their own schedule, independently of the success rate.
+With auto-refresh enabled, the page requests fresh readings as measurements expire. With it off, the time range stays fixed until you refresh. Provider feeds update on their own schedule.
 
 ## Choosing a Concrete Model Group for Your API Key
 

@@ -19,6 +19,26 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 
 import type { ModelProbeHealth } from '../api'
+import type { LatencyKind } from './channel-monitoring'
+
+export function latencyLabel(kind: LatencyKind, t: TFunction): string {
+  switch (kind) {
+    case 'ttft':
+      return t('Average TTFT')
+    case 'response':
+      return t('Average response time')
+    case 'image':
+      return t('Average image time')
+    case 'task':
+      return t('Average task time')
+    case 'probe':
+      return t('Average probe time')
+    case 'mixed':
+      return t('Average duration (mixed)')
+    default:
+      return t('Average latency')
+  }
+}
 
 export const HEALTH_TONE = {
   operational: 'success',

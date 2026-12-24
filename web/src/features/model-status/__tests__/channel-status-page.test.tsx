@@ -27,11 +27,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ModelProbeGroupResult } from '@/features/model-status/api'
-import {
-  currentMonitorHour,
-  simulatedUptime,
-} from '@/features/model-status/lib/channel-monitoring'
-import { formatSuccessRate } from '@/features/model-status/lib/channel-status'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -143,10 +138,6 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
   })
 
   it('renders channel cards, platform filters, KPIs, and navigates to /keys with group pre-selection', () => {
-    const fixedNow = new Date('2026-12-15T10:00:00Z').getTime()
-    vi.useFakeTimers({ now: fixedNow })
-    const hour = currentMonitorHour(fixedNow)
-    const gptRate = formatSuccessRate(simulatedUptime('gpt_plus', hour))
     render(<ModelStatusPage />)
 
     expect(screen.getByText('Channel Status')).toBeTruthy()
@@ -155,24 +146,26 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     expect(screen.getByText('GPT Plus')).toBeTruthy()
     expect(screen.getByText('Claude Pro')).toBeTruthy()
     expect(screen.getByText('Running normally')).toBeTruthy()
-    expect(screen.getAllByText('Monitored model')).toHaveLength(2)
     expect(screen.getByText('gpt-5.4')).toBeTruthy()
-    expect(
-      screen.queryByText(
-        /5.53s|420ms|Average latency|Hourly history|Last updated|Last check time|Image/
-      )
-    ).toBeNull()
-    expect(screen.queryByRole('img')).toBeNull()
-    expect(screen.getByText(gptRate)).toBeTruthy()
-    expect(screen.queryByText('99.50%')).toBeNull()
-    expect(screen.queryByText('91.00%')).toBeNull()
+    expect(screen.getByText('5.53s')).toBeTruthy()
+    expect(screen.getByText('420ms')).toBeTruthy()
+    expect(screen.getByText('99.50%')).toBeTruthy()
+    expect(screen.getByText('91.00%')).toBeTruthy()
+    expect(screen.getByText('Multiplier x0.75')).toBeTruthy()
+    expect(screen.getAllByText('Last check time')).toHaveLength(2)
     expect(screen.queryByText('67.30%')).toBeNull()
     expect(screen.queryByText('Cache hit rate')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Cache hit rate/i })).toBeNull()
-    expect(screen.getByText('0.75×')).toBeTruthy()
     expect(
-      screen.getByRole('group', { name: 'Sort channels' }).textContent
-    ).not.toContain('Average latency')
+      screen.queryByRole('button', { name: /Cache hit rate|View models/i })
+    ).toBeNull()
+    const metrics = screen.getAllByRole('definition')
+    expect(metrics).toHaveLength(4)
+    const grid = screen.getAllByRole('article')[0].parentElement
+    expect(grid?.classList).toContain('xl:grid-cols-4')
+    expect(grid?.classList).toContain('grid-cols-1')
+    expect(metrics[0].closest('dl')?.classList.contains('grid-cols-2')).toBe(
+      true
+    )
 
     // Filter to OpenAI only
     fireEvent.click(screen.getByRole('button', { name: /OpenAI/i }))
@@ -196,7 +189,13 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     render(<ModelStatusPage />)
     expect(screen.getByText('Incomplete provider data')).toBeTruthy()
     expect(screen.getByText('No data')).toBeTruthy()
-    expect(screen.getAllByText('—')).toHaveLength(2)
+    const empty = screen.getByRole('article', { name: 'Untested' })
+    expect(
+      within(empty)
+        .getAllByRole('definition')
+        .map((el) => el.textContent)
+    ).toEqual(['—', '—'])
+    expect(within(empty).getAllByRole('img')).toHaveLength(24)
     expect(screen.queryByText('Unknown')).toBeNull()
   })
 
@@ -274,7 +273,7 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     ).toEqual(['Claude Pro', 'GPT Plus'])
   })
 
-  it('does not display active probes or vendor availability as status or success rates', () => {
+  it('never substitutes vendor uptime or unconfirmed probes for measured data', () => {
     mockedGroups = [
       {
         categoryName: 'Paid',
@@ -300,12 +299,7 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     expect(screen.getByText('Provider issues')).toBeTruthy()
   })
 
-  it('keeps long models contained and uses the plain Success rate label without simulated or group suffixes', () => {
-    const fixedNow = new Date('2026-12-15T10:00:00Z').getTime()
-    vi.useFakeTimers({ now: fixedNow })
-    const expectedRate = formatSuccessRate(
-      simulatedUptime('long', currentMonitorHour(fixedNow))
-    )
+  it('wraps long model names and retains real zero readings and free groups', () => {
     const probeModel = 'a-very-long-model-name-for-a-narrow-device'
     mockedGroups = [
       {
@@ -313,56 +307,172 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
         groupId: 'long',
         categoryName: 'Claude-Code-01-with-a-long-suffix-02',
         probeModel,
-        trafficScope: 'group',
         uptime: 0,
         groupRatio: 0,
       },
     ]
     render(<ModelStatusPage />)
-    const model = screen.getByTitle(probeModel)
-    expect(model.classList.contains('wrap-anywhere')).toBe(true)
-    const heading = screen.getByRole('heading', {
-      name: 'Claude-Code-01-with-a-long-suffix-02',
-    })
-    expect(heading.classList.contains('wrap-anywhere')).toBe(true)
-    expect(model.textContent).toBe(probeModel)
-    const rate = screen.getByText('Success rate')
-    expect(rate.tagName).toBe('DT')
-    expect(rate.title).toBe('')
-    expect(rate.getAttribute('aria-label')).toBeNull()
-    expect(screen.queryByText(/Group success rate|Simulated/i)).toBeNull()
-    expect(screen.getByText(expectedRate)).toBeTruthy()
-    expect(screen.queryByText('0.00%')).toBeNull()
-    expect(screen.getByText('0×')).toBeTruthy()
+    expect(
+      screen.getByTitle(probeModel).classList.contains('wrap-anywhere')
+    ).toBe(true)
+    expect(
+      screen
+        .getByRole('heading', { level: 3 })
+        .classList.contains('wrap-anywhere')
+    ).toBe(true)
+    expect(screen.getByText('0.00%')).toBeTruthy()
+    expect(screen.getByText('Multiplier x0')).toBeTruthy()
   })
 
-  it('keeps official status independent and shows hourly success rates even when samples are insufficient', () => {
-    const fixedNow = new Date('2026-12-15T10:00:00Z').getTime()
-    vi.useFakeTimers({ now: fixedNow })
-    const hour = currentMonitorHour(fixedNow)
+  it('identifies what is timed and only ranks comparable durations together', () => {
+    const sample = SAMPLE_GROUPS[0]
     mockedGroups = [
-      { ...SAMPLE_GROUPS[0], trafficDataStatus: 'insufficient_samples' },
       {
-        ...SAMPLE_GROUPS[1],
-        monitorMode: 'traffic',
-        officialStatus: undefined,
+        ...sample,
+        groupId: 'a',
+        categoryName: 'Full',
+        latencyKind: 'response',
+        avgPingMs: 120,
+      },
+      {
+        ...sample,
+        groupId: 'b',
+        categoryName: 'First B',
+        latencyKind: 'ttft',
+        avgPingMs: 900,
+      },
+      {
+        ...sample,
+        groupId: 'c',
+        categoryName: 'First A',
+        latencyKind: 'ttft',
+        avgPingMs: 20,
+      },
+      {
+        ...sample,
+        groupId: 'd',
+        categoryName: 'Unavailable',
+        latencyKind: 'ttft',
+        avgPingMs: null,
+      },
+      {
+        ...sample,
+        groupId: 'e',
+        categoryName: 'Task',
+        latencyKind: 'task',
+        avgPingMs: 45,
+      },
+      {
+        ...sample,
+        groupId: 'f',
+        categoryName: 'Image',
+        latencyKind: 'image',
+        avgPingMs: 175,
+      },
+      {
+        ...sample,
+        groupId: 'g',
+        categoryName: 'Probe',
+        monitorMode: 'active',
+        activeDataStatus: 'available',
+        avgPingMs: 50,
       },
     ]
     render(<ModelStatusPage />)
-    const readings = screen.getAllByRole('status', { name: 'Official status' })
-    expect(readings.map((item) => item.textContent)).toEqual([
-      'Running normally',
-      'No data',
+    const sort = screen.getByRole('button', { name: /Average latency/ })
+    const order = () =>
+      screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)
+    fireEvent.click(sort)
+    expect(order()).toEqual([
+      'First A',
+      'First B',
+      'Full',
+      'Image',
+      'Task',
+      'Probe',
+      'Unavailable',
     ])
-    expect(
-      screen.getByText(formatSuccessRate(simulatedUptime('gpt_plus', hour)))
-    ).toBeTruthy()
-    expect(
-      screen.getByText(formatSuccessRate(simulatedUptime('claude_pro', hour)))
-    ).toBeTruthy()
-    expect(screen.queryByText('91.00%')).toBeNull()
-    expect(screen.queryByText('—')).toBeNull()
+    fireEvent.click(sort)
+    expect(order()).toEqual([
+      'First B',
+      'First A',
+      'Full',
+      'Image',
+      'Task',
+      'Probe',
+      'Unavailable',
+    ])
+    for (const [name, label] of [
+      ['First A', 'Average TTFT'],
+      ['Full', 'Average response time'],
+      ['Task', 'Average task time'],
+      ['Image', 'Average image time'],
+      ['Probe', 'Average probe time'],
+    ]) {
+      expect(
+        within(screen.getByRole('article', { name })).getAllByRole('term')[0]
+          .textContent
+      ).toContain(label)
+    }
+  })
+
+  it('keeps missing metrics last while switching between latency and success rate', () => {
+    mockedGroups = [
+      { ...SAMPLE_GROUPS[0], trafficDataStatus: 'insufficient_samples' },
+      SAMPLE_GROUPS[1],
+    ]
+    render(<ModelStatusPage />)
     const toolbar = screen.getByRole('group', { name: 'Sort channels' })
-    expect(within(toolbar).getByRole('button', { name: /Status/ })).toBeTruthy()
+    expect(screen.queryByText(/99\.50%|5\.53s/)).toBeNull()
+    expect(screen.getByText('Running normally')).toBeTruthy()
+    for (const name of [/Average latency/, /Success rate/]) {
+      const sort = within(toolbar).getByRole('button', { name })
+      for (const direction of ['asc', 'desc']) {
+        fireEvent.click(sort)
+        expect(
+          screen
+            .getAllByRole('heading', { level: 3 })
+            .map((h) => h.textContent),
+          direction
+        ).toEqual(['Claude Pro', 'GPT Plus'])
+      }
+    }
+  })
+
+  it('shows the 24 hourly slots in order and exposes the selected hour by keyboard', () => {
+    mockedGroups = [
+      {
+        ...SAMPLE_GROUPS[0],
+        heartbeats: [
+          {
+            status: 0,
+            time: '2026-12-15T09:00:00Z',
+            ping: null,
+            health: 'major_outage',
+          },
+          {
+            status: 1,
+            time: '2026-12-15T10:00:00Z',
+            ping: 420,
+            health: 'operational',
+          },
+        ],
+      },
+    ]
+    render(<ModelStatusPage />)
+    const timeline = screen.getByRole('group', {
+      name: '24h heartbeat history',
+    })
+    const slots = within(timeline).getAllByRole('img')
+    expect(slots).toHaveLength(24)
+    expect(screen.queryByText('Now')).toBeNull()
+    expect(screen.getByText('12-15 18:00')).toBeTruthy()
+    expect(screen.getByText('12-14 18:00')).toBeTruthy()
+    expect(slots[0].getAttribute('aria-label')).toContain('No data')
+    expect(slots[23].getAttribute('aria-label')).toContain('Healthy')
+    expect(slots[23].tabIndex).toBe(0)
+    fireEvent.keyDown(slots[23], { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(slots[22])
+    expect(slots[22].getAttribute('aria-label')).toContain('Service outage')
   })
 })

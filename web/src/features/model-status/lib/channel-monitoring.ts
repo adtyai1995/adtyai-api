@@ -18,13 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ModelProbeGroupResult, ModelProbeHealth } from '../api'
 
+export type LatencyKind =
+  | NonNullable<ModelProbeGroupResult['latencyKind']>
+  | 'probe'
+  | 'unknown'
+
 export const MONITOR_HOUR_MS = 3_600_000
 
 export function currentMonitorHour(now = Date.now()): number {
   return Math.floor(now / MONITOR_HOUR_MS)
 }
 
-/** Deterministic per-group hourly success rate within 98.00%–99.90%. */
+/** Synthetic preview for the monitor settings editor only. */
 export function simulatedUptime(groupKey: string, hour: number): number {
   let seed = 0
   for (let i = 0; i < groupKey.length; i++) {
@@ -34,12 +39,7 @@ export function simulatedUptime(groupKey: string, hour: number): number {
   return (9800 + ((seed + hour * step) % 191)) / 10000
 }
 
-/** Only provider readings describe status. User-facing success rates update hourly per group. */
-export function resolveMonitoring(
-  group: ModelProbeGroupResult,
-  groupKey = '',
-  hour = currentMonitorHour()
-) {
+export function resolveMonitoring(group: ModelProbeGroupResult) {
   const { monitorMode, officialDataStatus } = group
   let officialStatus: ModelProbeHealth = 'unknown'
   if (
@@ -48,8 +48,31 @@ export function resolveMonitoring(
   ) {
     officialStatus = group.officialStatus ?? 'unknown'
   }
+  // Official availability is a separate signal, never a 24-hour request rate.
+  const measured =
+    monitorMode === 'active'
+      ? group.activeDataStatus === 'available' && group.health !== 'stale'
+      : (monitorMode === 'hybrid' || monitorMode === 'traffic') &&
+        group.trafficDataStatus === 'available'
+  const { uptime, avgPingMs } = group
+  const latencyKind: LatencyKind =
+    monitorMode === 'active' ? 'probe' : (group.latencyKind ?? 'unknown')
   return {
     officialStatus,
-    uptime: simulatedUptime(groupKey, hour),
+    latencyKind,
+    uptime:
+      measured && uptime != null && uptime >= 0 && uptime <= 1 ? uptime : null,
+    avgPingMs:
+      measured &&
+      avgPingMs != null &&
+      Number.isFinite(avgPingMs) &&
+      avgPingMs >= 0
+        ? avgPingMs
+        : null,
+    lastCheckedAt: group.lastCheckedAt,
+    serverTime: group.serverTime,
+    heartbeats: group.heartbeats ?? [],
+    probeType: group.probeType,
+    active: monitorMode === 'active',
   }
 }

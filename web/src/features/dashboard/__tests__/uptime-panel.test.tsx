@@ -25,11 +25,6 @@ import {
   getModelProbeStatus,
   type ModelProbeGroupResult,
 } from '@/features/model-status/api'
-import {
-  currentMonitorHour,
-  simulatedUptime,
-} from '@/features/model-status/lib/channel-monitoring'
-import { formatSuccessRate } from '@/features/model-status/lib/channel-status'
 import { useGroupDisplayStore } from '@/stores/adty-group-display-store'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -77,12 +72,9 @@ afterEach(() => {
   vi.mocked(getModelProbeStatus).mockReset()
 })
 
-it('shows one row per group with its provider status, multiplier and hourly success rate', async () => {
+it('shows one row per group with its provider status, multiplier and measured success rate', async () => {
   const fixedNow = new Date('2026-12-15T10:00:00Z').getTime()
   vi.useFakeTimers({ now: fixedNow })
-  const expectedRate = formatSuccessRate(
-    simulatedUptime('hybrid', currentMonitorHour(fixedNow))
-  )
   renderUptime([
     {
       categoryName: 'Hybrid',
@@ -104,13 +96,11 @@ it('shows one row per group with its provider status, multiplier and hourly succ
   await act(() => vi.advanceTimersByTimeAsync(100))
   expect(screen.getByText('Hybrid')).toBeTruthy()
   expect(screen.getByText('Success rate').title).toBe('')
-  for (const text of ['1.25×', 'test-model', 'Partial outage', expectedRate]) {
+  for (const text of ['1.25×', 'test-model', 'Partial outage', '51.23%']) {
     expect(screen.getByText(text)).toBeTruthy()
   }
   expect(
-    screen.queryByText(
-      /unrelated|Running normally|51.23%|1.45s|heartbeat|latency/i
-    )
+    screen.queryByText(/unrelated|Running normally|1.45s|heartbeat|latency/i)
   ).toBeNull()
   expect(screen.queryByRole('button', { name: /Create API Key/ })).toBeNull()
 })
@@ -138,7 +128,7 @@ it('does not turn active, legacy, or invalid official readings into healthy rout
   ])
   await screen.findByText('Legacy')
   expect(screen.getAllByText('No data')).toHaveLength(3)
-  expect(screen.queryByText(/100\.00%|Running normally/)).toBeNull()
+  expect(screen.queryByText(/%|Running normally/)).toBeNull()
 })
 
 it('removes the overview reading and offers a retry when a refresh fails', async () => {
@@ -158,12 +148,9 @@ it('removes the overview reading and offers a retry when a refresh fails', async
   expect(await screen.findByText('Running normally')).toBeTruthy()
 })
 
-it('discards expired hybrid readings on arrival while showing the hourly success rate', async () => {
+it('expires the provider status independently of valid measured traffic', async () => {
   const fixedNow = new Date('2026-12-15T10:00:00Z').getTime()
   vi.useFakeTimers({ now: fixedNow })
-  const expectedRate = formatSuccessRate(
-    simulatedUptime('Expired hybrid', currentMonitorHour(fixedNow))
-  )
   renderUptime([
     {
       categoryName: 'Expired hybrid',
@@ -182,41 +169,31 @@ it('discards expired hybrid readings on arrival while showing the hourly success
   expect(screen.getByText('Expired hybrid')).toBeTruthy()
   expect(screen.getByText('Stale data')).toBeTruthy()
   expect(
-    screen.queryByText(
-      /Running normally|96\.00%|100\.00%|Based on official status/
-    )
+    screen.queryByText(/Running normally|100\.00%|Based on official status/)
   ).toBeNull()
-  expect(screen.getByText(expectedRate)).toBeTruthy()
+  expect(screen.getByText('96.00%')).toBeTruthy()
 })
 
-it('keeps a current provider incident and rotates the hourly success rate at the hour boundary', async () => {
-  const start = 1_799_999_998_000
-  vi.useFakeTimers({ now: start })
-  const rateBefore = formatSuccessRate(
-    simulatedUptime('Hybrid', currentMonitorHour(start))
-  )
-  const rateAfter = formatSuccessRate(
-    simulatedUptime('Hybrid', currentMonitorHour(start) + 1)
-  )
-  renderUptime([
-    {
-      categoryName: 'Hybrid',
-      monitorMode: 'hybrid',
-      statusReason: 'traffic',
-      health: 'operational',
-      trafficDataStatus: 'available',
-      officialStatus: 'major_outage',
-      uptime: 1,
-      trafficValidUntil: 1_799_999_999,
-      validUntil: 1_800_000_010,
-      officialValidUntil: 1_800_000_008,
-    },
-  ])
-  await act(() => vi.advanceTimersByTimeAsync(1_500))
-  expect(screen.getByText(rateBefore)).toBeTruthy()
-  expect(screen.getByText('Service outage')).toBeTruthy()
+it('refreshes expired metrics in Overview without clearing a current provider incident', async () => {
+  vi.useFakeTimers({ now: 1_799_999_998_000 })
+  const group = {
+    categoryName: 'Hybrid',
+    monitorMode: 'hybrid',
+    trafficDataStatus: 'available',
+    officialStatus: 'major_outage',
+    uptime: 1,
+    trafficValidUntil: 1_799_999_999,
+    officialValidUntil: 1_800_000_008,
+  } as const
+  renderUptime([group])
   await act(() => vi.advanceTimersByTimeAsync(500))
-  expect(screen.queryByText(rateBefore)).toBeNull()
-  expect(screen.getByText(rateAfter)).toBeTruthy()
+  expect(screen.getByText('100.00%')).toBeTruthy()
+  vi.mocked(getModelProbeStatus).mockResolvedValueOnce({
+    success: true,
+    data: [{ ...group, uptime: 0.75, trafficValidUntil: 1_800_000_063 }],
+  })
+  await act(() => vi.advanceTimersByTimeAsync(500))
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(screen.getByText('75.00%')).toBeTruthy()
   expect(screen.getByText('Service outage')).toBeTruthy()
 })

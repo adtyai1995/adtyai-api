@@ -28,7 +28,6 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import type { ModelProbePlatform } from '@/features/model-status/api'
 import { useModelProbeStatus } from '@/features/model-status/hooks/use-model-probe-status'
-import { usePreviewHour } from '@/features/model-status/hooks/use-preview-hour'
 import { useGroupDisplay } from '@/hooks/use-group-display'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
@@ -67,6 +66,18 @@ const SORT_OPTIONS: readonly SortOptionConfig[] = [
     descLabelKey: 'High to low',
   },
   {
+    key: 'uptime',
+    labelKey: 'Success rate',
+    ascLabelKey: 'Low to high',
+    descLabelKey: 'High to low',
+  },
+  {
+    key: 'avgPingMs',
+    labelKey: 'Average latency',
+    ascLabelKey: 'Low to high by type',
+    descLabelKey: 'High to low by type',
+  },
+  {
     key: 'status',
     labelKey: 'Status',
     ascLabelKey: 'Healthy first',
@@ -96,15 +107,17 @@ export function ModelStatusPage() {
   )
 
   const { groups, isLoading, isFetching, isError, error, refetch } =
-    useModelProbeStatus({ refetchInterval: false })
-  const monitorHour = usePreviewHour()
+    useModelProbeStatus({
+      refetchInterval: false,
+      refreshOnExpiry: intervalSeconds > 0,
+    })
 
   const cards = useMemo(
     () =>
       groups.map((group, idx) =>
-        resolveChannelCard(group, idx, groupDisplay.name, monitorHour)
+        resolveChannelCard(group, idx, groupDisplay.name)
       ),
-    [groupDisplay.name, groups, monitorHour]
+    [groupDisplay.name, groups]
   )
 
   const platformCounts = useMemo(() => {
@@ -275,7 +288,7 @@ export function ModelStatusPage() {
           <div
             role='group'
             aria-label={t('Sort channels')}
-            className='flex flex-wrap items-center gap-1.5 lg:justify-end'
+            className='flex flex-wrap items-center gap-1.5 lg:max-w-[50%] lg:shrink-0 lg:justify-end'
           >
             {SORT_OPTIONS.map((option) => {
               const isActive = sortKey === option.key
