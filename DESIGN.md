@@ -208,7 +208,7 @@ A white-and-ink palette with a single saturated blue; every neutral is tinted fa
 
 **The Locked Palette Rule.** A subsite swaps its name, logo and favicon only. It never changes colours or taglines; the palette above is the platform's, not the site's. Only the official Light and Dark themes are provided; there are no per-user theme presets.
 
-**The Honest Signal Rule.** Status visuals never fabricate green health. A group whose official provider status is missing or stale stays neutral ("No data" / "Stale data", or a dash when a metric is unavailable), never a green badge and never a fake 100%.
+**The Honest Signal Rule.** When a group's configured source has no current reading, keep its status neutral ("No data" / "Stale data") and exclude it from the summary. Hide the summary if no group has a current reading. Use a dash for an unavailable metric, never a fabricated 100%.
 
 ## Typography
 
@@ -324,7 +324,7 @@ Three rows of vendor marks (28px icon, 15px / 500 name) that drift in alternatin
 - **Do** set display, headline, statement and title type in Public Sans at 800 with negative tracking, and every Chinese headline line with `word-break: keep-all`.
 - **Do** reserve mono for URLs, auth headers, code and amounts, with tabular numerals for amounts.
 - **Do** illustrate with product mechanisms (base-URL diff, hold/settle/return ledger, 4-row group status card) labeled as examples.
-- **Do** show neutral status ("No data" / "Stale data") or a dash where official status or a metric is unavailable.
+- **Do** show neutral status ("No data" / "Stale data") or a dash where group status or a metric is unavailable.
 - **Do** let the console inherit this world through tokens first and layouts second, reusing the existing primitives.
 - **Do** gate every loop and draw animation behind reduced motion, and start from the finished state when motion is off.
 
@@ -333,7 +333,7 @@ Three rows of vendor marks (28px icon, 15px / 500 name) that drift in alternatin
 - **Don't** use mono for prose, labels or headings.
 - **Don't** add a second near-black surface to a page; the terminal card is the one.
 - **Don't** nest a card inside a card.
-- **Don't** show green or a fake 100% when official status is missing or stale.
+- **Don't** show green or a fake 100% when the configured source is missing or stale.
 - **Don't** set English in all caps or title case; use sentence case.
 - **Don't** let a subsite change colours or taglines; it swaps name, logo and favicon only.
 - **Don't** build a second UI kit for the console; restyle through tokens and the existing components.

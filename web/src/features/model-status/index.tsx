@@ -373,11 +373,11 @@ export function ModelStatusPage() {
     <SectionPageLayout stackActionsOnMobile>
       <SectionPageLayout.Title>{t('Channel Status')}</SectionPageLayout.Title>
       <SectionPageLayout.Description>
-        {t('Official status · channel success rate')}
+        {t('Group availability · 24h success rate')}
       </SectionPageLayout.Description>
       <SectionPageLayout.Actions>
         <AutoRefreshControls
-          aggregateHealth={isError ? 'error' : aggregateHealth}
+          aggregateHealth={aggregateHealth}
           intervalSeconds={intervalSeconds}
           isFetching={isFetching}
           refreshCycleKey={refreshCycleKey}

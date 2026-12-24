@@ -34,7 +34,7 @@ features:
     link: /zh-cn/guides/teams
     linkText: 查看团队指南
   - title: 实时渠道状态监测
-    details: 创建 API Key 前，可按分组对比倍率、监控模型、官方状态和渠道成功率。
+    details: 创建 API Key 前，可对比各组的倍率、监控模型、分组状态和实测成功率。
     link: /zh-cn/guides/channel-status
     linkText: 查看渠道可用性
   - title: 账号安全与双因素认证

@@ -356,7 +356,7 @@ export function buildEditableGroupFromAdmin(
     groupId: adminGroup.id,
     categoryName: displayName.slice(0, 50),
     platform: '',
-    monitorMode: suggestedSource ? 'hybrid' : 'traffic',
+    monitorMode: suggestedSource ? 'official' : 'traffic',
     sourceId: suggestedSource ?? '',
     autoSource: !!suggestedSource,
     trafficScope: 'model',

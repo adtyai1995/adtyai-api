@@ -423,7 +423,8 @@ func applyOfficial(item *UptimeGroupResult, src console_setting.OfficialSource, 
 	item.OfficialStatus = officialHealth(latest, now, staleMinutes, lastErr)
 	item.Health = item.OfficialStatus
 	item.StatusReason = "official"
-	item.LastCheckedAt = time.Unix(latest.Time, 0).UTC().Format(time.RFC3339)
+	item.OfficialCheckedAt = time.Unix(latest.Time, 0).UTC().Format(time.RFC3339)
+	item.LastCheckedAt = item.OfficialCheckedAt
 	if item.OfficialStatus == "unknown" || item.OfficialStatus == "stale" {
 		if hours[23].official == "operational" {
 			hours[23].official = "unknown"

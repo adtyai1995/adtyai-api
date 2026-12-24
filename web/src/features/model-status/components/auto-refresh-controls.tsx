@@ -20,6 +20,7 @@ import { RotateCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { cn } from '@/lib/utils'
@@ -30,53 +31,14 @@ import {
   type AutoRefreshInterval,
 } from '../lib/channel-status'
 
-function getAggregateHealthPresentation(state: AggregateHealthState): {
-  labelKey: string
-  dotClass: string
-  textClass: string
-} {
-  switch (state) {
-    case 'operational':
-      return {
-        labelKey: 'All providers operational',
-        dotClass: 'bg-success',
-        textClass: 'text-success',
-      }
-    case 'error':
-      return {
-        labelKey: 'Refresh failed',
-        dotClass: 'bg-destructive',
-        textClass: 'text-destructive',
-      }
-    case 'maintenance':
-      return {
-        labelKey: 'Maintenance',
-        dotClass: 'bg-info',
-        textClass: 'text-info',
-      }
-    case 'partial':
-      return {
-        labelKey: 'Provider issues',
-        dotClass: 'bg-warning',
-        textClass: 'text-warning',
-      }
-    case 'disrupted':
-      return {
-        labelKey: 'Service disruption',
-        dotClass: 'bg-destructive',
-        textClass: 'text-destructive',
-      }
-    default:
-      return {
-        labelKey: 'Incomplete provider data',
-        dotClass: 'bg-muted-foreground/50',
-        textClass: 'text-muted-foreground',
-      }
-  }
-}
+const SUMMARY = {
+  operational: { label: 'All operational', variant: 'success' },
+  partial: { label: 'Some groups affected', variant: 'warning' },
+  disrupted: { label: 'All groups affected', variant: 'danger' },
+} as const
 
 export interface AutoRefreshControlsProps {
-  aggregateHealth: AggregateHealthState
+  aggregateHealth: AggregateHealthState | null
   intervalSeconds: AutoRefreshInterval
   isFetching: boolean
   refreshCycleKey: number
@@ -139,7 +101,7 @@ export function AutoRefreshControls(props: AutoRefreshControlsProps) {
     }
   }, [props.intervalSeconds, props.refreshCycleKey])
 
-  const healthMeta = getAggregateHealthPresentation(props.aggregateHealth)
+  const summary = props.aggregateHealth && SUMMARY[props.aggregateHealth]
 
   const handleIntervalSelect = (raw: string) => {
     const parsed = Number(raw)
@@ -150,18 +112,17 @@ export function AutoRefreshControls(props: AutoRefreshControlsProps) {
 
   return (
     <div className='flex flex-wrap items-center gap-2.5'>
-      <div
-        className={cn(
-          'inline-flex items-center gap-1.5 text-xs font-medium',
-          healthMeta.textClass
-        )}
-      >
-        <span
-          className={cn('size-1.5 rounded-full', healthMeta.dotClass)}
-          aria-hidden='true'
+      {summary && (
+        <StatusBadge
+          type='text'
+          role='status'
+          label={t(summary.label)}
+          variant={summary.variant}
+          className='text-xs font-medium'
+          showDot
+          copyable={false}
         />
-        <span>{t(healthMeta.labelKey)}</span>
-      </div>
+      )}
 
       <Button
         type='button'

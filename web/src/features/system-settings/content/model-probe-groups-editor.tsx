@@ -44,6 +44,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { simulatedUptime } from '@/features/model-status/lib/channel-monitoring'
 import {
   CHANNEL_PLATFORMS,
@@ -76,6 +77,7 @@ import {
 
 interface GroupActionButtonsProps {
   modelsReady: boolean
+  waitingForSources: boolean
   primaryVariant: 'brand' | 'outline'
   hasUnaddedGroups: boolean
   onOpenAddGroup: () => void
@@ -90,9 +92,15 @@ function GroupActionButtons(props: GroupActionButtonsProps) {
         type='button'
         variant={props.primaryVariant}
         size='sm'
+        disabled={props.waitingForSources}
+        aria-busy={props.waitingForSources}
         onClick={props.onOpenAddGroup}
       >
-        <Plus className='size-4' aria-hidden='true' />
+        {props.waitingForSources ? (
+          <Loader2 className='size-4 animate-spin' aria-hidden='true' />
+        ) : (
+          <Plus className='size-4' aria-hidden='true' />
+        )}
         {t('Add Group')}
       </Button>
       {props.hasUnaddedGroups && (
@@ -119,6 +127,8 @@ interface ProbeGroupCardProps {
   error?: string
   keepMissingModel: boolean
   previewHour: number
+  officialEnabled: boolean
+  trafficEnabled: boolean
   activeEnabled: boolean
   canProbe: boolean
   group: EditableProbeGroup
@@ -145,12 +155,14 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
   const inherited = usesSource(group.monitorMode) ? source?.platform : undefined
   const platform = group.platform || inherited
   const modeLabels = {
-    official: t('Official status'),
+    official: t('Official source'),
     traffic: t('Real traffic'),
     hybrid: t('Official and traffic'),
     active: t('Paid active probes'),
   }
-  const samples = props.statistics
+  const advancedMode =
+    group.monitorMode === 'hybrid' || group.monitorMode === 'active'
+  const samples = props.trafficEnabled ? props.statistics : undefined
   const groupKey = props.group.groupId
   const candidates =
     props.catalog && modelsForMode(props.catalog, group.monitorMode)
@@ -180,6 +192,15 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
     })
   }
 
+  function changeMode(monitorMode: EditableProbeGroup['monitorMode']) {
+    props.onChange({
+      ...group,
+      monitorMode,
+      autoSource: false,
+      sourceId: usesSource(monitorMode) ? group.sourceId : '',
+    })
+  }
+
   const headerTitle =
     props.group.categoryName.trim() || props.displayName || t('Untitled Group')
 
@@ -203,7 +224,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
         !group.enabled && 'opacity-75'
       )}
     >
-      <div className='flex items-center justify-between gap-3 px-4'>
+      <div className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 sm:grid-cols-[minmax(0,1fr)_auto_auto]'>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
           <h4 className='max-w-full truncate font-semibold' title={headerTitle}>
             {headerTitle}
@@ -213,13 +234,32 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               <span className='truncate'>{t(platformLabelKey)}</span>
             </Badge>
           )}
-          <Badge variant='outline' className='max-w-full'>
-            {modeLabels[group.monitorMode]}
-          </Badge>
+          {advancedMode && (
+            <Badge variant='outline' className='max-w-full'>
+              {modeLabels[group.monitorMode]}
+            </Badge>
+          )}
           {group.monitorMode === 'active' && group.probeType === 'image' && (
             <Badge variant='secondary'>{t('Image')}</Badge>
           )}
         </div>
+        <ToggleGroup
+          variant='outline'
+          size='sm'
+          className='order-last col-span-2 sm:order-none sm:col-span-1'
+          aria-label={`${t('Monitoring mode')} · ${headerTitle}`}
+          value={advancedMode ? [] : [group.monitorMode]}
+          onValueChange={([mode]) => {
+            if (mode === 'official' || mode === 'traffic') changeMode(mode)
+          }}
+        >
+          <ToggleGroupItem value='official'>
+            {modeLabels.official}
+          </ToggleGroupItem>
+          <ToggleGroupItem value='traffic'>
+            {modeLabels.traffic}
+          </ToggleGroupItem>
+        </ToggleGroup>
         <div className='flex shrink-0 items-center gap-3'>
           <Switch
             checked={group.enabled}
@@ -239,7 +279,13 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
         </div>
       </div>
       <CardContent className='space-y-3'>
-        <div className='grid gap-3 md:grid-cols-2'>
+        <div
+          className={cn(
+            'grid gap-3',
+            group.monitorMode !== 'active' && 'md:grid-cols-2',
+            group.monitorMode === 'hybrid' && 'lg:grid-cols-3'
+          )}
+        >
           <div className='min-w-0 space-y-1.5'>
             <Label htmlFor={`${group.localId}-probe-model`}>
               {t('Monitored model')}
@@ -270,7 +316,7 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               )}
             </div>
           </div>
-          {group.monitorMode !== 'active' && (
+          {usesSource(group.monitorMode) && (
             <div className='min-w-0 space-y-1.5'>
               <Label htmlFor={`${group.localId}-source`}>
                 {t('Official source')}
@@ -278,28 +324,18 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
               <NativeSelect
                 className='w-full'
                 id={`${group.localId}-source`}
-                value={usesSource(group.monitorMode) ? group.sourceId : ''}
-                aria-invalid={usesSource(group.monitorMode) && !source}
+                value={group.sourceId}
+                aria-invalid={!source}
                 onChange={(e) => {
-                  const sourceId = e.target.value
-                  let monitorMode = group.monitorMode
-                  if (sourceId && monitorMode === 'traffic') {
-                    monitorMode = 'hybrid'
-                  } else if (!sourceId && monitorMode === 'hybrid') {
-                    monitorMode = 'traffic'
-                  }
                   props.onChange({
                     ...group,
-                    monitorMode,
-                    sourceId,
+                    sourceId: e.target.value,
                     autoSource: false,
                   })
                 }}
               >
                 <NativeSelectOption value=''>
-                  {group.monitorMode === 'official'
-                    ? t('Select an official source')
-                    : t('No official source')}
+                  {t('Select an official source')}
                 </NativeSelectOption>
                 {props.sources.map((item) => (
                   <NativeSelectOption
@@ -314,9 +350,44 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
-              {usesSource(group.monitorMode) && source && !source.enabled && (
+              {!props.officialEnabled && (
+                <p className='text-dim text-xs'>
+                  {t('Official monitoring is off')}
+                </p>
+              )}
+              {source && !source.enabled && (
                 <p className='text-dim text-xs'>
                   {t('This official source is disabled.')}
+                </p>
+              )}
+            </div>
+          )}
+          {usesTraffic(group.monitorMode) && (
+            <div className='min-w-0 space-y-1.5'>
+              <Label htmlFor={`${group.localId}-scope`}>
+                {t('Traffic scope')}
+              </Label>
+              <NativeSelect
+                className='w-full'
+                id={`${group.localId}-scope`}
+                value={group.trafficScope}
+                onChange={(e) =>
+                  updateField(
+                    'trafficScope',
+                    e.target.value === 'group' ? 'group' : 'model'
+                  )
+                }
+              >
+                <NativeSelectOption value='model'>
+                  {t('Selected model only')}
+                </NativeSelectOption>
+                <NativeSelectOption value='group'>
+                  {t('All models in this group')}
+                </NativeSelectOption>
+              </NativeSelect>
+              {!props.trafficEnabled && (
+                <p className='text-dim text-xs'>
+                  {t('Site traffic monitoring is off')}
                 </p>
               )}
             </div>
@@ -476,16 +547,11 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
                   className='w-full'
                   id={`${group.localId}-mode`}
                   value={group.monitorMode}
-                  onChange={(e) => {
-                    const monitorMode = e.target
-                      .value as EditableProbeGroup['monitorMode']
-                    props.onChange({
-                      ...group,
-                      monitorMode,
-                      autoSource: false,
-                      sourceId: usesSource(monitorMode) ? group.sourceId : '',
-                    })
-                  }}
+                  onChange={(e) =>
+                    changeMode(
+                      e.target.value as EditableProbeGroup['monitorMode']
+                    )
+                  }
                 >
                   {Object.entries(modeLabels).map(([mode, label]) => (
                     <NativeSelectOption key={mode} value={mode}>
@@ -494,31 +560,6 @@ function ProbeGroupCard(props: ProbeGroupCardProps) {
                   ))}
                 </NativeSelect>
               </div>
-              {usesTraffic(group.monitorMode) && (
-                <div className='space-y-1.5'>
-                  <Label htmlFor={`${group.localId}-scope`}>
-                    {t('Traffic scope')}
-                  </Label>
-                  <NativeSelect
-                    className='w-full'
-                    id={`${group.localId}-scope`}
-                    value={group.trafficScope}
-                    onChange={(e) =>
-                      updateField(
-                        'trafficScope',
-                        e.target.value === 'group' ? 'group' : 'model'
-                      )
-                    }
-                  >
-                    <NativeSelectOption value='model'>
-                      {t('Selected model only')}
-                    </NativeSelectOption>
-                    <NativeSelectOption value='group'>
-                      {t('All models in this group')}
-                    </NativeSelectOption>
-                  </NativeSelect>
-                </div>
-              )}
               {group.monitorMode === 'active' && (
                 <div className='space-y-1.5'>
                   <Label
@@ -606,6 +647,9 @@ export interface ModelProbeGroupsEditorProps {
   suggestions?: Record<string, string>
   baseline: EditableProbeGroup[]
   modelsReady: boolean
+  waitingForSources: boolean
+  officialEnabled: boolean
+  trafficEnabled: boolean
   activeEnabled: boolean
   canProbe: boolean
   probing: boolean
@@ -678,6 +722,7 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
             <GroupActionButtons
               primaryVariant='outline'
               modelsReady={props.modelsReady}
+              waitingForSources={props.waitingForSources}
               hasUnaddedGroups={props.hasUnaddedGroups}
               onOpenAddGroup={props.onOpenAddGroup}
               onAddAllGroups={props.onAddAllGroups}
@@ -697,6 +742,7 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
                   <GroupActionButtons
                     primaryVariant='brand'
                     modelsReady={props.modelsReady}
+                    waitingForSources={props.waitingForSources}
                     hasUnaddedGroups={props.hasUnaddedGroups}
                     onOpenAddGroup={props.onOpenAddGroup}
                     onAddAllGroups={props.onAddAllGroups}
@@ -721,6 +767,8 @@ export function ModelProbeGroupsEditor(props: ModelProbeGroupsEditorProps) {
                 expanded={Boolean(props.expandedIds[group.localId])}
                 catalog={props.catalog}
                 platforms={platforms}
+                officialEnabled={props.officialEnabled}
+                trafficEnabled={props.trafficEnabled}
                 activeEnabled={props.activeEnabled}
                 canProbe={props.canProbe}
                 statistics={statistics.find(

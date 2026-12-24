@@ -74,6 +74,8 @@ async function renderSettings(
     models?: Promise<Record<string, string[]>>
     activeModels?: Record<string, string[]>
     suggestions?: Record<string, string>
+    officialEnabled?: boolean
+    diagnosticsReady?: Promise<void>
     status?: string
     statisticsModel?: string
     statisticsGroup?: string
@@ -123,6 +125,9 @@ async function renderSettings(
     groups: initialGroups,
   }
   config.values['console_setting.active_probe_enabled'] = String(active)
+  config.values['console_setting.official_status_enabled'] = String(
+    options.officialEnabled ?? true
+  )
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, request) => {
     if (url === '/api/uptime/probe/models') {
       const assigned = (await options.models) ?? { alpha: ['local'] }
@@ -134,8 +139,9 @@ async function renderSettings(
       return { data: { success: true, data: structuredClone(data) } }
     }
 
-    if (url === '/api/uptime/sources' && options.diagnosticsError) {
-      throw new Error('offline')
+    if (url === '/api/uptime/sources') {
+      if (options.diagnosticsReady) await options.diagnosticsReady
+      if (options.diagnosticsError) throw new Error('offline')
     }
     const data: Record<string, unknown> = {
       '/api/option/monitor': config,
@@ -279,7 +285,11 @@ describe('Root monitoring settings', () => {
     const input = screen.getByRole('combobox', { name: 'Monitored model' })
     expect(input).toHaveValue('')
     expect(input).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByLabelText('Official source')).toHaveValue('')
+    expect(
+      screen.getByRole('button', { name: 'Real traffic' })
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByLabelText('Official source')).toBeNull()
+    expect(screen.getByLabelText('Traffic scope')).toHaveValue('model')
     const error = vi.spyOn(toast, 'error')
     fireEvent.click(save)
     await waitFor(() =>
@@ -1015,18 +1025,207 @@ it('keeps the saved target usable when a 409 reports another probe already in pr
   expect(post).toHaveBeenCalledTimes(1)
 })
 
-it('automatically binds a matching enabled nonregional preset', async () => {
-  await renderSettings([], [source], false, {
-    suggestions: { alpha: 'example' },
+it.each(['Add Group', 'Add all groups'])(
+  '%s waits for initial source recommendations and defaults a trusted nonregional preset to official monitoring',
+  async (action) => {
+    let release!: () => void
+    const { save, catalog } = await renderSettings([], [source], false, {
+      suggestions: { alpha: 'example' },
+      diagnosticsReady: new Promise((resolve) => {
+        release = resolve
+      }),
+    })
+    const add = await screen.findByRole('button', { name: action })
+    expect(add).toBeDisabled()
+    release()
+    await waitFor(() => expect(add).toBeEnabled())
+    fireEvent.click(add)
+    if (action === 'Add Group') {
+      const choice = await screen.findByRole('button', { name: /^alpha / })
+      await waitFor(() => expect(choice).toBeEnabled())
+      fireEvent.click(choice)
+    }
+    expect(
+      screen.getByRole('button', { name: 'Official source' })
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Official source')).toHaveValue('example')
+    expect(screen.queryByLabelText('Traffic scope')).toBeNull()
+    chooseModel('local')
+    fireEvent.click(save)
+    await waitFor(() =>
+      expect(catalog.groups[0]).toMatchObject({
+        monitorMode: 'official',
+        sourceId: 'example',
+      })
+    )
+  }
+)
+
+it.each(['Add Group', 'Add all groups'])(
+  '%s waits for fresh recommendations after re-enabling a saved preset',
+  async (action) => {
+    const options: { diagnosticsReady?: Promise<void> } = {}
+    const { catalog, config, patch } = await renderSettings(
+      [],
+      [{ ...source, enabled: false }],
+      false,
+      options
+    )
+    const add = await screen.findByRole('button', { name: action })
+    await waitFor(() => expect(add).toBeEnabled())
+    click('Edit')
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable source' }))
+
+    // The PATCH confirms the preset before the new recommendations arrive.
+    let release!: () => void
+    options.diagnosticsReady = new Promise((resolve) => {
+      release = resolve
+    })
+    patch.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { ...config, version: 'v2', sources: [source] },
+      },
+    })
+    catalog.sources = [source]
+    catalog.suggestions = { alpha: source.id }
+    click('Save source')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() =>
+      expect(
+        screen.getByRole('switch', { name: 'Official status' })
+      ).toBeEnabled()
+    )
+    expect(add).toBeDisabled()
+    release()
+    await waitFor(() => expect(add).toBeEnabled())
+    fireEvent.click(add)
+    if (action === 'Add Group') {
+      const choice = await screen.findByRole('button', { name: /^alpha / })
+      await waitFor(() => expect(choice).toBeEnabled())
+      fireEvent.click(choice)
+    }
+    expect(screen.getByLabelText('Official source')).toHaveValue(source.id)
+    expect(screen.queryByLabelText('Traffic scope')).toBeNull()
+  }
+)
+
+it('uses unsaved monitoring switches for new groups without changing existing bindings', async () => {
+  const existing = {
+    ...group,
+    groupId: 'beta',
+    categoryName: 'Beta',
+    monitorMode: 'official' as const,
+  }
+  const { save, catalog, config } = await renderSettings(
+    [existing],
+    [source],
+    false,
+    {
+      suggestions: { alpha: source.id },
+      models: Promise.resolve({ alpha: ['local'], beta: ['local'] }),
+    }
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  )
+  fireEvent.click(screen.getByRole('switch', { name: 'Official status' }))
+  click('Advanced settings')
+  fireEvent.click(screen.getByRole('switch', { name: 'Real traffic' }))
+  click('Add all groups')
+  const alpha = within(screen.getByRole('group', { name: 'alpha' }))
+  expect(
+    alpha.getByRole('button', { name: 'Real traffic', pressed: true })
+  ).toBeVisible()
+  expect(alpha.getByText('Site traffic monitoring is off')).toBeVisible()
+  expect(
+    within(screen.getByRole('group', { name: 'Beta' })).getByText(
+      'Official monitoring is off'
+    )
+  ).toBeVisible()
+  fireEvent.click(alpha.getByRole('button', { name: 'Official source' }))
+  expect(alpha.getByText('Official monitoring is off')).toBeVisible()
+  fireEvent.change(alpha.getByLabelText('Official source'), {
+    target: { value: source.id },
   })
-  const add = (
-    await screen.findAllByRole('button', { name: 'Add all groups' })
-  )[0]
+  fireEvent.focus(alpha.getByLabelText('Monitored model'))
+  fireEvent.mouseDown(screen.getByRole('option', { name: 'local' }))
+  fireEvent.click(save)
+  await waitFor(() => expect(catalog.groups).toHaveLength(2))
+  expect(catalog.groups[0]).toMatchObject(existing)
+  expect(catalog.groups[1]).toMatchObject({
+    monitorMode: 'official',
+    sourceId: source.id,
+  })
+  expect(config.values['console_setting.official_status_enabled']).toBe('false')
+  expect(config.values['console_setting.traffic_enabled']).toBe('false')
+})
+
+it('defaults to traffic with official monitoring off even when a matching source is available', async () => {
+  await renderSettings([], [source], false, {
+    officialEnabled: false,
+    suggestions: { alpha: source.id },
+  })
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled()
+  )
+  const add = await screen.findByRole('button', { name: 'Add all groups' })
   await waitFor(() => expect(add).toBeEnabled())
   fireEvent.click(add)
-  click('Advanced settings · alpha')
-  expect(screen.getByLabelText('Monitoring mode')).toHaveValue('hybrid')
-  expect(screen.getByLabelText('Official source')).toHaveValue('example')
+  expect(
+    screen.getByRole('button', { name: 'Real traffic', pressed: true })
+  ).toBeVisible()
+  expect(screen.queryByLabelText('Official source')).toBeNull()
+})
+
+it('permits manual binding from the saved catalog when recommendations fail', async () => {
+  const { save, catalog } = await renderSettings([], [source], false, {
+    diagnosticsError: true,
+  })
+  await screen.findByText('Failed to load monitoring sources')
+  const add = await screen.findByRole('button', { name: 'Add all groups' })
+  await waitFor(() => expect(add).toBeEnabled())
+  fireEvent.click(add)
+  chooseModel('local')
+  click('Official source')
+  change('Official source', source.id)
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      monitorMode: 'official',
+      sourceId: source.id,
+    })
+  )
+})
+
+it('keeps paid shutdown and adding traffic groups usable while initial recommendations are pending', async () => {
+  let release!: () => void
+  const { save, config } = await renderSettings([paidGroup], [source], true, {
+    diagnosticsReady: new Promise((resolve) => {
+      release = resolve
+    }),
+    models: Promise.resolve({ alpha: ['local'], empty: ['other'] }),
+  })
+  const add = await screen.findByRole('button', { name: 'Add all groups' })
+  await waitFor(() =>
+    expect(screen.getByLabelText('Monitored model')).toBeEnabled()
+  )
+  expect(add).toBeDisabled()
+  click('Advanced settings')
+  const paid = screen.getByRole('switch', { name: 'Paid active probes' })
+  fireEvent.click(paid)
+  fireEvent.click(save)
+  await waitFor(() =>
+    expect(config.values['console_setting.active_probe_enabled']).toBe('false')
+  )
+  await waitFor(() => expect(paid).toBeEnabled())
+  fireEvent.click(screen.getByRole('switch', { name: 'Official status' }))
+  expect(add).toBeEnabled()
+  fireEvent.click(add)
+  expect(
+    screen.getByRole('button', { name: 'Real traffic', pressed: true })
+  ).toBeVisible()
+  release()
 })
 
 it('keeps a legacy group on traffic after changing the preset component with a pending group note', async () => {
@@ -1706,24 +1905,47 @@ it('updates only the simulated rate at the hour and never includes it in saved g
   )
 })
 
-it('binds a source as hybrid from the main controls and returns to traffic when it is removed', async () => {
-  const { save, catalog } = await renderSettings([
-    { ...group, monitorMode: 'traffic', sourceId: undefined },
-  ])
-  change('Official source', source.id)
-  expect(screen.getByText('Official and traffic')).toBeVisible()
+it('switches one group between official and traffic without changing an existing hybrid group', async () => {
+  const beta = { ...group, groupId: 'beta', categoryName: 'Beta' }
+  const { save, catalog, post } = await renderSettings(
+    [{ ...group, monitorMode: 'traffic', sourceId: undefined }, beta],
+    [source],
+    false,
+    { models: Promise.resolve({ alpha: ['local'], beta: ['local'] }) }
+  )
+  const alpha = within(screen.getByRole('group', { name: 'Alpha' }))
+  const official = alpha.getByRole('button', { name: 'Official source' })
+  const traffic = alpha.getByRole('button', { name: 'Real traffic' })
+  expect(traffic).toHaveAttribute('aria-pressed', 'true')
+  expect(alpha.queryByLabelText('Official source')).toBeNull()
+  fireEvent.click(official)
+  expect(official).toHaveAttribute('aria-pressed', 'true')
+  expect(traffic).toHaveAttribute('aria-pressed', 'false')
+  expect(alpha.queryByLabelText('Traffic scope')).toBeNull()
+  const select = alpha.getByLabelText('Official source')
+  expect(select).toHaveAttribute('aria-invalid', 'true')
+  fireEvent.change(select, { target: { value: source.id } })
   fireEvent.click(save)
   await waitFor(() =>
     expect(catalog.groups[0]).toMatchObject({
-      monitorMode: 'hybrid',
+      monitorMode: 'official',
       sourceId: source.id,
     })
   )
-  await waitFor(() =>
-    expect(screen.getByLabelText('Official source')).toBeEnabled()
-  )
-  change('Official source', '')
+  await waitFor(() => expect(traffic).toBeEnabled())
+  fireEvent.click(traffic)
+  expect(alpha.queryByLabelText('Official source')).toBeNull()
+  fireEvent.change(alpha.getByLabelText('Traffic scope'), {
+    target: { value: 'group' },
+  })
   fireEvent.click(save)
-  await waitFor(() => expect(catalog.groups[0].monitorMode).toBe('traffic'))
+  await waitFor(() =>
+    expect(catalog.groups[0]).toMatchObject({
+      monitorMode: 'traffic',
+      trafficScope: 'group',
+    })
+  )
   expect(catalog.groups[0]).not.toHaveProperty('sourceId')
+  expect(catalog.groups[1]).toMatchObject(beta)
+  expect(post).not.toHaveBeenCalled()
 })

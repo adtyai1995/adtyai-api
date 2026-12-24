@@ -67,7 +67,7 @@ export function UptimePanel() {
           {t('Channel Status')}
         </span>
       }
-      description={t('Official status · channel success rate')}
+      description={t('Group availability · 24h success rate')}
       loading={uptimeQuery.isLoading}
       error={errorMessage}
       onRetry={handleRefresh}

@@ -29,7 +29,7 @@ import { cn } from '@/lib/utils'
 import {
   HEALTH_TONE,
   latencyLabel,
-  officialStatusLabel,
+  channelStatusLabel,
 } from '../lib/channel-labels'
 import {
   formatCheckedTimestamp,
@@ -42,22 +42,29 @@ import {
 } from '../lib/channel-status'
 import { ChannelHeartbeatBars } from './channel-heartbeat-bars'
 
-function OfficialStatus({ item }: { item: ChannelStatusCardItem }) {
+function ChannelHealth({ item }: { item: ChannelStatusCardItem }) {
   const { t } = useTranslation()
+  let source = t('Status')
+  if (item.monitorMode === 'traffic') source = t('Site traffic')
+  if (item.monitorMode === 'official' || item.monitorMode === 'hybrid') {
+    source = t('Official status')
+  }
+  if (item.active) source = t('Active probe')
   return (
     <StatusBadge
       type='text'
       role='status'
-      aria-label={t('Official status')}
-      variant={HEALTH_TONE[item.officialStatus]}
-      label={officialStatusLabel(item.officialStatus, t)}
+      aria-label={source}
+      title={source}
+      variant={HEALTH_TONE[item.health]}
+      label={channelStatusLabel(item.health, t)}
       showDot
       copyable={false}
       className={cn(
         'shrink-0 max-w-[55%] text-[13px] [&>span:last-child]:whitespace-normal [&>span:last-child]:text-end',
-        item.officialStatus === 'degraded' &&
+        item.health === 'degraded' &&
           'text-yellow-700 dark:text-yellow-300 [&>span:first-child]:bg-yellow-500',
-        item.officialStatus === 'partial_outage' &&
+        item.health === 'partial_outage' &&
           'text-orange-700 dark:text-orange-300 [&>span:first-child]:bg-orange-500'
       )}
     />
@@ -106,7 +113,7 @@ export const ChannelStatusCard = memo(function ChannelStatusCard(
             >
               {item.displayName}
             </h3>
-            <OfficialStatus item={item} />
+            <ChannelHealth item={item} />
           </div>
 
           <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
@@ -253,7 +260,7 @@ export const ChannelStatusSummary = memo(function ChannelStatusSummary({
         </dd>
         <dt>{t('Status')}</dt>
         <dd className='flex min-w-0 justify-end'>
-          <OfficialStatus item={item} />
+          <ChannelHealth item={item} />
         </dd>
         <dt>{item.active ? t('Probe success rate') : t('Success rate')}</dt>
         <dd className='text-foreground text-end text-sm font-semibold tabular-nums'>

@@ -39,15 +39,41 @@ export function simulatedUptime(groupKey: string, hour: number): number {
   return (9800 + ((seed + hour * step) % 191)) / 10000
 }
 
-export function resolveMonitoring(group: ModelProbeGroupResult) {
-  const { monitorMode, officialDataStatus } = group
-  let officialStatus: ModelProbeHealth = 'unknown'
-  if (
-    (monitorMode === 'official' || monitorMode === 'hybrid') &&
-    (!officialDataStatus || officialDataStatus === 'available')
-  ) {
-    officialStatus = group.officialStatus ?? 'unknown'
+function groupHealth(group: ModelProbeGroupResult): ModelProbeHealth {
+  switch (group.monitorMode) {
+    case 'official':
+    case 'hybrid':
+      if (
+        group.officialDataStatus &&
+        group.officialDataStatus !== 'available'
+      ) {
+        return 'unknown'
+      }
+      return group.officialStatus ?? 'unknown'
+    case 'traffic':
+      // The server can confirm a failure streak before the 24h sample minimum.
+      if (group.trafficDataStatus === 'insufficient_samples') {
+        const status = group.trafficStatus
+        return status === 'degraded' ||
+          status === 'major_outage' ||
+          status === 'stale'
+          ? status
+          : 'unknown'
+      }
+      return group.trafficDataStatus === 'available'
+        ? (group.trafficStatus ?? 'unknown')
+        : 'unknown'
+    case 'active':
+      return group.activeDataStatus === 'available'
+        ? (group.health ?? 'unknown')
+        : 'unknown'
+    default:
+      return 'unknown'
   }
+}
+
+export function resolveMonitoring(group: ModelProbeGroupResult) {
+  const { monitorMode } = group
   // Official availability is a separate signal, never a 24-hour request rate.
   const measured =
     monitorMode === 'active'
@@ -57,8 +83,16 @@ export function resolveMonitoring(group: ModelProbeGroupResult) {
   const { uptime, avgPingMs } = group
   const latencyKind: LatencyKind =
     monitorMode === 'active' ? 'probe' : (group.latencyKind ?? 'unknown')
+  // In a hybrid response the primary timestamp can describe site traffic.
+  let { lastCheckedAt } = group
+  if (monitorMode === 'hybrid') {
+    lastCheckedAt =
+      group.officialCheckedAt ??
+      (group.statusReason === 'official' ? group.lastCheckedAt : undefined)
+  }
   return {
-    officialStatus,
+    health: groupHealth(group),
+    monitorMode,
     latencyKind,
     uptime:
       measured && uptime != null && uptime >= 0 && uptime <= 1 ? uptime : null,
@@ -69,7 +103,7 @@ export function resolveMonitoring(group: ModelProbeGroupResult) {
       avgPingMs >= 0
         ? avgPingMs
         : null,
-    lastCheckedAt: group.lastCheckedAt,
+    lastCheckedAt,
     serverTime: group.serverTime,
     heartbeats: group.heartbeats ?? [],
     probeType: group.probeType,

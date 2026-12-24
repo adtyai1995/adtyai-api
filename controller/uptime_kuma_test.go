@@ -102,9 +102,12 @@ func TestMonitorHybridPriorityAndThresholds(t *testing.T) {
 			}
 			applyTraffic(&item, []service.TrafficMinute{{Time: now, Success: tc.count, Failure: failures, Streak: tc.tail, LatencyKind: "ttft", LatencyCount: tc.count, LatencySumMs: float64(tc.count) * 20}}, now, settings, &hours)
 			assert.Equal(t, now+840, item.OfficialValidUntil)
+			assert.Equal(t, time.Unix(now-60, 0).UTC().Format(time.RFC3339), item.OfficialCheckedAt)
 			if tc.reason == "traffic" {
+				assert.Equal(t, time.Unix(now, 0).UTC().Format(time.RFC3339), item.LastCheckedAt)
 				assert.Equal(t, now+600, item.ValidUntil)
 			} else {
+				assert.Equal(t, item.OfficialCheckedAt, item.LastCheckedAt)
 				assert.Equal(t, item.OfficialValidUntil, item.ValidUntil)
 			}
 			assert.Equal(t, tc.health, item.Health)

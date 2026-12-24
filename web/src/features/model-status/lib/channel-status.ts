@@ -32,13 +32,7 @@ export type ChannelSortKey = 'ratio' | 'uptime' | 'avgPingMs' | 'status'
 
 export type ChannelSortDirection = 'asc' | 'desc'
 
-export type AggregateHealthState =
-  | 'operational'
-  | 'error'
-  | 'partial'
-  | 'disrupted'
-  | 'maintenance'
-  | 'unknown'
+export type AggregateHealthState = 'operational' | 'partial' | 'disrupted'
 
 export interface ChannelPlatformMeta {
   id: ModelProbePlatform
@@ -199,20 +193,15 @@ export function resolveChannelCard(
 
 export function computeAggregateHealth(
   items: ChannelStatusCardItem[]
-): AggregateHealthState {
-  if (!items.length) return 'unknown'
-  const states = new Set(items.map((item) => item.officialStatus))
-  if (states.size === 1 && states.has('operational')) return 'operational'
-  if (states.size === 1 && states.has('major_outage')) return 'disrupted'
-  if (
-    states.has('major_outage') ||
-    states.has('partial_outage') ||
-    states.has('degraded')
-  ) {
-    return 'partial'
+): AggregateHealthState | null {
+  let result: AggregateHealthState | null = null
+  for (const { health } of items) {
+    if (health === 'unknown' || health === 'stale') continue
+    const state = health === 'operational' ? 'operational' : 'disrupted'
+    if (result && result !== state) return 'partial'
+    result = state
   }
-  if (states.has('maintenance')) return 'maintenance'
-  return 'unknown'
+  return result
 }
 
 export function formatLatency(ms: number | null): string {
@@ -310,8 +299,8 @@ export function sortChannelCards(
         break
       case 'status':
         diff = compareNullableNumbers(
-          HEALTH_RANK[a.officialStatus],
-          HEALTH_RANK[b.officialStatus],
+          HEALTH_RANK[a.health],
+          HEALTH_RANK[b.health],
           direction
         )
         break

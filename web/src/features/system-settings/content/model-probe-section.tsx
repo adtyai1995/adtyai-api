@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useIsMutating } from '@tanstack/react-query'
 import { Check, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -267,6 +267,7 @@ export function ModelProbeSection() {
       key={`${userId}-${generation}`}
       diagnosticsAt={sources.dataUpdatedAt}
       retryDiagnostics={() => void sources.refetch()}
+      diagnosticsPending={sources.isPending || sources.fetchStatus !== 'idle'}
       diagnosticsFailed={sources.isError}
       initial={options.data}
       diagnostics={sources.isError ? undefined : sources.data}
@@ -286,6 +287,7 @@ function MonitorEditor(props: {
   initial: MonitorSnapshot
   diagnostics?: SourceData
   diagnosticsAt: number
+  diagnosticsPending: boolean
   diagnosticsFailed: boolean
   retryDiagnostics: () => void
   refreshing: boolean
@@ -339,6 +341,12 @@ function MonitorEditor(props: {
     resolver: zodResolver(monitorSchema),
     defaultValues: saved,
   })
+  const [officialEnabled, trafficEnabled] = useWatch({
+    control: form.control,
+    name: ['official_status_enabled', 'traffic_enabled'],
+  })
+  // A refetch keeps the previous catalog visible, even after a source edit.
+  const waitingForSources = officialEnabled && props.diagnosticsPending
   const baseline = useMemo(
     () => parseGroups(snapshot.groups),
     [snapshot.groups]
@@ -434,10 +442,12 @@ function MonitorEditor(props: {
       : undefined
   const modelsReady =
     !!catalog && adminGroupsQuery.isSuccess && !adminGroupsQuery.isFetching
+  const readyToAdd = modelsReady && !waitingForSources
   const assigned = unaddedAdminGroups.filter(
     (group) => catalog?.assigned[group.id]?.length
   )
   function suggestedBinding(id: string) {
+    if (!officialEnabled) return
     const suggestion = data.suggestions?.[id]
     if (
       !suggestion ||
@@ -469,7 +479,7 @@ function MonitorEditor(props: {
 
   const handleSelectAdminGroup = (adminGroup: AdminGroup) => {
     const groupModels = catalog?.assigned[adminGroup.id] ?? []
-    if (!modelsReady || !groupModels.length) return
+    if (!readyToAdd || !groupModels.length) return
     const newGroup = buildEditableGroupFromAdmin(
       adminGroup,
       contentLang,
@@ -481,7 +491,7 @@ function MonitorEditor(props: {
   }
 
   const handleAddAllGroups = () => {
-    if (!modelsReady || assigned.length === 0) return
+    if (!readyToAdd || assigned.length === 0) return
     const remainingSlots = Math.max(0, MAX_GROUPS - groups.length)
     if (remainingSlots === 0) {
       toast.error(
@@ -779,8 +789,11 @@ function MonitorEditor(props: {
               : []
           }
           baseline={baseline}
-          suggestions={data.suggestions}
-          modelsReady={modelsReady}
+          suggestions={officialEnabled ? data.suggestions : undefined}
+          modelsReady={readyToAdd}
+          waitingForSources={waitingForSources}
+          officialEnabled={officialEnabled}
+          trafficEnabled={trafficEnabled}
           activeEnabled={enabled}
           groupDisplayNames={groupDisplayNames}
           expandedIds={expandedIds}
@@ -853,9 +866,9 @@ function MonitorEditor(props: {
         onOpenChange={setShowAddGroupDialog}
         groupSearch={groupSearch}
         onGroupSearchChange={setGroupSearch}
-        isLoading={!modelsReady}
+        isLoading={!readyToAdd}
         failed={adminGroupsQuery.isError || systemModelsQuery.isError}
-        modelsReady={modelsReady}
+        modelsReady={readyToAdd}
         onRetry={() => {
           void adminGroupsQuery.refetch()
           void systemModelsQuery.refetch()

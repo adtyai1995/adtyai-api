@@ -34,7 +34,7 @@ features:
     link: /guides/teams
     linkText: Team collaboration
   - title: Live Channel Status
-    details: Compare multipliers, monitored models, provider status and channel success rates before choosing a group for your API key.
+    details: Compare multipliers, monitored models, group status and measured success rates before choosing a group for your API key.
     link: /guides/channel-status
     linkText: Channel availability
   - title: Secure Access & 2FA

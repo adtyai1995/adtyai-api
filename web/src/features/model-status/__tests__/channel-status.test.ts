@@ -69,7 +69,7 @@ describe('channel-status helpers', () => {
     expect(resolveChannelCard(group, 0, () => 'Localized')).toMatchObject({
       displayName: 'Localized',
       probeModel: '',
-      officialStatus: 'unknown',
+      health: 'unknown',
       uptime: null,
     })
   })
@@ -108,10 +108,21 @@ describe('group monitoring', () => {
     })
     expect(result).toMatchObject({
       platform: 'NewVendor',
-      officialStatus: 'major_outage',
+      health: 'major_outage',
       uptime: 0.1234,
     })
     expect(computeAggregateHealth([result])).toBe('disrupted')
+  })
+
+  it('only reuses a legacy hybrid timestamp for a provider reading', () => {
+    const lastCheckedAt = '2026-11-25T02:00:00Z'
+    const group = { monitorMode: 'hybrid' as const, lastCheckedAt }
+    expect(
+      card({ ...group, statusReason: 'traffic' }).lastCheckedAt
+    ).toBeUndefined()
+    expect(card({ ...group, statusReason: 'official' }).lastCheckedAt).toBe(
+      lastCheckedAt
+    )
   })
 
   it.each(['disabled', 'unavailable', 'no_data'] as const)(
@@ -125,10 +136,10 @@ describe('group monitoring', () => {
         uptime: 0,
       })
       expect(result).toMatchObject({
-        officialStatus: 'unknown',
+        health: 'unknown',
         uptime: 0,
       })
-      expect(computeAggregateHealth([result])).toBe('unknown')
+      expect(computeAggregateHealth([result])).toBeNull()
     }
   )
 
@@ -149,7 +160,7 @@ describe('group monitoring', () => {
         uptime: 1,
       })
       expect(result).toMatchObject({
-        officialStatus: 'operational',
+        health: 'operational',
         uptime: null,
       })
       expect(computeAggregateHealth([result])).toBe('operational')
@@ -167,7 +178,7 @@ describe('group monitoring', () => {
           status: 1,
         })
       ).toMatchObject({
-        officialStatus: 'unknown',
+        health: 'unknown',
         uptime: null,
       })
     }
@@ -179,7 +190,7 @@ describe('group monitoring', () => {
         uptime: 0,
       })
     ).toMatchObject({
-      officialStatus: 'unknown',
+      health: 'unknown',
       uptime: 0,
     })
   })
@@ -237,24 +248,52 @@ describe('group monitoring', () => {
     expect(
       sortChannelCards(cards, 'status', 'desc').map((c) => c.index)
     ).toEqual([1, 4, 6, 2, 5, 0, 3])
-    expect(computeAggregateHealth([cards[0], cards[5]])).toBe('unknown')
+    expect(computeAggregateHealth([cards[0], cards[5]])).toBe('operational')
     expect(computeAggregateHealth([cards[2], cards[5]])).toBe('partial')
-    expect(computeAggregateHealth([cards[6]])).toBe('maintenance')
+    expect(computeAggregateHealth([cards[2], cards[6]])).toBe('disrupted')
   })
 
-  it('never counts missing readings as healthy, even with a healthy site', () => {
+  it('excludes unavailable groups and has no summary without readings', () => {
     const healthy = card({
       monitorMode: 'official',
       officialStatus: 'operational',
     })
     const missing = card({ monitorMode: 'traffic', health: 'operational' })
-    expect(computeAggregateHealth([])).toBe('unknown')
-    expect(computeAggregateHealth([missing, healthy])).toBe('unknown')
+    expect(computeAggregateHealth([])).toBeNull()
+    expect(computeAggregateHealth([missing])).toBeNull()
+    expect(computeAggregateHealth([missing, healthy])).toBe('operational')
     expect(
       computeAggregateHealth([
         missing,
         card({ monitorMode: 'official', officialStatus: 'major_outage' }),
       ])
-    ).toBe('partial')
+    ).toBe('disrupted')
+  })
+
+  it('uses the traffic verdict, including confirmed failures below the sample minimum', () => {
+    const quiet = {
+      monitorMode: 'traffic',
+      officialStatus: 'operational',
+      trafficDataStatus: 'insufficient_samples',
+      uptime: 1,
+    } as const
+    const missing = card({ ...quiet, trafficStatus: 'operational' })
+    const failing = card({ ...quiet, trafficStatus: 'degraded' }, 1)
+    const healthy = card(
+      {
+        ...quiet,
+        trafficDataStatus: 'available',
+        trafficStatus: 'operational',
+      },
+      2
+    )
+    expect(missing).toMatchObject({ health: 'unknown', uptime: null })
+    expect(failing).toMatchObject({ health: 'degraded', uptime: null })
+    expect(healthy.health).toBe('operational')
+    const cards = [missing, failing, healthy]
+    expect(computeAggregateHealth(cards)).toBe('partial')
+    expect(
+      sortChannelCards(cards, 'status', 'asc').map((c) => c.index)
+    ).toEqual([2, 1, 0])
   })
 })

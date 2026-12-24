@@ -79,6 +79,7 @@ export interface ModelProbeGroupResult {
   health?: ModelProbeHealth
   statusReason?: ModelProbeSource
   officialStatus?: ModelProbeHealth
+  officialCheckedAt?: string
   officialDataStatus?: MonitorDataStatus
   activeDataStatus?: MonitorDataStatus
   officialName?: string

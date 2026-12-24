@@ -51,19 +51,18 @@ function currentReading(
     group.monitorMode === 'active'
       ? expired(group.activeMetricsValidUntil) || expired(group.validUntil)
       : expired(group.trafficValidUntil)
+  let { trafficStatus, health } = group
+  if (group.monitorMode === 'traffic' && expired(group.validUntil)) {
+    trafficStatus = 'stale'
+  }
+  if (group.monitorMode === 'active' && expired(group.validUntil)) {
+    health = 'stale'
+  }
+  const current = { ...group, officialStatus, trafficStatus, health }
   if (metricsExpired && (group.uptime != null || group.avgPingMs != null)) {
-    return {
-      ...group,
-      officialStatus,
-      metricsExpired,
-      uptime: null,
-      avgPingMs: null,
-    }
+    return { ...current, metricsExpired, uptime: null, avgPingMs: null }
   }
-  if (officialStatus === group.officialStatus) {
-    return group
-  }
-  return { ...group, officialStatus }
+  return current
 }
 
 export function useModelProbeStatus(options?: {

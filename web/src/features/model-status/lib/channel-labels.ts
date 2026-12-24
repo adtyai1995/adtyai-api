@@ -69,7 +69,7 @@ export function healthLabel(health: ModelProbeHealth, t: TFunction): string {
   }
 }
 
-export function officialStatusLabel(
+export function channelStatusLabel(
   health: ModelProbeHealth,
   t: TFunction
 ): string {

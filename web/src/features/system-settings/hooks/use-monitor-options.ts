@@ -105,9 +105,11 @@ export function useMonitorOptions(initial: MonitorSnapshot) {
         )
         void client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
       }
+      // Slow source diagnostics must not hold the editor open after a save,
+      // particularly when stopping paid probes.
+      void client.invalidateQueries({ queryKey: sourcesKey })
       await Promise.all([
         resetMonitorStatus(client),
-        client.invalidateQueries({ queryKey: sourcesKey }),
         client.invalidateQueries({ queryKey: statisticsKey }),
       ])
       toast.success(t('Setting updated successfully'))

@@ -88,6 +88,8 @@ const SAMPLE_GROUPS: ModelProbeGroupResult[] = [
     groupRatio: 0.75,
     monitorMode: 'hybrid',
     officialStatus: 'operational',
+    officialCheckedAt: '2026-11-25T02:00:00Z',
+    statusReason: 'traffic',
     health: 'major_outage',
     trafficDataStatus: 'available',
     status: 1,
@@ -95,7 +97,7 @@ const SAMPLE_GROUPS: ModelProbeGroupResult[] = [
     uptime: 0.995,
     avgPingMs: 5530,
     cacheHitRate: 67.3,
-    lastCheckedAt: '2026-11-25 03:08:52',
+    lastCheckedAt: '2026-11-25T02:09:00Z',
     heartbeats: [{ status: 1, time: '2026-11-25 03:08:52', ping: 5530 }],
   },
   {
@@ -105,9 +107,9 @@ const SAMPLE_GROUPS: ModelProbeGroupResult[] = [
     probeType: 'image',
     probeModel: 'claude-img-1',
     groupRatio: 0.25,
-    monitorMode: 'hybrid',
-    officialStatus: 'degraded',
-    health: 'operational',
+    monitorMode: 'traffic',
+    trafficStatus: 'degraded',
+    health: 'degraded',
     trafficDataStatus: 'available',
     status: 2,
     statusLabel: 'degraded',
@@ -141,7 +143,10 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     render(<ModelStatusPage />)
 
     expect(screen.getByText('Channel Status')).toBeTruthy()
-    expect(screen.getByText('Provider issues')).toBeTruthy()
+    expect(screen.getByText('Some groups affected')).toBeTruthy()
+    expect(
+      screen.getByRole('status', { name: 'Site traffic' }).textContent
+    ).toContain('Degraded')
     expect(screen.getByText('Degraded')).toBeTruthy()
     expect(screen.getByText('GPT Plus')).toBeTruthy()
     expect(screen.getByText('Claude Pro')).toBeTruthy()
@@ -153,6 +158,8 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     expect(screen.getByText('91.00%')).toBeTruthy()
     expect(screen.getByText('Multiplier x0.75')).toBeTruthy()
     expect(screen.getAllByText('Last check time')).toHaveLength(2)
+    expect(screen.getByText('2026-11-25 10:00:00')).toBeTruthy()
+    expect(screen.queryByText('2026-11-25 10:09:00')).toBeNull()
     expect(screen.queryByText('67.30%')).toBeNull()
     expect(screen.queryByText('Cache hit rate')).toBeNull()
     expect(
@@ -171,7 +178,7 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     fireEvent.click(screen.getByRole('button', { name: /OpenAI/i }))
     expect(screen.getByText('GPT Plus')).toBeTruthy()
     expect(screen.queryByText('Claude Pro')).toBeNull()
-    expect(screen.getByText('Provider issues')).toBeTruthy()
+    expect(screen.getByText('Some groups affected')).toBeTruthy()
 
     // Click Create API Key on GPT Plus card
     fireEvent.click(screen.getByRole('button', { name: /Create API Key/i }))
@@ -181,13 +188,13 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     })
   })
 
-  it('shows a neutral dash beside missing metadata and an inconclusive summary', () => {
+  it('keeps a missing group neutral without counting it in the summary', () => {
     mockedGroups = [
       SAMPLE_GROUPS[0],
       { categoryName: 'Untested', status: -1, uptime: null },
     ]
     render(<ModelStatusPage />)
-    expect(screen.getByText('Incomplete provider data')).toBeTruthy()
+    expect(screen.getByText('All operational')).toBeTruthy()
     expect(screen.getByText('No data')).toBeTruthy()
     const empty = screen.getByRole('article', { name: 'Untested' })
     expect(
@@ -296,7 +303,7 @@ describe('ModelStatusPage (Channel Status redesign)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^all\s*1$/ }))
     expect(screen.queryByText('Paid')).toBeNull()
     expect(screen.getByText('Service outage')).toBeTruthy()
-    expect(screen.getByText('Provider issues')).toBeTruthy()
+    expect(screen.getByText('All groups affected')).toBeTruthy()
   })
 
   it('wraps long model names and retains real zero readings and free groups', () => {

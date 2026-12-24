@@ -66,6 +66,7 @@ type UptimeGroupResult struct {
 	ActiveMetricsValidUntil int64               `json:"activeMetricsValidUntil,omitempty"`
 	OfficialDataStatus      string              `json:"officialDataStatus,omitempty"`
 	ActiveDataStatus        string              `json:"activeDataStatus,omitempty"`
+	OfficialCheckedAt       string              `json:"officialCheckedAt,omitempty"`
 	OfficialValidUntil      int64               `json:"officialValidUntil,omitempty"`
 	TrafficValidUntil       int64               `json:"trafficValidUntil,omitempty"`
 	TrafficDataStatus       string              `json:"trafficDataStatus,omitempty"`
