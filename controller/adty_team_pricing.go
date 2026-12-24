@@ -65,7 +65,7 @@ func decodeAdtyTeamPricingBody(c *gin.Context, actorID int, teamID int64) (servi
 // PutAdtyOwnerSiteTeamPricing patches the default and group-specific pricing
 // for a team belonging to the current site owner.
 func PutAdtyOwnerSiteTeamPricing(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -78,6 +78,10 @@ func PutAdtyOwnerSiteTeamPricing(c *gin.Context) {
 		return
 	}
 	input.SiteID = site.Id
+	if err := input.ValidateRequest(); err != nil {
+		writePricingError(c, err)
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamDiscount, int(id)) {
 		return
 	}
@@ -105,6 +109,10 @@ func PutAdtyAdminTeamPricing(c *gin.Context) {
 	}
 	input, ok := decodeAdtyTeamPricingBody(c, c.GetInt("id"), id)
 	if !ok {
+		return
+	}
+	if err := input.ValidateRequest(); err != nil {
+		writePricingError(c, err)
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_agreement_price", id)) == nil {

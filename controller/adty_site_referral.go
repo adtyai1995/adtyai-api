@@ -154,13 +154,17 @@ func GetAdtyOwnerSiteReferral(c *gin.Context) {
 }
 
 func PutAdtyOwnerSiteReferral(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
 	var body service.AdtySiteMarketingUpdate
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil || body == (service.AdtySiteMarketingUpdate{}) {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := body.ValidateRequest(); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {
@@ -561,6 +565,16 @@ func processClosedSiteWithdrawalReview(c *gin.Context, proofAction string, proce
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if proofAction == "closed_site_withdrawal.failed" {
+		if body.Approve {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if strings.TrimSpace(body.Reason) == "" {
+			common.ApiErrorT(c, "Enter the failed payout reference")
+			return
+		}
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation(proofAction, id)) == nil {
 		return
 	}
@@ -589,6 +603,10 @@ func PostAdtyOwnerSiteInviteWithdrawalPaid(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if strings.TrimSpace(body.TxID) == "" && strings.TrimSpace(body.Proof) == "" {
+		common.ApiErrorT(c, "Enter the payout reference")
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionCommissionWithdrawPaid, int(id)) {
 		return
 	}
@@ -612,6 +630,10 @@ func PostClosedSiteInviteWithdrawalPaid(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if strings.TrimSpace(body.TxID) == "" && strings.TrimSpace(body.Proof) == "" {
+		common.ApiErrorT(c, "Enter the payout reference")
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("closed_site_withdrawal.paid", id)) == nil {
@@ -666,7 +688,7 @@ func presentAdtySiteInviteWithdrawals(rows []model.AdtySiteInviteWithdrawal, nam
 }
 
 func PutAdtyOwnerSiteReferralEnabled(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -781,7 +803,7 @@ func GetAdtyOwnerSiteTeams(c *gin.Context) {
 }
 
 func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -794,6 +816,10 @@ func PutAdtyOwnerSiteTeamDiscount(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := service.ValidateAdtyTeamDiscount(id, site.Id, body.Discount); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamDiscount, int(id)) {
@@ -911,7 +937,7 @@ func GetAdtyOwnerSiteInvites(c *gin.Context) {
 }
 
 func PostAdtyOwnerSiteInvite(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -920,6 +946,10 @@ func PostAdtyOwnerSiteInvite(c *gin.Context) {
 		InviteeID int `json:"invitee_id"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if body.InviterID <= 0 || body.InviteeID <= 0 || body.InviterID == body.InviteeID {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -934,7 +964,7 @@ func PostAdtyOwnerSiteInvite(c *gin.Context) {
 }
 
 func PostAdtyOwnerSiteReferralAffiliateUpdate(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -945,6 +975,10 @@ func PostAdtyOwnerSiteReferralAffiliateUpdate(c *gin.Context) {
 	var body service.AdtySiteAffiliateUpdateInput
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := body.ValidateRequest(c.GetInt("id"), userID); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionReferralConfig, site.Id) {

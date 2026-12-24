@@ -318,6 +318,10 @@ func UpdateUser(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
+	if updatedUser.AdminPermissions != nil && myRole != common.RoleRootUser {
+		common.ApiErrorT(c, "Only super administrators can update admin permissions")
+		return
+	}
 	groupProvided := strings.TrimSpace(updatedUser.Group) != ""
 	if !groupProvided {
 		updatedUser.Group = originUser.Group
@@ -337,6 +341,10 @@ func UpdateUser(c *gin.Context) {
 	targetIsSiteOwner := false
 	if updatePassword {
 		var ok bool
+		if err := common.ValidateNewAccountPassword(updatedUser.Password); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 		if targetIsSiteOwner, ok = adtyGuardSiteOwnerPasswordChange(c, originUser.Id); !ok {
 			return
 		}

@@ -44,12 +44,14 @@ func CreateUser(c *gin.Context) {
 		denyAdtyAdminAction(c)
 		return
 	}
-	auditParams := map[string]any{"role": user.Role}
-	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
-	if authorization == nil {
+	if err := common.ValidateNewAccountPassword(user.Password); err != nil {
+		common.ApiError(c, err)
 		return
 	}
-	auditParams["verification_method"] = authorization.Method
+	if user.AdminPermissions != nil && myRole != common.RoleRootUser {
+		common.ApiErrorT(c, "Only super administrators can update admin permissions")
+		return
+	}
 	group := strings.TrimSpace(user.Group)
 	if group != "" {
 		if group != model.AdtyDefaultGroupID {
@@ -71,6 +73,12 @@ func CreateUser(c *gin.Context) {
 		}
 	}
 	// Even for admin users, we cannot fully trust them!
+	auditParams := map[string]any{"role": user.Role}
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
+	if authorization == nil {
+		return
+	}
+	auditParams["verification_method"] = authorization.Method
 	cleanUser := model.User{
 		Username:    user.Username,
 		Password:    user.Password,

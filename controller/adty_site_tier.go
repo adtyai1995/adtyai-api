@@ -75,12 +75,16 @@ func PutAdtySiteTiers(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "tiers_update")) == nil {
-		return
-	}
 	tiers := make([]model.AdtySiteTier, 0, len(*body.Tiers))
 	for _, item := range *body.Tiers {
 		tiers = append(tiers, item.toModel())
+	}
+	if _, err := service.NormalizeAdtySiteTiers(tiers, c.Request.Method == http.MethodPost); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(0, "tiers_update")) == nil {
+		return
 	}
 	save := service.SaveAdtySiteTiers
 	if c.Request.Method == http.MethodPatch {
@@ -123,6 +127,15 @@ func PutAdtySiteTierAssignment(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	mode := strings.TrimSpace(body.Mode)
+	if mode != service.AdtySiteTierModeAuto && mode != service.AdtySiteTierModeManual {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if mode == service.AdtySiteTierModeManual && strings.TrimSpace(body.Code) == "" {
+		common.ApiErrorT(c, "This level does not exist or is disabled")
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(siteID, "tier")) == nil {
@@ -233,6 +246,10 @@ func PostAdtyAdminSiteTierPrincipal(c *gin.Context) {
 			return
 		}
 		idemKey = hdr
+	}
+	if err := service.ValidateAdtyTierPrincipal(siteID, c.GetInt("id"), body.Mode, amount, body.Reason, idemKey); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(siteID, "tier_principal")) == nil {
 		return

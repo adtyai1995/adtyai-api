@@ -70,8 +70,10 @@ var (
 // VerificationOperation describes the action being authorized, independently of
 // its authentication method. Each scope owns a strict, normalized context schema.
 type VerificationOperation struct {
-	Scope   string            `json:"scope"`
-	Context common.RawMessage `json:"context,omitempty"`
+	Scope string `json:"scope"`
+	// Server-side constraint when no separate second-factor code was supplied.
+	RequireTwoFA bool              `json:"-"`
+	Context      common.RawMessage `json:"context,omitempty"`
 }
 
 type ChannelKeyReadContext struct {
@@ -416,7 +418,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		var context AdminUserQuotaContext
 		if len(fields) != 4 || common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 ||
 			!slices.Contains([]string{"add", "subtract", "override"}, context.Mode) ||
-			context.IdempotencyKey == "" || len(context.IdempotencyKey) > 128 {
+			context.IdempotencyKey == "" || len(context.IdempotencyKey) > model.AdtyAdjustKeyMaxLen {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -794,6 +796,9 @@ func ConsumeOperationProofForSite(raw string, identity AuthIdentity, operation V
 	}
 	if _, err := RequireVerificationMethodForSite(identity, binding.Scope, claims.Method, siteID); err != nil {
 		return nil, err
+	}
+	if operation.RequireTwoFA && claims.Method != VerificationMethodTwoFA {
+		return nil, ErrProofMethod
 	}
 	flow, err := model.ConsumeAuthFlowForSession(claims.ID, model.AuthFlowMatch{
 		Purpose: model.AuthFlowPurposeSecurityProof, UserId: identity.UserID, SessionId: identity.SessionID,

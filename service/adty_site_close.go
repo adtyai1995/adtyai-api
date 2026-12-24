@@ -66,6 +66,47 @@ type AdtySiteClosePlan struct {
 	Reason            string
 }
 
+// A replay can omit the reason and use the original (now past) deadline.
+// Recheck against the locked site and receipt when applying the change.
+func CheckAdtyClosePlan(siteID int, plan AdtySiteClosePlan) error {
+	var site model.AdtySite
+	if err := model.DB.Select("status", "close_execute_at").First(&site, siteID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAdtySiteNotFound
+		}
+		return err
+	}
+	now := time.Now().Unix()
+	closing := site.Status == model.AdtySiteStatusClosing
+	if site.Status == model.AdtySiteStatusDeleting {
+		return ErrAdtySiteStatus
+	}
+	if closing || site.Status == model.AdtySiteStatusClosed {
+		if plan.ExecuteAt == 0 {
+			if !(closing && plan.Immediate && site.CloseExecuteAt > now) {
+				return nil
+			}
+		} else {
+			var count int64
+			if err := model.DB.Model(&model.AdtyOutboxDelivery{}).Where("channel = ? AND site_id = ? AND execute_at = ? AND previous_execute_at = ?", model.AdtyOutboxChannelSiteCloseBatch, siteID, plan.ExecuteAt, plan.ExpectedExecuteAt).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return nil
+			}
+			if !closing || plan.Immediate || plan.ExpectedExecuteAt != site.CloseExecuteAt || plan.ExecuteAt < now+int64(adty_setting.MinCloseNoticeDays)*86400 {
+				return ErrAdtySiteStatus
+			}
+		}
+	} else if plan.ExecuteAt != 0 {
+		return ErrAdtySiteStatus
+	}
+	if strings.TrimSpace(plan.Reason) == "" {
+		return ErrAdtySiteStatus
+	}
+	return nil
+}
+
 func ScheduleAdtySiteCloseWithAudit(siteId, adminId int, plan AdtySiteClosePlan) (*model.AdtySite, string, bool, error) {
 	return scheduleAdtySiteCloseWithAudit(siteId, adminId, plan, "")
 }

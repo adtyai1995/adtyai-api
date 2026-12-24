@@ -86,6 +86,10 @@ func CreateAdtyAdminSite(c *gin.Context) {
 	if referrerRate != nil {
 		referrerRateStr = referrerRate.String()
 	}
+	if err := service.ValidateAdtyAdminSiteRequest(newOwner, body.Subdomain, body.TierMode, key, costFactor, referrerRate); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteCreateOperation(service.AdtyAdminSiteCreateContext{
 		OwnerUsername:    body.OwnerUsername,
 		OwnerEmail:       body.OwnerEmail,
@@ -303,12 +307,17 @@ func SetAdtyAdminSiteStatus(c *gin.Context) {
 			}
 			transferTo = *body.TransferTo
 		}
+		plan := service.AdtySiteClosePlan{
+			ExecuteAt: body.ExecuteAt, ExpectedExecuteAt: body.ExpectedExecuteAt, TransferTo: transferTo, ClawBack: body.ClawBack, Immediate: body.Immediate, Reason: body.Reason,
+		}
+		if err := service.CheckAdtyClosePlan(id, plan); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 		if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "close")) == nil {
 			return
 		}
-		site, eventID, replayed, err = service.ScheduleAdtySiteCloseWithAudit(id, c.GetInt("id"), service.AdtySiteClosePlan{
-			ExecuteAt: body.ExecuteAt, ExpectedExecuteAt: body.ExpectedExecuteAt, TransferTo: transferTo, ClawBack: body.ClawBack, Immediate: body.Immediate, Reason: body.Reason,
-		})
+		site, eventID, replayed, err = service.ScheduleAdtySiteCloseWithAudit(id, c.GetInt("id"), plan)
 	default:
 		common.ApiErrorT(c, "Invalid parameters")
 		return

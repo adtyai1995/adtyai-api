@@ -264,6 +264,23 @@ func adtyTeamDiscountOrDefault(raw string) (decimal.Decimal, error) {
 	return value, nil
 }
 
+func ValidateAdtyTeamCreate(siteID, leaderID int, name, rawDiscount, key string) error {
+	if siteID < 0 || leaderID <= 0 {
+		return ErrAdtyTeamInvalid
+	}
+	if err := validateAdtyTeamName(strings.TrimSpace(name)); err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(key)) > 64 {
+		return ErrAdtyTeamIdempotencyKey
+	}
+	discount, err := adtyTeamDiscountOrDefault(rawDiscount)
+	if err != nil {
+		return err
+	}
+	return validateAdtyTeamDiscountForSite(siteID, discount)
+}
+
 type adtyManagedTeamCreateSpec struct {
 	actorID   int
 	siteID    int

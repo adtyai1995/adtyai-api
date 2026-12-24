@@ -55,7 +55,7 @@ func quotaAfterManualAdjust(current, value int, mode string) (int, error) {
 
 const (
 	adtyAdjustReasonMaxChars       = 200
-	adtyAdjustKeyMaxLen            = 64
+	AdtyAdjustKeyMaxLen            = 64
 	AdtyAdjustDirectionIncrease    = "increase"
 	AdtyAdjustDirectionDecrease    = "decrease"
 	AdtyAdjustDirectionOverride    = "override"
@@ -175,45 +175,54 @@ func resolveAdtyAdjustDirection(mode string, delta int64) string {
 
 // User, batch, ledger, approval and durable audit are committed together.
 // A repeated key must match the full original request and never changes money.
+func ValidateQuotaAdjustment(userID, operatorID int, mode string, value int, reason, idemKey string, provenance ...AdtyQuotaAdjustProvenance) (AdtyQuotaAdjustProvenance, error) {
+	reason, idemKey = strings.TrimSpace(reason), strings.TrimSpace(idemKey)
+	if reason == "" {
+		return AdtyQuotaAdjustProvenance{}, ErrAdtyAdjustReasonRequired
+	}
+	if utf8.RuneCountInString(reason) > adtyAdjustReasonMaxChars {
+		return AdtyQuotaAdjustProvenance{}, ErrAdtyAdjustReasonTooLong
+	}
+	if idemKey == "" {
+		return AdtyQuotaAdjustProvenance{}, ErrAdtyAdjustKeyRequired
+	}
+	if len(idemKey) > AdtyAdjustKeyMaxLen {
+		return AdtyQuotaAdjustProvenance{}, ErrAdtyAdjustKeyTooLong
+	}
+	if userID <= 0 || operatorID <= 0 || (mode != "add" && mode != "subtract" && mode != "override") || (mode != "override" && value <= 0) {
+		return AdtyQuotaAdjustProvenance{}, ErrInvalidUserQuotaAdjustment
+	}
+	if value > common.MaxWalletQuota || value < -common.MaxWalletQuota {
+		return AdtyQuotaAdjustProvenance{}, ErrWalletQuotaLimitExceeded
+	}
+	if len(provenance) != 1 {
+		return AdtyQuotaAdjustProvenance{}, common.NewMessage("A valid original order is required")
+	}
+	prov := provenance[0]
+	prov.OrderRef, prov.FundingSource = strings.TrimSpace(prov.OrderRef), strings.TrimSpace(prov.FundingSource)
+	prov.BatchKind, prov.BatchSource = strings.TrimSpace(prov.BatchKind), strings.TrimSpace(prov.BatchSource)
+	if prov.OrderRef == "" || len(prov.OrderRef) > 64 || len(prov.BatchSource) > 64 {
+		return AdtyQuotaAdjustProvenance{}, common.NewMessage("A valid original order is required")
+	}
+	if (prov.ApproverID != 0 && prov.ApproverID != operatorID) || (prov.ExecutorID != 0 && prov.ExecutorID != operatorID) || prov.SiteID != nil || prov.ApprovalRef != "" {
+		return AdtyQuotaAdjustProvenance{}, ErrUserQuotaPermission
+	}
+	return prov, nil
+}
+
 func AdjustUserQuotaWithLedger(userID, operatorID, operatorRole int, mode string, value int, reason, idemKey string, provenance ...AdtyQuotaAdjustProvenance) (*AdtyQuotaAdjustResult, error) {
 	return AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole, false, mode, value, reason, idemKey, provenance...)
 }
 
 func AdjustUserQuotaWithLedgerForActor(userID, operatorID, operatorRole int, denyAdminTarget bool, mode string, value int, reason, idemKey string, provenance ...AdtyQuotaAdjustProvenance) (*AdtyQuotaAdjustResult, error) {
 	reason, idemKey = strings.TrimSpace(reason), strings.TrimSpace(idemKey)
-	if reason == "" {
-		return nil, ErrAdtyAdjustReasonRequired
-	}
-	if utf8.RuneCountInString(reason) > adtyAdjustReasonMaxChars {
-		return nil, ErrAdtyAdjustReasonTooLong
-	}
-	if idemKey == "" {
-		return nil, ErrAdtyAdjustKeyRequired
-	}
-	if len(idemKey) > adtyAdjustKeyMaxLen {
-		return nil, ErrAdtyAdjustKeyTooLong
-	}
-	if userID <= 0 || operatorID <= 0 || (mode != "add" && mode != "subtract" && mode != "override") || (mode != "override" && value <= 0) {
-		return nil, ErrInvalidUserQuotaAdjustment
-	}
-	if value > common.MaxWalletQuota || value < -common.MaxWalletQuota {
-		return nil, ErrWalletQuotaLimitExceeded
-	}
-	if len(provenance) != 1 {
-		return nil, common.NewMessage("A valid original order is required")
-	}
-	prov := provenance[0]
-	prov.OrderRef, prov.FundingSource = strings.TrimSpace(prov.OrderRef), strings.TrimSpace(prov.FundingSource)
-	prov.BatchKind, prov.BatchSource = strings.TrimSpace(prov.BatchKind), strings.TrimSpace(prov.BatchSource)
-	if prov.OrderRef == "" || len(prov.OrderRef) > 64 || len(prov.BatchSource) > 64 {
-		return nil, common.NewMessage("A valid original order is required")
-	}
-	if (prov.ApproverID != 0 && prov.ApproverID != operatorID) || (prov.ExecutorID != 0 && prov.ExecutorID != operatorID) || prov.SiteID != nil || prov.ApprovalRef != "" {
-		return nil, ErrUserQuotaPermission
+	prov, err := ValidateQuotaAdjustment(userID, operatorID, mode, value, reason, idemKey, provenance...)
+	if err != nil {
+		return nil, err
 	}
 	var result AdtyQuotaAdjustResult
 	var tierCollector *AdtyPostCommitTierRefreshCollector
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err = DB.Transaction(func(tx *gorm.DB) error {
 		tx, tierCollector = WithAdtyPostCommitTierRefresh(tx)
 		// Site-funded adjustments share the site's financial gate. Acquire its
 		// row before users and wallets, then recheck the order attribution below.

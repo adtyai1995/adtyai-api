@@ -229,7 +229,7 @@ func ResolvePaymentOrphanReview(id int64, operatorID int, request PaymentOrphanR
 	return ResolvePaymentOrphanReviewForActor(id, operatorID, 0, false, request)
 }
 
-func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, denyAdminTarget bool, request PaymentOrphanReviewRequest) (*PaymentOrphanReview, error) {
+func (request *PaymentOrphanReviewRequest) NormalizeReview(operatorID int) (decimal.Decimal, error) {
 	request.Status = strings.TrimSpace(request.Status)
 	request.TradeNo = strings.TrimSpace(request.TradeNo)
 	request.ExternalCurrency = strings.ToUpper(strings.TrimSpace(request.ExternalCurrency))
@@ -237,26 +237,26 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 	request.Proof, request.Note = strings.TrimSpace(request.Proof), strings.TrimSpace(request.Note)
 	request.DismissalReason = strings.TrimSpace(request.DismissalReason)
 	if operatorID <= 0 || request.TradeNo == "" || len(request.TradeNo) > 255 || request.Proof == "" || len(request.Proof) > 512 || request.Note == "" || len(request.Note) > 2000 {
-		return nil, common.NewMessage("Order number, proof and note are required")
+		return decimal.Zero, common.NewMessage("Order number, proof and note are required")
 	}
 	amount := decimal.Zero
 	if request.Status == PaymentOrphanStatusDismissed {
 		if request.DismissalReason != "not_this_order" && request.DismissalReason != "reversal_canceled" {
-			return nil, common.NewMessage("Confirm why this event does not block payment")
+			return decimal.Zero, common.NewMessage("Confirm why this event does not block payment")
 		}
 		request.ExternalAmount, request.ExternalCurrency = "0", ""
 	} else {
 		var err error
 		if !paymentReversalAmountPattern.MatchString(request.ExternalAmount) {
-			return nil, common.NewMessage("Invalid external reversal amount or currency")
+			return decimal.Zero, common.NewMessage("Invalid external reversal amount or currency")
 		}
 		amount, err = decimal.NewFromString(request.ExternalAmount)
 		if err != nil || amount.IsNegative() || amount.GreaterThan(decimal.New(1, 12).Sub(decimal.New(1, -8))) || !amount.Equal(amount.Truncate(8)) || len(request.ExternalCurrency) < 3 || len(request.ExternalCurrency) > 16 || request.DismissalReason != "" {
-			return nil, common.NewMessage("Invalid external reversal amount or currency")
+			return decimal.Zero, common.NewMessage("Invalid external reversal amount or currency")
 		}
 		for _, letter := range request.ExternalCurrency {
 			if letter < 'A' || letter > 'Z' {
-				return nil, common.NewMessage("Invalid external reversal amount or currency")
+				return decimal.Zero, common.NewMessage("Invalid external reversal amount or currency")
 			}
 		}
 		request.ExternalAmount = amount.String()
@@ -265,10 +265,18 @@ func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, den
 	case PaymentOrphanStatusPendingReview, PaymentOrphanStatusDismissed:
 	case PaymentOrphanStatusRefunded, PaymentOrphanStatusNeverCredited:
 		if !amount.IsPositive() {
-			return nil, common.NewMessage("A confirmed external reversal amount is required")
+			return decimal.Zero, common.NewMessage("A confirmed external reversal amount is required")
 		}
 	default:
-		return nil, ErrPaymentOrphanNotCredit
+		return decimal.Zero, ErrPaymentOrphanNotCredit
+	}
+	return amount, nil
+}
+
+func ResolvePaymentOrphanReviewForActor(id int64, operatorID, actorRole int, denyAdminTarget bool, request PaymentOrphanReviewRequest) (*PaymentOrphanReview, error) {
+	amount, err := request.NormalizeReview(operatorID)
+	if err != nil {
+		return nil, err
 	}
 	canonical, err := common.Marshal(request)
 	if err != nil {

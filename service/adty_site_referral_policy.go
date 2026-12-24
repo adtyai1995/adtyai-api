@@ -204,6 +204,33 @@ func SaveAdtyOwnerSiteMarketing(siteID, ownerID int, input AdtySiteMarketingUpda
 	return SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID, input, "", "")
 }
 
+func (input AdtySiteMarketingUpdate) ValidateRequest() error {
+	if input.TrialGrantMaxUSD != nil || input.TrialGrantDailyUSD != nil {
+		return common.NewMessage("Trial credit budgets have been retired")
+	}
+	if input.ObservationDays != nil {
+		if raw := strings.TrimSpace(*input.ObservationDays); raw != "" {
+			days, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil {
+				return common.NewMessage("Invalid parameters")
+			}
+			if days < 0 || days > MaxAdtySiteInviteObservationDays {
+				return common.NewMessage("Freeze days must be between 0 and 90")
+			}
+		}
+	}
+	if input.Rate != nil {
+		value, err := parseSiteMarketingDecimal(*input.Rate)
+		if err != nil || value.IsNegative() || !value.Equal(value.Round(6)) {
+			return common.NewMessage("Enter an invite rate between 0 and 0.3 with up to six decimal places")
+		}
+		if value.GreaterThan(adtySiteMaxReferralRate) {
+			return ErrAdtySiteReferralRateLimit
+		}
+	}
+	return nil
+}
+
 // SaveAdtyOwnerSiteMarketingWithAudit updates the owner's subsite referral settings
 // and records an audit entry in adty_site_referral_audit_logs.
 func SaveAdtyOwnerSiteMarketingWithAudit(siteID, ownerID int, input AdtySiteMarketingUpdate, ip, ua string) error {

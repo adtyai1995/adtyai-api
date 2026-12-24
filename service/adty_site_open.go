@@ -178,6 +178,38 @@ func recordSiteAuditWithIntentTx(tx *gorm.DB, siteId int, action string, operato
 		map[string]any{"site_audit_action": action}, oldValue, newValue, model.AuditResultSuccess)
 }
 
+func ValidateAdtyAdminSiteRequest(owner *AdtyNewOwnerInput, subdomain, tierMode, key string, cost, rate *decimal.Decimal) error {
+	if !validAdtyNewOwnerUsername(strings.TrimSpace(owner.Username)) {
+		return common.NewMessage("Owner username must be 3 to 20 characters and cannot contain @")
+	}
+	if err := common.ValidateNewAccountPassword(owner.Password); err != nil {
+		return err
+	}
+	if email := model.NormalizeEmail(owner.Email); email != "" && (len(email) > 50 || common.Validate.Var(email, "email,max=50") != nil) {
+		return common.NewMessage("Invalid email address")
+	}
+	if strings.TrimSpace(subdomain) != "" {
+		if _, err := AdtyNormalizeSubdomain(subdomain); err != nil {
+			return err
+		}
+	}
+	if len(key) > 64 {
+		return common.NewMessage("Idempotency-Key is too long (maximum 64 characters)")
+	}
+	switch strings.ToLower(strings.TrimSpace(tierMode)) {
+	case "", AdtySiteTierModeAuto, AdtySiteTierModeManual:
+	default:
+		return ErrAdtySiteTierMode
+	}
+	if err := validateSitePreset(cost); err != nil {
+		return err
+	}
+	if rate != nil {
+		return validateAdtyPartnerRate(*rate)
+	}
+	return nil
+}
+
 func OpenAdtySiteWithAudit(userId int, subdomain, openedBy string, preset AdtySitePreset, clientIP ...string) (*model.AdtySite, string, bool, error) {
 	if openedBy != model.AdtySiteOpenedByAdmin || preset.InviteCodeId > 0 {
 		return nil, "", false, ErrAdtySiteSelfServeRetired

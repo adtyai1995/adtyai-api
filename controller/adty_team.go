@@ -397,6 +397,10 @@ func PutAdtyMainTeamAgreementPrice(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if err := service.ValidateAdtyTeamDiscount(id, 0, body.Discount); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_agreement_price", id)) == nil {
 		return
 	}
@@ -570,6 +574,10 @@ func PostAdtyMainTeam(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if err := service.ValidateAdtyTeamCreate(body.SiteId, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key")); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_create", 0)) == nil {
 		return
 	}
@@ -583,7 +591,7 @@ func PostAdtyMainTeam(c *gin.Context) {
 }
 
 func PostAdtyOwnerSiteTeam(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -594,6 +602,10 @@ func PostAdtyOwnerSiteTeam(c *gin.Context) {
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := service.ValidateAdtyTeamCreate(site.Id, body.LeaderId, body.Name, body.Discount, c.GetHeader("Idempotency-Key")); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamManage, site.Id) {
@@ -641,7 +653,7 @@ func parseAdtyTeamInviteTTL(c *gin.Context) (time.Duration, bool) {
 	if body.TTLSeconds == nil {
 		return ttl, true
 	}
-	if *body.TTLSeconds <= 0 {
+	if *body.TTLSeconds <= 0 || *body.TTLSeconds > int64(service.AdtyTeamInviteMaxTTL/time.Second) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return 0, false
 	}
@@ -849,6 +861,10 @@ func PostAdtyMainTeamRegistration(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if len(strings.TrimSpace(c.GetHeader("Idempotency-Key"))) > 64 {
+		common.ApiError(c, service.ErrAdtyTeamIdempotencyKey)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminPricingPolicyOperation("team_registration_create", 0)) == nil {
 		return
 	}
@@ -896,12 +912,16 @@ func PostAdtyMainTeamRegistrationRevoke(c *gin.Context) {
 }
 
 func PostAdtyOwnerSiteTeamRegistration(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
 	ttl, ok := parseAdtyTeamInviteTTL(c)
 	if !ok {
+		return
+	}
+	if len(strings.TrimSpace(c.GetHeader("Idempotency-Key"))) > 64 {
+		common.ApiError(c, service.ErrAdtyTeamIdempotencyKey)
 		return
 	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionTeamManage, site.Id) {
@@ -930,7 +950,7 @@ func GetAdtyOwnerSiteTeamRegistrations(c *gin.Context) {
 }
 
 func PostAdtyOwnerSiteTeamRegistrationRevoke(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}

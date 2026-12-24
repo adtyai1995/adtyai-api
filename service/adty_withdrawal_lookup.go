@@ -76,6 +76,19 @@ func LookupSiteOwnerWithdrawal(userID, siteID int, key string) (int64, error) {
 	)
 }
 
+// Older clients can retry a full refund without sending the amount again.
+func CheckAdtyMarginRefundReplay(ownerID, siteID int, key string) error {
+	id, err := withdrawalReceiptIDAny(model.DB.Model(&model.AdtyWithdrawal{}).
+		Where("domain = ? AND site_id = ? AND user_id = ?", model.AdtyWithdrawalDomainSiteOwnerMarginRefund, siteID, ownerID), key, adtySiteWithdrawScopedKey(siteID, key))
+	if err != nil {
+		return err
+	}
+	if id == 0 {
+		return ErrAdtySiteWithdrawQuoteChanged
+	}
+	return nil
+}
+
 func siteCommissionConversionKey(commissionID int64, key string) string {
 	return "site-comm-cvt:" + strconv.FormatInt(commissionID, 10) + ":" + key
 }

@@ -61,9 +61,7 @@ func GetAdtyPaymentScenes() (*AdtyPaymentScenes, error) {
 	return view, err
 }
 
-// SaveAdtyPaymentScenes uses one CAS transaction for configuration and durable
-// audit evidence. A log-store outage cannot erase a committed policy change.
-func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPaymentScene, audit model.AuditLog) (*AdtyPaymentScenes, error) {
+func PrepareAdtyPaymentScenes(expected int64, scenes []model.AdtyPaymentScene) ([]byte, error) {
 	if expected <= 0 || len(scenes) > 100 {
 		return nil, common.NewMessage("Invalid parameters")
 	}
@@ -158,6 +156,19 @@ func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPayme
 	}
 	if len(payload) > 256<<10 {
 		return nil, common.NewMessage("Invalid parameters")
+	}
+	return payload, nil
+}
+
+// SaveAdtyPaymentScenes uses one CAS transaction for configuration and durable
+// audit evidence. A log-store outage cannot erase a committed policy change.
+func SaveAdtyPaymentScenes(actorID int, expected int64, scenes []model.AdtyPaymentScene, audit model.AuditLog) (*AdtyPaymentScenes, error) {
+	payload, err := PrepareAdtyPaymentScenes(expected, scenes)
+	if err != nil {
+		return nil, err
+	}
+	if scenes == nil {
+		scenes = []model.AdtyPaymentScene{}
 	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		config, err := model.GetAdtyPaymentSceneConfig(tx, true)

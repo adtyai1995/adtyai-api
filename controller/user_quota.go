@@ -68,16 +68,20 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 			return
 		}
 	}
-	if requireAdminUserProof(c, service.VerificationScopeAdminUserQuota, service.AdminUserQuotaContext{
-		UserID: req.Id, Mode: req.Mode, Value: req.Value, IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
-	}) == nil {
-		params["failure_reason"] = "security_proof_required"
-		return
-	}
+	_, err := model.ValidateQuotaAdjustment(req.Id, c.GetInt("id"), req.Mode, req.Value, req.Reason, req.IdempotencyKey, req.AdtyQuotaAdjustProvenance)
+	var adjustment *model.AdtyQuotaAdjustResult
+	if err == nil {
+		if requireAdminUserProof(c, service.VerificationScopeAdminUserQuota, service.AdminUserQuotaContext{
+			UserID: req.Id, Mode: req.Mode, Value: req.Value, IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
+		}) == nil {
+			params["failure_reason"] = "security_proof_required"
+			return
+		}
 
-	// 二开：原因和幂等键，同一事务写余额流水（任务 7.2）；原因只进审计，不进用户日志。
-	params["reason"] = strings.TrimSpace(req.Reason)
-	adjustment, err := model.AdjustUserQuotaWithLedgerForActor(req.Id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), req.Mode, req.Value, req.Reason, req.IdempotencyKey, req.AdtyQuotaAdjustProvenance)
+		// 二开：原因和幂等键，同一事务写余额流水（任务 7.2）；原因只进审计，不进用户日志。
+		params["reason"] = strings.TrimSpace(req.Reason)
+		adjustment, err = model.AdjustUserQuotaWithLedgerForActor(req.Id, c.GetInt("id"), c.GetInt("role"), isAccessTokenRequest(c), req.Mode, req.Value, req.Reason, req.IdempotencyKey, req.AdtyQuotaAdjustProvenance)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrAdminTargetSessionRequired):

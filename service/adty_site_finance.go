@@ -1260,6 +1260,26 @@ func DebitAdtySiteMarginByRootWithAudit(siteID, rootUserID int, amount decimal.D
 	return ledger, eventID, replayed, nil
 }
 
+// A transfer can still be replayed after closing, but not initiated.
+func CheckAdtyEarningTransfer(site *model.AdtySite, key string) error {
+	earnKey, _, err := adtyEarningToMarginKeys(site.Id, key)
+	if err != nil {
+		return err
+	}
+	if site.Status == model.AdtySiteStatusActive && !site.HasAdtySettlementHold() {
+		return nil
+	}
+	var row model.AdtySiteWalletLedger
+	result := model.DB.Select("id").Where("site_id = ? AND idempotency_key = ?", site.Id, earnKey).Limit(1).Find(&row)
+	if result.Error != nil || result.RowsAffected > 0 {
+		return result.Error
+	}
+	if site.Status != model.AdtySiteStatusActive {
+		return ErrAdtySiteClosing
+	}
+	return ErrAdtySiteSettlementHeld
+}
+
 // adtyEarningToMarginKeys scopes the client idempotency key to one site. The
 // ledger has a single global unique index on idempotency_key, so an unscoped
 // client string would let one site fail, pre-empt, or probe another site's

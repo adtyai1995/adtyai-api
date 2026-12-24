@@ -352,7 +352,15 @@ func UpdateSelf(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
+		if err := common.ValidateNewAccountPassword(user.Password); err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
 		firstPassword := current.Password == ""
+		if !firstPassword && user.OriginalPassword == "" {
+			common.ApiErrorT(c, "Invalid password")
+			return
+		}
 		scope := service.VerificationScopePasswordChange
 		if firstPassword {
 			scope = service.VerificationScopePasswordSet
@@ -450,7 +458,7 @@ func DeleteSelf(c *gin.Context) {
 	if !ok {
 		return
 	}
-	account, err := model.GetUserById(identity.UserID, false)
+	account, err := model.GetSelfUserById(identity.UserID)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -468,11 +476,20 @@ func DeleteSelf(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	if summary, sumErr := model.GetUserDeletePrecheckSummary(account.Id); sumErr == nil && summary.WaiverRequired && !waiveAssets {
+	summary, sumErr := model.GetUserDeletePrecheckSummary(account.Id)
+	if sumErr != nil {
+		writeSecurityOperationError(c, sumErr)
+		return
+	}
+	if summary.WaiverRequired && !waiveAssets {
 		writeUserDeleteBlockError(c, model.ErrUserDeleteAssetsRequireWaiver)
 		return
 	}
-	authorization := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete})
+	operation, ok := accountDeletionOperation(c, account, body)
+	if !ok {
+		return
+	}
+	authorization := middleware.RequireSecurityProof(c, operation)
 	if authorization == nil {
 		return
 	}

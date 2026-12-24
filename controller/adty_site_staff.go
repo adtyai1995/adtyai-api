@@ -189,6 +189,14 @@ func AdtySiteOwnerStaffOperation(action string, target int, input any) service.V
 }
 
 func adtyRequireOwnerStaffProof(c *gin.Context, action string, target int, input service.AdtyStaffInput) bool {
+	checked := input
+	if action == service.AdtySiteOwnerActionStaffCreate || action == service.AdtySiteOwnerActionStaffUpdate {
+		stripDisabledStaffInputPermissions(&checked)
+	}
+	if err := service.ValidateAdtyStaffInput(action, checked); err != nil {
+		common.ApiErrorStatus(c, service.AdtyStaffErrorStatus(err), err)
+		return false
+	}
 	return adtyOwnerStaffProofCheck(c, AdtySiteOwnerStaffOperation(action, target, input))
 }
 
@@ -200,6 +208,10 @@ func PostAdtyOwnerStaff(c *gin.Context) {
 	var input service.AdtyStaffInput
 	if common.DecodeJson(c.Request.Body, &input) != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, service.ErrAdtyStaffInput)
+		return
+	}
+	if site.Status != model.AdtySiteStatusActive {
+		common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyStaffDenied)
 		return
 	}
 	if !adtyRequireOwnerStaffProof(c, service.AdtySiteOwnerActionStaffCreate, site.Id, input) {
@@ -250,6 +262,10 @@ func mutateAdtyOwnerStaff(c *gin.Context, action string) {
 	}
 	if !exists {
 		common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Staff account not found"))
+		return
+	}
+	if action == service.AdtySiteOwnerActionStaffPassword && site.Status != model.AdtySiteStatusActive {
+		common.ApiErrorStatus(c, http.StatusForbidden, service.ErrAdtyStaffDenied)
 		return
 	}
 	if !adtyRequireOwnerStaffProof(c, action, id, input) {

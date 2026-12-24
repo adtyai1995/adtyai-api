@@ -155,7 +155,7 @@ func GetAdtyTranslationConfig() (*AdtyTranslationView, error) {
 	return adtyTranslationView(*row), nil
 }
 
-func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.AuditLog) (*AdtyTranslationView, error) {
+func (input *AdtyTranslationInput) NormalizeAndValidate() error {
 	input.Mode = strings.TrimSpace(input.Mode)
 	input.Protocol = strings.TrimSpace(input.Protocol)
 	input.BaseURL = strings.TrimSpace(input.BaseURL)
@@ -164,31 +164,39 @@ func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.Audit
 	input.Token = strings.TrimSpace(input.Token)
 	for _, r := range input.Token {
 		if r < 0x20 || r == 0x7f {
-			return nil, ErrAdtyTranslationInvalid
+			return ErrAdtyTranslationInvalid
 		}
 	}
 	if input.Mode != model.AdtyTranslationModeOwn && input.Mode != model.AdtyTranslationModeSet {
-		return nil, ErrAdtyTranslationInvalid
+		return ErrAdtyTranslationInvalid
 	}
 	if input.ModelName == "" ||
 		utf8.RuneCountInString(input.BaseURL) > 256 || utf8.RuneCountInString(input.ModelName) > 80 || utf8.RuneCountInString(input.BackupModel) > 80 {
-		return nil, ErrAdtyTranslationInvalid
+		return ErrAdtyTranslationInvalid
 	}
 	// GAP-P2-09: Enforce strict operational bounds on translation config.
 	if input.MaxChars < 1 || input.MaxChars > 2500 {
-		return nil, common.NewMessage("Translation max characters must be between 1 and 2500")
+		return common.NewMessage("Translation max characters must be between 1 and 2500")
 	}
 	if input.DailyQuota < 1 {
-		return nil, common.NewMessage("Translation daily quota must be at least 1")
+		return common.NewMessage("Translation daily quota must be at least 1")
 	}
 	if input.Concurrency < 1 {
-		return nil, common.NewMessage("Translation concurrency must be at least 1")
+		return common.NewMessage("Translation concurrency must be at least 1")
 	}
 	if input.RetryLimit < 0 || input.RetryLimit > 2 {
-		return nil, common.NewMessage("Translation retry limit must be between 0 and 2")
+		return common.NewMessage("Translation retry limit must be between 0 and 2")
 	}
 	if input.TimeoutSec < 0 || input.TimeoutSec > 300 {
-		return nil, common.NewMessage("Translation timeout must be between 0 and 300 seconds")
+		return common.NewMessage("Translation timeout must be between 0 and 300 seconds")
+	}
+
+	return nil
+}
+
+func SaveAdtyTranslationConfig(input AdtyTranslationInput, audits ...model.AuditLog) (*AdtyTranslationView, error) {
+	if err := input.NormalizeAndValidate(); err != nil {
+		return nil, err
 	}
 	if input.Mode == model.AdtyTranslationModeOwn {
 		protocol, err := adtyTranslationProtocolName(input.Protocol)

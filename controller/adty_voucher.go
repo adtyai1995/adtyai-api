@@ -58,7 +58,7 @@ func PostAdtySiteMarginVoucherRedeem(c *gin.Context) {
 }
 
 func PostAdtySiteVoucher(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -90,6 +90,15 @@ func PostAdtySiteVoucher(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
+	input := service.AdtyVoucherIssueInput{
+		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: site.Id, AmountUSD: amount,
+		Source: body.Source, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
+		ClientIP: c.ClientIP(),
+	}
+	if err := service.ValidateAdtyVoucherBatch(input); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionVoucherIssue, site.Id, service.AdtyOwnerVoucherIssueDigestInput{
 		Purpose:   body.Purpose,
 		AmountUSD: amount.String(),
@@ -100,11 +109,7 @@ func PostAdtySiteVoucher(c *gin.Context) {
 	}) {
 		return
 	}
-	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{
-		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: site.Id, AmountUSD: amount,
-		Source: body.Source, Reason: body.Reason, IntentKey: intentKey, Count: body.Count,
-		ClientIP: c.ClientIP(),
-	})
+	issued, err := service.IssueAdtyVoucherBatch(input)
 	if err != nil {
 		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
 		return
@@ -154,14 +159,19 @@ func PostAdtyAdminVoucher(c *gin.Context) {
 	if count == 0 {
 		count = 1
 	}
-	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherIssueOperation(body.Purpose, amount.String(), count, body.SiteId, designatedOwnerID)) == nil {
-		return
-	}
-	issued, err := service.IssueAdtyVoucherBatch(service.AdtyVoucherIssueInput{
+	input := service.AdtyVoucherIssueInput{
 		IssuerId: c.GetInt("id"), Purpose: body.Purpose, SiteId: body.SiteId,
 		DesignatedOwnerId: designatedOwnerID, AmountUSD: amount, Reason: body.Reason, IntentKey: intentKey, Count: count,
 		ClientIP: c.ClientIP(),
-	})
+	}
+	if err := service.ValidateAdtyVoucherBatch(input); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if middleware.RequireSecurityProof(c, service.AdtyAdminVoucherIssueOperation(body.Purpose, amount.String(), count, body.SiteId, designatedOwnerID)) == nil {
+		return
+	}
+	issued, err := service.IssueAdtyVoucherBatch(input)
 	if err != nil {
 		writeAdtyConflictOrError(c, err, service.ErrAdtyVoucherIntentConflict)
 		return
@@ -240,7 +250,7 @@ func PostAdtyAdminVoucherFreeze(c *gin.Context) {
 }
 
 func PostAdtyVoucherFreeze(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -261,7 +271,7 @@ func PostAdtyVoucherFreeze(c *gin.Context) {
 }
 
 func PostAdtyVoucherCancel(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}
@@ -291,6 +301,10 @@ func PutAdtyVoucherIssuanceLimit(c *gin.Context) {
 	}
 	limit, err := common.ParseBoundedDecimalString(body.LimitUSD, 12, 8)
 	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if !limit.IsPositive() {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

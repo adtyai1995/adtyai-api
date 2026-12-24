@@ -185,6 +185,31 @@ func adtyFreezeOwnerAutoFundingTx(tx *gorm.DB, siteID, operatorID int, amountUSD
 	return split, nil
 }
 
+func ValidateAdtyTierPrincipal(siteID, operatorID int, mode string, amountUSD decimal.Decimal, reason, idempotencyKey string) error {
+	mode = strings.TrimSpace(mode)
+	reason = strings.TrimSpace(reason)
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if siteID <= 0 || operatorID <= 0 || reason == "" || utf8.RuneCountInString(reason) > 500 || idempotencyKey == "" || len(idempotencyKey) > 64 {
+		return ErrAdtySiteTierInvalid
+	}
+	if !amountUSD.Equal(amountUSD.Truncate(8)) || amountUSD.Abs().GreaterThanOrEqual(decimal.New(1, 12)) {
+		return ErrAdtySiteTierInvalid
+	}
+	switch mode {
+	case "", model.AdtyTierPrincipalAdjustModeDelta:
+		if amountUSD.IsZero() {
+			return ErrAdtySiteTierInvalid
+		}
+	case model.AdtyTierPrincipalAdjustModeSetTotal:
+		if amountUSD.IsNegative() {
+			return ErrAdtySiteTierInvalid
+		}
+	default:
+		return ErrAdtySiteTierInvalid
+	}
+	return nil
+}
+
 // AdjustAdtySiteTierPrincipal lets Root adjust a site's tier-evaluation
 // cumulative customer recharge total (delta or set_total) to reflect offline
 // large transfers without changing any wallet balance or user quota. When the
@@ -197,23 +222,8 @@ func AdjustAdtySiteTierPrincipal(siteID, operatorID int, mode string, amountUSD 
 	if mode == "" {
 		mode = model.AdtyTierPrincipalAdjustModeDelta
 	}
-	if siteID <= 0 || operatorID <= 0 || reason == "" || utf8.RuneCountInString(reason) > 500 || idempotencyKey == "" || len(idempotencyKey) > 64 {
-		return nil, ErrAdtySiteTierInvalid
-	}
-	if !amountUSD.Equal(amountUSD.Truncate(8)) || amountUSD.Abs().GreaterThanOrEqual(decimal.New(1, 12)) {
-		return nil, ErrAdtySiteTierInvalid
-	}
-	switch mode {
-	case model.AdtyTierPrincipalAdjustModeDelta:
-		if amountUSD.IsZero() {
-			return nil, ErrAdtySiteTierInvalid
-		}
-	case model.AdtyTierPrincipalAdjustModeSetTotal:
-		if amountUSD.IsNegative() {
-			return nil, ErrAdtySiteTierInvalid
-		}
-	default:
-		return nil, ErrAdtySiteTierInvalid
+	if err := ValidateAdtyTierPrincipal(siteID, operatorID, mode, amountUSD, reason, idempotencyKey); err != nil {
+		return nil, err
 	}
 	scopedKey := "site:" + strconv.Itoa(siteID) + ":tier-principal:" + idempotencyKey
 	if len(scopedKey) > 128 {

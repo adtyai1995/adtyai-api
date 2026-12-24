@@ -313,9 +313,17 @@ func adtyTelegramAdminAccess(tx *gorm.DB, user *model.User) (bool, error) {
 	return false, nil
 }
 
+func ValidateAdtyTelegramBot(purpose, token string) error {
+	token = strings.TrimSpace(token)
+	if !adtyValidTelegramPurpose(purpose) || (token != "" && !adtyTelegramTokenPattern.MatchString(token)) {
+		return ErrAdtyTelegramInvalid
+	}
+	return nil
+}
+
 func SaveAdtyTelegramBot(purpose, token string, enabled bool, audits ...model.AuditLog) (*AdtyTelegramSaved, error) {
-	if !adtyValidTelegramPurpose(purpose) {
-		return nil, ErrAdtyTelegramInvalid
+	if err := ValidateAdtyTelegramBot(purpose, token); err != nil {
+		return nil, err
 	}
 	token = strings.TrimSpace(token)
 	var (

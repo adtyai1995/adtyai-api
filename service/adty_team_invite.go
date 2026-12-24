@@ -21,8 +21,8 @@ import (
 // does not set a validity period. It is not a newly signed official number.
 const AdtyTeamInviteDefaultTTL = 24 * time.Hour
 
-// adtyTeamInviteMaxTTL is the existing CreateAdtyTeamInvite upper bound.
-const adtyTeamInviteMaxTTL = 7 * 24 * time.Hour
+// AdtyTeamInviteMaxTTL is the existing CreateAdtyTeamInvite upper bound.
+const AdtyTeamInviteMaxTTL = 7 * 24 * time.Hour
 
 // AdtyTeamInviteIssue is returned once when an invite is created. The plaintext
 // code is not stored and is omitted from later list views.
@@ -232,7 +232,7 @@ func canManageAdtyTeamInvites(team *model.AdtyTeam, actorId int) bool {
 }
 
 func CreateAdtyTeamInvite(actorId int, teamId int64, ttl time.Duration) (*AdtyTeamInviteIssue, error) {
-	if ttl <= 0 || ttl > adtyTeamInviteMaxTTL {
+	if ttl <= 0 || ttl > AdtyTeamInviteMaxTTL {
 		return nil, ErrAdtyTeamInvalid
 	}
 	raw := make([]byte, 16)

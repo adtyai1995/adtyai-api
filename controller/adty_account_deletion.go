@@ -204,6 +204,27 @@ func decodeAccountDeletionRequestBody(c *gin.Context) (accountDeletionRequestBod
 	return body, true
 }
 
+func accountDeletionOperation(c *gin.Context, account *model.User, body accountDeletionRequestBody) (service.VerificationOperation, bool) {
+	op := service.VerificationOperation{Scope: service.VerificationScopeAccountDelete}
+	mode, twoFA, err := resolveAccountDeletionVerificationMode(c, account)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Service temporarily unavailable"))
+		return op, false
+	}
+	if mode == "email_code" && strings.TrimSpace(body.Code) == "" {
+		common.ApiErrorT(c, "Email confirmation code is invalid")
+		return op, false
+	}
+	if mode == "password_2fa_fallback" {
+		if account.HasPassword && strings.TrimSpace(body.Password) == "" {
+			common.ApiErrorT(c, "Invalid password")
+			return op, false
+		}
+		op.RequireTwoFA = twoFA != nil && twoFA.IsEnabled && strings.TrimSpace(body.TwoFACode) == ""
+	}
+	return op, true
+}
+
 func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body accountDeletionRequestBody, authorization *model.AuthFlowAuthorization) bool {
 	mode, twoFA, err := resolveAccountDeletionVerificationMode(c, account)
 	if err != nil {
@@ -219,6 +240,10 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 			return false
 		}
 		if fullUser.Password != "" {
+			if strings.TrimSpace(body.Password) == "" {
+				common.ApiErrorT(c, "Invalid password")
+				return false
+			}
 			if common.LoginLockedUser(fullUser.Id) || common.LoginLocked(fullUser.Username) || (fullUser.Email != "" && common.LoginLockedForSite(fullUser.Email, fullUser.SiteId)) {
 				writeSecurityOperationError(c, model.ErrPasswordVerificationLocked)
 				return false
@@ -229,7 +254,7 @@ func verifyAccountDeletionConfirmation(c *gin.Context, account *model.User, body
 				return false
 			}
 			defer attempt.Done()
-			if strings.TrimSpace(body.Password) == "" || !common.ValidatePasswordAndHash(body.Password, fullUser.Password) {
+			if !common.ValidatePasswordAndHash(body.Password, fullUser.Password) {
 				if recErr := common.RecordLoginFailureUser(fullUser.Id); recErr != nil {
 					common.SysError(common.LogText("security verification login failure lock unavailable: %s", recErr.Error()))
 					writeSecurityOperationError(c, model.ErrPasswordVerificationLocked)

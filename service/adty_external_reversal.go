@@ -24,28 +24,46 @@ func ApplyAdtyExternalReversalForActor(input model.AdtyExternalReversalInput) (*
 	return applyAdtyExternalReversalForActor(input, nil)
 }
 
-// ReconcileAdtyPaymentOrphanForActor uses the existing reviewed fact. The
-// event ID is only a hint until the event is locked under its payment order.
-func ReconcileAdtyPaymentOrphanForActor(id int64, request model.PaymentOrphanReviewRequest, actor model.AdtyRefundActor,
-	prepareAudit func(*model.PaymentOrphanReview) model.AuditLog) (*model.PaymentOrphanReview, *model.AuditLog, error) {
+func ValidateOrphanResolution(id int64, operatorID int, request model.PaymentOrphanReviewRequest) error {
+	if request.Status == model.PaymentOrphanStatusRefunded {
+		_, err := prepareOrphanReversal(id, request)
+		return err
+	}
+	_, err := request.NormalizeReview(operatorID)
+	return err
+}
+
+func prepareOrphanReversal(id int64, request model.PaymentOrphanReviewRequest) (model.AdtyExternalReversalInput, error) {
 	if id <= 0 || request.Status != model.PaymentOrphanStatusRefunded || strings.TrimSpace(request.DismissalReason) != "" {
-		return nil, nil, model.ErrAdtyExternalReversalInvalid
+		return model.AdtyExternalReversalInput{}, model.ErrAdtyExternalReversalInvalid
 	}
 	var event model.PaymentOrphanEvent
 	if err := model.DB.Select("event_id").First(&event, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, model.ErrPaymentOrphanNotFound
+			return model.AdtyExternalReversalInput{}, model.ErrPaymentOrphanNotFound
 		}
-		return nil, nil, err
+		return model.AdtyExternalReversalInput{}, err
 	}
 	input := model.AdtyExternalReversalInput{
 		TradeNo: request.TradeNo, ExternalEventID: event.EventID, CumulativeExternalAmount: request.ExternalAmount,
 		ExternalCurrency: request.ExternalCurrency, Proof: request.Proof, Reason: request.Note,
-		IdempotencyKey: "payment-orphan:" + strconv.FormatInt(id, 10), OrphanID: id, Actor: actor,
+		IdempotencyKey: "payment-orphan:" + strconv.FormatInt(id, 10), OrphanID: id,
 	}
+	return model.NormalizeAdtyExternalReversalInput(input)
+}
+
+// ReconcileAdtyPaymentOrphanForActor uses the existing reviewed fact. The
+// event ID is only a hint until the event is locked under its payment order.
+func ReconcileAdtyPaymentOrphanForActor(id int64, request model.PaymentOrphanReviewRequest, actor model.AdtyRefundActor,
+	prepareAudit func(*model.PaymentOrphanReview) model.AuditLog) (*model.PaymentOrphanReview, *model.AuditLog, error) {
+	input, err := prepareOrphanReversal(id, request)
+	if err != nil {
+		return nil, nil, err
+	}
+	input.Actor = actor
 	var review *model.PaymentOrphanReview
 	var audit *model.AuditLog
-	_, err := applyAdtyExternalReversalForActor(input, func(tx *gorm.DB, linked *model.PaymentOrphanReview, replay bool) error {
+	_, err = applyAdtyExternalReversalForActor(input, func(tx *gorm.DB, linked *model.PaymentOrphanReview, replay bool) error {
 		review = linked
 		if replay {
 			return nil

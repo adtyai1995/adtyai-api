@@ -313,6 +313,10 @@ func ResolvePaymentOrphan(c *gin.Context) {
 		writeAdtyFinanceError(c, model.ErrUserQuotaPermission)
 		return
 	}
+	if err := service.ValidateOrphanResolution(id, c.GetInt("id"), body); err != nil {
+		writeAdtyFinanceError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyPaymentOrphanResolveOperation(
 		id, body.Status, body.TradeNo, body.ExternalAmount, body.ExternalCurrency, body.Proof, body.Note, body.DismissalReason,
 	)) == nil {

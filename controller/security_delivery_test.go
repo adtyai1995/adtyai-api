@@ -25,7 +25,7 @@ import (
 
 func TestAccountDeletionFallbackConsumesItsTwoFAFactorOnce(t *testing.T) {
 	for _, backend := range []string{"offline", "postgres18"} {
-		for _, scenario := range []string{"twofa_proof", "twofa_proof_wrong_password", "password_proof_missing_twofa", "password_proof_with_twofa"} {
+		for _, scenario := range []string{"twofa_proof", "twofa_proof_wrong_password", "twofa_proof_missing_password", "password_proof_missing_twofa", "password_proof_with_twofa"} {
 			t.Run(backend+"/"+scenario, func(t *testing.T) {
 				db := setupTopUpAdminTestDB(t, backend == "postgres18")
 				t.Setenv("CRYPTO_SECRET", strings.Repeat("d", 32))
@@ -52,6 +52,9 @@ func TestAccountDeletionFallbackConsumesItsTwoFAFactorOnce(t *testing.T) {
 				if scenario == "twofa_proof_wrong_password" {
 					request.Password = "incorrect-password"
 				}
+				if scenario == "twofa_proof_missing_password" {
+					request.Password = ""
+				}
 				if scenario == "password_proof_missing_twofa" {
 					request.TwoFACode = ""
 				}
@@ -71,6 +74,11 @@ func TestAccountDeletionFallbackConsumesItsTwoFAFactorOnce(t *testing.T) {
 				var account model.User
 				require.NoError(t, db.Unscoped().First(&account, auth.user.Id).Error)
 				assert.Equal(t, wantDeleted, account.DeletedAt.Valid)
+				if scenario == "password_proof_missing_twofa" || scenario == "twofa_proof_missing_password" {
+					var flow model.AuthFlow
+					require.NoError(t, db.Where("purpose = ? AND user_id = ?", model.AuthFlowPurposeSecurityProof, auth.user.Id).Order("id DESC").First(&flow).Error)
+					assert.Nil(t, flow.ConsumedAt, "a missing confirmation must not spend the proof")
+				}
 				if !wantDeleted && input.Method == service.VerificationMethodTwoFA {
 					twoFA, err := model.GetTwoFAByUserId(auth.user.Id)
 					require.NoError(t, err)

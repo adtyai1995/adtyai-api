@@ -613,7 +613,7 @@ func adtyBindTopUpOperation(scope string, fields map[string]common.RawMessage, r
 		return context, true
 	case VerificationScopeAdtyPaymentSceneUpdate:
 		var context AdtyPaymentSceneUpdateContext
-		if len(fields) != 1 || fields["expected_version"] == nil || common.Unmarshal(raw, &context) != nil || context.ExpectedVersion < 0 {
+		if len(fields) != 1 || fields["expected_version"] == nil || common.Unmarshal(raw, &context) != nil || context.ExpectedVersion <= 0 {
 			return nil, false
 		}
 		return context, true

@@ -649,6 +649,10 @@ func ResolveAdtyAdminCloseMail(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if req.RecipientID <= 0 || req.Attempt < 0 || strings.TrimSpace(req.Reason) == "" || (req.Decision != "retry" && req.Decision != "delivered") {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminSiteLifecycleOperation(id, "close_mail_resolve")) == nil {
 		return
 	}

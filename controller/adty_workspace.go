@@ -272,6 +272,10 @@ func PutAdtyAdminTelegram(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if err := service.ValidateAdtyTelegramBot(purpose, body.Token); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyNoticeOperation(service.AdtyNoticeActionTelegramSave, purpose)) == nil {
 		return
 	}
@@ -287,6 +291,10 @@ func PutAdtyAdminTelegram(c *gin.Context) {
 
 func PostAdtyAdminTelegramTest(c *gin.Context) {
 	purpose := c.Param("purpose")
+	if err := service.ValidateAdtyTelegramBot(purpose, ""); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyNoticeOperation(service.AdtyNoticeActionTelegramTest, purpose)) == nil {
 		return
 	}
@@ -795,6 +803,10 @@ func PutAdtyTranslation(c *gin.Context) {
 	var body service.AdtyTranslationInput
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := body.NormalizeAndValidate(); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyNoticeOperation(service.AdtyNoticeActionTranslation, body.Mode)) == nil {

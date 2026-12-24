@@ -139,13 +139,39 @@ func adtySortedUniqueIDs(ids ...int) []int {
 	return slices.Compact(out)
 }
 
+func ValidateAdtyStaffInput(action string, input AdtyStaffInput) error {
+	if action != AdtySiteOwnerActionStaffCreate && input.ExpectedVersion <= 0 {
+		return ErrAdtyStaffConflict
+	}
+	if action == AdtySiteOwnerActionStaffCreate || action == AdtySiteOwnerActionStaffPassword {
+		if utf8.RuneCountInString(input.Password) < 15 || common.ValidateNewAccountPassword(input.Password) != nil {
+			return ErrAdtyStaffInput
+		}
+	}
+	if action == AdtySiteOwnerActionStaffCreate {
+		name := strings.TrimSpace(input.Username)
+		if name == "" || !model.ValidateUsernameNoControl(name) || common.Validate.StructPartial(&model.User{Username: name}, "Username") != nil {
+			return ErrAdtyStaffInput
+		}
+	}
+	if action == AdtySiteOwnerActionStaffUpdate && input.Status != "enabled" && input.Status != "disabled" {
+		return ErrAdtyStaffInput
+	}
+	if action == AdtySiteOwnerActionStaffCreate || action == AdtySiteOwnerActionStaffUpdate {
+		display := strings.TrimSpace(input.DisplayName)
+		if display == "" || utf8.RuneCountInString(display) > 20 {
+			return ErrAdtyStaffInput
+		}
+		_, err := adtyStaffGrants(input.Role, input.Permissions)
+		return err
+	}
+	return nil
+}
+
 func CreateAdtyStaff(ownerID, siteID int, input AdtyStaffInput) (*AdtyStaffView, error) {
 	input.Username, input.DisplayName = strings.TrimSpace(input.Username), strings.TrimSpace(input.DisplayName)
-	if input.Username == "" || !model.ValidateUsernameNoControl(input.Username) || input.DisplayName == "" || utf8.RuneCountInString(input.DisplayName) > 20 || utf8.RuneCountInString(input.Password) < 15 {
-		return nil, ErrAdtyStaffInput
-	}
-	if err := common.Validate.StructPartial(&model.User{Username: input.Username}, "Username"); err != nil {
-		return nil, ErrAdtyStaffInput
+	if err := ValidateAdtyStaffInput(AdtySiteOwnerActionStaffCreate, input); err != nil {
+		return nil, err
 	}
 	grants, err := adtyStaffGrants(input.Role, input.Permissions)
 	if err != nil {
@@ -208,11 +234,11 @@ func CreateAdtyStaff(ownerID, siteID int, input AdtyStaffInput) (*AdtyStaffView,
 // Mutation and version advancement are atomic with the audit record. Disabled
 // and deleted accounts keep their dedicated identity; enabling never revives JWTs.
 func MutateAdtyStaff(ownerID, siteID, staffID int, action string, input AdtyStaffInput) (*AdtyStaffView, error) {
+	if err := ValidateAdtyStaffInput(action, input); err != nil {
+		return nil, err
+	}
 	var hash string
 	if action == AdtySiteOwnerActionStaffPassword {
-		if utf8.RuneCountInString(input.Password) < 15 {
-			return nil, ErrAdtyStaffInput
-		}
 		var err error
 		hash, err = common.HashAccountPassword(input.Password)
 		if err != nil {
@@ -260,9 +286,6 @@ func MutateAdtyStaff(ownerID, siteID, staffID int, action string, input AdtyStaf
 		switch action {
 		case AdtySiteOwnerActionStaffUpdate:
 			input.DisplayName = strings.TrimSpace(input.DisplayName)
-			if input.DisplayName == "" || utf8.RuneCountInString(input.DisplayName) > 20 || (input.Status != "enabled" && input.Status != "disabled") {
-				return ErrAdtyStaffInput
-			}
 			if input.Permissions == nil && input.Role == staff.Role {
 				input.Permissions = &before.Permissions
 			}

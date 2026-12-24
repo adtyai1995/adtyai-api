@@ -32,7 +32,7 @@ var (
 	ErrAdtySiteWithdrawQuoteChanged = common.NewMessage("Withdrawal quote changed. Confirm the updated amount.")
 )
 
-func isAllowedAdtySiteWithdrawNetwork(network string) bool {
+func IsAllowedAdtySiteWithdrawNetwork(network string) bool {
 	return slices.Contains(adtySiteWithdrawUSDTNetworks, network)
 }
 
@@ -91,17 +91,25 @@ type adtySiteWithdrawConfig struct {
 	USDTNetworkFees common.USDTNetworkFees `json:"usdt_network_fees"`
 }
 
-func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int, clientIP ...string) (string, error) {
+func (rules AdtySiteWithdrawRules) Normalize() (adtySiteWithdrawConfig, error) {
 	minUSD, _, err := requiredPositiveDecimal(rules.MinUSD)
 	networks, valid := adty_setting.NormalizeReferralWithdrawUSDTNetworks(rules.Networks)
 	if err != nil || !valid || rules.Networks == nil {
-		return "", common.NewMessage("Invalid parameters")
+		return adtySiteWithdrawConfig{}, common.NewMessage("Invalid parameters")
 	}
 	fees, err := rules.USDTNetworkFees.Normalize()
 	if err != nil {
-		return "", common.NewMessage("Invalid parameters")
+		return adtySiteWithdrawConfig{}, common.NewMessage("Invalid parameters")
 	}
 	cfg := adtySiteWithdrawConfig{Min: minUSD, Networks: networks, USDTNetworkFees: fees}
+	return cfg, nil
+}
+
+func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID int, clientIP ...string) (string, error) {
+	cfg, err := rules.Normalize()
+	if err != nil {
+		return "", err
+	}
 	var auditEvent *model.AuditLog
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		var before any = map[string]any{"configured": false}
@@ -111,7 +119,7 @@ func SaveAdtySiteWithdrawRulesWithAudit(rules AdtySiteWithdrawRules, operatorID 
 		} else if !errors.Is(cfgErr, ErrAdtySiteWithdrawUnset) {
 			return cfgErr
 		}
-		if err := fees.ValidateChanges(prev.USDTNetworkFees); err != nil {
+		if err := cfg.USDTNetworkFees.ValidateChanges(prev.USDTNetworkFees); err != nil {
 			return common.NewMessage("Invalid parameters")
 		}
 		if !prev.Min.Equal(cfg.Min) || !slices.Equal(prev.Networks, cfg.Networks) || !maps.Equal(prev.USDTNetworkFees, cfg.USDTNetworkFees) {
@@ -572,7 +580,7 @@ func CreateAdtySiteWithdrawal(input AdtySiteWithdrawInput) (*model.AdtySiteWithd
 	accountName := ""
 	normalizedQR := ""
 	network := strings.ToUpper(strings.TrimSpace(input.Network))
-	if !isAllowedAdtySiteWithdrawNetwork(network) {
+	if !IsAllowedAdtySiteWithdrawNetwork(network) {
 		return nil, common.NewMessage("Unsupported USDT network")
 	}
 	if !ValidateUSDTAddress(network, accountNo) {
@@ -931,7 +939,7 @@ func CreateAdtySiteMarginRefund(input AdtySiteWithdrawInput) (*model.AdtySiteWit
 	scopedKey := adtySiteWithdrawScopedKey(input.SiteID, rawKey)
 	accountNo := strings.TrimSpace(input.AccountNo)
 	network := strings.ToUpper(strings.TrimSpace(input.Network))
-	if !isAllowedAdtySiteWithdrawNetwork(network) {
+	if !IsAllowedAdtySiteWithdrawNetwork(network) {
 		return nil, common.NewMessage("Unsupported USDT network")
 	}
 	if !ValidateUSDTAddress(network, accountNo) {

@@ -38,6 +38,18 @@ func adtyOwnerSiteOr403(c *gin.Context) (*model.AdtySite, bool) {
 	return site, true
 }
 
+func adtyActiveOwnerSite(c *gin.Context) (*model.AdtySite, bool) {
+	site, ok := adtyOwnerSiteOr403(c)
+	if !ok {
+		return nil, false
+	}
+	if site.Status != model.AdtySiteStatusActive {
+		common.ApiError(c, service.ErrAdtySiteClosing)
+		return nil, false
+	}
+	return site, true
+}
+
 // Only historical accounting endpoints opt in to selecting a closed site.
 func adtyOwnerAccountingSite(c *gin.Context) (*model.AdtySite, bool) {
 	raw, provided := c.GetQuery("archived_site_id")

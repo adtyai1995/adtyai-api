@@ -475,6 +475,23 @@ func UpdateReferralAffiliate(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("No permission to perform this action"))
 		return
 	}
+	switch body.Action {
+	case "rate":
+		if body.Rate != nil && (body.Rate.IsNegative() || body.Rate.GreaterThan(decimal.NewFromInt(100))) {
+			common.ApiErrorT(c, "The rate must be between 0 and 100")
+			return
+		}
+	case "adjust":
+		key := strings.TrimSpace(body.IdempotencyKey)
+		if body.Amount.IsZero() || !body.Amount.Equal(body.Amount.Truncate(2)) || strings.TrimSpace(body.Reason) == "" || key == "" || len(key) > 80 || strings.ContainsAny(key, " \t\r\n") {
+			common.ApiErrorT(c, "Enter an amount, a reason, and an idempotency key")
+			return
+		}
+	case "disable", "restore", "freeze_settlement", "restore_settlement", "freeze_withdrawal", "restore_withdrawal", "restore_referral":
+	default:
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.AdtyReferralAdminWriteOperation("affiliate.update", int64(userID))) == nil {
 		return
 	}
@@ -502,9 +519,6 @@ func UpdateReferralAffiliate(c *gin.Context) {
 		updates := map[string]any{}
 		switch body.Action {
 		case "rate":
-			if body.Rate != nil && (body.Rate.IsNegative() || body.Rate.GreaterThan(decimal.NewFromInt(100))) {
-				return common.NewMessage("The rate must be between 0 and 100")
-			}
 			if body.Rate == nil {
 				updates["rate_override"] = nil
 			} else {
@@ -537,9 +551,6 @@ func UpdateReferralAffiliate(c *gin.Context) {
 			updates["acquisition_enabled"] = true
 		case "adjust":
 			key := strings.TrimSpace(body.IdempotencyKey)
-			if body.Amount.IsZero() || !body.Amount.Equal(body.Amount.Truncate(2)) || strings.TrimSpace(body.Reason) == "" || key == "" || len(key) > 80 || strings.ContainsAny(key, " \t\r\n") {
-				return common.NewMessage("Enter an amount, a reason, and an idempotency key")
-			}
 			delta := body.Amount.Round(2)
 			if delta.IsZero() {
 				return common.NewMessage("Enter an amount, a reason, and an idempotency key")
@@ -987,6 +998,14 @@ func PayReferralWithdrawal(c *gin.Context) {
 		Note     string `json:"note"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if strings.TrimSpace(body.TxnNo) == "" && strings.TrimSpace(body.ProofURL) == "" {
+		common.ApiErrorT(c, "Enter the transfer number or upload payment proof")
+		return
+	}
+	if proof := strings.TrimSpace(body.ProofURL); proof != "" && !strings.HasPrefix(proof, "/api/referral-assets/") {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

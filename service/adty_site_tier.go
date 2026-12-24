@@ -227,21 +227,23 @@ func validateEnabledAdtySiteTiersMonotonicTx(tx *gorm.DB) error {
 	return nil
 }
 
-func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
-	changedSiteIDs := map[int]struct{}{}
+func NormalizeAdtySiteTiers(tiers []model.AdtySiteTier, create bool) ([]model.AdtySiteTier, error) {
 	normalized := make([]model.AdtySiteTier, 0, len(tiers))
 	seen := map[string]struct{}{}
 	for _, input := range tiers {
+		if create {
+			input.Id = 0
+		}
 		input.Code = strings.TrimSpace(input.Code)
 		input.Name = strings.TrimSpace(input.Name)
 		input.MinEffectiveUsers = 0
 		input.MinConsumptionUSD = decimal.Zero
 		if _, ok := seen[input.Code]; ok {
-			return ErrAdtySiteTierInvalid
+			return nil, ErrAdtySiteTierInvalid
 		}
 		seen[input.Code] = struct{}{}
 		if err := ValidateAdtySiteTier(input); err != nil {
-			return err
+			return nil, err
 		}
 		normalized = append(normalized, input)
 	}
@@ -249,7 +251,16 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 		return strings.Compare(a.Code, b.Code)
 	})
 
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
+	return normalized, nil
+}
+
+func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
+	changedSiteIDs := map[int]struct{}{}
+	normalized, err := NormalizeAdtySiteTiers(tiers, false)
+	if err != nil {
+		return err
+	}
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		// Serialize concurrent tier mutations in canonical code ASC lock order so
 		// cross-tier monotonicity cannot be violated by concurrent partial updates.
 		var lockedAll []model.AdtySiteTier
@@ -475,26 +486,11 @@ func saveAdtySiteTiers(tiers []model.AdtySiteTier, existingOnly bool) error {
 
 // CreateAdtySiteTiers reserves each code atomically before it can be assigned.
 func CreateAdtySiteTiers(tiers []model.AdtySiteTier) error {
-	normalized := make([]model.AdtySiteTier, 0, len(tiers))
-	seen := make(map[string]struct{}, len(tiers))
-	for _, tier := range tiers {
-		tier.Id = 0
-		tier.Name, tier.Code = strings.TrimSpace(tier.Name), strings.TrimSpace(tier.Code)
-		tier.MinEffectiveUsers = 0
-		tier.MinConsumptionUSD = decimal.Zero
-		if _, dup := seen[tier.Code]; dup {
-			return ErrAdtySiteTierInvalid
-		}
-		seen[tier.Code] = struct{}{}
-		if err := ValidateAdtySiteTier(tier); err != nil {
-			return err
-		}
-		normalized = append(normalized, tier)
+	normalized, err := NormalizeAdtySiteTiers(tiers, true)
+	if err != nil {
+		return err
 	}
-	slices.SortFunc(normalized, func(a, b model.AdtySiteTier) int {
-		return strings.Compare(a.Code, b.Code)
-	})
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
 		var lockedAll []model.AdtySiteTier
 		if err := model.AdtyLockForUpdate(tx).Order("code ASC").Find(&lockedAll).Error; err != nil {
 			return err

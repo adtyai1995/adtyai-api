@@ -241,6 +241,53 @@ func lockPricingGroupsTx(tx *gorm.DB, groups map[string]decimal.Decimal) error {
 	return err
 }
 
+func (input AdtyTeamPricingInput) validateRatios(siteID int) error {
+	if input.DefaultPayRatio != nil {
+		if err := validateAdtyTeamDiscountForSite(siteID, *input.DefaultPayRatio); err != nil {
+			return err
+		}
+	}
+	for _, value := range input.GroupPayRatios {
+		if value.IsZero() {
+			continue
+		}
+		if err := validateAdtyTeamDiscountForSite(siteID, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Root can price either a main-site or a subsite team. Never infer the
+// discount bounds from the actor's role or a client-supplied site.
+func (input AdtyTeamPricingInput) ValidateRequest() error {
+	for group := range input.GroupPayRatios {
+		if group == "" || group != strings.TrimSpace(group) || model.IsReservedAdtyGroupID(group) {
+			return model.ErrAdtyGroupNotFound
+		}
+	}
+	var team model.AdtyTeam
+	if err := model.DB.Select("id", "site_id", "status").First(&team, input.TeamID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAdtyTeamInvalid
+		}
+		return err
+	}
+	if team.Status != model.AdtyTeamStatusActive || (input.SiteID > 0 && input.SiteID != team.SiteId) {
+		return ErrAdtyTeamForbidden
+	}
+	return input.validateRatios(team.SiteId)
+}
+
+func ValidateAdtyTeamDiscount(teamID int64, siteID int, raw string) error {
+	value, err := common.ParseBoundedDecimalString(raw, 4, 4)
+	if err != nil {
+		return ErrAdtyTeamInvalid
+	}
+	input := AdtyTeamPricingInput{TeamID: teamID, SiteID: siteID, DefaultPayRatio: &value}
+	return input.ValidateRequest()
+}
+
 // SaveAdtyTeamPricing atomically updates a team's default and group-specific
 // ratios under the team row lock. The scalar Discount remains the fallback for
 // every group without an override.
@@ -302,18 +349,8 @@ func SaveAdtyTeamPricing(input AdtyTeamPricingInput) (*AdtyTeamPricingResult, er
 				return model.ErrAdtyGroupNotFound
 			}
 		}
-		if input.DefaultPayRatio != nil {
-			if err := validateAdtyTeamDiscountForSite(team.SiteId, *input.DefaultPayRatio); err != nil {
-				return err
-			}
-		}
-		for _, value := range input.GroupPayRatios {
-			if value.IsZero() {
-				continue
-			}
-			if err := validateAdtyTeamDiscountForSite(team.SiteId, value); err != nil {
-				return err
-			}
+		if err := input.validateRatios(team.SiteId); err != nil {
+			return err
 		}
 		if team.PricingVersion != input.ExpectedVersion {
 			return ErrAdtySitePricingConflict

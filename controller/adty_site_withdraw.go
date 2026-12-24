@@ -199,6 +199,26 @@ func adtyOwnerWithdrawalConfirmation(rawRate string, payout *common.BoundedDecim
 	return decimal.Zero, expectedPayout, nil
 }
 
+func validateOwnerWithdrawal(c *gin.Context, amount decimal.Decimal, key, network, account string, refund bool) bool {
+	var err error
+	switch {
+	case !refund && !amount.IsPositive():
+		err = common.NewMessage("Enter a withdrawal amount")
+	case key == "" || len(key) > 128:
+		err = common.NewMessage("Invalid idempotency key")
+	case !service.IsAllowedAdtySiteWithdrawNetwork(network):
+		err = common.NewMessage("Unsupported USDT network")
+	// An unauthenticated payout request must still receive the proof challenge.
+	case (refund || c.GetHeader("X-Security-Proof") != "") && !service.ValidateUSDTAddress(network, account):
+		err = common.NewMessage("The address does not match the {{network}} network", map[string]any{"network": network})
+	}
+	if err != nil {
+		writeAdtySiteWithdrawError(c, err, false)
+		return false
+	}
+	return true
+}
+
 func PostAdtySiteWithdrawal(c *gin.Context) {
 	site, ok := adtyOwnerAccountingSite(c)
 	if !ok {
@@ -245,6 +265,9 @@ func PostAdtySiteWithdrawal(c *gin.Context) {
 	network := strings.ToUpper(strings.TrimSpace(body.Network))
 	accountNo := strings.TrimSpace(body.AccountNo)
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if !validateOwnerWithdrawal(c, amount, idempotencyKey, network, accountNo, false) {
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionWithdrawalCreate, site.Id, map[string]any{
 		"amount_usd":      amount.String(),
 		"method":          method,
@@ -362,6 +385,19 @@ func PostAdtySiteMarginRefund(c *gin.Context) {
 	network := strings.ToUpper(strings.TrimSpace(body.Network))
 	accountNo := strings.TrimSpace(body.AccountNo)
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if site.Status != model.AdtySiteStatusClosed {
+		writeAdtySiteWithdrawError(c, common.NewMessage("Margin refund is only available after the site is closed"), false)
+		return
+	}
+	if !validateOwnerWithdrawal(c, amount, idempotencyKey, network, accountNo, true) {
+		return
+	}
+	if !amount.IsPositive() {
+		if err := service.CheckAdtyMarginRefundReplay(c.GetInt("id"), site.Id, idempotencyKey); err != nil {
+			writeAdtySiteWithdrawError(c, err, false)
+			return
+		}
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionMarginRefundCreate, site.Id, map[string]any{
 		"amount_usd":      amount.String(),
 		"method":          method,
@@ -424,6 +460,10 @@ func PutAdtySiteWithdrawRules(c *gin.Context) {
 	}
 	if body.LegacyRate != nil && !body.LegacyRate.Equal(decimal.NewFromInt(1)) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The site withdrawal rate is fixed at 1 USD = 1 USDT."))
+		return
+	}
+	if _, err := body.AdtySiteWithdrawRules.Normalize(); err != nil {
+		writeAdtySiteWithdrawError(c, err, true)
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyAdminWithdrawSettingsOperation()) == nil {
@@ -508,7 +548,16 @@ func reviewAdtySiteWithdrawal(c *gin.Context, action string) {
 		return
 	}
 	reason := strings.TrimSpace(body.Reason)
+	if body.Attempt < 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	switch action {
+	case "paid":
+		if strings.TrimSpace(body.TxID) == "" && strings.TrimSpace(body.Proof) == "" {
+			common.ApiErrorT(c, "Enter the payout reference")
+			return
+		}
 	case "recall":
 		if reason == "" {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Recall reason is required"))

@@ -609,6 +609,27 @@ type AdtySiteAffiliateUpdateInput struct {
 	Reason string                `json:"reason"`
 }
 
+func (input AdtySiteAffiliateUpdateInput) ValidateRequest(ownerID, targetID int) error {
+	if targetID <= 0 || ownerID == targetID {
+		return common.NewMessage("Invalid parameters")
+	}
+	switch input.Action {
+	case "rate":
+		if input.Rate != nil {
+			if input.Rate.IsNegative() {
+				return common.NewMessage("Commission rate must be between 0% and 30%")
+			}
+			if input.Rate.GreaterThan(decimal.NewFromInt(30)) {
+				return ErrAdtySiteReferralRateLimit
+			}
+		}
+	case "disable", "restore", "freeze_settlement", "restore_settlement", "freeze_withdrawal", "restore_withdrawal":
+	default:
+		return common.NewMessage("Invalid parameters")
+	}
+	return nil
+}
+
 // UpdateAdtyOwnerSiteReferralAffiliate adjusts one affiliate on the owner's site
 // (rate override <= 30%, disable/restore, freeze/restore settlement, freeze/restore withdrawal)
 // and records the change in adty_site_referral_audit_logs.

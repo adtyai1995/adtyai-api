@@ -74,7 +74,7 @@ func allowAdtyDomainCheckByOwner(ownerUserID int) (allowed bool, retryAfterSecon
 
 // RequestAdtySiteClose 站长申请关站：POST /api/adty/site/close {reason}。客户去向由管理员定。
 func RequestAdtySiteClose(c *gin.Context) {
-	site, ok := adtyOwnerSiteOr403(c)
+	site, ok := adtyActiveOwnerSite(c)
 	if !ok {
 		return
 	}

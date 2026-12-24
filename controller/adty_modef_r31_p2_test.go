@@ -214,6 +214,14 @@ func TestModeFR31_P2_04_RootStepUpEndpointsValidateLocalParamsBeforeConsumingSec
 		})
 	}
 
+	checkPreservesProof("MissingPayoutReference", service.AdtySiteWithdrawalReviewOperation(1, "paid", 1, "", "", ""), http.MethodPost, "/api/adty/admin/site-withdrawals/1/paid", gin.Params{{Key: "id", Value: "1"}}, `{"attempt_number":1}`, PostAdtySiteWithdrawalPaid, "Enter the payout reference")
+	checkPreservesProof("RegistrationTTLOverflow", service.AdtyAdminPricingPolicyOperation("team_registration_create", 0), http.MethodPost, "/api/adty/admin/team-registrations", nil, `{"ttl_seconds":9223372036854775807}`, PostAdtyMainTeamRegistration, "Invalid parameters")
+	checkPreservesProof("MainTeamDiscount", service.AdtyAdminPricingPolicyOperation("team_create", 0), http.MethodPost, "/api/adty/admin/teams", nil, `{"leader_id":1,"name":"Test","discount":"1.01"}`, PostAdtyMainTeam, "Invalid parameters")
+	checkPreservesProof("InvalidTelegramPurpose", service.AdtyNoticeOperation(service.AdtyNoticeActionTelegramSave, "test"), http.MethodPut, "/api/adty/admin/telegram/test", gin.Params{{Key: "purpose", Value: "test"}}, `{"token":"invalid"}`, PutAdtyAdminTelegram, service.ErrAdtyTelegramInvalid.Error())
+	checkPreservesProof("InvalidTeam", service.AdtyAdminPricingPolicyOperation("team_create", 0), http.MethodPost, "/api/adty/admin/teams", nil, `{"leader_id":0,"name":"Test"}`, PostAdtyMainTeam, "Invalid")
+	checkPreservesProof("InvalidPaymentScene", service.AdtyPaymentSceneUpdateOperation(1), http.MethodPut, "/api/adty/admin/payment-scenes", nil, `{"expected_version":1,"scenes":[{}]}`, PutAdtyPaymentScenes, "Invalid parameters")
+	checkPreservesProof("InvalidSiteTier", service.AdtyAdminSiteLifecycleOperation(0, "tiers_update"), http.MethodPut, "/api/adty/admin/site-tiers", nil, `{"tiers":[{}]}`, PutAdtySiteTiers, "Invalid parameters")
+	checkPreservesProof("TranslationLimits", service.AdtyNoticeOperation(service.AdtyNoticeActionTranslation, model.AdtyTranslationModeOwn), http.MethodPut, "/api/adty/admin/translation", nil, `{"mode":"independent","model_name":"test","max_chars":9999}`, PutAdtyTranslation, "Translation max characters")
 	checkPreservesProof(
 		"SiteWithdrawalRecall_EmptyReason",
 		service.AdtySiteWithdrawalReviewOperation(1, "recall", 1, "", "", ""),
@@ -254,4 +262,25 @@ func TestModeFR31_P2_04_RootStepUpEndpointsValidateLocalParamsBeforeConsumingSec
 		UpdateReferralSettings,
 		"The rate must be between 0 and 100",
 	)
+}
+
+func TestOwnerStaffRejectsInvalidRequestBeforeProof(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		input  service.AdtyStaffInput
+		status int
+	}{
+		{service.AdtySiteOwnerActionStaffUpdate, service.AdtyStaffInput{ExpectedVersion: 1, DisplayName: "Valid", Role: "unknown", Status: "enabled"}, http.StatusBadRequest},
+		{service.AdtySiteOwnerActionStaffPassword, service.AdtyStaffInput{ExpectedVersion: 1, Password: strings.Repeat("p", 14)}, http.StatusBadRequest},
+		{service.AdtySiteOwnerActionStaffDelete, service.AdtyStaffInput{}, http.StatusConflict},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPut, "/api/adty/site/staff/1", nil)
+			assert.False(t, adtyRequireOwnerStaffProof(c, tc.action, 1, tc.input))
+			assert.Equal(t, tc.status, w.Code)
+			assert.NotContains(t, w.Body.String(), "SECURITY_PROOF")
+		})
+	}
 }

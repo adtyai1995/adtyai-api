@@ -70,7 +70,7 @@ func newAdtyTeamRegistrationCode() (code, hash string, err error) {
 }
 
 func adtyTeamRegistrationTTLValid(ttl time.Duration) bool {
-	return ttl > 0 && ttl <= adtyTeamInviteMaxTTL
+	return ttl > 0 && ttl <= AdtyTeamInviteMaxTTL
 }
 
 func CreateAdtyMainTeamRegistrationWithAudit(actorId int, ttl time.Duration, keys ...string) (*AdtyTeamRegistrationIssue, string, error) {

@@ -66,16 +66,16 @@ func PutAdtyPaymentScenes(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if input.ExpectedVersion < 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	scenes := make([]model.AdtyPaymentScene, 0, len(input.Scenes))
+	for _, s := range input.Scenes {
+		scenes = append(scenes, s.toModel())
+	}
+	if _, err := service.PrepareAdtyPaymentScenes(input.ExpectedVersion, scenes); err != nil {
+		writeAdtyTopUpError(c, err)
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.AdtyPaymentSceneUpdateOperation(input.ExpectedVersion)) == nil {
 		return
-	}
-	scenes := make([]model.AdtyPaymentScene, 0, len(input.Scenes))
-	for _, s := range input.Scenes {
-		scenes = append(scenes, s.toModel())
 	}
 	audit := prepareManageAudit(c, 0, "adty.payment_scenes.update", nil)
 	config, err := service.SaveAdtyPaymentScenes(c.GetInt("id"), input.ExpectedVersion, scenes, audit)

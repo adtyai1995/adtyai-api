@@ -53,6 +53,10 @@ func PostAdtyEarningToMargin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if err := service.CheckAdtyEarningTransfer(site, "earn-margin:"+key); err != nil {
+		writeAdtySiteWalletError(c, err)
+		return
+	}
 	if !adtyRequireOwnerProof(c, service.AdtySiteOwnerActionEarningToMargin, site.Id) {
 		return
 	}
@@ -223,6 +227,11 @@ func PostAdtyAnomalyDispositionReview(c *gin.Context) {
 		Note   string `json:"note"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &body); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	status := strings.TrimSpace(body.Status)
+	if status != "reviewing" && (status != "closed" || strings.TrimSpace(body.Note) == "") {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

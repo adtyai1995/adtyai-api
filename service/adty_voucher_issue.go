@@ -78,6 +78,35 @@ type AdtyVoucherBatchIssued struct {
 
 var ErrAdtyVoucherForbidden = common.NewMessage("No permission to perform this action")
 
+func ValidateAdtyVoucherBatch(input AdtyVoucherIssueInput) error {
+	input, _, err := normalizeAdtyVoucherIssueInput(input)
+	if err != nil {
+		return err
+	}
+	if input.Count < 0 || input.Count > 100 {
+		return common.NewMessage("Invalid parameters")
+	}
+	switch input.Purpose {
+	case model.AdtyVoucherPurposeMainUser:
+		if input.SiteId != 0 || input.DesignatedOwnerId != 0 || input.Source != "" {
+			return common.NewMessage("Invalid parameters")
+		}
+	case model.AdtyVoucherPurposeSiteMargin:
+		if input.SiteId <= 0 {
+			return common.NewMessage("Invalid parameters")
+		}
+	case model.AdtyVoucherPurposeSiteCustomer:
+		switch input.Source {
+		case "", "auto", model.AdtyVoucherSourceEarnings, model.AdtyVoucherSourceMargin:
+		default:
+			return common.NewMessage("Invalid parameters")
+		}
+	default:
+		return ErrAdtyVoucherForbidden
+	}
+	return nil
+}
+
 func normalizeAdtyVoucherIssueInput(input AdtyVoucherIssueInput) (AdtyVoucherIssueInput, int64, error) {
 	input.Reason = strings.TrimSpace(input.Reason)
 	input.Purpose = strings.TrimSpace(input.Purpose)
