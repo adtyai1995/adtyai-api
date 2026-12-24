@@ -75,6 +75,7 @@ export type TeamInvite = {
 
 export type TeamTopupRow = AdtyOrderExt & {
   status?: AdtyOrderStatus | string
+  confirming?: boolean
   created_at?: number
   create_time?: number
 }
@@ -95,6 +96,7 @@ export type TeamLedgerRow = {
 export type TeamActionRunner = (action: () => Promise<void>) => Promise<void>
 
 export const TEAM_LEDGER_PAGE_SIZE = 10
+export const TEAM_TOPUP_PAGE_SIZE = 20
 
 export const INVITE_STATUS_LABELS: Record<string, string> = {
   outstanding: 'Outstanding',
@@ -134,6 +136,7 @@ export function isTeamOrderExpired(
 }
 
 export function canResumeTeamOrder(order: TeamTopupRow): boolean {
+  if (order.confirming) return false
   const hasCheckout = Boolean(
     order.pay_address || order.pay_url || order.qr_code || order.url_scheme
   )

@@ -13,6 +13,17 @@ const brand = useSiteBrand()
 const isZh = computed(() => lang.value.toLowerCase().startsWith('zh'))
 const refInfo = computed(() => brand.value.referral)
 
+const termsDisplay = computed(() => {
+  if (brand.value.isSubsite) {
+    return isZh.value
+      ? '返佣比例和冻结期在受理请求时锁定。'
+      : 'The rate and freeze period are locked in when the site accepts the request.'
+  }
+  return isZh.value
+    ? '返佣比例在首次结算时锁定。'
+    : 'The rate is locked in at the first settlement.'
+})
+
 const rateDisplay = computed(() => {
   if (refInfo.value.defaultRatePercent) {
     return `${refInfo.value.defaultRatePercent}%`
@@ -100,7 +111,17 @@ const cashThresholdSub = computed(() => {
 
 <template>
   <div class="adty-card">
-    <template v-if="brand.loaded && !refInfo.enabled">
+    <p v-if="brand.loadFailed" class="adty-muted" style="margin: 0">
+      {{
+        isZh
+          ? '暂时无法获取返佣规则。请刷新页面重试，或在控制台查看「推广返佣」。'
+          : 'Could not load referral settings. Refresh this page or check Referral in the console.'
+      }}
+    </p>
+    <p v-else-if="!brand.loaded" class="adty-muted" style="margin: 0" aria-busy="true">
+      {{ isZh ? '正在加载返佣规则…' : 'Loading referral settings…' }}
+    </p>
+    <template v-else-if="!refInfo.enabled">
       <div class="adty-card-header">
         <h3 class="adty-card-title">
           {{ isZh ? '当前站点暂未开启推广返佣' : 'Referral Program Not Enabled' }}
@@ -135,13 +156,7 @@ const cashThresholdSub = computed(() => {
             {{ isZh ? '默认返佣比例' : 'Default Commission Rate' }}
           </div>
           <div class="adty-stat-value">{{ rateDisplay }}</div>
-          <div class="adty-stat-sub">
-            {{
-              isZh
-                ? '一级直推按被邀请人实付本金实际消费计算'
-                : 'Direct 1st-tier commission on referred paid-principal consumption'
-            }}
-          </div>
+          <div class="adty-stat-sub">{{ termsDisplay }}</div>
         </div>
 
         <div class="adty-stat-box">

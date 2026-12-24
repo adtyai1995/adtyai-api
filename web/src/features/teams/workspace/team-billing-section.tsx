@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StaticDataTable } from '@/components/data-table/static/static-data-table'
+import { PageSwitcher, StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
@@ -30,6 +30,7 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_STATUS_VARIANTS,
 } from '@/features/wallet/adty/lib/methods'
+import type { AdtyPage } from '@/features/wallet/adty/types'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
@@ -50,7 +51,8 @@ type TeamBillingSectionProps = {
   teamId: number
   isActive: boolean
   pending: boolean
-  teamTopups: TeamTopupRow[]
+  teamTopups?: AdtyPage<TeamTopupRow>
+  onTopupPageChange: (page: number) => void
   teamTopupsLoading: boolean
   teamTopupsError: boolean
   onRetryTeamTopups: () => Promise<unknown> | void
@@ -85,10 +87,6 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
     },
   })
 
-  const totalLedgerPages = Math.ceil(
-    (teamLedgers.data?.total ?? 0) / TEAM_LEDGER_PAGE_SIZE
-  )
-
   return (
     <>
       <div className='flex flex-col gap-3'>
@@ -100,7 +98,7 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
           <StaticDataTable
             tableClassName='min-w-[680px]'
             tableProps={{ 'aria-label': t('Team top-up history') }}
-            data={props.teamTopups}
+            data={props.teamTopups?.items ?? []}
             getRowKey={(row) => row.trade_no}
             emptyContent={
               <EmptyState
@@ -173,10 +171,19 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                     props.activePendingTradeNos,
                     props.nowSec
                   )
+                  const confirming = rowStatus === 'pending' && row.confirming
                   return (
                     <StatusBadge
-                      label={t(ORDER_STATUS_LABELS[rowStatus] ?? rowStatus)}
-                      variant={ORDER_STATUS_VARIANTS[rowStatus] ?? 'neutral'}
+                      label={
+                        confirming
+                          ? t('Waiting for on-chain confirmation')
+                          : t(ORDER_STATUS_LABELS[rowStatus] ?? rowStatus)
+                      }
+                      variant={
+                        confirming
+                          ? 'info'
+                          : (ORDER_STATUS_VARIANTS[rowStatus] ?? 'neutral')
+                      }
                       copyable={false}
                     />
                   )
@@ -205,6 +212,18 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                     rowStatus === 'pending' &&
                     (!row.expire_at || row.expire_at > props.nowSec)
                   if (!actionable) return null
+                  if (row.confirming) {
+                    return (
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={() => void props.onRetryTeamTopups()}
+                      >
+                        {t('Refresh')}
+                      </Button>
+                    )
+                  }
                   const canResume = canResumeTeamOrder(row)
                   return (
                     <div className='flex items-center justify-end gap-1.5 whitespace-nowrap'>
@@ -232,6 +251,14 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                 },
               },
             ]}
+          />
+        )}
+        {props.teamTopups && (
+          <PageSwitcher
+            page={props.teamTopups.page}
+            total={props.teamTopups.total}
+            pageSize={props.teamTopups.page_size}
+            onPageChange={props.onTopupPageChange}
           />
         )}
       </div>
@@ -295,31 +322,12 @@ export function TeamBillingSection(props: TeamBillingSectionProps) {
                 },
               ]}
             />
-            {totalLedgerPages > 1 && (
-              <div className='flex items-center justify-end gap-2'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  disabled={ledgerPage <= 1}
-                  onClick={() => setLedgerPage((page) => page - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-                <span className='text-muted-foreground text-sm'>
-                  {ledgerPage} / {totalLedgerPages}
-                </span>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  disabled={ledgerPage >= totalLedgerPages}
-                  onClick={() => setLedgerPage((page) => page + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </div>
-            )}
+            <PageSwitcher
+              page={ledgerPage}
+              total={teamLedgers.data?.total ?? 0}
+              pageSize={TEAM_LEDGER_PAGE_SIZE}
+              onPageChange={setLedgerPage}
+            />
           </>
         )}
       </div>

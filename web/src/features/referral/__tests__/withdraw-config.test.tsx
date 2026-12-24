@@ -31,6 +31,8 @@ import type { ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AdminReferral } from '@/features/referral/admin'
+import { adminReferralKeys } from '@/features/referral/admin/api'
 import { WithdrawalPanel } from '@/features/referral/admin/components/withdrawal-panel'
 import { payoutText } from '@/features/referral/admin/lib/payout'
 import {
@@ -38,9 +40,12 @@ import {
   canonicalWithdrawNetworks,
   changedNetworkFees,
 } from '@/features/referral/admin/lib/settings'
+import { SiteCommissionPanel } from '@/features/referral/member/site-commission-panel'
 import { SiteInviteWithdrawPanel } from '@/features/referral/member/site-invite-withdraw-panel'
+import { CommissionWithdrawalPanel } from '@/features/referral/shared/commission-withdrawal-panel'
 import { setAuthQueryData } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
 import { formatUsdtAmount, usdtNetAmount } from '@/lib/withdrawal-shared'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 
@@ -189,6 +194,21 @@ function createClient() {
   return new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+}
+
+const siteCommission = {
+  site_id: 3,
+  id: 1,
+  trade_no: 'T-1',
+  status: 'available',
+  amount_usd: '50.00000003',
+  rate: '0.1',
+  clawed_usd: '0',
+  converted_usd: '0',
+  withdrawn_usd: '0',
+  frozen_usd: '0',
+  withdrawable_usd: '50.00000003',
+  available_at: 1000,
 }
 
 describe('referral withdraw config helpers (R-36 #1)', () => {
@@ -622,6 +642,129 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
+  it('revalidates the same site amount when switching from USDT to Alipay before quoting', async () => {
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      const data = url.endsWith('/rules')
+        ? {
+            configured: true,
+            min_usd: '10',
+            methods: ['usdt', 'alipay'],
+            usdt_networks: ['POLYGON'],
+            cny_rate: '7',
+          }
+        : { items: [] }
+      return { data: { success: true, data } }
+    })
+    render(
+      <QueryClientProvider client={createClient()}>
+        <SiteInviteWithdrawPanel rows={[siteCommission]} onChanged={vi.fn()} />
+      </QueryClientProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'USDT' }))
+    fireEvent.change(screen.getByLabelText('USDT address'), {
+      target: { value: exampleAddress },
+    })
+    const amount = screen.getByLabelText('Amount USD')
+    const submit = screen.getByRole('button', { name: 'Submit withdrawal' })
+    fireEvent.change(amount, { target: { value: '20.1234567' } })
+    expect(screen.getByRole('alert').textContent).toContain('6 decimal places')
+    expect(amount.getAttribute('aria-invalid')).toBe('true')
+    expect(submit.hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByText(/Payout amount/)).toBeNull()
+
+    fireEvent.change(amount, { target: { value: '20.123456' } })
+    expect(screen.getByText(/Payout amount 20.123456 USDT/)).toBeTruthy()
+    expect(submit.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Alipay' }))
+    fireEvent.change(screen.getByLabelText('Payee real name'), {
+      target: { value: 'Alice' },
+    })
+    fireEvent.change(screen.getByLabelText('Alipay account'), {
+      target: { value: 'alice@example.com' },
+    })
+    expect(screen.getByRole('alert').textContent).toContain('2 decimal places')
+    expect(submit.hasAttribute('disabled')).toBe(true)
+    fireEvent.change(amount, { target: { value: '20.12' } })
+    expect(submit.hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.change(amount, { target: { value: '20.12000000' } })
+    expect(submit.hasAttribute('disabled')).toBe(false)
+  })
+
+  it.each([true, false])(
+    'explains who pays before and after closure regardless of historical view (%s)',
+    (legacyMode) => {
+      render(
+        <QueryClientProvider client={createClient()}>
+          <SiteInviteWithdrawPanel
+            rows={[siteCommission]}
+            legacyMode={legacyMode}
+            onChanged={vi.fn()}
+          />
+        </QueryClientProvider>
+      )
+      expect(
+        screen.getByText(
+          /site owner reviews and pays.*after it closes.*referral finance team/i
+        )
+      ).toBeTruthy()
+    }
+  )
+
+  it.each([
+    [
+      'Amount',
+      'Convert commission to balance',
+      '/api/adty/site-commissions/1/convert',
+    ],
+    [
+      'Amount USD',
+      'Submit withdrawal',
+      '/api/adty/site-commissions/withdrawals',
+    ],
+  ])(
+    'requires whole quota units for %s without rounding historical commission',
+    async (label, action, path) => {
+      vi.mocked(api.get).mockImplementation(async (url: string) => ({
+        data: {
+          success: true,
+          data: {
+            items: url.endsWith('/site-commissions') ? [siteCommission] : [],
+          },
+        },
+      }))
+      vi.mocked(api.post).mockResolvedValueOnce({ data: { success: true } })
+      render(
+        <QueryClientProvider client={createClient()}>
+          <SiteCommissionPanel legacyMode onConverted={vi.fn()} />
+        </QueryClientProvider>
+      )
+      const amount = await screen.findByLabelText(label)
+      const submit = screen.getByRole('button', { name: action })
+      expect(screen.getByText('Withdrawable: $50.00000003')).toBeTruthy()
+      fireEvent.change(amount, { target: { value: '50.000002' } })
+      expect(screen.getByRole('alert').textContent).toBe(
+        'Not enough withdrawable commission'
+      )
+      expect(submit.hasAttribute('disabled')).toBe(true)
+      fireEvent.change(amount, { target: { value: '0.000001' } })
+      expect(screen.getByRole('alert').textContent).toContain('$0.000002')
+      expect(amount.getAttribute('aria-invalid')).toBe('true')
+      expect(submit.hasAttribute('disabled')).toBe(true)
+      fireEvent.change(amount, { target: { value: '0.000002' } })
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(submit.hasAttribute('disabled')).toBe(false)
+      fireEvent.click(submit)
+      await waitFor(() =>
+        expect(api.post).toHaveBeenCalledWith(
+          path,
+          expect.objectContaining({ amount_usd: '0.000002' }),
+          expect.anything()
+        )
+      )
+    }
+  )
+
   it('SiteInviteWithdrawPanel hides disabled methods, auto-selects single chain, and formats rules conditionally', async () => {
     const client = createClient()
     let releaseQuote!: () => void
@@ -690,25 +833,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
 
     render(
       <QueryClientProvider client={client}>
-        <SiteInviteWithdrawPanel
-          rows={[
-            {
-              site_id: 3,
-              id: 1,
-              trade_no: 'T-1',
-              status: 'available',
-              amount_usd: '50',
-              rate: '0.1',
-              clawed_usd: '0',
-              converted_usd: '0',
-              withdrawn_usd: '0',
-              frozen_usd: '0',
-              withdrawable_usd: '50',
-              available_at: 1000,
-            },
-          ]}
-          onChanged={vi.fn()}
-        />
+        <SiteInviteWithdrawPanel rows={[siteCommission]} onChanged={vi.fn()} />
       </QueryClientProvider>
     )
 
@@ -813,24 +938,7 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
     })
     render(
       <QueryClientProvider client={createClient()}>
-        <SiteInviteWithdrawPanel
-          rows={[
-            {
-              site_id: 3,
-              id: 1,
-              trade_no: 'T-1',
-              status: 'available',
-              amount_usd: '50',
-              rate: '0.1',
-              converted_usd: '0',
-              clawed_usd: '0',
-              withdrawn_usd: '0',
-              withdrawable_usd: '50',
-              available_at: 1000,
-            },
-          ]}
-          onChanged={vi.fn()}
-        />
+        <SiteInviteWithdrawPanel rows={[siteCommission]} onChanged={vi.fn()} />
       </QueryClientProvider>
     )
     fireEvent.click(await screen.findByRole('button', { name: 'USDT' }))
@@ -849,6 +957,63 @@ describe('referral withdraw config helpers (R-36 #1)', () => {
         .getByRole('button', { name: 'Submit withdrawal' })
         .hasAttribute('disabled')
     ).toBe(true)
+  })
+
+  it('instructs the active site owner to pay offline before recording payment', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      data: { success: true, data: { items: [], total: 0 } },
+    })
+    render(
+      <QueryClientProvider client={createClient()}>
+        <CommissionWithdrawalPanel />
+      </QueryClientProvider>
+    )
+    await screen.findByText('No withdrawals yet')
+    expect(
+      screen.getByText(/pay the customer offline and record proof of payment/)
+    ).toBeTruthy()
+  })
+
+  it('silently removes the cached count after a failed badge refresh but still reports overview errors', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    const client = createAppQueryClient()
+    client.setDefaultOptions({ queries: { retry: false, retryDelay: 0 } })
+    client.setQueryData(
+      [...adminReferralKeys.badges, { authUserId: 1 }],
+      { pending_withdrawals: 2, approved_withdrawals: 3, total: 5 },
+      { updatedAt: Date.now() - 20_000 }
+    )
+    let failOverview = false
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      if (url.endsWith('/badges')) {
+        return { data: { success: false, message: 'Badge unavailable' } }
+      }
+      if (failOverview && url.endsWith('/overview')) {
+        throw new Error('Overview unavailable')
+      }
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <AdminReferral />
+      </QueryClientProvider>
+    )
+    await screen.findByText('Referred users')
+    expect(screen.getByRole('tab', { name: 'Withdrawals (5)' })).toBeTruthy()
+    expect(api.get).not.toHaveBeenCalledWith('/api/user/admin/referral/badges')
+    await act(() =>
+      client.invalidateQueries({ queryKey: adminReferralKeys.badges })
+    )
+    await screen.findByRole('tab', { name: 'Withdrawals' })
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(toast.error).not.toHaveBeenCalled()
+
+    failOverview = true
+    await act(() =>
+      client.invalidateQueries({ queryKey: adminReferralKeys.overview })
+    )
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(toast.error).toHaveBeenCalledWith('Overview unavailable')
   })
 
   it('Admin WithdrawalPanel displays Alipay name, account, QR lightbox, and Mark-as-Paid payee summary', async () => {

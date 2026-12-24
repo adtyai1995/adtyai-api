@@ -16,17 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { TFunction } from 'i18next'
+
 import { api } from '@/lib/api'
 import {
   maxBigInt,
   parseUsdUnits,
   parseUsdUnitsOrZero,
+  USD_SCALE_FACTOR,
 } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import {
   WITHDRAWAL_STATUS_LABELS,
   WITHDRAWAL_TARGET_LABELS,
 } from '@/lib/withdrawal-shared'
+import { FIXED_QUOTA_PER_UNIT } from '@/stores/system-config-store'
 
 import type { SiteCommission } from './site-commission-panel'
 
@@ -79,6 +83,32 @@ type ApiResponse<T> = {
 
 export const SITE_INVITE_METHODS = ['balance', 'usdt', 'alipay'] as const
 export type SiteInviteMethod = (typeof SITE_INVITE_METHODS)[number]
+
+/** Match the server's exact decimal comparisons: trailing zeros do not change the amount. */
+export function siteInviteAmountError(
+  t: TFunction,
+  amount: bigint | null,
+  method: SiteInviteMethod,
+  available: bigint
+): string {
+  if (amount === null || amount <= 0n) return t('Enter a withdrawal amount')
+  if (method === 'usdt' && amount % (USD_SCALE_FACTOR / 1_000_000n) !== 0n) {
+    return t('Amount can have at most 6 decimal places')
+  }
+  if (method === 'alipay' && amount % (USD_SCALE_FACTOR / 100n) !== 0n) {
+    return t('Amount can have at most 2 decimal places')
+  }
+  if (
+    method === 'balance' &&
+    (amount * BigInt(FIXED_QUOTA_PER_UNIT)) % USD_SCALE_FACTOR !== 0n
+  ) {
+    return t(
+      'Enter a USD amount that converts to whole quota units (multiples of $0.000002).'
+    )
+  }
+  if (amount > available) return t('Not enough withdrawable commission')
+  return ''
+}
 
 export async function loadSiteInviteWithdrawRules(
   siteId: number

@@ -167,7 +167,9 @@ export function AdtyTopupHistory(props: {
               </NativeSelectOption>
               {STATUS_OPTIONS.map((value) => (
                 <NativeSelectOption key={value} value={value}>
-                  {t(ORDER_STATUS_LABELS[value])}
+                  {value === 'pending'
+                    ? t('In Progress')
+                    : t(ORDER_STATUS_LABELS[value])}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
@@ -373,13 +375,22 @@ export function AdtyTopupHistory(props: {
                   row.ext.expire_at <= nowSec
                     ? 'expired'
                     : row.status
+                const confirming =
+                  effectiveStatus === 'pending' && row.confirming
                 return (
                   <StatusBadge
-                    label={t(
-                      ORDER_STATUS_LABELS[effectiveStatus] ?? effectiveStatus
-                    )}
+                    label={
+                      confirming
+                        ? t('Waiting for on-chain confirmation')
+                        : t(
+                            ORDER_STATUS_LABELS[effectiveStatus] ??
+                              effectiveStatus
+                          )
+                    }
                     variant={
-                      ORDER_STATUS_VARIANTS[effectiveStatus] ?? 'neutral'
+                      confirming
+                        ? 'info'
+                        : (ORDER_STATUS_VARIANTS[effectiveStatus] ?? 'neutral')
                     }
                     copyable={false}
                   />
@@ -414,6 +425,22 @@ export function AdtyTopupHistory(props: {
                   row.status === 'pending' &&
                   (!row.ext?.expire_at || row.ext.expire_at > nowSec)
                 if (!actionable) return null
+                if (row.confirming) {
+                  return (
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      disabled={query.isFetching}
+                      onClick={() => {
+                        if (props.onOrderChanged) props.onOrderChanged()
+                        else void query.refetch()
+                      }}
+                    >
+                      {t('Refresh')}
+                    </Button>
+                  )
+                }
                 return (
                   <div className='flex items-center justify-end gap-1.5 whitespace-nowrap'>
                     {props.onResumeOrder && (

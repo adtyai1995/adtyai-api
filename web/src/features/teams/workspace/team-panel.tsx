@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -33,7 +33,7 @@ import {
   useNowSeconds,
 } from '@/features/wallet/adty/lib/countdown'
 import { detectPayDevice } from '@/features/wallet/adty/lib/device'
-import type { AdtyOrderExt } from '@/features/wallet/adty/types'
+import type { AdtyOrderExt, AdtyPage } from '@/features/wallet/adty/types'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import {
@@ -55,6 +55,7 @@ import {
   buildReturnedCheckout,
   isTeamOrderExpired,
   isUsdtTeamCheckout,
+  TEAM_TOPUP_PAGE_SIZE,
   type TeamActionRunner,
   type TeamMine,
   type TeamTopupRow,
@@ -72,6 +73,10 @@ export function TeamPanel(props: TeamPanelProps = {}) {
   const [checkout, setCheckout] = useState<AdtyOrderExt | null>(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
+  const [topupHistory, setTopupHistory] = useState<{
+    teamId: number
+    page: number
+  }>()
 
   const returnTradeNo = props.returnTradeNo?.trim() || undefined
   const returning = Boolean(
@@ -116,23 +121,35 @@ export function TeamPanel(props: TeamPanelProps = {}) {
     },
   })
 
+  const topupPage =
+    topupHistory && topupHistory.teamId === team?.team_id
+      ? topupHistory.page
+      : 1
   const teamTopups = useAuthQuery({
-    queryKey: ['adty-team', 'topup-history', team?.team_id],
+    queryKey: [
+      'adty-team',
+      'topup-history',
+      team?.team_id,
+      topupPage,
+      TEAM_TOPUP_PAGE_SIZE,
+    ],
     enabled: isLeader && Boolean(team?.team_id),
     queryFn: async () => {
       const res = await api.get<{
         success: boolean
-        data: { items: TeamTopupRow[] }
-      }>(`/api/adty/teams/${team?.team_id}/topups`)
+        data: AdtyPage<TeamTopupRow>
+      }>(`/api/adty/teams/${team?.team_id}/topups`, {
+        params: { p: topupPage, page_size: TEAM_TOPUP_PAGE_SIZE },
+      })
       updateServerClockFromResponseHeaders(res.headers)
-      return requireServerSuccess(res.data).data.items ?? []
+      return requireServerSuccess(res.data).data
     },
   })
 
   const rawPendingOrders = pendingOrders.data ?? []
   const hasAnyPendingTeamTopup =
     rawPendingOrders.length > 0 ||
-    (teamTopups.data ?? []).some((item) => item.status === 'pending')
+    (teamTopups.data?.items ?? []).some((item) => item.status === 'pending')
   const nowSec = useNowSeconds(hasAnyPendingTeamTopup)
   const activePendingOrders = rawPendingOrders.filter(
     (order) => !isTeamOrderExpired(order, nowSec)
@@ -141,19 +158,22 @@ export function TeamPanel(props: TeamPanelProps = {}) {
     activePendingOrders.map((item) => item.trade_no)
   )
 
-  const refetchPendingOrders = pendingOrders.refetch
-  const refetchTeamTopups = teamTopups.refetch
+  const refreshTopups = useCallback(() => {
+    void queryClient.invalidateQueries({
+      queryKey: ['adty-team', 'pending-orders', team?.team_id],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['adty-team', 'topup-history', team?.team_id],
+    })
+  }, [queryClient, team?.team_id])
   useEffect(() => {
     if (!hasAnyPendingTeamTopup) return
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void refetchPendingOrders()
-        void refetchTeamTopups()
-      }
+      if (document.visibilityState === 'visible') refreshTopups()
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [hasAnyPendingTeamTopup, refetchPendingOrders, refetchTeamTopups])
+  }, [hasAnyPendingTeamTopup, refreshTopups])
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['adty-team'] })
@@ -199,7 +219,7 @@ export function TeamPanel(props: TeamPanelProps = {}) {
   }
 
   const resumeTeamOrder = (order: TeamTopupRow) => {
-    if (!team || isTeamOrderExpired(order, nowSec)) return
+    if (!team || order.confirming || isTeamOrderExpired(order, nowSec)) return
     void run(async () => {
       const response = await api.post(
         `/api/adty/teams/${team.team_id}/topups/${encodeURIComponent(order.trade_no)}/resume`,
@@ -259,10 +279,13 @@ export function TeamPanel(props: TeamPanelProps = {}) {
                 team={team}
                 pending={pending}
                 pendingOrdersError={pendingOrders.isError}
-                onRetryPendingOrders={pendingOrders.refetch}
+                onRetryPendingOrders={refreshTopups}
                 activePendingOrders={activePendingOrders}
                 onRun={run}
-                onCheckoutCreated={setCheckout}
+                onCheckoutCreated={(order) => {
+                  setTopupHistory(undefined)
+                  setCheckout(order)
+                }}
                 onResumeOrder={resumeTeamOrder}
                 onCancelOrder={cancelTeamOrder}
               />
@@ -312,10 +335,13 @@ export function TeamPanel(props: TeamPanelProps = {}) {
               teamId={team.team_id}
               isActive={isActive}
               pending={pending}
-              teamTopups={teamTopups.data ?? []}
+              teamTopups={teamTopups.data}
+              onTopupPageChange={(page) =>
+                setTopupHistory({ teamId: team.team_id, page })
+              }
               teamTopupsLoading={teamTopups.isLoading}
               teamTopupsError={teamTopups.isError}
-              onRetryTeamTopups={teamTopups.refetch}
+              onRetryTeamTopups={refreshTopups}
               activePendingTradeNos={activePendingTradeNos}
               nowSec={nowSec}
               onResumeOrder={resumeTeamOrder}

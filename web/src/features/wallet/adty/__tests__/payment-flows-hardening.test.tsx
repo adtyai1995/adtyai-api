@@ -249,6 +249,25 @@ function makeOrder(overrides: Partial<AdtyOrder> = {}): AdtyOrder {
   }
 }
 
+function confirmingOrder(): AdtyOrder {
+  return makeOrder({
+    trade_no: 'ORD-CHAIN',
+    payment_provider: 'bepusdt',
+    payment_method: 'usdt.trc20',
+    confirming: true,
+    ext: {
+      ...(makeOrder().ext as NonNullable<AdtyOrder['ext']>),
+      trade_no: 'ORD-CHAIN',
+      provider: 'bepusdt',
+      method: 'usdt.trc20',
+      pay_amount: '10',
+      pay_currency: 'USDT',
+      pay_url: '',
+      paid_currency: 'USDT',
+    },
+  })
+}
+
 describe('Frontend payment, wallet, team, and admin hardening', () => {
   beforeEach(() => {
     getAdtyTopupInfoMock.mockResolvedValue({
@@ -383,6 +402,79 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
     })
   })
 
+  it('counts only payable orders in a mixed banner and refreshes a detected transfer', () => {
+    const onResume = vi.fn()
+    const onOrderChanged = vi.fn()
+    const unpaid = makeOrder()
+    renderWithQuery(
+      <AdtyPendingBanner
+        orders={[confirmingOrder(), unpaid]}
+        onResume={onResume}
+        onOrderChanged={onOrderChanged}
+      />
+    )
+
+    expect(
+      screen.getByText('You have an order waiting for payment')
+    ).toBeTruthy()
+    expect(screen.getByText('Waiting for on-chain confirmation')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(onOrderChanged).toHaveBeenCalledTimes(1)
+    expect(onResume).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue payment' }))
+    expect(onResume).toHaveBeenCalledWith(unpaid)
+    expect(screen.getByRole('button', { name: 'Cancel order' })).toBeTruthy()
+  })
+
+  it.each(['wallet_topup', 'owner_margin_topup'] as const)(
+    'offers only a status refresh for a confirming %s in the banner and history',
+    async (business) => {
+      const order = confirmingOrder()
+      if (order.ext) order.ext.business = business
+      getAdtyTopupHistoryMock.mockResolvedValue({
+        page: 1,
+        page_size: 10,
+        total: 1,
+        items: [order],
+      })
+      const onRefresh = vi.fn()
+      const onResume = vi.fn()
+      renderWithQuery(
+        <>
+          <AdtyPendingBanner
+            order={order}
+            onResume={onResume}
+            onOrderChanged={onRefresh}
+          />
+          <AdtyTopupHistory
+            business={business}
+            onResumeOrder={onResume}
+            onOrderChanged={onRefresh}
+          />
+        </>
+      )
+
+      expect(
+        screen.getByText('Transfer detected. Waiting for confirmation.')
+      ).toBeTruthy()
+      expect(
+        await screen.findByText('Waiting for on-chain confirmation')
+      ).toBeTruthy()
+      expect(
+        screen.queryByText(/waiting for payment|awaiting payment/i)
+      ).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: /Continue payment|Cancel/ })
+      ).toBeNull()
+      const refresh = screen.getAllByRole('button', { name: 'Refresh' })
+      expect(refresh).toHaveLength(2)
+      fireEvent.click(refresh[1])
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+      expect(onResume).not.toHaveBeenCalled()
+      expect(cancelAdtyOrderMock).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['refunded', 'closed'] as const)(
     'keeps the original order and general support link for a top-up with status %s',
     async (status) => {
@@ -497,6 +589,80 @@ describe('Frontend payment, wallet, team, and admin hardening', () => {
 
     fireEvent.change(input, { target: { value: '200' } })
     expect(screen.getByText('At most $100')).toBeTruthy()
+  })
+
+  it('pages team top-ups independently and never prompts for payment on a detected transfer', async () => {
+    const order = confirmingOrder()
+    const active = {
+      ...order.ext,
+      status: 'pending',
+      confirming: true,
+    }
+    const history = [
+      active,
+      ...Array.from({ length: 20 }, (_, index) => ({
+        ...order.ext,
+        trade_no: `TEAM-${20 - index}`,
+        status: 'success',
+      })),
+    ]
+    apiGetMock.mockImplementation(
+      async (
+        url: string,
+        options?: { params: Record<string, string | number> }
+      ) => {
+        const params = options?.params
+        if (url === '/api/adty/teams/mine') {
+          const team = {
+            team_id: 7,
+            name: 'Alpha Team',
+            role: 'leader',
+            shared_quota: 0,
+            status: 'active',
+            members: [],
+            keys: [],
+          }
+          return { data: { success: true, data: { team } } }
+        }
+        if (url === '/api/adty/teams/7/topups') {
+          const page = Number(params?.p ?? 1)
+          const size = Number(params?.page_size ?? 20)
+          const rows = params?.status === 'pending' ? [active] : history
+          const data = {
+            page,
+            page_size: size,
+            total: rows.length,
+            items: rows.slice((page - 1) * size, page * size),
+          }
+          return { data: { success: true, data } }
+        }
+        return { data: { success: true, data: { items: [], total: 0 } } }
+      }
+    )
+
+    renderWithQuery(<TeamPanel />)
+    expect(
+      await screen.findByText('Waiting for on-chain confirmation')
+    ).toBeTruthy()
+    expect(
+      await screen.findByText(/ORD-CHAIN · Transfer detected/)
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole('button', { name: /Continue payment|^Cancel$/ })
+    ).toBeNull()
+    expect(screen.queryByText('TEAM-1')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText('TEAM-1')).toBeTruthy()
+    expect(apiGetMock).toHaveBeenCalledWith('/api/adty/teams/7/topups', {
+      params: { p: 2, page_size: 20 },
+    })
+    expect(apiGetMock).not.toHaveBeenCalledWith('/api/adty/teams/7/ledgers', {
+      params: { p: 2, page_size: 10 },
+    })
+    expect(screen.getByText(/ORD-CHAIN · Transfer detected/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
+    expect(await screen.findByText('TEAM-20')).toBeTruthy()
+    expect(screen.queryByText('TEAM-1')).toBeNull()
   })
 
   it('disables TeamPanel top-up and avoids misleading fallback when quote is unavailable', async () => {

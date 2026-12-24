@@ -65,7 +65,7 @@ export function VendorOperationDialog(props: {
   const vendorsQuery = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () => {
-      const response = await getVendors({ page_size: 1000 })
+      const response = await getVendors()
       if (!response.success) {
         throw createServerError(response, t('Failed to load vendors'))
       }

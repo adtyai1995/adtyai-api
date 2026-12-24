@@ -85,13 +85,13 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 			return AdtyOwnerFundingSplit{}, err
 		}
 	}
-	earnAvail, marginExcess, _, err := adtyOwnerFundingAvailableTx(tx, siteID, &earnWallet, &marginWallet, true)
+	available, err := adtyOwnerFundingAvailableTx(tx, siteID, &earnWallet, &marginWallet, true)
 	if err != nil {
 		return AdtyOwnerFundingSplit{}, err
 	}
-	fromEarnings := decimal.Min(earnAvail, amountUSD)
+	fromEarnings := decimal.Min(available.earnings, amountUSD)
 	fromMargin := amountUSD.Sub(fromEarnings)
-	if fromMargin.GreaterThan(marginExcess) {
+	if fromMargin.GreaterThan(available.marginExcess) {
 		return AdtyOwnerFundingSplit{}, ErrAdtySiteWalletInsufficient
 	}
 	return AdtyOwnerFundingSplit{
@@ -101,10 +101,14 @@ func adtyResolveOwnerFundingSplitTx(tx *gorm.DB, siteID, operatorID int, amountU
 	}, nil
 }
 
-func adtyOwnerFundingAvailableTx(tx *gorm.DB, siteID int, earnWallet, marginWallet *model.AdtySiteWallet, lockOffsets bool) (earnings, margin, marginFloor decimal.Decimal, err error) {
+type adtyOwnerFundingAvailability struct {
+	earnings, marginExcess, marginFloor, uncoveredNegative decimal.Decimal
+}
+
+func adtyOwnerFundingAvailableTx(tx *gorm.DB, siteID int, earnWallet, marginWallet *model.AdtySiteWallet, lockOffsets bool) (adtyOwnerFundingAvailability, error) {
 	pendingNeg, err := adtySiteOwnerPendingNegativeTx(tx, siteID, lockOffsets)
 	if err != nil {
-		return decimal.Zero, decimal.Zero, decimal.Zero, err
+		return adtyOwnerFundingAvailability{}, err
 	}
 	earnRawFree := earnWallet.Balance.Sub(earnWallet.FrozenUSD).Sub(earnWallet.ExcessFrozenUSD)
 	if earnRawFree.IsNegative() {
@@ -118,19 +122,19 @@ func adtyOwnerFundingAvailableTx(tx *gorm.DB, siteID int, earnWallet, marginWall
 	}
 	floor, err := adtyMarginExcessFloorTx(tx, siteID, marginWallet)
 	if err != nil {
-		return decimal.Zero, decimal.Zero, decimal.Zero, err
+		return adtyOwnerFundingAvailability{}, err
 	}
 	marginExcess := marginWallet.Balance.Sub(marginWallet.FrozenUSD).Sub(marginWallet.ExcessFrozenUSD).Sub(floor).Sub(uncoveredNeg)
 	if pooledErr := ReviewAdtyPooledSiteFinance(tx, siteID); errors.Is(pooledErr, ErrAdtyOwnerWalletReview) {
 		// R9-14: Never auto-draw pooled excess margin on a historical-handover site.
 		marginExcess = decimal.Zero
 	} else if pooledErr != nil {
-		return decimal.Zero, decimal.Zero, decimal.Zero, pooledErr
+		return adtyOwnerFundingAvailability{}, pooledErr
 	}
 	if marginExcess.IsNegative() {
 		marginExcess = decimal.Zero
 	}
-	return earnAvail, marginExcess, floor, nil
+	return adtyOwnerFundingAvailability{earnings: earnAvail, marginExcess: marginExcess, marginFloor: floor, uncoveredNegative: uncoveredNeg}, nil
 }
 
 // adtyFreezeOwnerAutoFundingTx freezes earnings first and excess margin above
@@ -457,6 +461,7 @@ func ListAdtySiteTierPrincipalAdjustments(siteID, offset, limit int) ([]model.Ad
 type AdtyOwnerFundingWallet struct {
 	model.AdtySiteWallet
 	FundingAvailableUSD   decimal.Decimal  `json:"funding_available_usd"`
+	CycleAvailableUSD     *decimal.Decimal `json:"cycle_available_usd,omitempty"`
 	FundingFloorUSD       *decimal.Decimal `json:"funding_floor_usd,omitempty"`
 	PendingGiftReserve    bool             `json:"pending_gift_reserve,omitempty"`
 	FullRefundAvailableAt int64            `json:"full_refund_available_at,omitempty"`
@@ -479,7 +484,7 @@ func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
 			marginWallet = wallet
 		}
 	}
-	earnings, margin, floor, err := adtyOwnerFundingAvailableTx(model.DB, siteID, &earnWallet, &marginWallet, false)
+	available, err := adtyOwnerFundingAvailableTx(model.DB, siteID, &earnWallet, &marginWallet, false)
 	if err != nil {
 		return nil, err
 	}
@@ -487,9 +492,14 @@ func ListAdtyOwnerFundingWallets(siteID int) ([]AdtyOwnerFundingWallet, error) {
 	if err != nil {
 		return nil, err
 	}
+	draw := AdtyMarginNewDraw(AdtyMarginDrawInput{
+		TierUSD: marginWallet.CycleTierUSD, Balance: marginWallet.Balance, Used: marginWallet.CycleUsedUSD,
+		Frozen: marginWallet.FrozenUSD, ExcessFrozen: marginWallet.ExcessFrozenUSD, UncoveredNegative: available.uncoveredNegative,
+	})
 	return []AdtyOwnerFundingWallet{
-		{AdtySiteWallet: earnWallet, FundingAvailableUSD: earnings},
-		{AdtySiteWallet: marginWallet, FundingAvailableUSD: margin, FundingFloorUSD: &floor,
+		{AdtySiteWallet: earnWallet, FundingAvailableUSD: available.earnings},
+		{AdtySiteWallet: marginWallet, FundingAvailableUSD: available.marginExcess, FundingFloorUSD: &available.marginFloor,
+			CycleAvailableUSD:     &draw,
 			PendingGiftReserve:    pendingGift,
 			FullRefundAvailableAt: fullMarginRefundAvailableAt(&marginWallet, model.DB.NowFunc().Unix())},
 	}, nil

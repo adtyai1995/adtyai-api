@@ -25,6 +25,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
 import { AxiosError, AxiosHeaders } from 'axios'
 import type { ReactNode } from 'react'
@@ -83,6 +84,13 @@ vi.mock('../components/withdrawal-panel', () => ({
 
 vi.mock('../components/settlement-sheet-panel', () => ({
   SettlementSheetPanel: () => null,
+}))
+
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-router')>()),
+  Link: (props: { children?: ReactNode; to: string }) => (
+    <a href={props.to}>{props.children}</a>
+  ),
 }))
 
 vi.mock('@/lib/handle-server-error', () => ({
@@ -277,6 +285,48 @@ describe('ArchivedAccountsPanel margin refund idempotency and quote_changed refr
       renderWithQuery(<ArchivedAccountsPanel />)
       expect(await screen.findByText(`${payout} USDT`)).toBeTruthy()
       expect(screen.queryByText('The payout amount is too small')).toBeNull()
+    }
+  )
+
+  it.each(['earnings', 'margin'] as const)(
+    'explains why only a pending %s payout without an open attempt can be canceled',
+    async (kind) => {
+      const pending = {
+        id: 51,
+        amount_usd: '100',
+        fee_usd: '1',
+        method: 'usdt',
+        network: 'TRC20',
+        status: 'pending',
+        rate: '1',
+        payout_amount: '99',
+        payout_currency: 'USDT',
+      }
+      const page = {
+        items: [pending, { ...pending, id: 52, attempt_open: true }],
+        total: 2,
+      }
+      if (kind === 'margin') {
+        vi.mocked(getSiteMarginRefunds).mockResolvedValueOnce(page)
+        renderWithQuery(<ArchivedAccountsPanel />)
+      } else {
+        const { WithdrawalPanel } = await vi.importActual<
+          typeof import('../components/withdrawal-panel')
+        >('../components/withdrawal-panel')
+        vi.mocked(getSiteWithdrawals).mockResolvedValueOnce(page)
+        renderWithQuery(<WithdrawalPanel activeSiteId={7} />)
+      }
+
+      const verifying = await screen.findByRole('row', {
+        name: /Payout under verification\. Cancellation is temporarily unavailable\./,
+      })
+      expect(
+        within(verifying).queryByRole('button', { name: 'Cancel' })
+      ).toBeNull()
+      const ordinary = screen.getByRole('row', { name: /Pending review/ })
+      expect(
+        within(ordinary).getByRole('button', { name: 'Cancel' })
+      ).toBeTruthy()
     }
   )
 

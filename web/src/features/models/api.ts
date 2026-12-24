@@ -132,16 +132,34 @@ export async function deleteModel(
 // ============================================================================
 
 /**
- * Get paginated list of vendors
+ * Load all vendor choices by default, or one page when pagination is explicit.
  */
 export async function getVendors(params?: {
   p?: number
   page_size?: number
 }): Promise<GetVendorsResponse> {
-  const res = await api.get('/api/vendors/', {
-    params: params || { page_size: 1000 },
-  })
-  return res.data
+  const items: Vendor[] = []
+  for (let p = 1; ; p++) {
+    const { data: response } = await api.get<GetVendorsResponse>(
+      '/api/vendors/',
+      {
+        params: params ?? { p, page_size: 100 },
+      }
+    )
+    if (params || !response.success) return response
+
+    const page = response.data
+    if (!page || (page.items.length === 0 && items.length < page.total)) {
+      return { success: false, message: 'Failed to load vendors' }
+    }
+    items.push(...page.items)
+    if (items.length >= page.total) {
+      return {
+        ...response,
+        data: { ...page, items, page: 1, page_size: items.length },
+      }
+    }
+  }
 }
 
 /**

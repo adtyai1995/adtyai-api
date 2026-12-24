@@ -134,8 +134,7 @@ export function ModelMutateDrawer(props: {
   })
   const vendorsQuery = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
-    queryFn: async () =>
-      requireServerSuccess(await getVendors({ page_size: 1000 })),
+    queryFn: async () => requireServerSuccess(await getVendors()),
     enabled: props.open,
   })
   const vendors = vendorsQuery.data?.data?.items ?? []

@@ -372,7 +372,7 @@ export function SiteFundPanel(props: {
       <SettingsSection
         title={t('Direct margin credit')}
         description={t(
-          'Credits the site margin wallet directly. A new 90% margin cycle opens only after qualified top-ups in the same cycle reach at least 10% of the cycle tier. It does not touch any main-site customer wallet. Excess margin above the site level deposit floor can also be used by the owner to issue customer redemption codes.'
+          'This credits the site margin wallet, not main-site customer wallets. Owners can use excess margin for customer redemption codes. To reset an existing 90% cycle, qualifying top-ups this cycle must reach 10% of the largest of three amounts: the cycle margin target, the target tier’s required deposit, or max(cycle usage, carried holds) ÷ 0.9.'
         )}
       >
         <div className='flex max-w-2xl flex-col gap-4'>

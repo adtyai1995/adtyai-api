@@ -218,7 +218,7 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
     expect(save.disabled).toBe(false)
   })
 
-  it('shows updated redemption code description without manual balance credit copy in SiteFundPanel', async () => {
+  it('explains how a direct margin credit affects cycle resets and customer redemption codes', async () => {
     useAuthStore.getState().auth.setUser({
       id: 1,
       username: 'root',
@@ -246,13 +246,16 @@ describe('adty-site-admin copy updates and obsolete terms removal', () => {
 
     renderWithQuery(<SiteFundPanel siteId={5} />)
 
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          'Credits the site margin wallet directly. A new 90% margin cycle opens only after qualified top-ups in the same cycle reach at least 10% of the cycle tier. It does not touch any main-site customer wallet. Excess margin above the site level deposit floor can also be used by the owner to issue customer redemption codes.'
-        )
-      ).toBeTruthy()
-    })
+    const hint = await screen.findByText(
+      /Owners can use excess margin for customer redemption codes/
+    )
+    expect(hint.textContent).toContain('not main-site customer wallets')
+    expect(hint.textContent).toContain(
+      'qualifying top-ups this cycle must reach 10% of the largest of three amounts'
+    )
+    expect(hint.textContent).toContain(
+      'the cycle margin target, the target tier’s required deposit, or max(cycle usage, carried holds) ÷ 0.9'
+    )
     expect(
       screen.queryByText(/manual customer\/team balance credits/i)
     ).toBeNull()

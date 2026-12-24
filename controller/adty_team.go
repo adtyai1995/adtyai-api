@@ -50,6 +50,7 @@ type adtyTeamLedgerResponse struct {
 
 type adtyTeamTopupResponse struct {
 	model.PaymentOrder
+	Confirming   bool                `json:"confirming,omitempty"`
 	Status       string              `json:"status,omitempty"`
 	Amount       int64               `json:"amount,omitempty"`
 	Money        float64             `json:"money,omitempty"`
@@ -226,6 +227,7 @@ func enrichAdtyTeamTopupViews(views []model.PaymentOrderView) []adtyTeamTopupRes
 		}
 		out[i] = adtyTeamTopupResponse{
 			PaymentOrder: ext,
+			Confirming:   view.Confirming,
 			Status:       view.Status,
 			Amount:       view.Amount,
 			Money:        view.Money,

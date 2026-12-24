@@ -258,7 +258,7 @@ export function AdtyRechargeCard(props: AdtyRechargeCardProps) {
         {ownerMargin && (
           <CardDescription>
             {t(
-              'Paid amount credits the site margin wallet. A new 90% margin cycle opens only after qualified top-ups in the same cycle reach at least 10% of the cycle tier. No bonus or customer balance applies.'
+              'This payment goes to the site margin wallet only. No bonus applies. To reset an existing 90% cycle, qualifying top-ups in that cycle must total at least 10% of the largest of three amounts: the cycle margin target, the current tier’s required deposit, or the larger of cycle usage and carried freezes divided by 0.9.'
             )}
           </CardDescription>
         )}

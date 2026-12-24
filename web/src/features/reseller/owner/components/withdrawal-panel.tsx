@@ -564,8 +564,11 @@ export function WithdrawalPanel({
               {
                 id: 'status',
                 header: t('Status'),
-                cell: (row: SiteWithdrawal) =>
-                  siteWithdrawalStatusLabel(t, row.status),
+                cell: (row: SiteWithdrawal) => (
+                  <span className='block max-w-52 whitespace-normal'>
+                    {siteWithdrawalStatusLabel(t, row.status, row.attempt_open)}
+                  </span>
+                ),
               },
               {
                 id: 'actions',

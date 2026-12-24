@@ -38,6 +38,8 @@ var (
 	adtyOrderToken          = regexp.MustCompile(`[A-Za-z]{0,6}\d{6,}`)
 	adtyWordRunToken        = regexp.MustCompile(`[A-Za-z]+`)
 	adtyCurrencySymbolToken = regexp.MustCompile(`[$¥￥€£]`)
+	adtyAmountPrefix        = regexp.MustCompile("(?:" + adtyWordRunToken.String() + "|" + adtyCurrencySymbolToken.String() + ")$")
+	adtyAmountSuffix        = regexp.MustCompile("^(?:" + adtyWordRunToken.String() + "|" + adtyCurrencySymbolToken.String() + ")")
 	adtyNumberLabel         = regexp.MustCompile(`(?i)\bno\.\s*[a-z]{0,6}\d+`)
 	adtySentenceBreak       = regexp.MustCompile(`[。！？!?；;\n]+|\.(?:\s+|$)`)
 	adtyNegationSource      = regexp.MustCompile(`不|未|禁止|没有|勿|无法|无效|无权|尚无|暂无|拒绝|驳回`)

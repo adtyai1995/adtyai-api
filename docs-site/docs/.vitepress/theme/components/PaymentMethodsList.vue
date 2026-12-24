@@ -60,7 +60,21 @@ const activeMethods = computed(() => {
 </script>
 
 <template>
-  <div class="adty-card">
+  <div v-if="brand.loadFailed" class="adty-card">
+    <p class="adty-muted" style="margin: 0">
+      {{
+        isZh
+          ? '暂时无法获取支付方式。请刷新页面重试，或在控制台「钱包」中查看可用方式。'
+          : 'Could not load payment methods. Refresh this page or check Wallet in the console.'
+      }}
+    </p>
+  </div>
+  <div v-else-if="!brand.loaded" class="adty-card" aria-busy="true">
+    <p class="adty-muted" style="margin: 0">
+      {{ isZh ? '正在加载支付方式…' : 'Loading payment methods…' }}
+    </p>
+  </div>
+  <div v-else class="adty-card">
     <div class="adty-card-header" style="margin-bottom: 8px">
       <h3 class="adty-card-title">
         {{

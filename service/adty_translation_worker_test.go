@@ -130,6 +130,11 @@ func TestAdtyTranslationPreservesNumericFactsInsideOrderLikeAmounts(t *testing.T
 		source, english string
 		keep            bool
 	}{
+		{"调整金额 -$10。", "Adjustment +$10.", false},
+		{"金额 10 USD 和 20 CNY。", "Amounts: 10 CNY and 20 USD.", false},
+		{"金额 10 USD 和 20 CNY。", "Amounts: CNY 20 and USD 10.", true},
+		{"调整金额 -10 USD。", "Adjustment USD-10.", true},
+		{"调整金额 -$10。", "Adjustment $-10.", true},
 		{"调整金额 -100000 USD。", "Adjustment +100000 USD.", false},
 		{"调整比例 100000%。", "Adjustment 100000.", false},
 		{"调整金额 -100000.25 USD。", "Adjustment +100000.25 USD.", false},

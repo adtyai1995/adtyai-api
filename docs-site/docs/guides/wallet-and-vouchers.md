@@ -9,7 +9,7 @@ ADTY AI uses a unified, USD-denominated prepaid wallet. You top up on demand, pa
 Open **Wallet** in the console at [https://www.adtyai.com](https://www.adtyai.com) to add funds:
 
 1. Enter your target top-up amount in USD (or choose a preset package).
-2. Select one of the active payment methods shown above.
+2. Select a payment method available in your wallet.
 3. Review the checkout summary—including the USD amount due and any automatic Recharge Bonus—and complete payment.
 4. Once payment confirms, the USD credit posts to your wallet balance automatically.
 
@@ -17,7 +17,7 @@ Open **Wallet** in the console at [https://www.adtyai.com](https://www.adtyai.co
 
 To keep billing clean and prevent accidental duplicate payments:
 
-- **Automatic pending order reuse**: If you already have an active unpaid order matching the same payment flow, the console can reuse that pending order instead of generating redundant checkout records.
+- **Automatic pending order reuse**: The system can reuse a pending order only if the top-up amount, bonus, currency, payment method and other checkout details match, the payment channel is still eligible, and the order is ready for payment with at least **60 seconds** left before it expires.
 - **Maximum 10 unpaid orders**: Each account can hold at most **10 unpaid orders** at a time. If you hit this limit, complete or cancel existing pending orders in your top-up history before creating a new one.
 
 ::: tip Payment Confirmation Timing

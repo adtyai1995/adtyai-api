@@ -123,6 +123,8 @@ export function AdminReferral(props: ReferralEntry = {}) {
     queryKey: adminReferralKeys.badges,
     queryFn: getReferralBadges,
     enabled: canRead,
+    staleTime: 30_000,
+    meta: { errorToast: false },
   })
   const { requestVerification, dialogProps: verificationDialogProps } =
     useSecureVerification()
@@ -159,9 +161,9 @@ export function AdminReferral(props: ReferralEntry = {}) {
     settle.mutate(proof.proof_token)
   }
   const data = overview.data
-  const pendingWithdrawals =
-    (badges.data?.pending_withdrawals ?? 0) +
-    (badges.data?.approved_withdrawals ?? 0)
+  const pendingWithdrawals = badges.isSuccess
+    ? badges.data.pending_withdrawals + badges.data.approved_withdrawals
+    : 0
 
   return (
     <DraftNavigationProvider>
@@ -174,9 +176,6 @@ export function AdminReferral(props: ReferralEntry = {}) {
           <div className='flex flex-col gap-6'>
             {canRead && overview.isError && (
               <ErrorState onRetry={() => void overview.refetch()} />
-            )}
-            {canRead && badges.isError && (
-              <ErrorState onRetry={() => void badges.refetch()} />
             )}
             {canRead && overview.isPending && <LoadingState />}
             {canRead && data && (

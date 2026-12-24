@@ -76,7 +76,7 @@ Provides three tabs (`Teams`, `Create team`, `Team registration links`) matching
 - **Funding Pre-Freeze Warning**:
   - The bonus amount is pre-frozen the instant a customer creates an online USDT top-up order—first from **available earnings**, and then from your **90% margin cycle allowance** only if platform admins authorized margin bonus coverage.
   - **If available funds cannot cover the bonus, customer USDT checkout fails immediately.**
-  - Canceling an order or letting it expire releases the reserved bonus.
+  - The system releases the bonus reservation when the order is successfully canceled or confirmed unpaid after expiry. If a payment callback or status check is under review, the reservation stays in place past the payment deadline until the review is complete.
 
 ### 3.7 Promotion Management
 
@@ -132,7 +132,7 @@ The interface shows available referral funds, reserved backing, the active fundi
 - **Minimum and payout**: The platform sets the minimum withdrawal and the fee per withdrawal for each enabled network. A blank or zero fee means the withdrawal is free. Each USD after fees pays 1 USDT. Check the address and payout amount, then complete step-up verification in your browser.
 - **Active-Site Margin Floor Check**: Active (`active`) subsites must maintain a **Margin Wallet balance ≥ their current site level's margin requirement** to submit an earnings withdrawal (0-deposit starter levels pass automatically; `closing` and `closed` subsites follow closure/refund flows without this block). Reusing the same USDT payout address across upstream and downstream referred subsites triggers a `partner_payout_overlap` anomaly alert.
 - **Settlement and availability**: Site spread earnings settle hourly. Each net credit becomes eligible for a USDT withdrawal **24 hours after it is posted**. The overview and withdrawal pages show the amount awaiting release and the next release time. Posted earnings can fund site vouchers, bonuses, referral commissions and transfers to margin immediately. Partner commissions become withdrawable upon release under the separate partner freeze policy. Contact platform support if an operating-wallet shortfall places settlement on hold.
-- Pending requests can be self-canceled until platform admins mark them `paying`.
+- **Canceling a withdrawal**: You can cancel only while the request is pending review (`pending`) and no payout is awaiting verification (`attempt_open = false`). You cannot cancel during payment (`paying`). If the platform returns the request to `pending` but the last payout is still unconfirmed (`attempt_open = true`), cancellation remains unavailable.
 
 ### 3.10 Settlement Sheets
 
@@ -141,16 +141,31 @@ The interface shows available referral funds, reserved backing, the active fundi
 
 ### 3.11 Owner Wallets, Margin Pools & Site Tiers
 
-Displays your **Earnings Wallet (`earnings`)** and **Margin Wallet (`margin`)** alongside full transaction ledgers (margin holds are tracked in three separate, non-overlapping buckets: cycle business freeze, excess voucher freeze, and pending recharge-bonus reservation).
+**Owner Wallets** shows your **Earnings Wallet (`earnings`)**, **Margin Wallet (`margin`)**, and their ledgers. Each wallet’s holds already include its share of bonus reservations for pending top-ups. The portion funded by margin counts toward cycle holds. Do not subtract the same reservations again when checking available funds.
 
-#### Two Separate Margin Pools
+#### How active sites can use margin
 
-| Pool                                        | Used For                                                                 | Platform Authorization              | Notes                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **90% Cycle Allowance** (10% reserve floor) | Customer recharge bonus coverage & referral commission coverage          | **Required** (independent switches) | Once exhausted, **cumulative qualifying deposits** within the cycle (online margin top-up, available earnings-to-margin transfer, `site_margin` code redemption, or direct Root credit) must reach **10% of the tier target (`>= 0.1T`)** to open a new cycle, reset cycle usage, and resume backlogged items |
-| **Excess Margin** (above 100% tier floor)   | Customer quota voucher issuance when available earnings are insufficient | **Not required** (automatic)        | Does not consume the 90% cycle pool and never breaches your tier's 100% deposit floor; after a tier downgrade, excess unlocks smoothly once cycle usage/holds drop within 90% of the new tier target; check this page or platform policy for exact deposit requirements                                       |
+| Margin source | When it applies | Platform authorization | Limits |
+| --- | --- | --- | --- |
+| **90% cycle allowance** | When available earnings cannot cover customer top-up bonuses or referral commissions | Required separately for each use | Keep 10% of the cycle margin target in reserve. Both the remaining cycle allowance and available cash limit new commitments. |
+| **Excess margin** | When available earnings cannot cover customer redemption codes | No additional authorization | Does not use the 90% allowance. After holds and uncovered negative offsets, retain the higher of the cycle margin target and the current tier’s required deposit. |
 
-- **Funding Margin & Withdrawal Floor**: Online margin top-up (via enabled Epay or USDT deposit chains; Epay checkout displays the USD amount due), instant transfer from **available earnings** to margin (requires interactive browser step-up verification; opens a new cycle once cumulative qualifying deposits reach `0.1T`), or redeeming a platform-issued `site_margin` recharge code. Active (`active`) subsites must keep Margin Wallet balance ≥ their current site level's margin requirement to withdraw earnings (0-deposit tiers pass naturally; `closing` / `closed` subsites follow closure/refund flows without this block).
+**How much is available this cycle?** Use the lower of these two amounts, with a minimum of zero:
+
+- Remaining cycle allowance = 90% of the cycle margin target − cycle usage − cycle holds.
+- Available cash = margin balance − cycle holds − excess margin held for redemption codes − 10% of the cycle margin target − any pending negative offsets not covered by available earnings.
+
+**How much must you add to reset the cycle?** When qualifying top-ups this cycle total at least **10% of the reset basis**, the next cycle starts with zero usage. Outstanding holds still count against the new allowance. The reset basis is the largest of three amounts:
+
+1. The cycle margin target.
+2. The target tier’s required deposit.
+3. The greater of cycle usage and carried holds (including holds carried over after a downgrade), divided by 0.9.
+
+For example, after a downgrade, both targets are USD 500, cycle usage is USD 360 and carried holds are USD 720. The reset basis is 720 ÷ 0.9 = USD 800. Qualifying top-ups must total **USD 80**, not USD 50.
+
+- **Qualifying top-ups**: Add margin online using enabled Epay or USDT payment channels (Epay shows the amount due in USD), transfer available earnings to margin with browser step-up verification, or redeem a platform-issued `site_margin` code. Direct credits from Root also count.
+- **First cycle**: If you have never opened a cycle and the target tier requires a positive deposit, there is a second way to qualify. A qualifying top-up opens the first cycle if the resulting balance after cycle and excess margin holds covers the target deposit. A tier upgrade alone does not start the cycle.
+- **Earnings withdrawal floor**: An active site (`active`) needs a margin balance at least equal to its current tier’s required deposit to withdraw earnings. This restriction does not apply to zero-deposit tiers or sites that are `closing` or `closed`.
 - **Root Direct Margin Debit (`margin_root_debit`)**: Platform administrators (Root) may directly deduct **available (unfrozen) margin** with an explicit recorded reason for policy violations, dispute compensation, or verified unpaid affiliate payouts (**never breaching frozen collateral**). Both the deduction ledger entry (`margin_root_debit` / **Root direct margin debit**) and the full reason appear in your wallet ledger and an in-app notification; if the remaining balance falls below your current automatic tier's margin threshold, your site automatically downgrades in real time.
 - **Dual-Condition Real-Time Automatic Site Tiers**:
   - Automatic (`auto`) subsites must meet **both** conditions to upgrade (and maintain their tier): (1) **cumulative net valid customer recharge principal ≥ threshold**—explicitly including regular customer and team external online top-ups plus net principal from `site_customer` vouchers issued by your subsite and redeemed by non-owner customers (including any Root manual tier-principal adjustments), while strictly excluding all owner top-ups, margin deposits (`site_margin`), earnings-to-margin transfers, and recharge bonuses; and (2) **Margin Wallet balance ≥ threshold**.
@@ -245,7 +260,7 @@ When you own a closed (`closed`) historical subsite, your standalone owner accou
 1. **Read-Only Historical Ledgers**: Inspect historical earnings, wallet ledgers, and export past settlement sheets under `Historical site accounts`;
 2. **Security Settings**: Access `Security & Access` to change password, manage 2FA, and review active sessions;
 3. **Withdraw Remaining Available Earnings**: Submit and track remaining USDT withdrawals for available earnings;
-4. **One-Time Full Margin Withdrawal**: Spread earnings transferred to margin keep their original unlock time. Once those earnings mature and all cycle freezes, voucher freezes, pending bonus reservations, post-closure payout freezes, unsettled transactions, and closing negative offsets reach zero, submit a one-time full margin withdrawal request via the 4 USDT networks (reviewed and paid offline by Root with step-up verification; waives the 10% floor and normal minimum withdrawal threshold);
+4. **One-time full margin withdrawal**: Spread earnings transferred to margin unlock 24 hours after their original posting time. Wait for those earnings to unlock, for all cycle, voucher and post-closure payout holds to clear, and for all outstanding transactions and closing negative offsets to settle. **All bonus reservations for pending top-ups must also clear**, even if they draw only on earnings and the margin wallet shows no holds. You can then request the full balance on one of the four USDT networks. Root reviews the request with step-up verification and pays offline. The 10% reserve and normal minimum withdrawal do not apply;
 5. **Unbind Custom Domains**: Remove archived custom website domains.
 
 **Archived Owner Self-Deletion**: Once earnings balance, margin balance, and all open transactions are zeroed out—and all custom domains have been unbound—the archived owner may self-delete their account under `Security & Access`.
@@ -287,7 +302,7 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
 - **After Scheduled Closure (`closed`)**:
   1. **Single-Transaction Atomic Migration**: Customers and active teams migrate automatically to the main site with full balances and order history (subsite team overrides are removed and the default resets to `1.0x`; all legacy personal and team API keys expire and must be re-created on the main site; subsite staff accounts are independently disabled and never migrated as customers).
   2. **Closing Tail Flush & Negative-Offset Deduction from Margin**: Closure immediately flushes the final partial-hour ledger. Owners can withdraw available earnings under `Historical site accounts`. New spread credits from the final settlement become withdrawable 24 hours after posting. **If any unresolved negative earnings or partner-reward offset remains after the final flush, it is offset against available earnings first and any remaining shortfall is deducted directly from the subsite's margin wallet.**
-  3. **One-Time Full Margin Withdrawal & Post-Closure Main-Site Payout Takeover**: Unfinished affiliate external withdrawals transfer to main-site referral finance for offline payout, permanently deducting the corresponding freeze from the former owner's wallet to reimburse the platform. Once transferred spread earnings mature and all cycle freezes, voucher freezes, pending reservations, post-closure payout freezes, unsettled transactions, and closing negative offsets **reach zero**, the owner may submit a **one-time full margin withdrawal** via USDT (reviewed and paid offline by Root with step-up verification).
+  3. **Full margin withdrawal and post-closure payouts**: The main site’s referral finance team takes over outstanding affiliate withdrawals and pays them offline. The platform deducts the corresponding held funds from the former owner’s wallet to cover each payout. Once all holds and pending top-up bonus reservations clear, transferred spread earnings mature, and outstanding transactions and closing negative offsets settle, follow §3.19 to request a **one-time full margin withdrawal**.
   4. **Permanent Archive Mode & Self-Deletion**: After formal closure, the standalone owner signs in via the main site domain and remains **permanently in read-only archive management mode** with only the 5 allowlisted capabilities in `§3.19` (personal consumption, API keys, teams, and referrals remain permanently blocked). Once earnings, margin, and all open transactions are zeroed out and all custom domains are unbound, the archived owner may self-delete their account.
   5. **Vouchers, Tickets & Domains**: Unredeemed `site_customer` vouchers carry over for migrated customers only; unused `site_margin` codes are canceled and released; open ordinary tickets transfer to the main site, while platform complaints keep their assigned agent; custom website domains switch to redirect mode and API domains unbind automatically.
 
@@ -296,7 +311,7 @@ Manage password, email binding, active sessions, 2FA, and scoped Personal Access
 ## 6. Key Operational Pitfalls to Avoid
 
 1. **Check available funds before enabling USDT Recharge Bonus**: Recharge bonuses apply to USDT only; insufficient earnings without authorized margin coverage will cause customer USDT top-up creation to fail.
-2. **Keep the two margin pools distinct and watch Root debits & withdrawal floor**: The 90% cycle pool backs authorized bonus/commission coverage (and requires cumulative qualifying deposits `>= 0.1T` to open a new cycle); excess margin backs voucher issuance. Active subsites must keep Margin Wallet balance ≥ current level deposit requirement to withdraw earnings (0-deposit tiers pass naturally). Root may deduct unfrozen available margin with a recorded reason (`margin_root_debit`, never breaching frozen collateral), visible in your wallet ledger and notifications.
+2. **Check the funding source and reset threshold**: The 90% cycle allowance backs authorized bonuses and commissions. Excess margin backs customer redemption codes. To reset the cycle, qualifying top-ups must total at least 10% of the reset basis in §3.11. Check carried holds after a downgrade. Active sites must meet the current tier’s margin requirement to withdraw earnings, unless the deposit is zero. Root can debit available margin with a recorded reason (`margin_root_debit`), but cannot draw on frozen collateral. Find the reason in the wallet ledger and your notifications.
 3. **Customers receive email when effective retail prices rise**: Check each group's rate before saving, especially when clearing an override restores a higher default.
 4. **Voucher codes are shown once; Freeze has no Unfreeze**: Export codes immediately; use Cancel to return locked funds.
 5. **Use vouchers for offline quota grants**: Direct manual credits to customers or teams are permanently retired.

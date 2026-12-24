@@ -66,6 +66,8 @@ export type SiteWallet = {
   pending_gift_reserve?: boolean
   cycle_tier_usd?: string
   cycle_used_usd?: string
+  /** Net room for new cycle draws, separate from excess voucher funding. */
+  cycle_available_usd?: string
 }
 
 /** Literal t() calls so the key scanner sees every label. */
@@ -168,11 +170,16 @@ export function siteWalletLedgerTypeLabel(t: TFunction, type: string): string {
 /** Site earnings withdrawal statuses (model/adty_site_withdrawal.go). */
 export function siteWithdrawalStatusLabel(
   t: TFunction,
-  status: string
+  status: string,
+  attemptOpen = false
 ): string {
   switch (status) {
     case 'pending':
-      return t('Pending review')
+      return attemptOpen
+        ? t(
+            'Payout under verification. Cancellation is temporarily unavailable.'
+          )
+        : t('Pending review')
     case 'paying':
       return t('Paying')
     case 'paid':

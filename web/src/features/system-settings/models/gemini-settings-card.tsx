@@ -75,12 +75,14 @@ const schema = z.object({
         predicate: (parsed) =>
           Array.isArray(parsed) &&
           parsed.every((item) => typeof item === 'string'),
-        predicateMessage: 'Expected a JSON array of model identifiers',
       })
       if (!result.valid) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: result.message || 'Invalid JSON array',
+          message:
+            result.error?.type === 'structure'
+              ? 'Expected a JSON array of model identifiers'
+              : 'Invalid JSON',
         })
       }
     }),

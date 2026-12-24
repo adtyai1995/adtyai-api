@@ -88,8 +88,7 @@ export function ModelsTable() {
   // Fetch vendors for filter
   const { data: vendorsData } = useAuthQuery({
     queryKey: vendorsQueryKeys.list(),
-    queryFn: async () =>
-      requireServerSuccess(await getVendors({ page_size: 1000 })),
+    queryFn: async () => requireServerSuccess(await getVendors()),
   })
 
   const vendors = useMemo(

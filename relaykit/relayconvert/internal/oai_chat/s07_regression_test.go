@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
@@ -217,4 +220,36 @@ func TestUsageFromChatUsage_PreservesCacheAndDetails(t *testing.T) {
 	if out.OutputTokensDetails == nil || out.OutputTokensDetails.ReasoningTokens != 15 {
 		t.Fatalf("expected OutputTokensDetails populated, got %#v", out.OutputTokensDetails)
 	}
+}
+
+func TestChatToGeminiRetainsThoughtPartsAndUsage(t *testing.T) {
+	thought, answer := "upstream thought", "answer"
+	usage := dto.Usage{PromptTokens: 4, CompletionTokens: 7, TotalTokens: 11}
+	usage.CompletionTokenDetails.ReasoningTokens = 5
+	check := func(response *dto.GeminiChatResponse, text bool) {
+		t.Helper()
+		require.NotNil(t, response)
+		require.Len(t, response.Candidates, 1)
+		parts := response.Candidates[0].Content.Parts
+		require.NotEmpty(t, parts)
+		assert.True(t, parts[0].Thought)
+		assert.Equal(t, thought, parts[0].Text)
+		if text {
+			require.Len(t, parts, 2)
+			assert.Equal(t, answer, parts[1].Text)
+			assert.False(t, parts[1].Thought)
+		}
+		assert.Equal(t, 5, response.UsageMetadata.ThoughtsTokenCount)
+		assert.Equal(t, 2, response.UsageMetadata.CandidatesTokenCount)
+		assert.Equal(t, 11, response.UsageMetadata.TotalTokenCount)
+	}
+	response := &dto.OpenAITextResponse{Usage: usage, Choices: []dto.OpenAITextResponseChoice{{Message: dto.Message{Content: answer, ReasoningContent: &thought}}}}
+	check(ResponseOpenAI2Gemini(response, nil), true)
+	chunk := &dto.ChatCompletionsStreamResponse{Usage: &usage, Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ReasoningContent: &thought}}}}
+	check(StreamResponseOpenAI2Gemini(chunk, nil), false)
+	state := NewChatToGeminiStreamState()
+	frames, err := state.ConvertChunk(chunk, nil)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	check(frames[0], false)
 }

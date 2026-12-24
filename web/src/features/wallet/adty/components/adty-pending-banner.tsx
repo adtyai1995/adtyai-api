@@ -38,7 +38,7 @@ type AdtyPendingBannerProps = {
   onOrderChanged?: () => void
 }
 
-/** Shown while one or more unpaid orders are still open; allows resuming or cancelling any of them. */
+/** Transfers awaiting confirmation are pending, but no longer payable. */
 export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
   const { t } = useTranslation()
   const cancel = useMutation({
@@ -62,54 +62,20 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
   )
   if (list.length === 0) return null
 
-  const single = list.length === 1 ? list[0] : null
-  if (single) {
-    return (
-      <Alert>
-        <Clock aria-hidden='true' />
-        <AlertTitle>{t('You have an order waiting for payment')}</AlertTitle>
-        <AlertDescription className='flex flex-wrap items-center justify-between gap-3'>
-          <span>
-            {t('{{method}}, ${{amount}}, order {{tradeNo}}', {
-              method:
-                single.ext.method_label ||
-                t(methodLabel(single.payment_method)),
-              amount: formatUsdUnits(parseUsdUnitsOrZero(single.ext.face_usd), {
-                minFractionDigits: 2,
-              }),
-              tradeNo: single.trade_no,
-            })}
-          </span>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Button
-              size='sm'
-              disabled={cancel.isPending}
-              onClick={() => props.onResume(single)}
-            >
-              {t('Continue payment')}
-            </Button>
-            <Button
-              size='sm'
-              variant='outline'
-              disabled={cancel.isPending}
-              onClick={() => cancel.mutate(single.trade_no)}
-            >
-              {t('Cancel order')}
-            </Button>
-          </div>
-        </AlertDescription>
-      </Alert>
-    )
-  }
+  const payableCount = list.filter((order) => !order.confirming).length
+  const title =
+    payableCount === 0
+      ? t('Transfer detected. Waiting for confirmation.')
+      : payableCount === 1
+        ? t('You have an order waiting for payment')
+        : t('You have {{count}} orders waiting for payment', {
+            count: payableCount,
+          })
 
   return (
     <Alert>
       <Clock aria-hidden='true' />
-      <AlertTitle>
-        {t('You have {{count}} orders waiting for payment', {
-          count: list.length,
-        })}
-      </AlertTitle>
+      <AlertTitle>{title}</AlertTitle>
       <AlertDescription className='mt-2 flex flex-col gap-2'>
         {list.map((order) => (
           <div
@@ -131,21 +97,38 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
               })}
             </span>
             <div className='flex flex-wrap items-center gap-2'>
-              <Button
-                size='sm'
-                disabled={cancel.isPending}
-                onClick={() => props.onResume(order)}
-              >
-                {t('Continue payment')}
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={cancel.isPending}
-                onClick={() => cancel.mutate(order.trade_no)}
-              >
-                {t('Cancel order')}
-              </Button>
+              {order.confirming ? (
+                <>
+                  {payableCount > 0 && t('Waiting for on-chain confirmation')}
+                  {props.onOrderChanged && (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      onClick={props.onOrderChanged}
+                    >
+                      {t('Refresh')}
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button
+                    size='sm'
+                    disabled={cancel.isPending}
+                    onClick={() => props.onResume(order)}
+                  >
+                    {t('Continue payment')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    disabled={cancel.isPending}
+                    onClick={() => cancel.mutate(order.trade_no)}
+                  >
+                    {t('Cancel order')}
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         ))}

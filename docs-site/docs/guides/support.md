@@ -19,10 +19,9 @@ Including concrete diagnostic details in your first message helps our team resol
 
 ## Attaching Screenshots
 
-You can upload visual evidence directly inside the ticket composer or reply box:
+You can attach PNG, JPEG or WebP images when opening a ticket or replying. The default limits are **5 MB per image**, **6 images per ticket** and **20 MB total per ticket**.
 
-- **Maximum file size**: up to **5 MB per image**
-- **Maximum attachments**: up to **6 images per ticket**
+These limits are configurable. The original ticket and all replies share the same allowance. Before adding more images, check the reply box for the per-image limit, remaining image count and available space.
 
 Crop out unrelated personal information when capturing payment receipts or terminal screens.
 

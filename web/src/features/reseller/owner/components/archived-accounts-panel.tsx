@@ -546,7 +546,11 @@ function ArchivedMarginRefundPanel({ siteId }: { siteId: number }) {
               {
                 id: 'status',
                 header: t('Status'),
-                cell: (row) => siteWithdrawalStatusLabel(t, row.status),
+                cell: (row) => (
+                  <span className='block max-w-52 whitespace-normal'>
+                    {siteWithdrawalStatusLabel(t, row.status, row.attempt_open)}
+                  </span>
+                ),
               },
               {
                 id: 'actions',

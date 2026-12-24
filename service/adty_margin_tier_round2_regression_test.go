@@ -901,3 +901,18 @@ func TestOwnerFundingPreviewMatchesVoucherSplit(t *testing.T) {
 	_, err = adtyResolveOwnerFundingSplitTx(db, 22, 13, decimal.NewFromInt(51))
 	require.ErrorIs(t, err, ErrAdtySiteWalletInsufficient)
 }
+
+func TestOwnerMarginCyclePreviewNetsUncoveredEarnings(t *testing.T) {
+	db := newReferralConsumeFixture(t, 22).db
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = 22 AND kind = ?", model.AdtySiteWalletEarnings).Update("balance", 0).Error)
+	require.NoError(t, db.Model(&model.AdtySiteWallet{}).Where("site_id = 22 AND kind = ?", model.AdtySiteWalletMargin).
+		Updates(map[string]any{"balance": 100, "cycle_tier_usd": 100, "required_balance": 100}).Error)
+	require.NoError(t, db.Create(&model.AdtyCommissionOffset{Scope: model.AdtyCommissionOffsetScopeSiteEarning, OwnerKey: "site:22", PendingNegativeUSD: decimal.NewFromInt(30)}).Error)
+	rows, err := ListAdtyOwnerFundingWallets(22)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	data, err := common.Marshal(rows[1])
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"cycle_available_usd":"60"`)
+	require.True(t, rows[1].FundingAvailableUSD.IsZero())
+}

@@ -50,24 +50,7 @@ func NewChatToGeminiStreamState() *ChatToGeminiStreamState {
 
 // ResponseOpenAI2Gemini 将 OpenAI 响应转换为 Gemini 格式
 func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta.Meta) *dto.GeminiChatResponse {
-	totalTokens := openAIResponse.TotalTokens
-	if totalTokens == 0 {
-		totalTokens = openAIResponse.PromptTokens + openAIResponse.CompletionTokens
-	}
-	geminiResponse := &dto.GeminiChatResponse{
-		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
-		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:        openAIResponse.PromptTokens,
-			CandidatesTokenCount:    openAIResponse.CompletionTokens,
-			TotalTokenCount:         totalTokens,
-			CachedContentTokenCount: geminiCachedContentTokenCount(&openAIResponse.Usage),
-			BillingUsage:            openAIBillingUsageFromUsage(&openAIResponse.Usage),
-		},
-	}
-	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(&openAIResponse.Usage); ok {
-		geminiResponse.UsageMetadata = metadata
-	}
+	geminiResponse := newGeminiResponse(make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)), &openAIResponse.Usage, info)
 
 	for _, choice := range openAIResponse.Choices {
 		candidate := dto.GeminiChatCandidate{
@@ -93,17 +76,10 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 
 		// 转换消息内容
 		content := dto.GeminiChatContent{
-			Role:  "model",
-			Parts: make([]dto.GeminiPart, 0),
+			Role: "model",
 		}
 
-		textContent := choice.Message.StringContent()
-		if textContent != "" {
-			part := dto.GeminiPart{
-				Text: textContent,
-			}
-			content.Parts = append(content.Parts, part)
-		}
+		content.Parts = geminiMessageParts(choice.Message.GetReasoningContent(), choice.Message.StringContent())
 
 		toolCalls := choice.Message.ParseToolCalls()
 		for _, toolCall := range toolCalls {
@@ -130,7 +106,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	hasContent := false
 	hasFinishReason := false
 	for _, choice := range openAIResponse.Choices {
-		if len(choice.Delta.GetContentString()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
+		if choice.Delta.GetReasoningContent() != "" || choice.Delta.GetContentString() != "" || len(choice.Delta.ToolCalls) > 0 {
 			hasContent = true
 		}
 		if choice.FinishReason != nil {
@@ -143,30 +119,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		return nil
 	}
 
-	estimatePromptTokens := 0
-	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
-	}
-	geminiResponse := &dto.GeminiChatResponse{
-		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
-		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     estimatePromptTokens,
-			CandidatesTokenCount: 0, // 流式响应中可能没有完整的 usage 信息
-			TotalTokenCount:      estimatePromptTokens,
-		},
-	}
-
-	if openAIResponse.Usage != nil {
-		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
-		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
-		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
-		geminiResponse.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(openAIResponse.Usage)
-		geminiResponse.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(openAIResponse.Usage)
-		if metadata, ok := geminiBillingMetadataFromOpenAIUsage(openAIResponse.Usage); ok {
-			geminiResponse.UsageMetadata = metadata
-		}
-	}
+	geminiResponse := newGeminiResponse(make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)), openAIResponse.Usage, info)
 
 	for _, choice := range openAIResponse.Choices {
 		candidate := dto.GeminiChatCandidate{
@@ -194,10 +147,10 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 
 		// 转换消息内容
 		content := dto.GeminiChatContent{
-			Role:  "model",
-			Parts: make([]dto.GeminiPart, 0),
+			Role: "model",
 		}
 
+		content.Parts = geminiMessageParts(choice.Delta.GetReasoningContent(), choice.Delta.GetContentString())
 		// 处理工具调用
 		if choice.Delta.ToolCalls != nil {
 			for _, toolCall := range choice.Delta.ToolCalls {
@@ -207,15 +160,6 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 						FunctionName: toolCall.Function.Name,
 						Arguments:    geminiFunctionArguments(toolCall.Function.Arguments),
 					},
-				}
-				content.Parts = append(content.Parts, part)
-			}
-		} else {
-			// 处理文本内容
-			textContent := choice.Delta.GetContentString()
-			if textContent != "" {
-				part := dto.GeminiPart{
-					Text: textContent,
 				}
 				content.Parts = append(content.Parts, part)
 			}
@@ -263,11 +207,11 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 	candidates := make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices))
 	for _, choice := range openAIResponse.Choices {
 		s.seenChoices[choice.Index] = true
-		hasText := choice.Delta.GetContentString() != ""
+		parts := geminiMessageParts(choice.Delta.GetReasoningContent(), choice.Delta.GetContentString())
 		hasToolDelta := len(choice.Delta.ToolCalls) > 0
 		hasFinish := choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != ""
 		if s.finishedChoices[choice.Index] {
-			if hasText || hasToolDelta {
+			if len(parts) > 0 || hasToolDelta {
 				return nil, fmt.Errorf("OpenAI chat choice %d received data after completion", choice.Index)
 			}
 			continue
@@ -287,11 +231,8 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 			SafetyRatings: []dto.GeminiChatSafetyRating{},
 			Content: dto.GeminiChatContent{
 				Role:  "model",
-				Parts: make([]dto.GeminiPart, 0),
+				Parts: parts,
 			},
-		}
-		if hasText {
-			candidate.Content.Parts = append(candidate.Content.Parts, dto.GeminiPart{Text: choice.Delta.GetContentString()})
 		}
 		if hasFinish {
 			parts, err := s.finishChoice(choice.Index)
@@ -311,15 +252,15 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 	if len(candidates) == 0 {
 		if openAIResponse.Usage != nil && len(s.finishedChoices) > 0 {
 			s.usageEmitted = true
-			return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage, info)}, nil
+			return []*dto.GeminiChatResponse{newGeminiResponse(nil, s.usage, info)}, nil
 		}
 		return nil, nil
 	}
 	if openAIResponse.Usage != nil {
 		s.usageEmitted = true
-		return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, s.usage, info)}, nil
+		return []*dto.GeminiChatResponse{newGeminiResponse(candidates, s.usage, info)}, nil
 	}
-	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, nil, info)}, nil
+	return []*dto.GeminiChatResponse{newGeminiResponse(candidates, nil, info)}, nil
 }
 
 // Finalize emits any calls left pending when an upstream closes without a
@@ -372,11 +313,11 @@ func (s *ChatToGeminiStreamState) Finalize(info convmeta.Meta) ([]*dto.GeminiCha
 			return nil, nil
 		}
 		s.usageEmitted = true
-		return []*dto.GeminiChatResponse{newGeminiStreamResponse(nil, s.usage, info)}, nil
+		return []*dto.GeminiChatResponse{newGeminiResponse(nil, s.usage, info)}, nil
 	}
 	s.finalized = true
 	s.usageEmitted = s.usage != nil
-	return []*dto.GeminiChatResponse{newGeminiStreamResponse(candidates, s.usage, info)}, nil
+	return []*dto.GeminiChatResponse{newGeminiResponse(candidates, s.usage, info)}, nil
 }
 
 func (s *ChatToGeminiStreamState) Usage() *dto.Usage {
@@ -476,7 +417,18 @@ func (s *ChatToGeminiStreamState) finishChoice(choiceIndex int) ([]dto.GeminiPar
 	return parts, nil
 }
 
-func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Usage, info convmeta.Meta) *dto.GeminiChatResponse {
+func geminiMessageParts(thought, text string) []dto.GeminiPart {
+	parts := make([]dto.GeminiPart, 0, 2)
+	if thought != "" {
+		parts = append(parts, dto.GeminiPart{Text: thought, Thought: true})
+	}
+	if text != "" {
+		parts = append(parts, dto.GeminiPart{Text: text})
+	}
+	return parts
+}
+
+func newGeminiResponse(candidates []dto.GeminiChatCandidate, usage *dto.Usage, info convmeta.Meta) *dto.GeminiChatResponse {
 	if candidates == nil {
 		candidates = make([]dto.GeminiChatCandidate, 0)
 	}
@@ -496,8 +448,17 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 		return response
 	}
 	response.UsageMetadata.PromptTokenCount = usage.PromptTokens
-	response.UsageMetadata.CandidatesTokenCount = usage.CompletionTokens
+	// OpenAI counts reasoning inside completion tokens. Gemini reports it separately.
+	thoughts := usage.CompletionTokenDetails.ReasoningTokens
+	if thoughts <= 0 {
+		thoughts = max(usage.ReasoningTokens, 0)
+	}
+	response.UsageMetadata.ThoughtsTokenCount = thoughts
+	response.UsageMetadata.CandidatesTokenCount = max(usage.CompletionTokens-thoughts, 0)
 	response.UsageMetadata.TotalTokenCount = usage.TotalTokens
+	if usage.TotalTokens == 0 {
+		response.UsageMetadata.TotalTokenCount = usage.PromptTokens + usage.CompletionTokens
+	}
 	response.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(usage)
 	response.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(usage)
 	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(usage); ok {

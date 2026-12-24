@@ -37,6 +37,7 @@ import { BILLING_SECTION_IDS } from '@/features/system-settings/billing/section-
 import { ReferralEntryConfirmed } from '@/hooks/use-public-referral-entry'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import { api } from '@/lib/api'
+import { formatBonusRateDecimalPreview } from '@/lib/bonus-rate'
 import { ROLE } from '@/lib/roles'
 import { Route as BillingSectionRoute } from '@/routes/_authenticated/system-settings/billing/$section'
 import { useAuthStore } from '@/stores/auth-store'
@@ -499,6 +500,42 @@ describe('R-36 Items 2, 3, and 4', () => {
     })
     expect(screen.queryByText(/1 USD =/)).toBeNull()
     expect(screen.queryByText(/¥/)).toBeNull()
+  })
+
+  it('keeps low USDT bonus rates consistent across preview, method and quote', async () => {
+    expect(formatBonusRateFraction('0')).toBeNull()
+    expect(formatBonusRateFraction('0.00000001')).toBe('0.000001')
+    expect(formatBonusRateFraction('0.025049')).toBe('2.5049')
+    const rate = '0.00004'
+    expect(formatBonusRateDecimalPreview(rate)).toBe('= 0.004%')
+    quoteAdtyTopupMock.mockResolvedValueOnce({
+      available: true,
+      quote: {
+        face_usd: '1000',
+        bonus_rate: rate,
+        bonus_usd: '0.04',
+        credit_quota: 500_020_000,
+        pay_amount: '1000.00',
+        pay_currency: 'USDT',
+      },
+    })
+    renderWithQuery(
+      <AdtyRechargeCard
+        info={{ ...MULTI_SCENE_INFO, method_bonus_rates: { usdt: rate } }}
+        loading={false}
+        paying={false}
+        onPay={vi.fn()}
+      />
+    )
+    fireEvent.change(screen.getByLabelText('Payment scene'), {
+      target: { value: 'vip_topup' },
+    })
+    expect(screen.getByText('Bonus +0.004%')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Custom amount (USD)'), {
+      target: { value: '1000' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /USDT TRC20/ }))
+    expect(await screen.findByText(/\(\+0\.004%\)/)).toBeTruthy()
   })
 
   it('scales decimal quote.bonus_rate 0.05 to +5% in AdtyRechargeCard (R2-01)', async () => {

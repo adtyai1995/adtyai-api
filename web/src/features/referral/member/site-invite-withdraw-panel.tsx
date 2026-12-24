@@ -25,6 +25,7 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -57,6 +58,7 @@ import {
   loadSiteInviteWithdrawals,
   loadSiteInviteWithdrawRules,
   SITE_INVITE_METHODS,
+  siteInviteAmountError,
   siteInviteMethodLabel,
   type SiteInviteMethod,
   type SiteInviteWithdrawQuote,
@@ -64,7 +66,7 @@ import {
 } from './site-invite-withdraw-api'
 import { SiteInviteWithdrawHistory } from './site-invite-withdraw-history'
 
-/** Site-customer invite commission withdrawal. The site owner reviews cash methods. */
+/** Site-customer commission withdrawals, including historical commissions. */
 export function SiteInviteWithdrawPanel(props: {
   rows: SiteCommission[]
   netWithdrawableBySite?: Record<string, string>
@@ -245,29 +247,34 @@ function SiteWithdrawForm(props: {
     return parts.join(' · ')
   }, [cashReady, alipayEnabled, rules.data?.min_usd, rules.data?.cny_rate, t])
 
-  const validate = (): string => {
+  const validateAmount = (): string => {
     if (amount.trim() === '') return ''
-    if (amountMicros === null || amountMicros <= 0n) {
-      return t('Enter a withdrawal amount')
+    const error = siteInviteAmountError(
+      t,
+      amountMicros,
+      method,
+      availableMicros
+    )
+    if (error || amountMicros === null) return error
+    if (method !== 'balance' && amountMicros < minimumMicros) {
+      return t('The minimum withdrawal is ${{amount}}', {
+        amount: rules.data?.min_usd,
+      })
     }
-    if (amountMicros > availableMicros) {
-      return t('Not enough withdrawable commission')
+    if (method === 'usdt' && network && usdtPayoutUnits <= 0n) {
+      return t('The payout amount is too small')
     }
-    if (method !== 'balance') {
-      if (!visibleMethods.includes(method)) {
-        return t('This withdrawal method is not available yet')
-      }
-      if (amountMicros < minimumMicros) {
-        return t('The minimum withdrawal is ${{amount}}', {
-          amount: rules.data?.min_usd,
-        })
-      }
+    return ''
+  }
+  const validateDestination = (): string => {
+    if (amount.trim() === '') return ''
+    if (!visibleMethods.includes(method)) {
+      return t('This withdrawal method is not available yet')
     }
     if (method === 'usdt') {
       if (network === '' || !enabledNetworks.includes(network)) {
         return t('Choose a network')
       }
-      if (usdtPayoutUnits <= 0n) return t('The payout amount is too small')
       if (!isValidUsdtAddress(network, address)) {
         return t('The address does not match the {{network}} network', {
           network: usdtNetworkLabel(network),
@@ -279,7 +286,8 @@ function SiteWithdrawForm(props: {
     }
     return ''
   }
-  const error = validate()
+  const amountError = validateAmount()
+  const error = amountError || validateDestination()
 
   const refresh = () => {
     props.onChanged()
@@ -469,7 +477,7 @@ function SiteWithdrawForm(props: {
         </h3>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Cash withdrawals of invite commission are reviewed by the site administrator.'
+            'The site owner reviews and pays cash withdrawals while the site is active. After it closes, the main site’s referral finance team takes over.'
           )}
         </p>
         {allowBalance && (
@@ -566,8 +574,17 @@ function SiteWithdrawForm(props: {
                   value={amount}
                   inputMode='decimal'
                   autoComplete='off'
+                  aria-invalid={!!amountError}
+                  aria-describedby={
+                    amountError
+                      ? 'site-invite-withdraw-amount-error'
+                      : undefined
+                  }
                   onChange={(event) => setAmount(event.target.value)}
                 />
+                <FieldError id='site-invite-withdraw-amount-error'>
+                  {amountError}
+                </FieldError>
                 {method === 'balance' && (
                   <p className='text-muted-foreground text-sm'>
                     {t('Credited to your balance right away, no fee.')}
@@ -605,7 +622,7 @@ function SiteWithdrawForm(props: {
                           network: usdtNetworkLabel(network),
                           fee,
                         })}
-                        {amountMicros !== null && amountMicros > 0n && (
+                        {amountMicros !== null && !amountError && (
                           <>
                             {' '}
                             · {t('Payout amount')}{' '}
@@ -694,7 +711,7 @@ function SiteWithdrawForm(props: {
                   </div>
                 </>
               )}
-              {error !== '' && (
+              {!amountError && error !== '' && (
                 <p className='text-destructive text-sm' role='alert'>
                   {error}
                 </p>

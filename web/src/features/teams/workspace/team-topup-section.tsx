@@ -389,6 +389,25 @@ export function TeamTopupSection(props: TeamTopupSectionProps) {
         <ErrorState onRetry={() => void props.onRetryPendingOrders()} />
       )}
       {props.activePendingOrders.map((order) => {
+        if (order.confirming) {
+          return (
+            <div
+              key={order.trade_no}
+              className='flex flex-wrap items-center gap-2 text-sm'
+            >
+              {order.trade_no} ·{' '}
+              {t('Transfer detected. Waiting for confirmation.')}
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => void props.onRetryPendingOrders()}
+              >
+                {t('Refresh')}
+              </Button>
+            </div>
+          )
+        }
         if (!canResumeTeamOrder(order)) {
           return (
             <p key={order.trade_no} className='text-muted-foreground text-sm'>

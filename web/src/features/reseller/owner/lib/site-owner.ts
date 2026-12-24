@@ -22,6 +22,8 @@ import type { SiteWallet } from '@/features/reseller/shared/site-wallet-labels'
 import {
   formatUsdUnits,
   isNegativeAmount,
+  maxBigInt,
+  minBigInt,
   parseUsdUnitsOrZero,
 } from '@/lib/money-bigint'
 import {
@@ -68,10 +70,7 @@ export type MarginCycleSummary = {
   availableUsd: string
 }
 
-/**
- * Computes the margin cycle summary (tier, used, 90% limit, and currently
- * available draw) using scaled BigInt arithmetic.
- */
+/** The server deducts uncovered offsets from the 90% cycle's available draw. */
 export function marginCycleSummary(
   wallet: Pick<
     SiteWallet,
@@ -80,35 +79,28 @@ export function marginCycleSummary(
     | 'excess_frozen_usd'
     | 'cycle_tier_usd'
     | 'cycle_used_usd'
+    | 'cycle_available_usd'
   >
 ): MarginCycleSummary {
-  const tier = parseUsdUnitsOrZero(wallet.cycle_tier_usd)
-  const used = parseUsdUnitsOrZero(wallet.cycle_used_usd)
-  const frozen = parseUsdUnitsOrZero(wallet.frozen_usd)
-  const excessFrozen = parseUsdUnitsOrZero(wallet.excess_frozen_usd)
-  const balance = parseUsdUnitsOrZero(wallet.balance)
-
-  if (tier <= 0n) {
-    return {
-      tierUsd: formatUsdUnits(tier > 0n ? tier : 0n),
-      usedUsd: formatUsdUnits(used > 0n ? used : 0n),
-      limit90Usd: '0',
-      availableUsd: '0',
-    }
-  }
-
+  const tier = maxBigInt(0n, parseUsdUnitsOrZero(wallet.cycle_tier_usd))
+  const used = maxBigInt(0n, parseUsdUnitsOrZero(wallet.cycle_used_usd))
   const limit90 = (tier * 9n) / 10n
-  const floor10 = tier - limit90
-  const capRoom = limit90 - used - frozen
-  const cashRoom = balance - frozen - excessFrozen - floor10
-  const minRoom = capRoom < cashRoom ? capRoom : cashRoom
-  const available = minRoom > 0n ? minRoom : 0n
+  let available = wallet.cycle_available_usd
+  if (available === undefined) {
+    // Older responses have only the cycle cap and cash reserve inputs.
+    const frozen = parseUsdUnitsOrZero(wallet.frozen_usd)
+    const excessFrozen = parseUsdUnitsOrZero(wallet.excess_frozen_usd)
+    const balance = parseUsdUnitsOrZero(wallet.balance)
+    const capRoom = limit90 - used - frozen
+    const cashRoom = balance - frozen - excessFrozen - (tier - limit90)
+    available = formatUsdUnits(maxBigInt(0n, minBigInt(capRoom, cashRoom)))
+  }
 
   return {
     tierUsd: formatUsdUnits(tier),
     usedUsd: formatUsdUnits(used),
     limit90Usd: formatUsdUnits(limit90),
-    availableUsd: formatUsdUnits(available),
+    availableUsd: available,
   }
 }
 

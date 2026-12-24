@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api, type ApiResponse } from '@/lib/api'
+import { formatBonusRatePercent } from '@/lib/bonus-rate'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { updateServerClockFromResponseHeaders } from './lib/countdown'
@@ -29,6 +30,8 @@ import type {
   AdtyTopupInfo as BaseAdtyTopupInfo,
 } from './types'
 
+export { formatBonusRatePercent }
+
 export type AdtyTopupInfo = BaseAdtyTopupInfo & {
   /** Active recharge bonus rates keyed by canonical method (USDT only: { usdt: "0.025" }). */
   method_bonus_rates?: Record<string, string>
@@ -39,23 +42,7 @@ export type AdtyTopupInfo = BaseAdtyTopupInfo & {
  * into a clean percentage number string, or null when inactive.
  */
 export function formatBonusRateFraction(raw?: string | number): string | null {
-  if (raw === undefined || raw === null) return null
-  const num = Number(String(raw).trim())
-  if (!Number.isFinite(num) || num <= 0) return null
-  const rounded = Number((num * 100).toFixed(2))
-  return rounded > 0 ? String(rounded) : null
-}
-
-/**
- * Formats a percentage bonus rate (0..100, e.g. "0.5" -> "0.5", "1" -> "1", "2.5" -> "2.5")
- * into a clean percentage number string without scaling, or null when inactive.
- */
-export function formatBonusRatePercent(raw?: string | number): string | null {
-  if (raw === undefined || raw === null) return null
-  const num = Number(String(raw).trim())
-  if (!Number.isFinite(num) || num <= 0) return null
-  const rounded = Number(num.toFixed(2))
-  return rounded > 0 ? String(rounded) : null
+  return formatBonusRatePercent(Number(raw) * 100)
 }
 
 /** Resolves the active recharge bonus percent for a USDT payment method id (maps usdt.* -> usdt). */

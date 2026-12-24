@@ -762,31 +762,51 @@ func adtyStripProtectedSpans(input string, patterns ...*regexp.Regexp) string {
 	return out
 }
 
+// Keep a sign and its adjacent currency attached to each amount. Comparing
+// just the multisets of numbers and currencies allows two prices to swap units.
 func adtyExtractNumberPercentTokens(s string) []string {
-	indices := adtyAmountToken.FindAllStringIndex(s, -1)
-	if len(indices) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(indices))
-	for _, loc := range indices {
+	var out []string
+	for _, loc := range adtyAmountToken.FindAllStringIndex(s, -1) {
 		start, end := loc[0], loc[1]
-		sign := ""
-		if start > 0 && (s[start-1] == '-' || s[start-1] == '+') {
-			if start == 1 || !adtyIsASCIIAlphaNum(s[start-2]) {
-				if s[start-1] == '-' {
-					sign = "-"
-				} else {
-					sign = "+"
-				}
+		prefix := strings.TrimRight(s[:start], " \t")
+		// Codes have at most four letters. Include a boundary byte to reject longer words.
+		prefix = prefix[max(0, len(prefix)-12):]
+		prefix, sign := adtyAmountSign(prefix)
+		currency := ""
+		if match := adtyAmountPrefix.FindString(prefix); match != "" {
+			currency = adtyAmountCurrency(match)
+			if currency != "" && sign == "" {
+				_, sign = adtyAmountSign(strings.TrimRight(prefix[:len(prefix)-len(match)], " \t"))
 			}
 		}
-		suffix := ""
-		if end < len(s) && s[end] == '%' {
-			suffix = "%"
+		suffix := strings.TrimLeft(s[end:], " \t")
+		if strings.HasPrefix(suffix, "%") {
+			currency += "%"
+		} else if currency == "" {
+			currency = adtyAmountCurrency(adtyAmountSuffix.FindString(suffix))
 		}
-		out = append(out, sign+s[start:end]+suffix)
+		out = append(out, sign+s[start:end]+currency)
 	}
 	return out
+}
+
+func adtyAmountSign(prefix string) (string, string) {
+	last := len(prefix) - 1
+	if last >= 0 && (prefix[last] == '+' || prefix[last] == '-') && (last == 0 || !adtyIsASCIIAlphaNum(prefix[last-1]) || adtyAmountCurrency(adtyAmountPrefix.FindString(prefix[:last])) != "") {
+		return strings.TrimRight(prefix[:last], " \t"), prefix[last:]
+	}
+	return prefix, ""
+}
+
+func adtyAmountCurrency(token string) string {
+	if token == "￥" {
+		return "¥"
+	}
+	upper := strings.ToUpper(token)
+	if _, ok := adtyProtectedCurrencies[upper]; ok || adtyCurrencySymbolToken.MatchString(token) {
+		return upper
+	}
+	return ""
 }
 
 func adtyIsASCIIAlphaNum(b byte) bool {

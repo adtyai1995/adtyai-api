@@ -28,6 +28,7 @@ import { computeOwnerFundingPreview } from '../lib/funding-preview'
 import {
   canonicalReferralAssetUrl,
   isValidOptionalHttpUrl,
+  marginCycleSummary,
   validRetailMarkup,
   validSiteReferralRate,
 } from '../lib/site-owner'
@@ -81,6 +82,49 @@ describe('adty-site-owner/lib/site-owner', () => {
     expect(isValidOptionalHttpUrl('')).toBe(true)
     expect(isValidOptionalHttpUrl('https://pay.example.com')).toBe(true)
     expect(isValidOptionalHttpUrl('javascript:void(0)')).toBe(false)
+  })
+
+  it('uses net cycle room, even when zero, independently of voucher funding', () => {
+    const wallet = {
+      id: 2,
+      kind: 'margin',
+      balance: '100',
+      cycle_tier_usd: '100',
+      cycle_used_usd: '0',
+      funding_available_usd: '0',
+      cycle_available_usd: '60',
+    }
+    expect(marginCycleSummary(wallet)).toEqual({
+      tierUsd: '100',
+      usedUsd: '0',
+      limit90Usd: '90',
+      availableUsd: '60',
+    })
+    expect(computeOwnerFundingPreview([wallet], '1').sufficient).toBe(false)
+    expect(
+      marginCycleSummary({ ...wallet, cycle_available_usd: '0' }).availableUsd
+    ).toBe('0')
+    expect(
+      marginCycleSummary({ ...wallet, cycle_available_usd: '59.99999999' })
+        .availableUsd
+    ).toBe('59.99999999')
+  })
+
+  it('uses the lower of cap room and free cash for older wallet responses', () => {
+    const wallet = {
+      balance: '100',
+      cycle_tier_usd: '100',
+      cycle_used_usd: '20',
+      frozen_usd: '5',
+      excess_frozen_usd: '10',
+    }
+    expect(marginCycleSummary(wallet).availableUsd).toBe('65')
+    expect(marginCycleSummary({ ...wallet, balance: '60' }).availableUsd).toBe(
+      '35'
+    )
+    expect(marginCycleSummary({ ...wallet, balance: '20' }).availableUsd).toBe(
+      '0'
+    )
   })
 
   it('caps owner funding preview at 2 decimal places and 100,000 USD', () => {

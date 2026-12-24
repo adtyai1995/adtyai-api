@@ -356,7 +356,7 @@ export function CommissionWithdrawalPanel(
                   'The platform pays the customer offline. Recording payment deducts the closed site’s held funds.'
                 )
               : t(
-                  'The platform or its authorized payer pays the customer offline. Recording payment releases the site’s hold.'
+                  'After approval, pay the customer offline and record proof of payment to release the site’s held funds.'
                 )}
           </p>
         </div>

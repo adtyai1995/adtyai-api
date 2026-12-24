@@ -29,6 +29,14 @@ export function isValidBonusRateDecimal(raw: string): boolean {
   return Number.isFinite(num) && num >= 0 && num <= 1
 }
 
+/** Formats a rate already expressed as a percentage. */
+export function formatBonusRatePercent(raw?: string | number): string | null {
+  const percent = Number(raw)
+  if (!Number.isFinite(percent) || percent <= 0) return null
+  const rounded = Number(percent.toFixed(6))
+  return rounded > 0 ? String(rounded) : null
+}
+
 /**
  * Formats a decimal recharge bonus rate in [0, 1] as an inline preview label
  * (e.g. "0.05" -> "= 5%"), returning "" when invalid.
@@ -36,6 +44,5 @@ export function isValidBonusRateDecimal(raw: string): boolean {
 export function formatBonusRateDecimalPreview(raw: string): string {
   const trimmed = raw.trim()
   if (!isValidBonusRateDecimal(trimmed)) return ''
-  const pct = Number((Number(trimmed) * 100).toFixed(4))
-  return `= ${pct}%`
+  return `= ${formatBonusRatePercent(Number(trimmed) * 100) ?? '0'}%`
 }

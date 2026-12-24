@@ -24,13 +24,14 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuthQuery } from '@/hooks/use-auth-query'
 import { api } from '@/lib/api'
 import { formatTimestamp } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { isPositiveDecimalUsd } from '@/lib/money-bigint'
+import { parseUsdUnits } from '@/lib/money-bigint'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -47,6 +48,10 @@ import {
   siteCommissionsQueryKey,
   type SiteCommission,
 } from './site-commissions-api'
+import {
+  freeCommissionAmountUnits,
+  siteInviteAmountError,
+} from './site-invite-withdraw-api'
 import { SiteInviteWithdrawPanel } from './site-invite-withdraw-panel'
 
 export type { SiteCommission }
@@ -141,10 +146,18 @@ function CommissionRow(props: {
     props.row.site_id ?? 0
   )
   const trimmedAmount = amount.trim()
-  const amountValid = isPositiveDecimalUsd(trimmedAmount, 8)
+  const amountError = trimmedAmount
+    ? siteInviteAmountError(
+        t,
+        parseUsdUnits(trimmedAmount),
+        'balance',
+        freeCommissionAmountUnits(props.row, Math.floor(Date.now() / 1000))
+      )
+    : ''
+  const amountValid = trimmedAmount !== '' && !amountError
   const convert = useMutation({
     mutationFn: async () => {
-      if (!isPositiveDecimalUsd(trimmedAmount, 8)) return false
+      if (!amountValid) return false
       const key = await intent.prepare({
         amount: trimmedAmount,
         method: 'balance',
@@ -216,8 +229,17 @@ function CommissionRow(props: {
                 value={amount}
                 inputMode='decimal'
                 autoComplete='off'
+                aria-invalid={!!amountError}
+                aria-describedby={
+                  amountError
+                    ? `site-commission-${props.row.id}-error`
+                    : undefined
+                }
                 onChange={(event) => setAmount(event.target.value)}
               />
+              <FieldError id={`site-commission-${props.row.id}-error`}>
+                {amountError}
+              </FieldError>
             </div>
             <Button
               type='button'

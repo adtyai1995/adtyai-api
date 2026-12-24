@@ -1,6 +1,6 @@
 # Referral Program
 
-Invite developers and community members to ADTY AI and earn ongoing first-tier commission whenever your referred users consume paid online top-up principal. Commissions settle automatically in **hourly top-of-hour batches** with a **configurable settlement freeze period** (default **7 days**, configurable from **0–90 days**; when set to `0`, settled commissions unlock immediately). Live program terms and the active freeze window for the current site are displayed directly below.
+Invite developers and community members to ADTY AI and earn first-tier commission on their eligible spending from **paid online top-up principal**. Commissions settle automatically **at the top of each hour**.
 
 <ReferralSummary />
 
@@ -13,7 +13,7 @@ Personal referrals are available to individual customers. Team leaders and membe
 3. **Registration attribution**:
    - **Referral link (recommended)**: When an invitee opens your referral link, a signed referral cookie is stored in their browser so attribution is bound automatically when they register in the same browser session.
    - **Invite code (when supported)**: If the registration form displays an invite code field, invitees may also enter your invite code directly during sign-up.
-4. Once bound at registration, the referral relationship is permanent. Whenever your referred users spend their **paid personal online top-up principal** on finalized API calls, you earn direct first-tier commission at your active referral rate at the time of settlement.
+4. Once bound at registration, the referral relationship is permanent. Eligible spending counts toward your commission only after the request succeeds and billing is final.
 
 ::: info Attribution Integrity
 Always ask invitees to open your referral link and complete sign-up in the same browser session so the signed referral cookie is captured (unless they enter an invite code on a registration page that supports manual entry). Attribution cannot be retroactively attached after an account has already registered without a referrer.
@@ -22,14 +22,14 @@ Always ask invitees to open your referral link and complete sign-up in the same 
 ## Hourly Settlement & Commission Basis
 
 - **Paid-principal consumption basis (finalized usage only)**: Commission is calculated strictly on net USD spent from referred users' paid personal online top-up principal once requests reach an irreversible finalized state (completed synchronous settlements or succeeded asynchronous tasks). Recharge bonuses, quota vouchers, commission-to-balance transfers, manual admin adjustments, and shared team balances do not generate commission.
-- **Hourly batch settlement & configurable freeze period**: Commissions settle automatically at the top of each hour (while the console **Referral** page displays live current-hour estimated earnings). Settled commissions enter the site's configured freeze period (default **7 days**, configurable from **0–90 days**; when set to **0 days**, commissions unlock immediately upon hourly settlement) and auto-release once the freeze expires. Refunds or reversals during the freeze period offset unreleased frozen commissions first, with any remaining balance carried as pending negative offsets. Once released and net of any pending negative offsets, commissions become available for balance transfers or external cash withdrawals.
-- **Active-rate pricing**: Each hourly settlement uses the referral rate in effect at settlement time.
+- **Commission rate and freeze period**: If the site locked in a rate and freeze period when it accepted a request, hourly settlement uses those terms even if the settings change later. Check **Referral** in the console for your estimated earnings this hour.
+- **Commission release**: The default freeze period is **7 days** (configurable from **0 to 90 days**). Each commission unlocks automatically at the end of its freeze period, or immediately upon hourly settlement for a **0-day** freeze. Refunds or reversals during the freeze reduce unreleased commissions first. Any shortfall carries over as a pending negative offset.
 - **Commission eligibility**: Top-ups and failed asynchronous tasks do not generate commissions.
 - **Risk review hold**: If an affiliate account is paused for risk review (such as suspected batch registration), hourly commissions are still recorded as pending review (`risk_held`) until an administrator releases or voids them after inspection.
 
 ## Redeeming Your Commission
 
-Released commission—after the configured freeze period completes (or immediately upon hourly settlement when freeze days are set to `0`) and net of any pending negative offsets—can be redeemed in two ways, depending on site settings:
+After deducting pending negative offsets, you can transfer released commission to your account balance or withdraw it using a payout method enabled on this site.
 
 ### 1. Transfer to Account Balance (Always Available)
 

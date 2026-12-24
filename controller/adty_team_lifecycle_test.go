@@ -138,3 +138,13 @@ func TestAdtyTeamTopupSanitizedGatewayErrorsAndLedgersEndpoints(t *testing.T) {
 		assert.Contains(t, w2.Body.String(), `"success":false`)
 	})
 }
+
+func TestAdtyTeamTopupExposesConfirmationState(t *testing.T) {
+	rows := enrichAdtyTeamTopupViews([]model.PaymentOrderView{{Confirming: true}, {}})
+	data, err := common.Marshal(rows)
+	require.NoError(t, err)
+	var got []map[string]any
+	require.NoError(t, common.Unmarshal(data, &got))
+	require.Equal(t, true, got[0]["confirming"])
+	require.NotContains(t, got[1], "confirming")
+}
