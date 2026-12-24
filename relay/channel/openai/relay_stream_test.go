@@ -18,6 +18,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRequestURLUsesOnlyChannelOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target string
+		format types.RelayFormat
+		body   dto.Request
+		want   string
+	}{
+		{
+			name:   "channel test",
+			target: "http://channel-test.local/v1/chat/completions",
+			format: types.RelayFormatOpenAI,
+			body:   &dto.GeneralOpenAIRequest{},
+			want:   "https://upstream.example/v1/chat/completions",
+		},
+		{
+			name:   "absolute responses request",
+			target: "https://gateway.example/v1/responses?key=sk-platform&tag=a%20b&tag=c",
+			format: types.RelayFormatOpenAIResponses,
+			body:   &dto.OpenAIResponsesRequest{},
+			want:   "https://upstream.example/v1/responses?tag=a%20b&tag=c",
+		},
+		{
+			name:   "relative request",
+			target: "/v1/responses?stream=true",
+			format: types.RelayFormatOpenAIResponses,
+			body:   &dto.OpenAIResponsesRequest{},
+			want:   "https://upstream.example/v1/responses?stream=true",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, tc.target, nil)
+			info, err := relaycommon.GenRelayInfo(ctx, tc.format, tc.body, nil)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, ChannelBaseUrl: "https://upstream.example"}
+			got, err := (&Adaptor{}).GetRequestURL(info)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestZhipuCustomEndpointAndKey(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)

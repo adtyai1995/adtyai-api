@@ -19,17 +19,15 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// requestURLWithoutPlatformKey is the request URL kept in RelayInfo.RequestURLPath, which several
-// channel adaptors append to the upstream address and which is printed in logs. A client may
-// authenticate with ?key=<platform key> (Gemini style); TokenAuth has already moved it into the
-// Authorization header, so it must not travel on in the URL to a third party. Only parameters named
-// exactly "key" (after percent-decoding the name) are dropped; everything else is kept byte for byte.
+// Adaptors append RequestURLPath to the channel base URL. Keep only the escaped path and
+// query, even for absolute URLs such as channel tests. TokenAuth already handled the
+// platform key; drop only parameters named "key" and preserve the remaining raw query.
 func requestURLWithoutPlatformKey(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
 	if u.RawQuery == "" {
-		return u.String()
+		return u.RequestURI()
 	}
 	kept := make([]string, 0, strings.Count(u.RawQuery, "&")+1)
 	for part := range strings.SplitSeq(u.RawQuery, "&") {
@@ -41,7 +39,7 @@ func requestURLWithoutPlatformKey(u *url.URL) string {
 	}
 	clone := *u
 	clone.RawQuery = strings.Join(kept, "&")
-	return clone.String()
+	return clone.RequestURI()
 }
 
 // 定义支持流式选项的通道类型
