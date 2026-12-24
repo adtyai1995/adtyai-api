@@ -58,7 +58,9 @@ it.each([
     )
 
     const field = screen.getByLabelText(i18n.t('Supported Imagine Models'))
-    fireEvent.submit(field.closest('form')!)
+    const form = field.closest('form')
+    if (!form) throw new Error('Missing Gemini settings form')
+    fireEvent.submit(form)
     expect(i18n.t(key)).not.toBe(key)
     expect(await screen.findByText(i18n.t(key), { selector: 'p' })).toBeTruthy()
   }

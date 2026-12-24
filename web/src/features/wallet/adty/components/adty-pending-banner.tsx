@@ -63,14 +63,14 @@ export function AdtyPendingBanner(props: AdtyPendingBannerProps) {
   if (list.length === 0) return null
 
   const payableCount = list.filter((order) => !order.confirming).length
-  const title =
-    payableCount === 0
-      ? t('Transfer detected. Waiting for confirmation.')
-      : payableCount === 1
-        ? t('You have an order waiting for payment')
-        : t('You have {{count}} orders waiting for payment', {
-            count: payableCount,
-          })
+  let title = t('Transfer detected. Waiting for confirmation.')
+  if (payableCount === 1) {
+    title = t('You have an order waiting for payment')
+  } else if (payableCount > 1) {
+    title = t('You have {{count}} orders waiting for payment', {
+      count: payableCount,
+    })
+  }
 
   return (
     <Alert>

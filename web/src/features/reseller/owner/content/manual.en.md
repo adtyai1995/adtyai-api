@@ -145,10 +145,10 @@ The interface shows available referral funds, reserved backing, the active fundi
 
 #### How active sites can use margin
 
-| Margin source | When it applies | Platform authorization | Limits |
-| --- | --- | --- | --- |
-| **90% cycle allowance** | When available earnings cannot cover customer top-up bonuses or referral commissions | Required separately for each use | Keep 10% of the cycle margin target in reserve. Both the remaining cycle allowance and available cash limit new commitments. |
-| **Excess margin** | When available earnings cannot cover customer redemption codes | No additional authorization | Does not use the 90% allowance. After holds and uncovered negative offsets, retain the higher of the cycle margin target and the current tier’s required deposit. |
+| Margin source           | When it applies                                                                      | Platform authorization           | Limits                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **90% cycle allowance** | When available earnings cannot cover customer top-up bonuses or referral commissions | Required separately for each use | Keep 10% of the cycle margin target in reserve. Both the remaining cycle allowance and available cash limit new commitments.                                      |
+| **Excess margin**       | When available earnings cannot cover customer redemption codes                       | No additional authorization      | Does not use the 90% allowance. After holds and uncovered negative offsets, retain the higher of the cycle margin target and the current tier’s required deposit. |
 
 **How much is available this cycle?** Use the lower of these two amounts, with a minimum of zero:
 
